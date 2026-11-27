@@ -239,6 +239,99 @@ extension Doc {
         return path.lowercased().wholeMatch(of: /.*\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|svg)/) != nil
     }
 
+    /// A single pasted web picture address (or raster `data:image/` URI), trimmed, when that's all the text holds.
+    public static func standaloneImageUrl(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("data:image/") {
+            return lower.hasPrefix("data:image/svg") ? nil : trimmed
+        }
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return nil }
+        guard let path = URL(string: trimmed)?.path().lowercased(), !path.hasSuffix(".svg"), isImageUrl(trimmed) else { return nil }
+        return trimmed
+    }
+
+    /// Detects a single paste that inserted a standalone picture URL into `old` to produce `new`, returning the URL
+    /// and the text with that pasted URL removed. Character-by-character typing never matches.
+    public static func extractInsertedImageUrl(from old: String, to new: String) -> (url: String, restored: String)? {
+        guard new.count > old.count else { return nil }
+        let oldChars = Array(old)
+        let newChars = Array(new)
+        var prefix = 0
+        while prefix < oldChars.count && prefix < newChars.count && oldChars[prefix] == newChars[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < (oldChars.count - prefix) && suffix < (newChars.count - prefix)
+            && oldChars[oldChars.count - 1 - suffix] == newChars[newChars.count - 1 - suffix] { suffix += 1 }
+        let inserted = String(newChars[prefix..<(newChars.count - suffix)])
+        guard inserted.count >= 12, let url = standaloneImageUrl(inserted) else { return nil }
+        let restored = String(oldChars[0..<prefix]) + String(oldChars[(oldChars.count - suffix)...])
+        return (url, restored)
+    }
+
+    /// Decodes a base64 `data:image/` URI (excluding SVG) into raw bytes.
+    public static func decodeDataImage(_ url: String) -> Data? {
+        let lower = url.lowercased()
+        guard lower.hasPrefix("data:image/"), !lower.hasPrefix("data:image/svg"), let comma = url.firstIndex(of: ",") else { return nil }
+        let header = url[..<comma].lowercased()
+        guard header.contains(";base64") else { return nil }
+        let body = String(url[url.index(after: comma)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return Data(base64Encoded: body, options: .ignoreUnknownCharacters)
+    }
+
+    /// The pictures in pasted HTML, by address, and whether they're all there is, matching the web's `picturesInHtml`.
+    public static func picturesInHtml(_ html: String) -> (sources: [String], alone: Bool) {
+        let entities: [String: String] = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
+        func decode(_ s: String) -> String {
+            var out = s
+            if let rx = try? NSRegularExpression(pattern: "&#x([0-9a-f]+);", options: .caseInsensitive) {
+                for m in rx.matches(in: out, range: NSRange(out.startIndex..., in: out)).reversed() {
+                    if let r = Range(m.range(at: 1), in: out), let full = Range(m.range, in: out), let n = UInt32(out[r], radix: 16), let scalar = UnicodeScalar(n) {
+                        out.replaceSubrange(full, with: String(scalar))
+                    }
+                }
+            }
+            if let rx = try? NSRegularExpression(pattern: "&#(\\d+);") {
+                for m in rx.matches(in: out, range: NSRange(out.startIndex..., in: out)).reversed() {
+                    if let r = Range(m.range(at: 1), in: out), let full = Range(m.range, in: out), let n = UInt32(out[r]), let scalar = UnicodeScalar(n) {
+                        out.replaceSubrange(full, with: String(scalar))
+                    }
+                }
+            }
+            if let rx = try? NSRegularExpression(pattern: "&([a-z]+);", options: .caseInsensitive) {
+                for m in rx.matches(in: out, range: NSRange(out.startIndex..., in: out)).reversed() {
+                    if let r = Range(m.range(at: 1), in: out), let full = Range(m.range, in: out), let rep = entities[out[r].lowercased()] {
+                        out.replaceSubrange(full, with: rep)
+                    }
+                }
+            }
+            return out
+        }
+        var sources: [String] = []
+        if let imgRx = try? NSRegularExpression(pattern: "<img\\b[^>]*>", options: .caseInsensitive),
+           let srcRx = try? NSRegularExpression(pattern: "\\ssrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", options: .caseInsensitive) {
+            for m in imgRx.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let tagRange = Range(m.range, in: html) else { continue }
+                let tag = String(html[tagRange])
+                guard let sm = srcRx.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { continue }
+                let raw = (1...3).compactMap { Range(sm.range(at: $0), in: tag).map { String(tag[$0]) } }.first ?? ""
+                let address = decode(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = address.lowercased()
+                if (lower.hasPrefix("http://") || lower.hasPrefix("https://") || (lower.hasPrefix("data:image/") && !lower.hasPrefix("data:image/svg"))), !sources.contains(address) {
+                    sources.append(address)
+                }
+            }
+        }
+        var stripped = html
+        for pattern in ["<(script|style|title)\\b[\\s\\S]*?</\\1\\s*>", "<!--[\\s\\S]*?-->", "<[^>]*>"] {
+            if let rx = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
+                stripped = rx.stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: "")
+            }
+        }
+        let words = decode(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (sources, words.isEmpty)
+    }
+
     /// Whether the body holds a photo: one of its own, or a link straight to a picture.
     public static func hasPhoto(_ content: JSONValue) -> Bool { !photoIds(content).isEmpty || linkUrls(content).contains(where: isImageUrl) }
 

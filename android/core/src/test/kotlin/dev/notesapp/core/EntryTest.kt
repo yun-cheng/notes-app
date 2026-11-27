@@ -143,4 +143,19 @@ class StackOrderTest {
         assertEquals(listOf("b", "hidden", "c", "a"), moveInStack(listOf("a", "hidden", "b", "c"), listOf("a", "b", "c"), "a", 2))
         assertEquals(listOf("c", "hidden", "a", "b"), moveInStack(listOf("a", "hidden", "b", "c"), listOf("a", "b", "c"), "c", 0))
     }
+
+    @Test fun pastedPicturesAndImageUrls() {
+        assertEquals("https://img.example/cat.PNG?w=600", Doc.standaloneImageUrl(" https://img.example/cat.PNG?w=600 "))
+        assertNull(Doc.standaloneImageUrl("https://github.com/yun-cheng/notes-app"))
+        assertNull(Doc.standaloneImageUrl("https://img.example/icon.svg"))
+        assertNull(Doc.standaloneImageUrl("look https://img.example/cat.jpg"))
+        assertEquals("https://img.example/cat.jpg" to "Look at this ", Doc.extractInsertedImageUrl("Look at this ", "Look at this https://img.example/cat.jpg"))
+        assertNull(Doc.extractInsertedImageUrl("https://img.example/cat.jp", "https://img.example/cat.jpg"))
+        val alone = Doc.picturesInHtml("""<img src="https://img.example/a.png?a=1&amp;b=2">""")
+        assertEquals(Doc.PastedPictures(listOf("https://img.example/a.png?a=1&b=2"), alone = true), alone)
+        val mixed = Doc.picturesInHtml("""<p>Hello <img src='https://img.example/a.png'></p>""")
+        assertEquals(Doc.PastedPictures(listOf("https://img.example/a.png"), alone = false), mixed)
+        assertEquals(true, Doc.decodeDataImage("data:image/png;base64,iVBORw==") != null)
+        assertNull(Doc.decodeDataImage("data:image/svg+xml;base64,PHN2Zz4="))
+    }
 }

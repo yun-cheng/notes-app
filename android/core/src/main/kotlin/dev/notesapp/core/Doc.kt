@@ -281,6 +281,80 @@ object Doc {
         picture.matches(URI(url).path ?: "")
     }.getOrDefault(false)
 
+    /** A single pasted web picture address (or raster `data:image/` URI), trimmed, when that's all the text holds. */
+    fun standaloneImageUrl(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("data:image/")) return if (lower.startsWith("data:image/svg")) null else trimmed
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
+        val path = runCatching { URI(trimmed).path ?: "" }.getOrDefault("").lowercase()
+        if (path.endsWith(".svg") || !isImageUrl(trimmed)) return null
+        return trimmed
+    }
+
+    /**
+     * Detects a single paste that inserted a standalone picture URL into `old` to produce `new`, returning the URL
+     * and the text with that pasted URL removed. Character-by-character typing never matches.
+     */
+    fun extractInsertedImageUrl(old: String, new: String): Pair<String, String>? {
+        if (new.length <= old.length) return null
+        var prefix = 0
+        while (prefix < old.length && prefix < new.length && old[prefix] == new[prefix]) prefix++
+        var suffix = 0
+        while (suffix < old.length - prefix && suffix < new.length - prefix && old[old.length - 1 - suffix] == new[new.length - 1 - suffix]) suffix++
+        val inserted = new.substring(prefix, new.length - suffix)
+        if (inserted.length < 12) return null
+        val url = standaloneImageUrl(inserted) ?: return null
+        val restored = old.substring(0, prefix) + old.substring(old.length - suffix)
+        return url to restored
+    }
+
+    /** Decodes a base64 `data:image/` URI (excluding SVG) into raw bytes. */
+    fun decodeDataImage(url: String): ByteArray? {
+        val lower = url.lowercase()
+        if (!lower.startsWith("data:image/") || lower.startsWith("data:image/svg")) return null
+        val comma = url.indexOf(',')
+        if (comma < 0 || !url.substring(0, comma).lowercase().contains(";base64")) return null
+        val body = url.substring(comma + 1).filterNot { it.isWhitespace() }
+        return runCatching { java.util.Base64.getDecoder().decode(body) }.getOrNull()
+    }
+
+    data class PastedPictures(val sources: List<String>, val alone: Boolean)
+
+    private val imgTagRx = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val imgSrcRx = Regex("""\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE)
+    private val htmlStripRxs = listOf(
+        Regex("""<(script|style|title)\b[\s\S]*?</\1\s*>""", RegexOption.IGNORE_CASE),
+        Regex("""<!--[\s\S]*?-->"""),
+        Regex("""<[^>]*>"""),
+    )
+    private val htmlHexEntity = Regex("""&#x([0-9a-f]+);""", RegexOption.IGNORE_CASE)
+    private val htmlDecEntity = Regex("""&#(\d+);""")
+    private val htmlNamedEntity = Regex("""&([a-z]+);""", RegexOption.IGNORE_CASE)
+    private val htmlEntities = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ")
+
+    /** The pictures in pasted HTML, by address, and whether they're all there is, matching the web's `picturesInHtml`. */
+    fun picturesInHtml(html: String): PastedPictures {
+        fun decode(s: String): String = s
+            .replace(htmlHexEntity) { m -> m.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: m.value }
+            .replace(htmlDecEntity) { m -> m.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: m.value }
+            .replace(htmlNamedEntity) { m -> htmlEntities[m.groupValues[1].lowercase()] ?: m.value }
+        val sources = mutableListOf<String>()
+        for (tag in imgTagRx.findAll(html)) {
+            val m = imgSrcRx.find(tag.value) ?: continue
+            val raw = m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+            val address = decode(raw).trim()
+            val lower = address.lowercase()
+            if ((lower.startsWith("http://") || lower.startsWith("https://") || (lower.startsWith("data:image/") && !lower.startsWith("data:image/svg"))) && address !in sources) {
+                sources.add(address)
+            }
+        }
+        var stripped = html
+        for (rx in htmlStripRxs) stripped = rx.replace(stripped, "")
+        return PastedPictures(sources, decode(stripped).isBlank())
+    }
+
     fun hasPhoto(content: JsonElement) = photoIds(content).isNotEmpty() || linkUrls(content).any(::isImageUrl)
 
     fun checklistProgress(content: JsonElement): Pair<Int, Int>? {

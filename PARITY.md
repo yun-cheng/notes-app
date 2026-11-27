@@ -22,7 +22,7 @@ Local testing: run `npm run dev` and point the native apps at `http://localhost:
 demo's photos, videos and voice messages won't load (the README says how). That was why photos and voice messages
 seemed broken on the Mac and iPhone: the API answers 503 for the demo's files, which only the dev server serves.
 
-_Last checked 2026-11-27._
+_Last checked 2026-11-28._
 
 ## Journal: bubbles
 
@@ -111,7 +111,7 @@ _Last checked 2026-11-27._
 | A draft is kept per view and follows the account to its other devices | ✅ | ✅ | ✅ | C |
 | Pasting keeps formatting; a chip offers Markdown or plain instead | ❌ the editor keeps formatting, with no choice | ❌ the same | ❌ the editor takes plain words only | C |
 | Buttons for a todo, a photo or video, a file and a voice message, beside Save | ✅ (T) | ✅ | ✅ | C |
-| A pasted picture, or a picture's address alone, becomes a photo; typing goes on after it | ⚠️ pasted images/files and dropped picture URLs work; pasting a plain picture URL string does not | ❌ | ❌ | C |
+| A pasted picture, or a picture's address alone, becomes a photo; typing goes on after it | ✅ (since 2026-11-28: pasted images, files, HTML pictures and picture URLs) (C) | ✅ (since 2026-11-28: pasted images, HTML pictures and picture URLs without prompting until Paste is pressed) (C) | ✅ (since 2026-11-28: ReceiveContent images/HTML pictures and pasted/shared picture URLs) (T/C) | T/C |
 
 ## Open entry
 
@@ -243,5 +243,4 @@ No rows marked **?** remain. Rows marked **C** were read in the code, not tried 
 
 Known gaps in the native apps:
 - **Paste as** (found 2026-11-25, missing on Mac, iPhone and Android): restyling a paste after the editor has taken it means reading the clipboard again, which on the iPhone asks "Allow Paste?" every time (and newer macOS is moving the same way), so it waits on a design that takes the paste itself; a first try is kept in `.git/paste-as-wip.patch`.
-- **Pasting a picture or picture URL into the writing box** (checked 2026-11-27): Mac handles pasted images/files and dropped picture URLs, but not pasting a plain picture URL string; missing on iPhone and Android.
-(Locking open vaults by themselves, the wait after wrong PINs, the button back to the newest entries, and dragging an open stack's cards into a new order are done.)
+(Locking open vaults by themselves, the wait after wrong PINs, the button back to the newest entries, dragging an open stack's cards into a new order, and pasting pictures or picture URLs into the writing box are done.)

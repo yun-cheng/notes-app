@@ -99,6 +99,8 @@ final class AppModel {
     var focusBox = 0
     /// Text pasted in the journal outside a text field, for the writing box to take as if pasted there, as the web's.
     var pastedToBox: String?
+    /// Bumped when Cmd+V on Mac pastes a picture, file or picture URL into the journal writing box.
+    var pastePictureToBox = 0
     /// Turns the focused entry's pages: the entry, and which way, counted so each press is seen.
     var turnPage: (id: String, by: Int, n: Int)?
     /// The search over everything (Cmd+K).

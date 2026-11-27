@@ -20,6 +20,7 @@ struct JournalBox: View {
     @State private var pickingPhotos = false
     @State private var recordNow = 0
     @State private var recording = VoiceRecording()
+    @State private var ignoringImageUrl: String?
     @FocusState private var focused: Bool
 
     /// The web's name for this view's draft, so the box's draft follows the account to its other devices.
@@ -57,13 +58,13 @@ struct JournalBox: View {
                 .buttonStyle(.plain)
                 .help(todos ? "Every line is a todo" : "Write todos")
                 .accessibilityLabel("Todos")
+                #if os(macOS)
                 TextField(placeholder, text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .focused($focused)
-                    #if os(macOS)
                     // A picture or file pasted in is added to the box, as on the web; text pastes where the cursor is.
-                    .onPasteCommand(of: [.image, .fileURL]) { providers in paste(providers) }
+                    .onPasteCommand(of: [.image, .fileURL]) { _ in pasteFromClipboard() }
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
                             text += "\n"
@@ -72,8 +73,22 @@ struct JournalBox: View {
                         send()
                         return .handled
                     }
-                    #endif
                     .padding(.vertical, 6)
+                #else
+                IOSBoxTextView(
+                    text: $text,
+                    placeholder: placeholder,
+                    focusTrigger: model.focusBox,
+                    onFocusChange: { focused = $0 },
+                    onPasteImage: { addImageData($0) },
+                    onPasteImageUrls: { urls, fallback in
+                        for (i, url) in urls.enumerated() {
+                            addImageUrl(url, fallback: i == 0 ? fallback : nil)
+                        }
+                    }
+                )
+                .padding(.vertical, 4)
+                #endif
                 PhotosPicker(selection: $picking, matching: .any(of: [.images, .videos])) {
                     Image(systemName: "photo").foregroundStyle(Theme.muted)
                 }
@@ -86,11 +101,12 @@ struct JournalBox: View {
                     .padding(.bottom, 8)
                 VoiceRecordButton(vaultId: targetVault, recording: recording, start: recordNow) { node in attached.append(node) }
                 Button(action: send) {
+                    let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty
                     Image(systemName: "arrow.up")
                         .font(.body.weight(.semibold))
                         .frame(width: 32, height: 32)
-                        .background(Circle().fill(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Theme.sunken : Theme.accent))
-                        .foregroundStyle(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Theme.muted : Theme.onAccent)
+                        .background(Circle().fill(empty ? Theme.sunken : Theme.accent))
+                        .foregroundStyle(empty ? Theme.muted : Theme.onAccent)
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -111,9 +127,22 @@ struct JournalBox: View {
             text = Drafts.shared.get("journal", draftKey).map(Drafts.text) ?? ""
             todos = filter.effectiveType == .todo
         }
-        .onChange(of: text) { _, t in
-            Drafts.shared.set("journal", draftKey, Drafts.doc(t), onlyHere: encrypted)
+        .onChange(of: text) { old, new in
+            if let found = Doc.extractInsertedImageUrl(from: old, to: new) {
+                if ignoringImageUrl == found.url {
+                    ignoringImageUrl = nil
+                } else {
+                    text = found.restored
+                    Drafts.shared.set("journal", draftKey, Drafts.doc(found.restored), onlyHere: encrypted)
+                    addImageUrl(found.url, fallback: new)
+                    return
+                }
+            }
+            Drafts.shared.set("journal", draftKey, Drafts.doc(new), onlyHere: encrypted)
         }
+        #if os(macOS)
+        .onChange(of: model.pastePictureToBox) { _, _ in pasteFromClipboard() }
+        #endif
         .onChange(of: Drafts.shared.arrived["journal:\(draftKey)"]) {
             // From another device: taken in while the box here is empty.
             if text.isEmpty, let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
@@ -163,8 +192,14 @@ struct JournalBox: View {
     /// Text pasted in the journal outside a text field, taken as if pasted here.
     private func takePasted(_ pasted: String?) {
         guard let pasted else { return }
-        text = text.isEmpty ? pasted : text + "\n" + pasted
         model.pastedToBox = nil
+        if let url = Doc.standaloneImageUrl(pasted) {
+            let fallback = text.isEmpty ? pasted : text + "\n" + pasted
+            addImageUrl(url, fallback: fallback)
+            focused = true
+            return
+        }
+        text = text.isEmpty ? pasted : text + "\n" + pasted
         focused = true
     }
 
@@ -236,17 +271,78 @@ struct JournalBox: View {
     /// The vault what's added goes into: the journal's, or the account's own.
     private var targetVault: String { filter.vaultId ?? model.mainVault?.id ?? "" }
 
+    /// Attaches raw image bytes as a photo and keeps focus in the writing box so typing goes on after it.
+    private func addImageData(_ data: Data) {
+        let vault = targetVault
+        focused = true
+        Task {
+            do {
+                attached.append(try await Attachments.shared.addPhoto(data, vaultId: vault, model: model))
+            } catch {
+                model.say(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Brings in a pasted picture URL (a `data:image/` URI locally, or a web picture through the server) as a photo,
+    /// keeping focus in the box; restores `fallback` into the text if bringing it in fails.
+    private func addImageUrl(_ url: String, fallback: String? = nil) {
+        let vault = targetVault
+        focused = true
+        Task {
+            do {
+                let data: Data
+                if let inline = Doc.decodeDataImage(url) {
+                    data = inline
+                } else {
+                    data = try await model.api.fetchPicture(url)
+                }
+                attached.append(try await Attachments.shared.addPhoto(data, vaultId: vault, model: model))
+            } catch {
+                model.say(error.localizedDescription)
+                if let fallback {
+                    ignoringImageUrl = url
+                    text = fallback
+                }
+            }
+        }
+    }
+
     #if os(macOS)
-    private func paste(_ providers: [NSItemProvider]) {
+    /// Whether the Mac clipboard holds a picture, file, picture-only HTML, or standalone picture URL for the writing box.
+    static func clipboardHasPictureOrFile() -> Bool {
+        let board = NSPasteboard.general
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty { return true }
+        if board.data(forType: .png) != nil || board.data(forType: .tiff) != nil { return true }
+        if let html = board.string(forType: .html) {
+            let found = Doc.picturesInHtml(html)
+            if !found.sources.isEmpty && found.alone { return true }
+        }
+        if let str = board.string(forType: .string), Doc.standaloneImageUrl(str) != nil { return true }
+        return false
+    }
+
+    private func pasteFromClipboard() {
         let board = NSPasteboard.general
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             urls.forEach(addFile)
+            focused = true
             return
         }
         if let data = board.data(forType: .png) ?? board.data(forType: .tiff) {
-            Task {
-                do { attached.append(try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model)) } catch { model.say(error.localizedDescription) }
+            addImageData(data)
+            return
+        }
+        if let html = board.string(forType: .html) {
+            let found = Doc.picturesInHtml(html)
+            if !found.sources.isEmpty && found.alone {
+                found.sources.forEach { addImageUrl($0) }
+                return
             }
+        }
+        if let str = board.string(forType: .string), let url = Doc.standaloneImageUrl(str) {
+            let fallback = text.isEmpty ? str : text + "\n" + str
+            addImageUrl(url, fallback: fallback)
             return
         }
     }
@@ -677,3 +773,143 @@ struct SlashMenu: View {
         }
     }
 }
+
+#if os(iOS)
+import UIKit
+
+/// Multiline writing-box input on iOS that accepts pasted images, HTML `<img src>` pictures, and standalone picture
+/// URLs without prompting the clipboard until the user explicitly chooses Paste, keeping focus so typing goes on.
+private struct IOSBoxTextView: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let focusTrigger: Int
+    let onFocusChange: (Bool) -> Void
+    let onPasteImage: (Data) -> Void
+    let onPasteImageUrls: ([String], String?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> PasteAwareTextView {
+        let view = PasteAwareTextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(Theme.text)
+        view.tintColor = UIColor(Theme.accent)
+        view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.placeholderLabel.text = placeholder
+        view.placeholderLabel.font = view.font
+        view.placeholderLabel.textColor = UIColor(Theme.muted)
+        view.placeholderLabel.isHidden = !text.isEmpty
+        view.onPaste = { [weak coordinator = context.coordinator] in
+            coordinator?.handlePaste(in: view) ?? false
+        }
+        view.text = text
+        return view
+    }
+
+    func updateUIView(_ view: PasteAwareTextView, context: Context) {
+        context.coordinator.parent = self
+        if view.text != text {
+            view.text = text
+            view.invalidateIntrinsicContentSize()
+        }
+        view.placeholderLabel.text = placeholder
+        view.placeholderLabel.isHidden = !view.text.isEmpty
+        if context.coordinator.lastFocusTrigger != focusTrigger {
+            context.coordinator.lastFocusTrigger = focusTrigger
+            if focusTrigger > 0 && !view.isFirstResponder { view.becomeFirstResponder() }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteAwareTextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.bounds.width
+        guard width > 0 else { return nil }
+        let lineHeight = uiView.font?.lineHeight ?? 20
+        let maxHeight = ceil(lineHeight * 8) + uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        uiView.isScrollEnabled = fitted.height > maxHeight
+        return CGSize(width: width, height: min(max(fitted.height, ceil(lineHeight) + 12), maxHeight))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: IOSBoxTextView
+        var lastFocusTrigger = 0
+
+        init(_ parent: IOSBoxTextView) { self.parent = parent }
+
+        func textViewDidBeginEditing(_ textView: UITextView) { parent.onFocusChange(true) }
+        func textViewDidEndEditing(_ textView: UITextView) { parent.onFocusChange(false) }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let value = textView.text ?? ""
+            (textView as? PasteAwareTextView)?.placeholderLabel.isHidden = !value.isEmpty
+            if parent.text != value { parent.text = value }
+        }
+
+        func handlePaste(in view: UITextView) -> Bool {
+            let board = UIPasteboard.general
+            if let data = board.data(forPasteboardType: UTType.png.identifier)
+                ?? board.data(forPasteboardType: UTType.jpeg.identifier)
+                ?? board.image?.pngData() {
+                parent.onPasteImage(data)
+                return true
+            }
+            if let htmlData = board.data(forPasteboardType: UTType.html.identifier),
+               let html = String(data: htmlData, encoding: .utf8) {
+                let found = Doc.picturesInHtml(html)
+                if !found.sources.isEmpty && found.alone {
+                    parent.onPasteImageUrls(found.sources, nil)
+                    return true
+                }
+            }
+            if let str = board.string, let url = Doc.standaloneImageUrl(str) {
+                let current = view.text ?? ""
+                let range = Range(view.selectedRange, in: current)
+                let fallback = range.map { current.replacingCharacters(in: $0, with: str) } ?? (current + str)
+                parent.onPasteImageUrls([url], fallback)
+                return true
+            }
+            return false
+        }
+    }
+}
+
+private final class PasteAwareTextView: UITextView {
+    var onPaste: (() -> Bool)?
+    let placeholderLabel = UILabel()
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        placeholderLabel.numberOfLines = 1
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        clipsToBounds = true
+        addSubview(placeholderLabel)
+        NSLayoutConstraint.activate([
+            placeholderLabel.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor),
+            placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.trailingAnchor),
+            placeholderLabel.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor, constant: 6),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            let board = UIPasteboard.general
+            if board.hasImages || board.hasStrings || board.hasURLs { return true }
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if onPaste?() == true { return }
+        super.paste(sender)
+    }
+}
+#endif

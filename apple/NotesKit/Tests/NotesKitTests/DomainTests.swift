@@ -204,6 +204,23 @@ import Testing
         #expect(moveInStack(["a", "hidden", "b", "c"], shown: ["a", "b", "c"], id: "c", to: 0) == ["c", "hidden", "a", "b"])
     }
 
+    @Test func pastedPicturesAndImageUrls() {
+        #expect(Doc.standaloneImageUrl(" https://img.example/cat.PNG?w=600 ") == "https://img.example/cat.PNG?w=600")
+        #expect(Doc.standaloneImageUrl("https://github.com/yun-cheng/notes-app") == nil)
+        #expect(Doc.standaloneImageUrl("https://img.example/icon.svg") == nil)
+        #expect(Doc.standaloneImageUrl("look https://img.example/cat.jpg") == nil)
+        let inserted = Doc.extractInsertedImageUrl(from: "Look at this ", to: "Look at this https://img.example/cat.jpg")
+        #expect(inserted?.url == "https://img.example/cat.jpg")
+        #expect(inserted?.restored == "Look at this ")
+        #expect(Doc.extractInsertedImageUrl(from: "https://img.example/cat.jp", to: "https://img.example/cat.jpg") == nil)
+        let alone = Doc.picturesInHtml("<img src=\"https://img.example/a.png?a=1&amp;b=2\">")
+        #expect(alone.sources == ["https://img.example/a.png?a=1&b=2"] && alone.alone)
+        let mixed = Doc.picturesInHtml("<p>Hello <img src='https://img.example/a.png'></p>")
+        #expect(mixed.sources == ["https://img.example/a.png"] && !mixed.alone)
+        #expect(Doc.decodeDataImage("data:image/png;base64,iVBORw==") != nil)
+        #expect(Doc.decodeDataImage("data:image/svg+xml;base64,PHN2Zz4=") == nil)
+    }
+
     @Test func tagGroupsAndScope() {
         let high = Self.card("high", ["type": "tag", "title": "High"])
         let low = Self.card("low", ["type": "tag", "title": "Low"])

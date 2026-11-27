@@ -72,10 +72,15 @@ struct NotesApp: App {
                 Button("Cut") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }.keyboardShortcut("x")
                 Button("Copy") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }.keyboardShortcut("c")
                 Button("Paste") {
-                    if (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
-                    else if case .journal = model.page, model.openEntry == nil, let text = NSPasteboard.general.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if case .journal = model.page, model.openEntry == nil, JournalBox.clipboardHasPictureOrFile() {
+                        model.pastePictureToBox += 1
+                    } else if (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true {
+                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    } else if case .journal = model.page, model.openEntry == nil, let text = NSPasteboard.general.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         model.pastedToBox = text
-                    } else { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
+                    } else {
+                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    }
                 }
                 .keyboardShortcut("v")
                 Button("Select All") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }.keyboardShortcut("a")

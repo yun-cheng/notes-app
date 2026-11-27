@@ -322,7 +322,7 @@ object Attachments {
 }
 
 /** Photos, videos and files picked to add, read and kept for the vault they're going into. */
-class Pickers(val photos: () -> Unit, val files: () -> Unit)
+class Pickers(val photos: () -> Unit, val files: () -> Unit, val addUri: (Uri) -> Unit)
 
 @Composable
 fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pickers {
@@ -358,6 +358,7 @@ fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pick
     return Pickers(
         { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         { files.launch(arrayOf("*/*")) },
+        ::read,
     )
 }
 

@@ -18,9 +18,12 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Layers
 import dev.notesapp.core.DateKey
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +40,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
@@ -102,6 +110,7 @@ import kotlinx.serialization.json.JsonElement
  * sends it to the Diary vault, and `@fri @3pm @weekly` give a todo its date, time and repeat. Return is a new line and
  * the arrow saves. What's typed but not saved is kept as a draft, one for each view of the journal.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun JournalBox(filter: StreamFilter) {
     val model = LocalModel.current
@@ -111,7 +120,13 @@ fun JournalBox(filter: StreamFilter) {
     val targetVault = filter.vaultId ?: model.mainVault?.id ?: ""
     // A draft bound for an encrypted vault stays on this device, in memory only.
     val encrypted = model.vault(targetVault)?.isEncrypted == true
-    var text by remember(draftKey) { mutableStateOf(Drafts.get("journal", draftKey)?.let(Drafts::text) ?: "") }
+    val textState = remember(draftKey) { TextFieldState(Drafts.get("journal", draftKey)?.let(Drafts::text) ?: "") }
+    val text = textState.text.toString()
+    fun setText(next: String) {
+        textState.edit { replace(0, length, next) }
+    }
+    var previousText by remember(draftKey) { mutableStateOf(text) }
+    var ignoringImageUrl by remember(draftKey) { mutableStateOf<String?>(null) }
     var todos by remember(filter) { mutableStateOf(filter.effectiveType == StreamFilter.EntryType.todo) }
     var unlock by remember { mutableStateOf<Vault?>(null) }
     var focused by remember { mutableStateOf(false) }
@@ -123,11 +138,55 @@ fun JournalBox(filter: StreamFilter) {
     // Gone from the page while recording: thrown away, as on the web.
     DisposableEffect(Unit) { onDispose { recording.finish(false) } }
 
+    fun addImageUrl(url: String, fallback: String? = null) {
+        model.scope.launch {
+            try {
+                val data = Doc.decodeDataImage(url) ?: withContext(Dispatchers.IO) { model.api.fetchPicture(url) }
+                attached.add(Attachments.addPhoto(data, targetVault, model))
+            } catch (e: Exception) {
+                model.say(e.message ?: "That picture couldn't be brought in.")
+                if (fallback != null) {
+                    ignoringImageUrl = url
+                    setText(fallback)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(model.focusBox) { if (model.focusBox > 0) runCatching { focus.requestFocus() } }
-    LaunchedEffect(model.sharedText) { model.sharedText?.let { text = if (text.isBlank()) it else text + "\n" + it; model.sharedText = null } }
+    LaunchedEffect(model.sharedText) {
+        model.sharedText?.let { shared ->
+            model.sharedText = null
+            val url = Doc.standaloneImageUrl(shared)
+            if (url != null) {
+                addImageUrl(url, fallback = if (text.isBlank()) shared else "$text\n$shared")
+            } else {
+                setText(if (text.isBlank()) shared else "$text\n$shared")
+            }
+        }
+    }
     LaunchedEffect(Drafts.arrived["journal:$draftKey"]) {
         // From another device: taken in while the box here is empty.
-        if (text.isEmpty()) Drafts.get("journal", draftKey)?.let { text = Drafts.text(it) }
+        if (text.isEmpty()) Drafts.get("journal", draftKey)?.let { setText(Drafts.text(it)) }
+    }
+    LaunchedEffect(text) {
+        if (text != previousText) {
+            val found = Doc.extractInsertedImageUrl(previousText, text)
+            if (found != null) {
+                if (ignoringImageUrl == found.first) {
+                    ignoringImageUrl = null
+                } else {
+                    val originalNew = text
+                    previousText = found.second
+                    setText(found.second)
+                    Drafts.set("journal", draftKey, Drafts.doc(found.second), onlyHere = encrypted)
+                    addImageUrl(found.first, fallback = originalNew)
+                    return@LaunchedEffect
+                }
+            }
+            previousText = text
+            Drafts.set("journal", draftKey, Drafts.doc(text), onlyHere = encrypted)
+        }
     }
 
     fun send() {
@@ -149,7 +208,7 @@ fun JournalBox(filter: StreamFilter) {
         model.scope.launch {
             when (val r = model.save(entries, opts)) {
                 is SaveResult.Saved -> {
-                    if (text == typed) { text = ""; Drafts.set("journal", draftKey, null) }
+                    if (textState.text.toString() == typed) { previousText = ""; setText(""); Drafts.set("journal", draftKey, null) }
                     val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
                     attached.removeAll { it["attrs"]["id"].str in sent }
                     model.caughtUp()
@@ -175,12 +234,14 @@ fun JournalBox(filter: StreamFilter) {
         val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf { slash == null && (it.startsWith("#") || it.startsWith("@")) }
         val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault) }.orEmpty()
         if (word != null && suggestions.isNotEmpty()) TypeaheadMenu(if (word.startsWith("#")) "Tags" else "Due date", suggestions) { item ->
-            text = text.dropLast(word.length) + item.insert
-            Drafts.set("journal", draftKey, Drafts.doc(text), onlyHere = encrypted)
+            val next = text.dropLast(word.length) + item.insert
+            setText(next)
+            Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
         }
         if (slash != null) SlashMenu(slash) { item ->
-            text = text.substringBeforeLast('\n', "").let { if (text.contains('\n')) "$it\n" else "" } + (item.marker ?: "")
-            Drafts.set("journal", draftKey, Drafts.doc(text), onlyHere = encrypted)
+            val next = text.substringBeforeLast('\n', "").let { if (text.contains('\n')) "$it\n" else "" } + (item.marker ?: "")
+            setText(next)
+            Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
             when (item.id) {
                 "photo" -> pickers.photos()
                 "file" -> pickers.files()
@@ -204,13 +265,41 @@ fun JournalBox(filter: StreamFilter) {
                 Modifier.padding(bottom = 6.dp).size(24.dp).clip(CircleShape).clickable { todos = !todos }, tint = if (todos) Theme.accent else Theme.muted,
             )
             BasicTextField(
-                text, { t ->
-                    text = t
-                    Drafts.set("journal", draftKey, Drafts.doc(t), onlyHere = encrypted)
-                },
-                Modifier.weight(1f).padding(vertical = 8.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused },
-                textStyle = TextStyle(color = Theme.text, fontSize = 16.sp), cursorBrush = SolidColor(Theme.accent), maxLines = 8,
-                decorationBox = { inner ->
+                state = textState,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp)
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
+                    .contentReceiver { transferable ->
+                        transferable.consume { item ->
+                            val uri = item.uri
+                            if (uri != null) {
+                                pickers.addUri(uri)
+                                return@consume true
+                            }
+                            val html = item.htmlText
+                            if (html != null) {
+                                val found = Doc.picturesInHtml(html)
+                                if (found.sources.isNotEmpty() && found.alone) {
+                                    found.sources.forEach { addImageUrl(it) }
+                                    return@consume true
+                                }
+                            }
+                            val raw = item.text?.toString()
+                            val imgUrl = raw?.let(Doc::standaloneImageUrl)
+                            if (imgUrl != null && raw != null) {
+                                val fallback = if (text.isEmpty()) raw else "$text$raw"
+                                addImageUrl(imgUrl, fallback = fallback)
+                                return@consume true
+                            }
+                            false
+                        }
+                    },
+                textStyle = TextStyle(color = Theme.text, fontSize = 16.sp),
+                cursorBrush = SolidColor(Theme.accent),
+                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
+                decorator = TextFieldDecorator { inner ->
                     val hint = if (todos) "Todo · @ for a due date, time or repeat" else if (model.diaryVault?.id == targetVault) "Write in the diary" else "Write a note · [] todo · #tag · / for more"
                     if (text.isEmpty()) Text(hint, color = Theme.muted, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     inner()

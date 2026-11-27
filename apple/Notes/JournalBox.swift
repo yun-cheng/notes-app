@@ -553,6 +553,7 @@ struct BatchBar: View {
             for (stackId, list) in stackPlan(ids, into: target, stacks: stacks + [target]) {
                 try await repo.update(stackId, group: group) { $0.stack = list }
             }
+            await MainActor.run { model.openStacks.insert(target.id) }
         }
         picked = []
         model.say("Stacked \(ids.count)", undoable: true)

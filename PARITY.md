@@ -176,7 +176,7 @@ _Last checked 2026-11-27._
 | Archive puts any entry away without trashing it; the Archive page holds them | ✅ | ✅ | ✅ | C |
 | Save as template saves a copy among the templates (the Templates filter), where Use it starts a new entry from it | ✅ | ✅ | ✅ | C |
 | Stack: picked entries become one, in an order of their own; Take out of the stack from the entry's menu | ✅ | ✅ | ✅ | C |
-| An open stack's cards are dragged into a new order | ❌ (open stack shows a read-only preview of up to 5 cards) | ❌ (same) | ❌ (same) | C |
+| An open stack's cards are dragged into a new order | ✅ (since 2026-11-28) (C) | ✅ (since 2026-11-28) (C) | ✅ (since 2026-11-28; expanded in the journal and dragged by grip) (T) | T/C |
 | Add a page behind the first; numbered pages, turned with ‹ › round from the last to the first | ✅ | ✅ | ✅ | C |
 | Each entry's color and its preview style (Color and previews) | ✅ | ✅ | ✅ | C |
 | Undo in the toast after ticking a todo, moving or trashing an entry | ✅ | ✅ | ✅ | C |
@@ -244,5 +244,4 @@ No rows marked **?** remain. Rows marked **C** were read in the code, not tried 
 Known gaps in the native apps:
 - **Paste as** (found 2026-11-25, missing on Mac, iPhone and Android): restyling a paste after the editor has taken it means reading the clipboard again, which on the iPhone asks "Allow Paste?" every time (and newer macOS is moving the same way), so it waits on a design that takes the paste itself; a first try is kept in `.git/paste-as-wip.patch`.
 - **Pasting a picture or picture URL into the writing box** (checked 2026-11-27): Mac handles pasted images/files and dropped picture URLs, but not pasting a plain picture URL string; missing on iPhone and Android.
-- **Dragging an open stack's cards into a new order** (checked 2026-11-27): missing on Mac, iPhone and Android (open stack currently shows a read-only preview of up to 5 cards).
-(Locking open vaults by themselves, the wait after wrong PINs and the button back to the newest entries, found on 2026-11-25, are done.)
+(Locking open vaults by themselves, the wait after wrong PINs, the button back to the newest entries, and dragging an open stack's cards into a new order are done.)

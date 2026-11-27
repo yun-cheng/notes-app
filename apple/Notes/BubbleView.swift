@@ -49,13 +49,22 @@ struct BubbleView: View {
                     }
                 }
             } else {
-                if !card.title.trimmingCharacters(in: .whitespaces).isEmpty, page == 0 {
+                if card.isStack, page == 0 {
+                    let heading = card.title.trimmingCharacters(in: .whitespaces)
+                    let blank = BubbleMemo.value(model, card, "blank\(shown)") { Doc.isBlank(doc) }
+                    if !heading.isEmpty || blank {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.stack").foregroundStyle(Theme.accent).font(.system(size: 13))
+                            Text(heading.isEmpty ? "Stack" : heading).fontWeight(.semibold)
+                        }
+                    }
+                } else if !card.title.trimmingCharacters(in: .whitespaces).isEmpty, page == 0 {
                     Text(card.title).fontWeight(.semibold)
                 }
-                if card.isStack {
+                BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
+                if card.isStack && !model.openStacks.contains(card.id) {
                     StackPreview(stack: card)
                 }
-                BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
             }
             BubbleTags(card: card)
             BubbleMeta(card: card, page: page, pages: pages.count, fold: fold)
@@ -419,30 +428,149 @@ struct CodeSnippet: View {
     }
 }
 
-/// The entries in a stack, named, under its own words.
+/// The first few entries in a closed stack, named under its own words, as the web's `.stack__peek`.
 struct StackPreview: View {
+    @Environment(AppModel.self) private var model
+    let stack: Card
+    private static let peek = 3
+
+    var body: some View {
+        let entries = model.index.stackEntries(stack)
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(entries.prefix(Self.peek)) { entry in
+                    HStack(spacing: 6) {
+                        Image(systemName: entry.type == .todo ? (entry.isDone ? "checkmark.square" : "square") : "doc.text").imageScale(.small).foregroundStyle(Theme.muted)
+                        Text(entry.displayTitle).lineLimit(1).foregroundStyle(Theme.muted)
+                    }
+                    .font(.system(size: 14))
+                }
+                if entries.count > Self.peek {
+                    Text("and \(entries.count - Self.peek) more").font(.caption).foregroundStyle(Theme.muted)
+                }
+            }
+            .padding(.top, 4)
+            .overlay(alignment: .top) { Divider().opacity(0.6) }
+        }
+    }
+}
+
+/// An open stack's entries in the journal stream, in its order, each shown as a full bubble with its attachments.
+/// When editable, cards can be dragged up or down to reorder the stack, saving with undo.
+struct StackCardsView: View {
+    @Environment(AppModel.self) private var model
+    let stack: Card
+    @State private var targeted: Int?
+
+    var body: some View {
+        let members = model.index.stackEntries(stack)
+        let canReorder = model.canEdit(stack) && !model.viewOnly && members.count > 1
+        let memberIds = Set(members.map(\.id))
+        VStack(alignment: .leading, spacing: 8) {
+            if members.isEmpty {
+                Text("Nothing in this stack yet. Pick it with entries, then Stack, to put them in.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(Array(members.enumerated()), id: \.element.id) { index, entry in
+                    VStack(alignment: .leading, spacing: 0) {
+                        if targeted == index {
+                            Capsule().fill(Theme.accent).frame(height: 2).padding(.bottom, 4)
+                        }
+                        HStack(alignment: .top, spacing: 6) {
+                            if canReorder {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.muted)
+                                    .frame(width: 18, height: 28)
+                                    .contentShape(Rectangle())
+                                    .help("Drag to reorder")
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                BubbleView(card: entry)
+                                EntryAttachments(card: entry)
+                            }
+                        }
+                        .modifier(StackDragModifier(id: entry.id, enabled: canReorder))
+                        .dropDestination(for: String.self) { ids, _ in
+                            targeted = nil
+                            guard canReorder, let id = ids.first, memberIds.contains(id) else { return false }
+                            model.reorderStack(stack, moving: id, to: index)
+                            return true
+                        } isTargeted: { on in
+                            if canReorder { targeted = on ? index : (targeted == index ? nil : targeted) }
+                        }
+                    }
+                }
+                if canReorder {
+                    VStack(spacing: 0) {
+                        if targeted == members.count {
+                            Capsule().fill(Theme.accent).frame(height: 2)
+                        }
+                        Color.clear.frame(height: 18)
+                    }
+                    .contentShape(Rectangle())
+                    .dropDestination(for: String.self) { ids, _ in
+                        targeted = nil
+                        guard let id = ids.first, memberIds.contains(id) else { return false }
+                        model.reorderStack(stack, moving: id, to: members.count)
+                        return true
+                    } isTargeted: { on in
+                        targeted = on ? members.count : (targeted == members.count ? nil : targeted)
+                    }
+                }
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.vertical, 2)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Theme.line).frame(width: 2).padding(.leading, 4)
+        }
+        .padding(.bottom, 4)
+    }
+}
+
+private struct StackDragModifier: ViewModifier {
+    let id: String
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled { content.draggable(id) } else { content }
+    }
+}
+
+/// In a stack's entry sheet: all of its entries in order, each opening in its own sheet, as the web's `StackList`.
+struct StackList: View {
     @Environment(AppModel.self) private var model
     let stack: Card
 
     var body: some View {
         let entries = model.index.stackEntries(stack)
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(entries.prefix(5)) { entry in
-                Button { model.openEntry = entry.id } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: entry.type == .todo ? (entry.isDone ? "checkmark.square" : "square") : "doc.text").imageScale(.small).foregroundStyle(Theme.muted)
-                        Text(entry.displayTitle).lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("IN THIS STACK").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+            if entries.isEmpty {
+                Text("Nothing yet. Pick this stack with entries in the journal, then Stack, to put them in.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    Button { model.openEntry = entry.id } label: {
+                        HStack(spacing: 8) {
+                            Text("\(index + 1).").font(.caption).monospacedDigit().foregroundStyle(Theme.muted).frame(minWidth: 18, alignment: .trailing)
+                            Image(systemName: entry.type == .todo ? (entry.isDone ? "checkmark.square" : "square") : "doc.text").imageScale(.small).foregroundStyle(Theme.muted)
+                            Text(entry.displayTitle).lineLimit(1).foregroundStyle(Theme.text)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sunken))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sunken))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
-            if entries.count > 5 { Text("and \(entries.count - 5) more").font(.caption).foregroundStyle(Theme.muted) }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }
 
@@ -529,6 +657,17 @@ struct BubbleMeta: View {
 
     var body: some View {
         FlowLayout(spacing: 6) {
+            if card.isStack {
+                let count = model.index.stackEntries(card).count
+                let expanded = model.openStacks.contains(card.id)
+                Button { model.toggleStack(card.id) } label: {
+                    Label("\(count) \(count == 1 ? "card" : "cards")", systemImage: expanded ? "chevron.up" : "chevron.down").labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .help(expanded ? "Close the stack" : "Open the stack")
+            }
             if card.viewOnly { Image(systemName: "eye").foregroundStyle(Theme.accent).help("View only").accessibilityLabel("View only") }
             Reactions(card: card)
             // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet (one

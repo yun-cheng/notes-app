@@ -238,7 +238,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
             if (page == 0) EntryLinks(card)
             SheetTags(card, edit)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
-            if (card.isStack && page == 0) StackPreview(card)
+            if (card.isStack && page == 0) StackList(card)
             CommentsSection(card)
             Backlinks(card)
         }

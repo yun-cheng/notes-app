@@ -35,8 +35,10 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Visibility
@@ -62,7 +64,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -173,9 +183,19 @@ fun BubbleView(card: Card, maxWidth: Dp, picked: Boolean = false, picking: Boole
                     }
                 }
             } else {
-                if (card.title.isNotBlank() && page == 0) Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 16.sp)
-                if (card.isStack) StackPreview(card)
+                if (card.isStack && page == 0) {
+                    val heading = card.title.trim()
+                    if (heading.isNotEmpty() || blank) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp), tint = Theme.accent)
+                            Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 16.sp)
+                        }
+                    }
+                } else if (card.title.isNotBlank() && page == 0) {
+                    Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 16.sp)
+                }
                 BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                if (card.isStack && card.id !in model.openStacks) StackPreview(card)
             }
             BubbleTags(card)
             BubbleMeta(card, shown, pages.size, long, unfolded) { unfolded = !unfolded }
@@ -455,22 +475,159 @@ fun CodeSnippet(text: String, language: String?) {
     }
 }
 
-/** The entries in a stack, named, under its own words. */
+/** The first few entries in a closed stack, named under its own words, as the web's `.stack__peek`. */
 @Composable
 fun StackPreview(stack: Card) {
     val model = LocalModel.current
     val entries = model.shown.stackEntries(stack)
-    Column(Modifier.padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        for (entry in entries.take(5)) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.sunken).clickable { model.openEntry = entry.id }.padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
+    if (entries.isEmpty()) return
+    val line = Theme.line
+    Column(
+        Modifier.fillMaxWidth().padding(top = 4.dp).drawBehind {
+            drawLine(line.copy(alpha = 0.6f), Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx())
+        }.padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        for (entry in entries.take(3)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (entry.type == CardType.todo) (if (entry.isDone) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank) else Icons.Outlined.Description, null, Modifier.size(14.dp), tint = Theme.muted)
-                Text(entry.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text, fontSize = 15.sp)
+                Text(entry.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.muted, fontSize = 14.sp)
             }
         }
-        if (entries.size > 5) Text("and ${entries.size - 5} more", fontSize = 12.sp, color = Theme.muted)
+        if (entries.size > 3) Text("and ${entries.size - 3} more", fontSize = 12.sp, color = Theme.muted)
+    }
+}
+
+/**
+ * An open stack's entries in the journal stream, in its order, each shown as a full bubble with its attachments.
+ * When editable, dragging a card by its grip reorders the stack, saving with undo.
+ */
+@Composable
+fun StackCards(stack: Card, bubbleWidth: Dp) {
+    val model = LocalModel.current
+    val members = model.shown.stackEntries(stack)
+    val canReorder = model.canEdit(stack) && !model.viewOnly && members.size > 1
+    var draggingId by remember(stack.id) { mutableStateOf<String?>(null) }
+    var dragPoint by remember(stack.id) { mutableStateOf(Offset.Zero) }
+    var grabOffset by remember(stack.id) { mutableStateOf(Offset.Zero) }
+    var containerOrigin by remember(stack.id) { mutableStateOf(Offset.Zero) }
+    val itemBounds = remember(stack.id) { mutableMapOf<String, Rect>() }
+    val gripOrigins = remember(stack.id) { mutableMapOf<String, Offset>() }
+
+    val targetIndex = draggingId?.let { moving ->
+        members.count { it.id != moving && (itemBounds[it.id]?.center?.y ?: Float.MAX_VALUE) < dragPoint.y }
+    }
+    val lineColor = Theme.line
+    val accent = Theme.accent
+    val childWidth = (bubbleWidth - if (canReorder) 44.dp else 18.dp).coerceAtLeast(180.dp)
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { containerOrigin = it.positionInRoot() }
+            .padding(start = 10.dp, bottom = 4.dp)
+            .drawBehind { drawLine(lineColor, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.dp.toPx()) }
+            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (members.isEmpty()) {
+                Text("Nothing in this stack yet. Pick it with entries, then Stack, to put them in.", fontSize = 14.sp, color = Theme.muted, modifier = Modifier.padding(vertical = 4.dp))
+            } else {
+                val others = draggingId?.let { moving -> members.filter { it.id != moving } } ?: members
+                members.forEach { entry ->
+                    val held = draggingId == entry.id
+                    val otherIdx = if (held) -1 else others.indexOfFirst { it.id == entry.id }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (targetIndex != null && otherIdx == targetIndex) {
+                            Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(accent))
+                        }
+                        Row(
+                            Modifier
+                                .onGloballyPositioned { itemBounds[entry.id] = it.boundsInRoot() }
+                                .graphicsLayer(alpha = if (held) 0.35f else 1f),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            if (canReorder) {
+                                Icon(
+                                    Icons.Outlined.DragIndicator, "Drag to reorder",
+                                    Modifier
+                                        .size(28.dp)
+                                        .padding(top = 4.dp)
+                                        .onGloballyPositioned { gripOrigins[entry.id] = it.positionInRoot() }
+                                        .pointerInput(stack.id, entry.id, members.map { it.id }) {
+                                            detectDragGestures(
+                                                onDragStart = { o ->
+                                                    val inRoot = (gripOrigins[entry.id] ?: Offset.Zero) + o
+                                                    grabOffset = inRoot - (itemBounds[entry.id]?.topLeft ?: inRoot)
+                                                    dragPoint = inRoot
+                                                    draggingId = entry.id
+                                                },
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    dragPoint += amount
+                                                },
+                                                onDragEnd = {
+                                                    val moving = draggingId
+                                                    if (moving != null) {
+                                                        val to = members.count { it.id != moving && (itemBounds[it.id]?.center?.y ?: Float.MAX_VALUE) < dragPoint.y }
+                                                        model.reorderStack(stack, moving, to)
+                                                    }
+                                                    draggingId = null
+                                                },
+                                                onDragCancel = { draggingId = null },
+                                            )
+                                        },
+                                    tint = Theme.muted,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                BubbleView(entry, childWidth)
+                                EntryAttachments(entry)
+                            }
+                        }
+                    }
+                }
+                if (targetIndex != null && targetIndex >= others.size) {
+                    Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(accent))
+                }
+            }
+        }
+        val heldCard = draggingId?.let { id -> members.firstOrNull { it.id == id } }
+        if (heldCard != null) {
+            val at = dragPoint - containerOrigin - grabOffset
+            Box(
+                Modifier
+                    .offset { IntOffset(0, at.y.toInt()) }
+                    .graphicsLayer(alpha = 0.92f, shadowElevation = 12f),
+            ) {
+                BubbleView(heldCard, childWidth)
+            }
+        }
+    }
+}
+
+/** In a stack's entry sheet: all of its entries in order, each opening in its own sheet, as the web's `StackList`. */
+@Composable
+fun StackList(stack: Card) {
+    val model = LocalModel.current
+    val entries = model.shown.stackEntries(stack)
+    Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text("IN THIS STACK", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+        if (entries.isEmpty()) {
+            Text("Nothing yet. Pick this stack with entries in the journal, then Stack, to put them in.", fontSize = 14.sp, color = Theme.muted)
+        } else {
+            entries.forEachIndexed { index, entry ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.sunken).clickable { model.openEntry = entry.id }.padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${index + 1}.", fontSize = 12.sp, color = Theme.muted)
+                    Icon(if (entry.type == CardType.todo) (if (entry.isDone) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank) else Icons.Outlined.Description, null, Modifier.size(14.dp), tint = Theme.muted)
+                    Text(entry.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text, fontSize = 15.sp)
+                }
+            }
+        }
     }
 }
 
@@ -525,6 +682,14 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
     val muted = Theme.muted
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
         FlowRow(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
+            if (card.isStack) {
+                val count = model.shown.stackEntries(card).size
+                val expanded = card.id in model.openStacks
+                Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable { model.toggleStack(card.id) }.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, if (expanded) "Close the stack" else "Open the stack", Modifier.size(14.dp), tint = Theme.accent)
+                    Text("$count ${if (count == 1) "card" else "cards"}", color = Theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+            }
             if (card.viewOnly) Icon(Icons.Outlined.Visibility, "View only", Modifier.size(13.dp), tint = Theme.accent)
             Reactions(card)
             // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet.

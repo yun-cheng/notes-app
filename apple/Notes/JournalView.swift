@@ -114,6 +114,9 @@ struct JournalView: View {
                                             VStack(alignment: .leading, spacing: 4) {
                                                 BubbleView(card: item.card, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                 EntryAttachments(card: item.card).streamPlace(item.card.id, part: "files")
+                                                if item.card.isStack, model.openStacks.contains(item.card.id) {
+                                                    StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
+                                                }
                                             }
                                         }
                                             .streamPlace(item.card.id)

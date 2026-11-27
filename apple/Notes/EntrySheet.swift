@@ -141,7 +141,7 @@ struct EntrySheet: View {
                     if page == 0 { BubbleLinks(card: card) }
                     SheetTags(card: card, edit: edit)
                     FlowLayout(spacing: 6) { Reactions(card: card, large: true) }
-                    if card.isStack && page == 0 { StackPreview(stack: card) }
+                    if card.isStack && page == 0 { StackList(stack: card) }
                     CommentsSection(card: card)
                     Backlinks(card: card)
                 }

@@ -236,6 +236,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                                         picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
                                     }
                                     EntryAttachments(item.card)
+                                    if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
                                 }
                             }
                         }

@@ -72,6 +72,21 @@ final class AppModel {
     /// The page shown, and the entry open over it.
     var page: Page = .journal(StreamFilter())
     var openEntry: String?
+    /// Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`.
+    var openStacks: Set<String> = []
+
+    func toggleStack(_ id: String) {
+        if openStacks.contains(id) { openStacks.remove(id) } else { openStacks.insert(id) }
+    }
+
+    func reorderStack(_ stack: Card, moving id: String, to target: Int) {
+        guard canEdit(stack) else { return }
+        let list = stack.stack ?? []
+        let shown = index.stackEntries(stack).map(\.id)
+        let next = moveInStack(list, shown: shown, id: id, to: target)
+        guard next != list else { return }
+        update(stack.id) { $0.stack = next }
+    }
     /// A panel an entry's menu opened: its tags, due date, vaults or sharing.
     var panel: EntryPanel?
     /// A file opened to look at, on a phone.
@@ -180,6 +195,7 @@ final class AppModel {
     private func open(account: Account, token: String) async {
         sync = nil
         openVaults = []
+        openStacks = []
         searchTask?.cancel()
         searchedVersion = -1
         readySearch = nil
@@ -248,6 +264,7 @@ final class AppModel {
         indexed = ([], [])
         vaults = []
         openVaults = []
+        openStacks = []
         page = .journal(StreamFilter())
         // Its todos remind no more; the next account's are scheduled once it opens.
         Reminders.reschedule(index)

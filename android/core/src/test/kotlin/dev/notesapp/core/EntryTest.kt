@@ -137,3 +137,10 @@ class RepeatTest {
         assertEquals(listOf("Daily", "Every weekday", "Weekly", "Every 2 weeks", "Monthly", "Yearly"), repeatChoices.map { it.label })
     }
 }
+
+class StackOrderTest {
+    @Test fun moveInStackKeepsHiddenInPlace() {
+        assertEquals(listOf("b", "hidden", "c", "a"), moveInStack(listOf("a", "hidden", "b", "c"), listOf("a", "b", "c"), "a", 2))
+        assertEquals(listOf("c", "hidden", "a", "b"), moveInStack(listOf("a", "hidden", "b", "c"), listOf("a", "b", "c"), "c", 0))
+    }
+}

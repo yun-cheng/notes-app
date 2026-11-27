@@ -153,6 +153,7 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             BubbleView(card, width, card.id in picked, picking = true) { picked = if (card.id in picked) picked - card.id else picked + card.id }
                             EntryAttachments(card)
+                            if (card.isStack && card.id in model.openStacks) StackCards(card, width)
                         }
                     }
                 }

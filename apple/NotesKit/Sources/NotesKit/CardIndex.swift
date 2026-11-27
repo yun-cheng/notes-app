@@ -367,9 +367,31 @@ public struct CardIndex: Sendable {
     /// The entries in a stack, in its order: the ones this device has and can show.
     public func stackEntries(_ stack: Card) -> [Card] {
         (stack.stack ?? []).compactMap { id in
-            guard let card = byId[id], !card.deleted, !card.archived, !card.template, card.isEntry, !card.isStack, stackOf[id] == stack.id else { return nil }
+            guard let card = byId[id], !card.deleted, !card.archived, !card.template, card.isEntry, !card.isStack else { return nil }
+            if stack.deleted {
+                guard stackOf[id] == nil else { return nil }
+            } else {
+                guard stackOf[id] == stack.id else { return nil }
+            }
             return card
         }
+    }
+}
+
+/// A stack's list with `id` moved to `index` among the entries it shows (`shown`, in order), the rest kept in place.
+public func moveInStack(_ list: [String], shown: [String], id: String, to index: Int) -> [String] {
+    let others = shown.filter { $0 != id }
+    let at = max(0, min(index, others.count))
+    var order = others
+    order.insert(id, at: at)
+    let visible = Set(shown)
+    var next = 0
+    return list.map { s in
+        if visible.contains(s) {
+            defer { next += 1 }
+            return order[next]
+        }
+        return s
     }
 }
 

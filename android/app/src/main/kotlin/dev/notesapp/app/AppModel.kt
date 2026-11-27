@@ -137,6 +137,21 @@ class AppModel(private val context: Context, val site: String) {
     var toast by mutableStateOf<Toast?>(null)
     var page by mutableStateOf<Page>(Page.Journal())
     var openEntry by mutableStateOf<String?>(null)
+    /** Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`. */
+    var openStacks by mutableStateOf<Set<String>>(emptySet())
+
+    fun toggleStack(id: String) {
+        openStacks = if (id in openStacks) openStacks - id else openStacks + id
+    }
+
+    fun reorderStack(stack: Card, moving: String, to: Int) {
+        if (!canEdit(stack)) return
+        val list = stack.stack ?: emptyList()
+        val shown = index.stackEntries(stack).map { it.id }
+        val next = dev.notesapp.core.moveInStack(list, shown, moving, to)
+        if (next == list) return
+        update(stack.id) { it.withStack(next) }
+    }
     var panel by mutableStateOf<EntryPanel?>(null)
     /** The entry the journal box saved last, to scroll to. */
     var lastSaved by mutableStateOf<String?>(null)
@@ -198,6 +213,7 @@ class AppModel(private val context: Context, val site: String) {
     private suspend fun open(account: Account, token: String) {
         sync = null
         openVaults = emptySet()
+        openStacks = emptySet()
         searchJob?.cancel()
         searchedIndex = null
         readySearch = null
@@ -272,6 +288,7 @@ class AppModel(private val context: Context, val site: String) {
         readySearch = null
         vaults = emptyList()
         openVaults = emptySet()
+        openStacks = emptySet()
         page = Page.Journal()
         Reminders.cancelAll(context)
         scope.launch {

@@ -380,6 +380,7 @@ fun stack(model: AppModel, cards: List<Card>) {
     model.perform { repo ->
         val target = into ?: repo.createNote(stack = emptyList(), vaultId = vault, group = group)
         for ((stackId, list) in stackPlan(ids, target, stacks + target)) repo.update(stackId, group) { it.withStack(list) }
+        model.openStacks = model.openStacks + target.id
     }
     model.say("Stacked ${ids.size}", undoable = true)
 }

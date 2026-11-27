@@ -295,7 +295,10 @@ class CardIndex private constructor(
     fun pagesText(card: Card) = card.turnPages.joinToString(" ") { Doc.plainText(it, titleOf) }
 
     fun stackEntries(stack: Card): List<Card> = (stack.stack ?: emptyList()).mapNotNull { id ->
-        byId[id]?.takeIf { !it.deleted && !it.archived && !it.template && it.isEntry && !it.isStack && stackOf[id] == stack.id }
+        byId[id]?.takeIf {
+            !it.deleted && !it.archived && !it.template && it.isEntry && !it.isStack &&
+                if (stack.deleted) !stackOf.containsKey(id) else stackOf[id] == stack.id
+        }
     }
 
     private class Built(
@@ -358,6 +361,16 @@ class CardIndex private constructor(
             return of
         }
     }
+}
+
+/** A stack's list with `id` moved to `index` among the entries it shows (`shown`, in order), the rest kept in place. */
+fun moveInStack(list: List<String>, shown: List<String>, id: String, index: Int): List<String> {
+    val others = shown.filter { it != id }
+    val at = index.coerceIn(0, others.size)
+    val order = others.take(at) + id + others.drop(at)
+    val visible = shown.toSet()
+    var next = 0
+    return list.map { s -> if (s in visible) order[next++] else s }
 }
 
 fun stackPlan(ids: List<String>, into: Card, stacks: List<Card>): Map<String, List<String>> {

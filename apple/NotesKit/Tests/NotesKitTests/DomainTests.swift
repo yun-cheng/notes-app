@@ -200,6 +200,8 @@ import Testing
         #expect(ids(StreamFilter(when: "2026-11-11..2026-11-12")) == ["b", "c"])
         #expect(Stream.foldStacks(Stream.items(index, StreamFilter(), today: "2026-11-12"), stackOf: index.stackOf).map(\.card.id) == ["b", "c", "d", "g"])
         #expect(index.stackEntries(index.byId["g"]!).map(\.id) == ["a"])
+        #expect(moveInStack(["a", "hidden", "b", "c"], shown: ["a", "b", "c"], id: "a", to: 2) == ["b", "hidden", "c", "a"])
+        #expect(moveInStack(["a", "hidden", "b", "c"], shown: ["a", "b", "c"], id: "c", to: 0) == ["c", "hidden", "a", "b"])
     }
 
     @Test func tagGroupsAndScope() {

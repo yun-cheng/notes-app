@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.notesapp.core.Rail
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -93,7 +94,7 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
     }
     val scale = remember(keys) { Rail.scale(keys) }
     fun y(f: Float) = with(density) { (f * height).toDp() }
-    Box(modifier.fillMaxHeight().width(44.dp).padding(vertical = 8.dp).onSizeChanged { height = it.height }) {
+    Box(modifier.zIndex(10f).fillMaxHeight().width(44.dp).padding(vertical = 8.dp).onSizeChanged { height = it.height }) {
         if (height <= 0) return@Box
         // The marks, while it's dragged.
         if (drag != null) for (mark in marks) {

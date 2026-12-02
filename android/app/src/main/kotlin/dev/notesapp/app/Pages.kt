@@ -93,7 +93,7 @@ import kotlin.math.roundToInt
 @Composable
 fun BubbleColumn(cards: List<Card>, empty: String, header: @Composable () -> Unit = {}, under: @Composable (Card) -> Unit = {}) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val width = minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
+        val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { header() }
             items(cards, key = { it.id }) { card -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(card, width); EntryAttachments(card); under(card) } }
@@ -134,7 +134,7 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
         }
         FilterRow(filter, { filter = it }, {}, templates = false)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val width = minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
+            val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             val attachmentsShown = !filter.copy(vaultId = null).isFiltered
             // Rows in the list, for the rail to go to an entry: the photos and files, then each day and its entries.

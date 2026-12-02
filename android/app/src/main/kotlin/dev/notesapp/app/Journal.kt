@@ -77,6 +77,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.notesapp.core.CardSearch
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Stream
@@ -222,7 +223,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val bubbleWidth = minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
+                    val bubbleWidth = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
                     LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
@@ -265,7 +266,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                             } else list.firstVisibleItemIndex * rowSize + list.firstVisibleItemScrollOffset > awayPx
                         }
                     }
-                    if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp)) {
+                    if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp).zIndex(11f)) {
                         scope.launch { if (chat) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) } else list.scrollToItem(0) }
                     }
                 }

@@ -222,6 +222,7 @@ extension View {
                     }
                 }
                 .padding(.vertical, 8)
+                .zIndex(10)
             }
         }
         .scrollPosition(position)
@@ -388,6 +389,8 @@ struct RailView: View {
             .coordinateSpace(.named("rail"))
         }
         .frame(width: 44)
+        .allowsHitTesting(awake || drag != nil)
+        .zIndex(10)
         .accessibilityHidden(true)
         .onChange(of: place.x) {
             awake = true
@@ -454,6 +457,7 @@ struct RailView: View {
             #endif
         }
         .frame(width: 44)
+        .zIndex(10)
         .accessibilityHidden(true)
         .onChange(of: free ? reading : year, initial: true) { _, now in year = now }
     }

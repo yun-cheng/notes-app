@@ -8,6 +8,9 @@ import SwiftUI
 /// (`EntryAttachments`). On a phone a long press picks it, as the web's.
 struct BubbleView: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let card: Card
     var picked = false
     var onPick: () -> Void = {}
@@ -28,7 +31,12 @@ struct BubbleView: View {
         let doc = pages[shown]
         let long = BubbleMemo.value(model, card, "long\(shown)") { Doc.previewLines(doc).count > 6 }
         let fold = BubbleFold(long: long, unfolded: $unfolded)
-        MaxWidth(fraction: 0.85, limit: 560) {
+        #if os(iOS)
+        let widthFraction: CGFloat = sizeClass == .compact ? 1 : 0.85
+        #else
+        let widthFraction: CGFloat = 0.85
+        #endif
+        MaxWidth(fraction: widthFraction, limit: 560) {
         VStack(alignment: .leading, spacing: 2) {
             if page == 0 { BubbleTranslation(card: card) }
             if page == 0, let kept = TranslatedText.shown(card) {

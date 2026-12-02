@@ -202,6 +202,7 @@ struct JournalView: View {
                             // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
                             .padding(.bottom, 52)
                             #endif
+                            .zIndex(10)
                         }
                     }
                     // Where the page is: on a Mac by the entry at its reading line, as the web's; elsewhere by how far
@@ -241,6 +242,7 @@ struct JournalView: View {
                                 .padding(.trailing, 14)
                                 #endif
                                 .padding(.bottom, 10)
+                                .zIndex(11)
                         }
                     }
                     // The anchor places the end by estimated heights; once the entries are drawn, go to the newest for

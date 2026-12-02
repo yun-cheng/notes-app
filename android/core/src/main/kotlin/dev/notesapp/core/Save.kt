@@ -19,15 +19,17 @@ data class SaveOptions(
     /** A day other than today: entries are written on it, at this time of day. */
     val date: String? = null,
     val template: Boolean = false,
+    val location: CardLocation? = null,
 ) {
     companion object {
         /** What the journal is narrowed to, as defaults for what is written into it. */
-        fun journal(f: StreamFilter, today: String) = SaveOptions(
+        fun journal(f: StreamFilter, today: String, location: CardLocation? = null) = SaveOptions(
             due = if (f.status == StreamFilter.TodoStatus.today) today else null,
             waiting = f.status == StreamFilter.TodoStatus.waiting,
             tagId = f.tagId, vaultId = f.vaultId,
             date = f.`when`?.takeIf { DateKey.isKey(it) && it != today },
             template = f.template,
+            location = location,
         )
     }
 }
@@ -83,7 +85,10 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
         val vault = vaultOf(entry)
         val tags = tagIds(entry.tags, vault ?: main)
         val createdAt = entry.createdAt ?: at?.plus(i)
-        val extra = if (opts.template || entry.template) jobj("template" to j(true)) else jobj()
+        val extraFields = mutableListOf<Pair<String, kotlinx.serialization.json.JsonElement>>()
+        if (opts.template || entry.template) extraFields.add("template" to j(true))
+        opts.location?.let { extraFields.add("location" to it.json) }
+        val extra = if (extraFields.isEmpty()) jobj() else kotlinx.serialization.json.JsonObject(extraFields.toMap())
         val card = createEntry(
             entry.kind == Entry.Kind.todo, id = entry.id, title = entry.title, content = entry.content, pages = entry.pages, tags = tags, vaultId = vault,
             due = entry.due ?: opts.due, dueTime = entry.dueTime, start = entry.start, repeat = entry.repeat, done = entry.done, waiting = opts.waiting,

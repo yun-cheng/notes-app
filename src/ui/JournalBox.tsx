@@ -12,7 +12,9 @@ import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
-import type { JSONNode } from '../domain/types';
+import { formatLocation } from '../domain/content';
+import type { CardLocation, JSONNode } from '../domain/types';
+import { getCurrentLocation } from './location';
 import { useCards, useToday } from '../state/CardsContext';
 import { linkTitle } from '../domain/cardIndex';
 import { clipboardProps, titleResolver } from './editor/clipboardStyle';
@@ -96,7 +98,21 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   const [unlock, setUnlock] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [location, setLocation] = useState<CardLocation | null>(null);
+  const [locating, setLocating] = useState(false);
   const plusRef = useRef<HTMLDivElement>(null);
+
+  const attachLocation = async () => {
+    if (locating) return;
+    setLocating(true);
+    try {
+      setLocation(await getCurrentLocation());
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not get your current location.');
+    } finally {
+      setLocating(false);
+    }
+  };
 
   useEffect(() => {
     if (!plusOpen) return;
@@ -117,8 +133,8 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? mainVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -149,15 +165,23 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   const submit = async () => {
     const editor = editorRef.current;
     if (!editor || latest.current.saving) return;
-    const { filter: f, today: day } = latest.current;
-    const entries = entriesFromDoc(editor.getJSON() as JSONNode, day);
+    const { filter: f, today: day, location: loc } = latest.current;
+    let entries = entriesFromDoc(editor.getJSON() as JSONNode, day);
+    if (!entries.length && loc) {
+      entries = [
+        editor.isActive('taskList')
+          ? { kind: 'todo', title: formatLocation(loc), content: EMPTY, tags: [], due: null, diary: false }
+          : { kind: 'note', title: '', content: EMPTY, tags: [], due: null, diary: false },
+      ];
+    }
     if (!entries.length) return;
     setSaving(true);
     try {
-      const result = await saveEntries(entries, journalDefaults(f, day));
+      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
         editor.commands.setContent(start, { emitUpdate: false });
+        setLocation(null);
         drafts.set('journal', draftKey, null);
         if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
       }
@@ -180,6 +204,7 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
       { id: 'due', label: 'Due date', hint: '@', icon: 'calendar', words: 'due date when deadline', run: replace('@') },
       { id: 'diary', label: 'Diary', hint: '#diary', icon: 'diary', words: 'diary journal private', run: replace('#diary ') },
       ...commonSlashItems(photoInput.pick, photoInput.pickFile, photoInput.record),
+      { id: 'location', label: 'Location', icon: 'location', words: 'location place gps map coordinates here', run: slashBlock(() => void attachLocation()) },
       { id: 'heading', label: 'Heading', hint: '#', words: 'heading title', run: slashBlock((e) => e.chain().focus().toggleHeading({ level: 2 }).run()) },
     ];
     return all.filter((i) => matches(`${i.label} ${i.words}`, query));
@@ -308,7 +333,7 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   }, [unlocked, editor]);
 
 
-  const empty = !editor || entriesFromDoc(editor.getJSON() as JSONNode, today).length === 0;
+  const empty = (!editor || entriesFromDoc(editor.getJSON() as JSONNode, today).length === 0) && !location;
   const todo = !!editor?.isActive('taskList');
   return (
     <>
@@ -316,6 +341,19 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
         <div className="composer__unlock">
           <p>{vaults.find((v) => v.id === unlock)?.name ?? 'That vault'} is locked. Unlock it, then save again.</p>
           <LockPanel vaultId={unlock} />
+        </div>
+      )}
+      {(locating || location) && (
+        <div className="composer__chips">
+          <span className="location-chip">
+            <Icon name="location" size={14} />
+            <span>{locating ? 'Getting location…' : formatLocation(location!)}</span>
+            {location && !locating && (
+              <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => setLocation(null)}>
+                <Icon name="close" size={12} />
+              </button>
+            )}
+          </span>
         </div>
       )}
       <form
@@ -381,6 +419,19 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
                 >
                   <Icon name="attach" size={18} />
                   <span>Attach a file</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="composer__menu-item"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPlusOpen(false);
+                    void attachLocation();
+                  }}
+                >
+                  <Icon name="location" size={18} />
+                  <span>{location ? 'Update location' : 'Current location'}</span>
                 </button>
               </div>
             </div>

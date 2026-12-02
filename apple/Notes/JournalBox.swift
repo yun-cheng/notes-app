@@ -21,6 +21,8 @@ struct JournalBox: View {
     @State private var recordNow = 0
     @State private var recording = VoiceRecording()
     @State private var ignoringImageUrl: String?
+    @State private var location: CardLocation?
+    @State private var locating = false
     /// A recent paste in the writing box whose formatting/Markdown can be switched before saving.
     @State private var pastedBox: BoxPaste?
     @Environment(\.fontResolutionContext) private var fontContext
@@ -59,18 +61,36 @@ struct JournalBox: View {
                 TypeaheadMenu(title: mark == "#" ? "Tags" : "Due date", items: typeahead(mark, query)) { pickTypeahead($0) }
             }
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
+            if locating || location != nil {
+                HStack {
+                    HStack(spacing: 4) {
+                        Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
+                        Text(locating ? "Getting location…" : (location?.displayName ?? "")).font(.system(size: 12)).lineLimit(1)
+                        if location != nil && !locating {
+                            Button { location = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove location")
+                        }
+                    }
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.sunken))
+                    Spacer()
+                }
+            }
             if let offer = pastedBox, offer.styles.count > 1 {
                 HStack {
                     PasteChoiceChip(style: offer.style, styles: offer.styles, pick: { pastedBox?.style = $0 }, dismiss: { pastedBox = nil })
                     Spacer()
                 }
             }
-            let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty
+            let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty && location == nil
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
                     Toggle(isOn: $todos) { Label("Todo", systemImage: "checkmark.circle") }
                     Button { pickingPhotos = true } label: { Label("Photo or video", systemImage: "photo") }
                     Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
+                    Button { attachLocation() } label: { Label(location == nil ? "Current location" : "Update location", systemImage: "mappin.and.ellipse") }
                 } label: {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
@@ -292,6 +312,7 @@ struct JournalBox: View {
         case "photo": pickingPhotos = true
         case "file": importing = true
         case "voice": recordNow += 1
+        case "location": attachLocation()
         default: break
         }
         focused = true
@@ -438,11 +459,25 @@ struct JournalBox: View {
         return String(n[p..<(n.count - q)])
     }
 
+    private func attachLocation() {
+        guard !locating else { return }
+        locating = true
+        Task {
+            do {
+                location = try await LocationFetcher.shared.fetch()
+            } catch {
+                model.say(error.localizedDescription)
+            }
+            locating = false
+        }
+    }
+
     private func send() {
         let typed = text
         let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
         let added = Transcriber.shared.fill(attached)
-        guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !added.isEmpty else { return }
+        let loc = location
+        guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !added.isEmpty || loc != nil else { return }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
@@ -467,11 +502,17 @@ struct JournalBox: View {
                 entries = EntryParser.entries(from: ["type": "doc", "content": .array(added)], today: model.today)
             }
         }
-        let opts = SaveOptions(journal: filter, today: model.today)
+        if entries.isEmpty, let loc {
+            entries = [todos
+                ? Entry(kind: .todo, diary: false, title: loc.displayName, content: Doc.empty, tags: [], due: nil)
+                : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
+        }
+        let opts = SaveOptions(journal: filter, today: model.today, location: loc)
         Task {
             switch await model.save(entries, opts) {
             case .saved(let ids, _):
                 if text == typed { text = ""; pastedBox = nil }
+                if location == loc { location = nil }
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 // Once the stream has it, so there's somewhere to scroll to.
@@ -791,6 +832,7 @@ struct SlashMenu: View {
         Item(id: "photo", label: "Photo", icon: "photo", hint: nil, words: "photo image picture", marker: nil),
         Item(id: "file", label: "File", icon: "paperclip", hint: nil, words: "file attach attachment document pdf upload", marker: nil),
         Item(id: "voice", label: "Voice message", icon: "mic", hint: nil, words: "voice message record audio sound microphone dictate transcript", marker: nil),
+        Item(id: "location", label: "Location", icon: "mappin.and.ellipse", hint: nil, words: "location place gps map coordinates here", marker: nil),
         Item(id: "heading", label: "Heading", icon: "textformat.size", hint: "#", words: "heading title", marker: "# "),
     ]
 

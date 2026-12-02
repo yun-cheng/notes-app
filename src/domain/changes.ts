@@ -101,6 +101,7 @@ export function describeChange({ before, after, fields }: Pick<Change, 'before' 
   if (has('color')) return 'Changed color';
   if (has('preview')) return 'Changed style';
   if (has('reactions')) return 'Changed reactions';
+  if (has('location')) return after.location ? 'Changed location' : 'Removed location';
   if (has('viewOnly')) return after.viewOnly ? 'Made view only' : 'Made editable';
   if (has('members') || has('choice') || has('ordered')) return 'Changed tag group';
   if (has('stack')) return 'Changed the stack';

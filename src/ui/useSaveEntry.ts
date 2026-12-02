@@ -4,7 +4,7 @@ import { isDateKey, parseDateKey } from '../domain/dates';
 import type { StreamFilter } from '../domain/stream';
 import { isGroupName, settleTags } from '../domain/tagGroups';
 import { tagNamedIn } from '../domain/tagScope';
-import type { Card } from '../domain/types';
+import type { Card, CardLocation } from '../domain/types';
 import { useToday, useServices } from '../state/CardsContext';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -32,6 +32,8 @@ export interface SaveOptions {
   date?: string;
   /** Entries are made as templates: written under the Templates filter. */
   template?: boolean;
+  /** Current location attached to the entry. */
+  location?: CardLocation;
 }
 
 /** What the journal is narrowed to, as defaults for what is written or pasted into it. */
@@ -96,7 +98,7 @@ export function useSaveEntries() {
     const action = repo.action();
     const at = opts.date ? onDay(opts.date) : undefined;
     const making: Promise<Card>[] = entries.map((entry, i) => {
-      const common = { id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main), vaultId: vaultOf(entry), createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i), template: opts.template || entry.template };
+      const common = { id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main), vaultId: vaultOf(entry), createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i), template: opts.template || entry.template, location: opts.location };
       if (entry.kind === 'note') return repo.createNote(common);
       const due = entry.due ?? opts.due ?? null;
       return repo.createTodo({ ...common, due, start: entry.start, dueTime: entry.dueTime, repeat: entry.repeat, done: entry.done, waiting: opts.waiting });

@@ -369,7 +369,7 @@ export async function seed() {
     return id;
   };
   /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, a template, reactions. */
-  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions'>>;
+  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions' | 'location'>>;
   const tag = (id: string, title: string, pinned: boolean, description = '', color?: CardColor) =>
     add(id, personal, at(9, 9), { type: 'tag', title, pinned, tags: [], content: description ? lines(description) : doc(p()), ...(color ? { color } : {}) });
   /** A tag group: one choice (an entry takes at most one of its tags) or many, ordered to sort by or not. */
@@ -476,6 +476,8 @@ export async function seed() {
     ),
     [travel],
     'Kyoto trip',
+    personal,
+    { location: { lat: 34.9671, lng: 135.7727, label: 'Fushimi Inari, Kyoto' } },
   );
   // Phrase cards for the trip, stacked in an order of their own (not the order written): each has a second page with
   // what it means, and the first has a third, for when to say it.

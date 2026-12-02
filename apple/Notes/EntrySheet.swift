@@ -140,6 +140,11 @@ struct EntrySheet: View {
                     // previews under it, as the journal shows them.
                     if page == 0 { BubbleLinks(card: card) }
                     SheetTags(card: card, edit: edit)
+                    if let loc = card.location {
+                        SheetLocationChip(loc: loc, canEdit: edit) {
+                            model.update(card.id) { $0.location = nil }
+                        }
+                    }
                     FlowLayout(spacing: 6) { Reactions(card: card, large: true) }
                     if card.isStack && page == 0 { StackList(stack: card) }
                     CommentsSection(card: card)
@@ -445,6 +450,17 @@ struct SheetBar: View {
             if behind == 0 { icon("book.pages", "Add a second page", action: addPage) }
             if !showTitle {
                 Button { titled = true } label: { Text("T").font(.system(size: 15, weight: .semibold)).frame(minWidth: 34, minHeight: 32) }.help("Add title")
+            }
+            icon("mappin.and.ellipse", card.location == nil ? "Add current location" : "Update location", on: card.location != nil) {
+                let id = card.id
+                Task {
+                    do {
+                        let loc = try await LocationFetcher.shared.fetch()
+                        model.update(id) { $0.location = loc }
+                    } catch {
+                        model.say(error.localizedDescription)
+                    }
+                }
             }
             StyleMenu(card: card)
         }
@@ -778,5 +794,38 @@ struct VaultPicker: View {
             }
             .navigationTitle("Vaults")
         }
+    }
+}
+
+/// Clickable location chip in an open entry, opening Apple Maps, with × to clear when editable.
+private struct SheetLocationChip: View {
+    @Environment(\.openURL) private var openURL
+    let loc: CardLocation
+    let canEdit: Bool
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                if let url = loc.mapsURL { openURL(url) }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
+                    Text(loc.displayName).font(.system(size: 13)).lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Open in Maps")
+            if canEdit {
+                Button(action: remove) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove location")
+            }
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(Capsule().fill(Theme.sunken))
     }
 }

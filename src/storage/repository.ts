@@ -1,4 +1,4 @@
-import { EMPTY_DOC, type Card, type CardColor, type CardPayload, type CardRecord, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
+import { EMPTY_DOC, type Card, type CardColor, type CardLocation, type CardPayload, type CardRecord, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
 import type { Backup } from '../domain/backup';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
@@ -50,15 +50,21 @@ export interface ImportResult {
 }
 
 /** All card writes go through here, one at a time, so overlapping saves can't overwrite each other. */
-/** What a new entry can start with besides its words: a tint, previews, being a template. */
+/** What a new entry can start with besides its words: a tint, previews, being a template, a location. */
 interface EntryExtras {
   color?: CardColor;
   preview?: PreviewStyle;
   template?: boolean;
+  location?: CardLocation | null;
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template }: EntryExtras) => ({ ...(color ? { color } : {}), ...(preview ? { preview } : {}), ...(template ? { template: true } : {}) });
+const extras = ({ color, preview, template, location }: EntryExtras) => ({
+  ...(color ? { color } : {}),
+  ...(preview ? { preview } : {}),
+  ...(template ? { template: true } : {}),
+  ...(location ? { location } : {}),
+});
 
 export class CardRepository {
   private queue: Promise<unknown> = Promise.resolve();

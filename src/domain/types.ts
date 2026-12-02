@@ -31,6 +31,13 @@ export interface PreviewStyle {
   photos?: PhotoStyle;
 }
 
+/** A place attached to an entry: coordinates, with an optional human-readable label. */
+export interface CardLocation {
+  lat: number;
+  lng: number;
+  label?: string;
+}
+
 /** A color an entry's bubble can be tinted with. */
 export const CARD_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;
 export type CardColor = (typeof CARD_COLORS)[number];
@@ -73,6 +80,8 @@ interface CardCommon extends CardEnvelope {
   template?: boolean;
   /** Emoji reactions, each with the accounts that put it on. Missing on most cards. See `reactions.ts`. */
   reactions?: Record<string, string[]> | null;
+  /** Optional current location attached to the entry. Missing or null on most cards. */
+  location?: CardLocation | null;
 }
 
 export interface NoteCard extends CardCommon {

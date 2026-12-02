@@ -12,6 +12,23 @@ enum class CardType { note, todo, tag }
 /** A color an entry's bubble can be tinted with, as the web app's `CARD_COLORS`. */
 enum class CardColor { red, orange, yellow, green, blue, purple, pink, gray }
 
+/** A place attached to an entry: coordinates, with an optional human-readable label. */
+data class CardLocation(val lat: Double, val lng: Double, val label: String? = null) {
+    val displayName: String get() = label?.trim()?.takeIf { it.isNotEmpty() } ?: String.format(java.util.Locale.US, "%.4f, %.4f", lat, lng)
+
+    val json: JsonElement
+        get() = if (label?.trim().isNullOrEmpty()) jobj("lat" to j(lat), "lng" to j(lng))
+        else jobj("lat" to j(lat), "lng" to j(lng), "label" to j(label!!.trim()))
+
+    companion object {
+        fun from(e: JsonElement?): CardLocation? {
+            val lat = e["lat"].double ?: return null
+            val lng = e["lng"].double ?: return null
+            return CardLocation(lat, lng, e["label"].str?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    }
+}
+
 /** How a todo comes back: every N days, weeks, months or years, or every weekday. */
 data class Repeat(val unit: Unit, val every: Int) {
     enum class Unit { day, week, month, year, weekday }
@@ -104,6 +121,10 @@ data class Card(
         return withReactions(r)
     }
 
+    /** Optional current location attached to the entry. */
+    val location: CardLocation? get() = CardLocation.from(payload["location"])
+    fun withLocation(loc: CardLocation?) = with("location", loc?.json ?: JsonNull)
+
     /** Set on a stack only: the entries grouped in it, in order. */
     val stack: List<String>? get() = payload["stack"].arr?.mapNotNull { it.str }
     fun withStack(s: List<String>?) = with("stack", s?.let(::jstrings))
@@ -139,8 +160,8 @@ data class Card(
             return if (isStack) "Stack" else "Untitled"
         }
 
-    /** A note or todo the user opened but never wrote anything in. A photo or a file counts as something. */
-    val isBlank: Boolean get() = type != CardType.tag && !isStack && title.isBlank() && tags.isEmpty() && Doc.isBlank(content)
+    /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */
+    val isBlank: Boolean get() = type != CardType.tag && !isStack && location == null && title.isBlank() && tags.isEmpty() && Doc.isBlank(content)
 }
 
 /**

@@ -69,10 +69,12 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Archive
@@ -237,6 +239,17 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
             // under it, as the journal shows them.
             if (page == 0) EntryLinks(card)
             SheetTags(card, edit)
+            card.location?.let { loc ->
+                val context = LocalContext.current
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { openLocationInMaps(context, loc) }.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.LocationOn, "Open in Maps", Modifier.size(14.dp), tint = Theme.muted)
+                    Text(loc.displayName, fontSize = 13.sp, color = Theme.text, maxLines = 1)
+                    if (edit) Icon(Icons.Outlined.Close, "Remove location", Modifier.size(14.dp).clickable { model.update(card.id) { it.withLocation(null) } }, tint = Theme.muted)
+                }
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
             if (card.isStack && page == 0) StackList(card)
             CommentsSection(card)
@@ -312,6 +325,7 @@ fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit,
     val model = LocalModel.current
     val context = LocalContext.current
     var style by remember { mutableStateOf(false) }
+    val locator = rememberLocationRequester { loc -> model.update(card.id) { it.withLocation(loc) } }
     @Composable
     fun tool(icon: ImageVector, label: String, on: Boolean = false, action: () -> Unit) {
         Icon(icon, label, Modifier.size(38.dp, 36.dp).clip(RoundedCornerShape(7.dp)).background(if (on) Theme.accentSoft else Color.Transparent).clickable(onClick = action).padding(8.dp), tint = Theme.muted)
@@ -333,6 +347,7 @@ fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit,
                 tool(Icons.AutoMirrored.Outlined.Label, "Tags") { model.panel = EntryPanel.Tags(card.id) }
                 if (behind == 0) tool(Icons.AutoMirrored.Outlined.MenuBook, "Add a second page", action = addPage)
                 if (!showTitle) Text("T", Modifier.height(36.dp).clickable(onClick = addTitle).padding(horizontal = 12.dp).wrapContentHeight(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                tool(Icons.Outlined.LocationOn, if (card.location == null) "Add current location" else "Update location", on = card.location != null) { locator.request() }
                 Box {
                     Box(Modifier.size(38.dp, 36.dp).clickable { style = true }, contentAlignment = Alignment.Center) {
                         val tint = card.color?.let { Theme.tint(it) }

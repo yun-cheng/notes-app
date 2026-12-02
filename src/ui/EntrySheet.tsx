@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import { displayTitle, storedPages, withoutPage, withPage } from '../domain/content';
+import { displayTitle, formatLocation, locationMapUrl, storedPages, withoutPage, withPage } from '../domain/content';
 import { formatClock, toDateKey } from '../domain/dates';
 import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -23,6 +23,8 @@ import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
+import { getCurrentLocation } from './location';
+import { useToast } from './Toast';
 
 /** A note or todo, in a sheet over the page it was opened from. */
 export function EntrySheet() {
@@ -92,6 +94,20 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
   const [tagging, setTagging] = useState(false);
   const [titled, setTitled] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const toast = useToast();
+  const attachLocation = async () => {
+    if (locating) return;
+    setLocating(true);
+    try {
+      const loc = await getCurrentLocation();
+      void repo.update(card.id, { location: loc });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not get your current location.');
+    } finally {
+      setLocating(false);
+    }
+  };
   // The formatting toolbar shows in the bottom bar, by the other tools, not over the text; Undo and Redo, at its end.
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);
@@ -188,6 +204,21 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
           </div>
         )
       )}
+      {card.location && (
+        <div className="note-sheet__location">
+          <span className="location-chip">
+            <a href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" title="Open in Maps">
+              <Icon name="location" size={14} />
+              <span>{formatLocation(card.location)}</span>
+            </a>
+            {can.edit && (
+              <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => void repo.update(card.id, { location: null })}>
+                <Icon name="close" size={12} />
+              </button>
+            )}
+          </span>
+        </div>
+      )}
       <ReactionsRow card={card} look="sheet" />
       {isStack(card) && !onBack && <StackList stack={card} />}
       <Comments card={card} focus={comments} />
@@ -228,6 +259,18 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
         {can.edit && !showTitle && (
           <button type="button" className="icon-btn icon-btn--text" aria-label="Add title" title="Add title" onClick={() => setTitled(true)}>
             T
+          </button>
+        )}
+        {can.edit && (
+          <button
+            type="button"
+            className={`icon-btn${card.location ? ' is-active' : ''}`}
+            disabled={locating}
+            aria-label={card.location ? 'Update location' : 'Add current location'}
+            title={card.location ? 'Update to current location' : 'Add current location'}
+            onClick={() => void attachLocation()}
+          >
+            <Icon name="location" />
           </button>
         )}
         {can.edit && <StyleMenu card={card} inBar />}
@@ -364,7 +407,7 @@ function StackList({ stack }: { stack: NoteCard }) {
 }
 
 /** What Discard puts back: everything about an entry its sheet can change. */
-const DISCARDED: (keyof TodoCard)[] = ['type', 'title', 'content', 'pages', 'back', 'tags', 'color', 'preview', 'vaultId', 'status', 'due', 'dueTime', 'start', 'repeat'];
+const DISCARDED: (keyof TodoCard)[] = ['type', 'title', 'content', 'pages', 'back', 'tags', 'color', 'preview', 'location', 'vaultId', 'status', 'due', 'dueTime', 'start', 'repeat'];
 const sameAs = (a: NoteCard | TodoCard, b: NoteCard | TodoCard) =>
   DISCARDED.every((k) => JSON.stringify((a as TodoCard)[k] ?? null) === JSON.stringify((b as TodoCard)[k] ?? null));
 
@@ -393,6 +436,7 @@ function useDiscard(card: NoteCard | TodoCard, fresh: boolean) {
         tags: was.tags,
         color: was.color ?? null,
         preview: was.preview ?? {},
+        location: was.location ?? null,
         ...(was.type === 'todo' ? { status: was.status, due: was.due, dueTime: was.dueTime ?? null, start: was.start ?? null, repeat: was.repeat ?? null } : {}),
       });
       if (card.vaultId !== was.vaultId) void repo.moveToVault(card.id, was.vaultId);

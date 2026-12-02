@@ -1,6 +1,6 @@
-import { cardPages, previewLines } from './content';
+import { cardPages, formatLocation, previewLines } from './content';
 import { repeatLabel } from './repeat';
-import type { Card, JSONNode, Repeat } from './types';
+import type { Card, CardLocation, JSONNode, Repeat } from './types';
 
 export type Piece = { kind: 'same' | 'added' | 'removed'; text: string };
 /** One line of a comparison. A changed line carries word-level pieces. */
@@ -22,6 +22,7 @@ export function cardLines(card: Card, titleOf?: TitleOf, tagName: (id: string) =
     if (card.repeat) lines.push(`Repeats: ${repeatLabel(card.repeat)}`);
   }
   if (card.tags.length) lines.push(`Tags: ${card.tags.map(tagName).join(', ')}`);
+  if (card.location) lines.push(`Location: ${formatLocation(card.location)}`);
   lines.push(...previewLines(card.content, titleOf, true));
   cardPages(card).forEach((page, i) => lines.push(`Page ${i + 2}:`, ...previewLines(page, titleOf, true)));
   return lines;
@@ -186,6 +187,7 @@ export interface RestoreFields {
   back?: JSONNode | null;
   pages?: JSONNode[] | null;
   stack?: string[];
+  location?: CardLocation | null;
 }
 
 /** The fields a restore puts back, a note or todo's type among them (one can become the other). The ID and vault stay as they are. */
@@ -193,7 +195,7 @@ export function restorePatch(version: Card): RestoreFields {
   switch (version.type) {
     case 'note':
       // A stack's order comes back with it; a version from before it was one leaves the stack as it is.
-      return { type: 'note', title: version.title, content: version.content, back: version.back ?? null, pages: version.pages ?? null, tags: version.tags, ...(version.stack ? { stack: version.stack } : {}) };
+      return { type: 'note', title: version.title, content: version.content, back: version.back ?? null, pages: version.pages ?? null, tags: version.tags, ...(version.location !== undefined ? { location: version.location ?? null } : {}), ...(version.stack ? { stack: version.stack } : {}) };
     case 'todo':
       return {
         type: 'todo',
@@ -202,6 +204,7 @@ export function restorePatch(version: Card): RestoreFields {
         back: version.back ?? null,
         pages: version.pages ?? null,
         tags: version.tags,
+        ...(version.location !== undefined ? { location: version.location ?? null } : {}),
         status: version.status,
         due: version.due,
         dueTime: version.dueTime ?? null,

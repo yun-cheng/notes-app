@@ -877,6 +877,17 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .composer__kind:hover { background: var(--sunken); color: var(--text); }
 .composer__kind.is-active { background: var(--accent-soft); color: var(--accent); }
 .composer__send { display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.composer__chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px; }
+.location-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 26px; padding: 2px 8px; border-radius: 999px; background: var(--sunken); color: var(--text); font-size: 12px; }
+.location-chip > a { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: inherit; }
+.location-chip > a:hover { color: var(--accent); }
+.location-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.location-chip__clear { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: -3px; border-radius: 50%; color: var(--muted); }
+.location-chip__clear:hover { background: var(--line); color: var(--text); }
+.bubble__location { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 1px 6px; border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 11px; line-height: 1.5; }
+.bubble__location:hover { color: var(--accent); }
+.bubble__location span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-sheet__location { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
 @media (min-width: 860px) {
   .page:has(> .stream) { min-height: calc(100dvh - 12px); }
   .main:has(.stream) { padding-bottom: 0; }

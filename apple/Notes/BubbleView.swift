@@ -586,6 +586,7 @@ struct StackList: View {
 /// as the web's `bubble__tags`.
 struct BubbleTags: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     let card: Card
     /// In the entry's sheet, the dates show in its bar instead.
     var dates = true
@@ -593,8 +594,25 @@ struct BubbleTags: View {
     var body: some View {
         let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
         let dated = dates && card.type == .todo && (card.due != nil || card.start != nil)
-        if !tags.isEmpty || dated {
+        let loc = card.location
+        if !tags.isEmpty || dated || loc != nil {
             FlowLayout(spacing: 6) {
+                if let loc {
+                    Button {
+                        if let url = loc.mapsURL { openURL(url) }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "mappin.and.ellipse").font(.system(size: 10))
+                            Text(loc.displayName).lineLimit(1)
+                        }
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(Theme.sunken))
+                        .foregroundStyle(Theme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open in Maps")
+                }
                 // As on the web, a tag on a bubble is only a label: pressing it does what pressing the bubble does.
                 ForEach(tags) { tag in TagChip(tag: tag) }
                 if dated {

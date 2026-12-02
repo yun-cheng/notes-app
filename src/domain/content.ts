@@ -504,10 +504,21 @@ export function withoutPage(card: Paged, i: number) {
 /** A card with one more page at the end, after its last page that has something on it. */
 export const withNewPage = (card: Paged, doc: JSONNode) => pagesPatch(card, [...(pagesPatch(card, storedPages(card)).pages ?? []), doc]);
 
-/** A note or todo the user opened but never wrote anything in. A photo or a file counts as something. */
+/** How a card's attached location is shown: its place name, or formatted coordinates. */
+export function formatLocation(loc: { lat: number; lng: number; label?: string }): string {
+  const label = loc.label?.trim();
+  return label || `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
+}
+
+/** A Maps link for a card's attached location. */
+export function locationMapUrl(loc: { lat: number; lng: number; label?: string }): string {
+  return `https://maps.google.com/?q=${loc.lat},${loc.lng}`;
+}
+
+/** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */
 export function isBlank(card: Card): boolean {
   if (card.type === 'tag') return false;
   // A stack is something, even before it's named.
   if (card.type === 'note' && Array.isArray(card.stack)) return false;
-  return card.title.trim() === '' && card.tags.length === 0 && isEmptyDoc(card.content);
+  return !card.location && card.title.trim() === '' && card.tags.length === 0 && isEmptyDoc(card.content);
 }

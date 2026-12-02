@@ -1,4 +1,4 @@
-import type { CardColor, JSONNode, PreviewStyle, Repeat } from '../domain/types';
+import type { CardColor, CardLocation, JSONNode, PreviewStyle, Repeat } from '../domain/types';
 
 export interface CardPatch {
   /** Turns a note into a todo or back. See `retype.ts`. */
@@ -33,6 +33,8 @@ export interface CardPatch {
   template?: boolean;
   /** Every reaction, as `toggleReaction` leaves them; null takes the last off. */
   reactions?: Record<string, string[]> | null;
+  /** Attached location; null removes it. */
+  location?: CardLocation | null;
   members?: string[];
   choice?: 'one' | 'many';
   ordered?: boolean;

@@ -13,8 +13,9 @@ public struct SaveOptions: Sendable {
     /// A day other than today: entries are written on it, at this time of day.
     public var date: String?
     public var template = false
+    public var location: CardLocation?
 
-    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false) {
+    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil) {
         self.due = due
         self.waiting = waiting
         self.tagId = tagId
@@ -22,13 +23,14 @@ public struct SaveOptions: Sendable {
         self.vaultId = vaultId
         self.date = date
         self.template = template
+        self.location = location
     }
 
     /// What the journal is narrowed to, as defaults for what is written into it.
-    public init(journal filter: StreamFilter, today: String) {
+    public init(journal filter: StreamFilter, today: String, location: CardLocation? = nil) {
         self.init(
             due: filter.status == .today ? today : nil, waiting: filter.status == .waiting, tagId: filter.tagId, vaultId: filter.vaultId,
-            date: filter.when.flatMap { DateKey.isKey($0) && $0 != today ? $0 : nil }, template: filter.template)
+            date: filter.when.flatMap { DateKey.isKey($0) && $0 != today ? $0 : nil }, template: filter.template, location: location)
     }
 }
 
@@ -101,7 +103,8 @@ extension Repository {
             let vault = vaultOf(entry)
             let tags = try tagIds(entry.tags, vault ?? main)
             let createdAt = entry.createdAt ?? at.map { $0 + Int64(i) }
-            let extra: [String: JSONValue] = opts.template || entry.template ? ["template": true] : [:]
+            var extra: [String: JSONValue] = opts.template || entry.template ? ["template": true] : [:]
+            if let loc = opts.location { extra["location"] = loc.json }
             let card = try createEntry(
                 todo: entry.kind == .todo, id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tags, vaultId: vault,
                 due: entry.due ?? opts.due, dueTime: entry.dueTime, start: entry.start, repeat: entry.repeat, done: entry.done, waiting: opts.waiting,

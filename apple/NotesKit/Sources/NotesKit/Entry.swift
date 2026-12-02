@@ -28,6 +28,27 @@ public struct Entry: Sendable, Hashable {
     public var createdAt: Int64? = nil
     /// An imported template.
     public var template = false
+
+    public init(
+        kind: Kind, diary: Bool = false, title: String, content: JSONValue, tags: [String],
+        due: String? = nil, dueTime: String? = nil, repeat rule: Repeat? = nil, done: Bool = false,
+        id: String? = nil, pages: [JSONValue] = [], start: String? = nil, createdAt: Int64? = nil, template: Bool = false
+    ) {
+        self.kind = kind
+        self.diary = diary
+        self.title = title
+        self.content = content
+        self.tags = tags
+        self.due = due
+        self.dueTime = dueTime
+        self.repeat = rule
+        self.done = done
+        self.id = id
+        self.pages = pages
+        self.start = start
+        self.createdAt = createdAt
+        self.template = template
+    }
 }
 
 public enum EntryParser {

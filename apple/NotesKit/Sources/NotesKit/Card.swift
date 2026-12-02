@@ -11,6 +11,57 @@ public enum CardColor: String, Sendable, CaseIterable {
     case red, orange, yellow, green, blue, purple, pink, gray
 }
 
+/// A place attached to an entry: coordinates, with an optional human-readable label.
+public struct CardLocation: Sendable, Hashable {
+    public var lat: Double
+    public var lng: Double
+    public var label: String?
+
+    public init(lat: Double, lng: Double, label: String? = nil) {
+        self.lat = lat
+        self.lng = lng
+        self.label = label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    public var displayName: String {
+        label ?? String(format: "%.4f, %.4f", lat, lng)
+    }
+
+    public var mapsURL: URL? {
+        var comps = URLComponents(string: "https://maps.apple.com/")
+        var items = [URLQueryItem(name: "ll", value: "\(lat),\(lng)")]
+        if let label { items.append(URLQueryItem(name: "q", value: label)) }
+        comps?.queryItems = items
+        return comps?.url
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["lat": .double(lat), "lng": .double(lng)]
+        if let label { obj["label"] = .string(label) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue else { return nil }
+        let lat: Double? = switch obj["lat"] {
+        case .double(let d): d
+        case .int(let i): Double(i)
+        default: nil
+        }
+        let lng: Double? = switch obj["lng"] {
+        case .double(let d): d
+        case .int(let i): Double(i)
+        default: nil
+        }
+        guard let lat, let lng else { return nil }
+        self.init(lat: lat, lng: lng, label: obj["label"]?.stringValue)
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
 /// How a todo comes back: every N days, weeks, months or years, or every weekday (Monday to Friday, `every` 1).
 public struct Repeat: Sendable, Hashable {
     public enum Unit: String, Sendable, CaseIterable { case day, week, month, year, weekday }
@@ -152,6 +203,12 @@ public struct Card: Identifiable, Sendable, Hashable {
         payload["reactions"] = kept.isEmpty ? .null : .object(kept.mapValues { .array($0.map(JSONValue.string)) })
     }
 
+    /// Optional current location attached to the entry.
+    public var location: CardLocation? {
+        get { CardLocation(payload["location"]) }
+        set { payload["location"] = newValue?.json ?? .null }
+    }
+
     // Stacks
 
     /// Set on a stack only: the entries grouped in it, in order.
@@ -227,10 +284,10 @@ public struct Card: Identifiable, Sendable, Hashable {
         return isStack ? "Stack" : "Untitled"
     }
 
-    /// A note or todo the user opened but never wrote anything in. A photo counts as something.
+    /// A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something.
     public var isBlank: Bool {
         if type == .tag || isStack { return false }
-        return title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && tags.isEmpty && Doc.isBlank(content)
+        return location == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && tags.isEmpty && Doc.isBlank(content)
     }
 }
 

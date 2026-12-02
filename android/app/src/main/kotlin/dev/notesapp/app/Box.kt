@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
@@ -85,8 +86,10 @@ import androidx.compose.material.icons.outlined.Title
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
+import dev.notesapp.core.CardLocation
 import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
+import dev.notesapp.core.Entry
 import dev.notesapp.core.EntryParser
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.SaveOptions
@@ -137,6 +140,8 @@ fun JournalBox(filter: StreamFilter) {
     val pickers = rememberAttachmentPickers(targetVault) { attached.add(it) }
     var recordNow by remember { mutableStateOf(0) }
     val recording = remember { VoiceRecording() }
+    var location by remember(draftKey) { mutableStateOf<CardLocation?>(null) }
+    val locator = rememberLocationRequester { location = it }
     // Gone from the page while recording: thrown away, as on the web.
     DisposableEffect(Unit) { onDispose { recording.finish(false) } }
 
@@ -202,7 +207,8 @@ fun JournalBox(filter: StreamFilter) {
         val typed = text
         val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
         val added = Transcriber.fill(attached.toList())
-        if (typed.isBlank() && added.isEmpty()) return
+        val loc = location
+        if (typed.isBlank() && added.isEmpty() && loc == null) return
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
         var entries = if (pasteChoice != null && !todos) {
@@ -223,11 +229,18 @@ fun JournalBox(filter: StreamFilter) {
                 entries.dropLast(1) + last.copy(content = Doc.of(words + added))
             }
         }
-        val opts = SaveOptions.journal(filter, model.today)
+        if (entries.isEmpty() && loc != null) {
+            entries = listOf(
+                if (todos) Entry(Entry.Kind.todo, title = loc.displayName, content = Doc.empty, tags = emptyList())
+                else Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList()),
+            )
+        }
+        val opts = SaveOptions.journal(filter, model.today, location = loc)
         model.scope.launch {
             when (val r = model.save(entries, opts)) {
                 is SaveResult.Saved -> {
                     if (textState.text.toString() == typed) { previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null) }
+                    if (location == loc) location = null
                     val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
                     attached.removeAll { it["attrs"]["id"].str in sent }
                     model.caughtUp()
@@ -265,6 +278,7 @@ fun JournalBox(filter: StreamFilter) {
                 "photo" -> pickers.photos()
                 "file" -> pickers.files()
                 "voice" -> recordNow++
+                "location" -> locator.request()
             }
         }
         if (attached.isNotEmpty()) {
@@ -273,10 +287,22 @@ fun JournalBox(filter: StreamFilter) {
             }
         }
         if (recording.isRecording) VoiceRecordingBar(recording)
+        if (locator.locating || location != null) {
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Outlined.LocationOn, null, Modifier.size(14.dp), tint = Theme.muted)
+                Text(if (locator.locating) "Getting location…" else location!!.displayName, fontSize = 12.sp, color = Theme.text, maxLines = 1)
+                if (location != null && !locator.locating) {
+                    Icon(Icons.Outlined.Close, "Remove location", Modifier.size(14.dp).clickable { location = null }, tint = Theme.muted)
+                }
+            }
+        }
         pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
             PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
         }
-        val empty = text.isBlank() && attached.isEmpty()
+        val empty = text.isBlank() && attached.isEmpty() && location == null
         var plusOpen by remember { mutableStateOf(false) }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface).border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(22.dp))
@@ -312,6 +338,11 @@ fun JournalBox(filter: StreamFilter) {
                         text = { Text("Attach a file") },
                         leadingIcon = { Icon(Icons.Outlined.AttachFile, null, tint = Theme.muted) },
                         onClick = { plusOpen = false; pickers.files() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (location == null) "Current location" else "Update location") },
+                        leadingIcon = { Icon(Icons.Outlined.LocationOn, null, tint = if (location != null) Theme.accent else Theme.muted) },
+                        onClick = { plusOpen = false; locator.request() },
                     )
                 }
             }
@@ -582,6 +613,7 @@ val slashItems = listOf(
     SlashItem("photo", "Photo", Icons.Outlined.Photo, null, "photo image picture", null),
     SlashItem("file", "File", Icons.Outlined.AttachFile, null, "file attach attachment document pdf upload", null),
     SlashItem("voice", "Voice message", Icons.Outlined.Mic, null, "voice message record audio sound microphone dictate transcript", null),
+    SlashItem("location", "Location", Icons.Outlined.LocationOn, null, "location place gps map coordinates here", null),
     SlashItem("heading", "Heading", Icons.Outlined.Title, "#", "heading title", "# "),
 )
 

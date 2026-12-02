@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
-import { cardPages, checklistProgress, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
+import { cardPages, checklistProgress, formatLocation, linkedCardIds, locationMapUrl, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
 import { type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
@@ -71,8 +71,21 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
   const waiting = card.type === 'todo' && card.waiting && card.status === 'open';
   return (
     <>
-      {(tagged || dated) && (
+      {(tagged || dated || !!card.location) && (
         <span className="bubble__tags">
+          {card.location && (
+            <a
+              className="bubble__location"
+              href={locationMapUrl(card.location)}
+              target="_blank"
+              rel="noreferrer"
+              title="Open in Maps"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Icon name="location" size={11} />
+              <span>{formatLocation(card.location)}</span>
+            </a>
+          )}
           <TagChips tagIds={card.tags} />
           {dated && (
             <span className="bubble__dates">

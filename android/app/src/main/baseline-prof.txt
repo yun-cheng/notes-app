@@ -1,0 +1,8 @@
+# Baseline profile for Notes app startup, SQLite loading, JSON decoding, journal rendering, and search.
+# Merged automatically by AGP into assets/dexopt/baseline.prof so ART AOT-compiles hot paths at install.
+HSPLdev/notesapp/app/**;->**(**)**
+Ldev/notesapp/app/**;
+HSPLdev/notesapp/core/**;->**(**)**
+Ldev/notesapp/core/**;
+HSPLkotlinx/serialization/json/**;->**(**)**
+Lkotlinx/serialization/json/**;

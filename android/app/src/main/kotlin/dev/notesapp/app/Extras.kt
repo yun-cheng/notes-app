@@ -76,12 +76,25 @@ object LinkPreviews {
     private var kept = mutableMapOf<String, Kept>()
     private val asking = mutableSetOf<String>()
 
+    @Volatile private var loaded = false
+
     fun init(context: Context) {
         prefs = context.getSharedPreferences("linkPreviews", Context.MODE_PRIVATE)
-        kept = prefs?.getString("kept", null)?.let { runCatching { json.decodeFromString(ser, it).toMutableMap() }.getOrNull() } ?: mutableMapOf()
+    }
+
+    /** Decodes cached link previews off the main thread so cold launch never stalls on SharedPreferences JSON. */
+    fun load() {
+        if (loaded) return
+        loaded = true
+        val raw = prefs?.getString("kept", null) ?: return
+        val decoded = runCatching { json.decodeFromString(ser, raw) }.getOrNull() ?: return
+        synchronized(this) {
+            for ((k, v) in decoded) kept.putIfAbsent(k, v)
+        }
     }
 
     suspend fun preview(url: String, api: ServerApi): LinkPreview? {
+        if (!loaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() }
         val now = System.currentTimeMillis()
         kept[url]?.let { k -> if (now - k.at < if (k.preview == null) 3_600_000L else 7 * 86_400_000L) return k.preview }
         if (!asking.add(url)) return null

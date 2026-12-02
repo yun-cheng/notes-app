@@ -24,10 +24,14 @@ class NotesApplication : Application() {
         Settings.init(this)
         Attachments.init(this)
         LinkPreviews.init(this)
-        Reminders.channel(this)
         model = AppModel(this, BuildConfig.SERVER)
         model.syncPeriodically()
-        BackgroundSync.plan(this)
+        // Defer WorkManager, notification channel, and link-preview cache decoding off the main thread at cold launch.
+        model.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            Reminders.channel(this@NotesApplication)
+            BackgroundSync.plan(this@NotesApplication)
+            LinkPreviews.load()
+        }
     }
 }
 
@@ -98,7 +102,8 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         ownScreen = false
         model.newDay()
-        model.scope.launchSync(model)
+        // Initial launch already runs refresh() + sync() in AppModel.begin(); avoid contending with it on first resume.
+        if (model.loaded) model.scope.launchSync(model)
     }
 
     /** A reminder opens its todo; text shared from another app goes into the journal box; Google Drive's answer is said. */

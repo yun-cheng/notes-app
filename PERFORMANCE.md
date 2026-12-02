@@ -4,7 +4,7 @@ How fast each app is with a real person's amount of notes, measured, so it needn
 was tried, how, the numbers before and after each fix, and what's still slow. Measure again after a change that could
 move these numbers, and update this file with the new ones and the date.
 
-_Last measured 2026-11-27._
+_Last measured 2026-12-03._
 
 ## The data
 
@@ -94,17 +94,16 @@ a jump on the rail settles in under 0.2 s; typing in the journal box takes 17 ms
 | Main thread's share of a first sync (debug) | 56%, mostly the attachment sweep and parsing replies | 10% | Replies parsed and the sweep planned off the main thread |
 | Launch with 10,000 cards, CPU | 5–6 s, 28% of it making regular expressions | 4 s | Patterns made once (`DateKey`, `TimeKey`, `Doc`) |
 | Launch with 10,000 cards, until the journal shows | 7.0–8.3 s (one 12 s), timed by screenshots 0.4 s apart | 6.0–7.6 s | Cards read on every core at once when there are many (`allCards`) |
-| Launch, until entries show, by Android's own count (`reportFullyDrawn`, "Fully drawn" in `adb logcat`) | | 3.4–4.0 s fresh from install; 1.7–2.1 s once Android has compiled the app | The newest 300 entries and the tags read first, by an index on `updated_at` and the tags' IDs kept from the last launch, and shown while the rest is read (`AppModel.preview`); one refresh at a time, where two ran together and read every card twice |
-| Launch, until the first frame ("Displayed") | | 2.3–3.0 s fresh; 1.3–1.5 s compiled | Starting the app: mostly how much of it Android has compiled ahead of time, which a store install gets at once and a downloaded APK in time |
+| Launch, until entries show, by Android's own count (`reportFullyDrawn`, "Fully drawn" in `adb logcat`) | 3.4–5.9 s fresh from install; 1.7–2.2 s warm | 2.6 s fresh from install; 1.4–2.0 s warm | Direct `Cursor` reads (`SqliteStore.readCards`); moved WorkManager, AndroidKeyStore token decrypt, SQLite open and link-preview cache decoding off the main thread; cached preview decodes for `allCards`; skipped redundant first `onResume` refresh; added app baseline profile (`src/main/baseline-prof.txt`) |
+| Launch, until the first frame ("Displayed") | 2.3–4.1 s fresh; 1.3–1.5 s warm | 1.45 s fresh; 0.73–1.18 s warm | Same startup off-main-thread work + app baseline profile compiled at install |
+| First-time search on 10,000 cards | > 3 s waiting on "Searching…" (20+ s on debug; ANR before backgrounding) | instant (< 0.5 s, results appear as typing finishes) | Replaced per-call `Regex` in `CardSearch.tokenize` (30,000+ compilations/build) with a zero-regex Unicode scanner, built a sorted inverted index in parallel across cores, and pre-warmed search in the background once `loaded = true` |
 | First sync | | about 21 s of CPU (debug: 41 s, over a minute) | Pages put away 2,000 at a time; each card parsed once |
 | An empty journal while loading | "Nothing yet" for several seconds | blank until read | `loaded` |
 
 ## Still slow
 
-- **Android: the first frame takes 1.3–3 s,** most of it the app starting before Android has compiled it. A baseline
-  profile of our own launch (made with a Macrobenchmark module) would compile it at install. Reading every card still
-  takes about 3 s more after the first entries show; meanwhile a search, a filter, the board and the pages that need
-  every card say "Loading your notes…"
+- **Android: full background load of 10,000 cards** still takes a couple of seconds after the newest 300 entries appear
+  (though `Displayed` is now 0.73–1.45 s and first search is instant once loaded).
 - **Checked by hand after the bubbles' change (2026-11-26):** a tag renamed on another device shows under every bubble
   within 90 ms, as does a linked entry's new title; picking, Escape and a bubble's menu work.
 - **Not yet measured:** ticking a todo or typing on the Mac, iPhone and Android; scrolling the journal for a long time

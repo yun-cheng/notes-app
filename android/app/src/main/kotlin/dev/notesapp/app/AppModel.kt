@@ -197,18 +197,22 @@ class AppModel(private val context: Context, val site: String) {
     private fun saveAccounts(list: List<Account>) { accounts = list; tokens.accounts = list }
 
     private suspend fun start() {
-        accounts = tokens.accounts
-        val current = tokens.current
-        val account = accounts.firstOrNull { it.id == current } ?: accounts.firstOrNull()
-        val token = account?.let { tokens.token(it.id) }
+        val (savedAccounts, account, token) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val list = tokens.accounts
+            val current = tokens.current
+            val acc = list.firstOrNull { it.id == current } ?: list.firstOrNull()
+            val tok = acc?.let { tokens.token(it.id) }
+            Triple(list, acc, tok)
+        }
+        accounts = savedAccounts
         if (account != null && token != null) open(account, token) else phase = Phase.signedOut
     }
 
-    private fun openRepo(id: String): Repository {
+    private suspend fun openRepo(id: String): Repository = kotlinx.coroutines.withContext(Dispatchers.IO) {
         store?.close()
         val s = SqliteStore(context, "notes-$id.sqlite")
         store = s
-        return Repository(s)
+        Repository(s)
     }
 
     /** Opens an account's database and starts syncing it. */

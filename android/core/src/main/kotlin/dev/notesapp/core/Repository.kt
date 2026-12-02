@@ -26,14 +26,22 @@ class Repository(
 ) {
     private val lock = Mutex()
 
+    private var vaultsLoaded = false
+
     /** Every read and write runs one at a time, off the caller's thread, as the Swift app's repository actor. */
-    private suspend fun <T> locked(block: suspend () -> T): T = withContext(context) { lock.withLock { block() } }
+    private suspend fun <T> locked(block: suspend () -> T): T = withContext(context) {
+        lock.withLock {
+            if (!vaultsLoaded) {
+                vaultsLoaded = true
+                keyring.setVaults(store.listVaults())
+            }
+            block()
+        }
+    }
     private var mainVaultId: String? = null
     var onChange: (() -> Unit)? = null
     private var logged = 0
     private var lastCreated = 0L
-
-    init { keyring.setVaults(store.listVaults()) }
 
     fun setMainVault(id: String?) { mainVaultId = id }
     fun action() = UUID.randomUUID().toString()
@@ -70,7 +78,11 @@ class Repository(
     suspend fun recentCards(n: Int) = locked {
         // The tags as last read in full (`keepTagIds`): looked up by ID, as finding them among thousands reads them all.
         val tags = store.getMeta(TAG_IDS)?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
-        store.recentCards(n, tags).map(::decode)
+        store.recentCards(n, tags).map { r ->
+            val hit = parsed[r.id]
+            if (hit != null && hit.first == r.payload) Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, hit.second)
+            else decode(r).also { c -> if (!c.sealed && !VaultCrypto.isEncrypted(r.payload)) parsed[r.id] = r.payload to c.payload }
+        }
     }
 
     /** Keeps which cards are tags, for `recentCards` to read with the newest at the next launch. */

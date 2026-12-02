@@ -58,7 +58,15 @@ class SqliteStore(context: Context, name: String) : CardStore {
     }
 
     private val columns = "id, vault_id, updated_at, deleted, seq, payload"
-    private fun record(r: List<Any?>) = CardRecord(r[0] as String, r[1] as String, r[2] as Long, (r[3] as Long) != 0L, r[4] as Long, r[5] as String)
+
+    /** Reads cards straight from the cursor into `CardRecord` without intermediate row lists or type boxing. */
+    private fun readCards(sql: String, vararg args: String): List<CardRecord> = db.rawQuery(sql, args).use { c ->
+        val out = ArrayList<CardRecord>(c.count.coerceAtLeast(0))
+        while (c.moveToNext()) {
+            out.add(CardRecord(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3) != 0, c.getLong(4), c.getString(5)))
+        }
+        out
+    }
 
     private fun SQLiteDatabase.put(r: CardRecord) {
         insertWithOnConflict("cards", null, ContentValues().apply {
@@ -66,14 +74,14 @@ class SqliteStore(context: Context, name: String) : CardStore {
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    override fun listCards() = query("SELECT $columns FROM cards").map(::record)
+    override fun listCards() = readCards("SELECT $columns FROM cards")
     // The newest found by their rows first, so only theirs of thousands of payloads are read and sorted; the rest by ID.
-    override fun recentCards(n: Int, also: Collection<String>) = query(
+    override fun recentCards(n: Int, also: Collection<String>) = readCards(
         "SELECT $columns FROM cards WHERE rowid IN (SELECT rowid FROM cards WHERE deleted = 0 ORDER BY updated_at DESC LIMIT $n)" +
             if (also.isEmpty()) "" else " OR (deleted = 0 AND id IN (${also.joinToString(",") { "?" }}))",
         *also.toTypedArray(),
-    ).map(::record)
-    override fun getCard(id: String) = query("SELECT $columns FROM cards WHERE id = ?", id).firstOrNull()?.let(::record)
+    )
+    override fun getCard(id: String) = readCards("SELECT $columns FROM cards WHERE id = ?", id).firstOrNull()
 
     override fun putCards(records: List<CardRecord>) = tx {
         for (r in records) {
@@ -82,7 +90,7 @@ class SqliteStore(context: Context, name: String) : CardStore {
         }
     }
 
-    override fun listDirty() = query("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload FROM cards c JOIN dirty d ON d.id = c.id").map(::record)
+    override fun listDirty() = readCards("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload FROM cards c JOIN dirty d ON d.id = c.id")
 
     override fun applyRemote(records: List<CardRecord>): Int = tx {
         var stored = 0

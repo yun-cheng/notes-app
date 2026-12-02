@@ -319,25 +319,50 @@ class CardIndex private constructor(
         const val LOCKED_TITLE = "Locked"
         const val UNSHARED_TITLE = "Not shared"
 
-        private fun linkedIds(card: Card): List<String> =
-            (listOf(card.content) + card.turnPages).flatMap(Doc::linkedCardIds).distinct()
+        private fun linkedIds(card: Card): List<String> {
+            val pages = card.turnPages
+            if (pages.isEmpty()) return Doc.linkedCardIds(card.content)
+            val seen = LinkedHashSet<String>()
+            seen.addAll(Doc.linkedCardIds(card.content))
+            for (p in pages) seen.addAll(Doc.linkedCardIds(p))
+            return if (seen.isEmpty()) emptyList() else seen.toList()
+        }
 
         private fun build(all: List<Card>, locked: Set<String>): Built {
-            val lockedCards = mutableMapOf<String, String>()
-            val cards = mutableListOf<Card>()
-            for (c in all) if (c.vaultId in locked || c.sealed) lockedCards[c.id] = c.vaultId else cards.add(c)
-            val byId = cards.associateBy { it.id }
-            val live = cards.filter { !it.deleted && !it.isBlank }.sortedByDescending { it.updatedAt }
-            val backlinks = mutableMapOf<String, MutableList<Backlink>>()
+            val lockedCards = HashMap<String, String>()
+            val byId = HashMap<String, Card>(all.size * 2)
+            val live = ArrayList<Card>(all.size)
+            val trash = ArrayList<Card>()
+            val todos = ArrayList<Card>()
+            val tagCards = ArrayList<Card>()
+            for (c in all) {
+                if (c.vaultId in locked || c.sealed) {
+                    lockedCards[c.id] = c.vaultId
+                    continue
+                }
+                byId[c.id] = c
+                if (c.isBlank) continue
+                if (c.deleted) {
+                    trash.add(c)
+                } else {
+                    live.add(c)
+                    if (c.type == CardType.tag) tagCards.add(c)
+                    else if (c.type == CardType.todo && !c.archived && !c.template) todos.add(c)
+                }
+            }
+            live.sortByDescending { it.updatedAt }
+            trash.sortByDescending { it.updatedAt }
+            val backlinks = HashMap<String, MutableList<Backlink>>()
             fun add(to: String, link: Backlink) {
                 if (to == link.from.id || lockedCards.containsKey(to)) return
-                backlinks.getOrPut(to) { mutableListOf() }.add(link)
+                backlinks.getOrPut(to) { ArrayList(2) }.add(link)
             }
             for (card in live) {
-                card.tags.forEach { add(it, Backlink(card, Backlink.Kind.tag)) }
-                linkedIds(card).forEach { add(it, Backlink(card, Backlink.Kind.link)) }
+                for (t in card.tags) add(t, Backlink(card, Backlink.Kind.tag))
+                val links = linkedIds(card)
+                if (links.isNotEmpty()) for (l in links) add(l, Backlink(card, Backlink.Kind.link))
             }
-            val tagCards = live.filter { it.type == CardType.tag }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+            tagCards.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             val tagGroups = TagGroups(tagCards)
             val tags = tagCards.filterNot { it.isGroup }
             return Built(
@@ -347,8 +372,8 @@ class CardIndex private constructor(
                 tags = tags,
                 tagGroups = tagGroups,
                 pinnedTags = tags.filter { it.pinned },
-                todos = live.filter { it.type == CardType.todo && !it.archived && !it.template },
-                trash = cards.filter { it.deleted && !it.isBlank }.sortedByDescending { it.updatedAt },
+                todos = todos,
+                trash = trash,
                 backlinks = backlinks,
                 stackOf = stackIndex(live),
             )

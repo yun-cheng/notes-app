@@ -69,11 +69,15 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
     var remindAt by remember { mutableStateOf(Reminders.at(context)) }
     var lead by remember { mutableIntStateOf(Reminders.lead(context)) }
     LaunchedEffect(reload, model.driveReturned) {
+        model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
+            if (defaultAiAccess == null) defaultAiAccess = stored
+        }
         try {
             drive = model.api.driveStatus()
             val info = model.api.aiAppsInfo()
             apps = info.apps
             defaultAiAccess = info.default_access ?: "off"
+            model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
             offline = false
         } catch (_: Exception) { offline = true }
     }
@@ -234,17 +238,17 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 ChoiceRow("Default for open vaults", aiLabels[shownDefault] ?: "Off") { close ->
                     for ((k, l) in aiLabels) MenuCheck(l, shownDefault == k) {
                         close()
-                        if (offline || savingAiDefault || defaultAiAccess == null) return@MenuCheck
+                        if (savingAiDefault) return@MenuCheck
                         model.scope.launch {
                             savingAiDefault = true
                             try {
-                                val res = model.api.setAiDefaultAccess(k)
-                                defaultAiAccess = res.default_access
-                                model.repo.putVaults(res.vaults)
+                                model.repo.setAiDefaultLocal(model.accountId, k)
+                                defaultAiAccess = k
                                 model.refresh()
+                                model.sync?.schedule(model.scope, 0)
                                 model.say("Default AI access updated")
-                            } catch (e: Exception) {
-                                model.say(if (e is dev.notesapp.core.ApiError.Offline) "Connect to the internet to change AI access." else "That change couldn't be saved.")
+                            } catch (_: Exception) {
+                                model.say("That change couldn't be saved.")
                             } finally { savingAiDefault = false }
                         }
                     }

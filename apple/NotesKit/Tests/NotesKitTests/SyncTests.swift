@@ -53,6 +53,22 @@ actor FakeServer: SyncAPI {
 
     func shared() async throws -> SharedResponse { SharedResponse(cards: [], vaults: [], comments: [CommentCount(card_id: "c-talk", open: 2)]) }
 
+    func syncCreateVault(_ changes: VaultChanges) async throws -> Vault? {
+        guard reachable else { throw APIError.offline }
+        let id = changes.id ?? UUID().uuidString.lowercased()
+        if let existing = vaultList.first(where: { $0.id == id }) { return existing }
+        let v = VaultOps.newLocalVault(id: id, ownerId: "u1", changes: changes, now: 100)
+        vaultList.append(v)
+        return v
+    }
+
+    func syncUpdateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault? {
+        guard reachable else { throw APIError.offline }
+        guard let idx = vaultList.firstIndex(where: { $0.id == id }) else { throw APIError.status(404) }
+        vaultList[idx] = VaultOps.apply(changes, to: vaultList[idx])
+        return vaultList[idx]
+    }
+
     func setGone(_ ids: [String]) { goneIds = ids }
     func setPageSize(_ n: Int) { pageSize = n }
     func setVaults(_ vaults: [Vault]) { vaultList = vaults }
@@ -170,5 +186,25 @@ actor FakeServer: SyncAPI {
         let server = CardRecord(id: note.id, vault_id: "v1", updated_at: 99_999, deleted: false, seq: 4, payload: #"{"type":"note","title":"Theirs","content":{"type":"doc"},"tags":[]}"#)
         #expect(try await repo.forceRemote(server, ifUpdatedAt: sent.updated_at) == false)
         #expect(try await repo.card(note.id)?.title == "Mine, edited")
+    }
+
+    @Test func offlineVaultCreateAndUpdateSyncsBeforeCards() async throws {
+        let server = FakeServer()
+        await server.setReachable(false)
+        let a = try await makeRepo()
+        let b = try await makeRepo()
+        let syncA = SyncEngine(repo: a, api: server)
+        let syncB = SyncEngine(repo: b, api: server)
+        let v = try await a.createVaultLocal(ownerId: "u1", changes: VaultChanges(id: "offline-vault-1", name: "Trip"))
+        try await a.updateVaultLocal(id: v.id, changes: VaultChanges(name: "Kyoto Trip"))
+        let note = try await a.createNote(title: "Book Shinkansen", vaultId: v.id)
+        await syncA.sync()
+        #expect(syncA.state == .offline && syncA.pending == 2)
+        await server.setReachable(true)
+        await syncA.sync()
+        #expect(syncA.state == .idle && syncA.pending == 0)
+        await syncB.sync()
+        #expect(try await b.vaults().first(where: { $0.id == v.id })?.name == "Kyoto Trip")
+        #expect(try await b.card(note.id)?.vaultId == v.id)
     }
 }

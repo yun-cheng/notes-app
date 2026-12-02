@@ -1,4 +1,5 @@
-import { EMPTY_DOC, type Card, type CardColor, type CardLocation, type CardPayload, type CardRecord, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
+import { EMPTY_DOC, type AiAccess, type Card, type CardColor, type CardLocation, type CardPayload, type CardRecord, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
+import { AI_DEFAULT_ACCESS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
@@ -674,16 +675,23 @@ export class CardRepository {
     return this.enqueue(async () => {
       const knownVaultShares = await this.store.getMeta('vaultShares');
       if (JSON.stringify(knownVaultShares ?? []) !== JSON.stringify(vaultShares)) await this.store.setMeta('vaultShares', vaultShares);
-      const [known, knownShared] = await Promise.all([this.store.listVaults(), this.store.getMeta('shared') as Promise<SharedCard[] | undefined>]);
+      const [known, knownShared, rawOps, storedDefault] = await Promise.all([
+        this.store.listVaults(),
+        this.store.getMeta('shared') as Promise<SharedCard[] | undefined>,
+        this.store.getMeta(PENDING_VAULT_OPS_KEY) as Promise<PendingVaultOp[] | undefined>,
+        this.store.getMeta(AI_DEFAULT_ACCESS_KEY) as Promise<AiAccess | undefined>,
+      ]);
+      const pendingOps = Array.isArray(rawOps) ? rawOps : [];
+      const effectiveVaults = overlayPendingVaults(vaults, known, pendingOps, storedDefault ?? 'off');
       // A vault withheld until this account sets the PIN its owner asks for is listed, but its cards aren't here.
-      const vaultIds = new Set(vaults.filter((v) => !v.withheld).map((v) => v.id));
+      const vaultIds = new Set(effectiveVaults.filter((v) => !v.withheld).map((v) => v.id));
       const sharedIds = new Set(shared.map((s) => s.card_id));
       const outOfReach = (r: CardRecord) => !vaultIds.has(r.vault_id) && !sharedIds.has(r.id);
 
       // Most syncs change nothing here. Then only cards made on this device and not yet accepted can be out of
       // reach, and nothing is written, so the app has nothing to redraw.
       const byId = <T>(list: T[], id: (item: T) => string) => JSON.stringify([...list].sort((a, b) => id(a).localeCompare(id(b))));
-      if (byId(known, (v) => v.id) === byId(vaults, (v) => v.id) && byId(knownShared ?? [], (s) => s.card_id) === byId(shared, (s) => s.card_id)) {
+      if (byId(known, (v) => v.id) === byId(effectiveVaults, (v) => v.id) && byId(knownShared ?? [], (s) => s.card_id) === byId(shared, (s) => s.card_id)) {
         const stray = (await this.store.listDirty()).filter(outOfReach).map((r) => r.id);
         if (stray.length) await this.dropStored(stray);
         return false;
@@ -692,17 +700,98 @@ export class CardRepository {
       // A withheld vault counts as reached once it no longer is, so its cards, older than the cursor, are pulled again.
       const reached = (list: Vault[]) => list.filter((v) => !v.withheld).map((v) => `v:${v.id}`);
       const before = new Set([...reached(known), ...(knownShared ?? []).map((s) => `c:${s.card_id}`)]);
-      const after = [...reached(vaults), ...shared.map((s) => `c:${s.card_id}`)];
+      const after = [...reached(effectiveVaults), ...shared.map((s) => `c:${s.card_id}`)];
       const gone = (await this.store.listCards()).filter(outOfReach).map((r) => r.id);
-      await this.store.replaceVaults(vaults);
+      await this.store.replaceVaults(effectiveVaults);
       await this.store.setMeta('shared', shared);
       if (gone.length) await this.store.deleteCards(gone);
       // The log goes with the cards it's about, and keeps nothing readable from a vault that has since been encrypted.
       const lost = new Set(gone);
-      const encrypted = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
+      const encrypted = new Set(effectiveVaults.filter((v) => v.encryption).map((v) => v.id));
       await this.forget((entry) => lost.has(entry.cardId) || (encrypted.has(entry.after.vault_id) && !isEncryptedPayload(entry.after.payload)));
       if (this.vault && !vaultIds.has(this.vault.id)) this.vault = null;
       return after.some((key) => !before.has(key));
+    });
+  }
+
+  /** Pending vault creates/updates queued locally while offline (flushed by SyncEngine before pushing cards). */
+  pendingVaultOps(): Promise<PendingVaultOp[]> {
+    return this.enqueue(async () => {
+      const ops = (await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined;
+      return Array.isArray(ops) ? ops : [];
+    });
+  }
+
+  /** Creates a vault locally right away and queues it for sync, so it can be used offline immediately. */
+  createVaultLocal(ownerId: string, changes: VaultChanges): Promise<Vault> {
+    const id = changes.id ?? this.newId();
+    return this.enqueue(async () => {
+      const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'off';
+      const vault = newLocalVault(id, ownerId, changes, this.now(), defaultAi);
+      const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
+      await this.store.putVaults([vault]);
+      await this.store.setMeta(PENDING_VAULT_OPS_KEY, enqueueVaultOp(ops, { op: 'create', id, changes }));
+      this.onChange?.();
+      return vault;
+    });
+  }
+
+  /** Updates a vault locally right away and queues the patch for sync. */
+  updateVaultLocal(id: string, changes: VaultChanges): Promise<Vault> {
+    return this.enqueue(async () => {
+      const current = (await this.store.listVaults()).find((v) => v.id === id);
+      if (!current) throw new Error('Vault not found');
+      const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'off';
+      const updated = applyVaultChanges(current, changes, defaultAi);
+      const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
+      await this.store.putVaults([updated]);
+      await this.store.setMeta(PENDING_VAULT_OPS_KEY, enqueueVaultOp(ops, { op: 'update', id, changes }));
+      this.onChange?.();
+      return updated;
+    });
+  }
+
+  /** Updates the account's default AI access locally and queues it for sync. */
+  setAiDefaultLocal(ownerId: string, access: AiAccess): Promise<Vault[]> {
+    return this.enqueue(async () => {
+      const vaults = await this.store.listVaults();
+      const changed: Vault[] = [];
+      for (const v of vaults) {
+        if (v.owner_id === ownerId && v.lock === 'none' && !v.encryption && !v.ai_access_override && v.ai_access !== access) {
+          changed.push({ ...v, ai_access: access });
+        }
+      }
+      if (changed.length) await this.store.putVaults(changed);
+      await this.store.setMeta(AI_DEFAULT_ACCESS_KEY, access);
+      const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
+      await this.store.setMeta(PENDING_VAULT_OPS_KEY, enqueueVaultOp(ops, { op: 'ai_default', ai_access: access }));
+      this.onChange?.();
+      return await this.store.listVaults();
+    });
+  }
+
+  /** Marks a pending vault op as synced, preserving any newer edits merged while it was in flight. */
+  finishVaultOp(sent: PendingVaultOp): Promise<void> {
+    return this.enqueue(async () => {
+      const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
+      const next: PendingVaultOp[] = [];
+      for (const item of ops) {
+        if (sent.op === 'ai_default' && item.op === 'ai_default') {
+          if (item.ai_access !== sent.ai_access) next.push(item);
+        } else if ((sent.op === 'create' || sent.op === 'update') && item.op === sent.op && item.id === sent.id) {
+          // If the user edited the vault again while this request was in flight, keep the newer delta as an update.
+          if (JSON.stringify(item.changes) !== JSON.stringify(sent.changes)) {
+            const remaining: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(item.changes)) {
+              if (JSON.stringify(v) !== JSON.stringify((sent.changes as Record<string, unknown>)[k])) remaining[k] = v;
+            }
+            if (Object.keys(remaining).length) next.push({ op: 'update', id: item.id, changes: remaining as VaultChanges });
+          }
+        } else {
+          next.push(item);
+        }
+      }
+      await this.store.setMeta(PENDING_VAULT_OPS_KEY, next);
     });
   }
 

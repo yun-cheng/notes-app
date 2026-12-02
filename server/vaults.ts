@@ -99,25 +99,41 @@ export async function setAiDefaultAccess(db: Database, userId: string, access: A
 }
 
 export interface VaultInput {
+  /** Optional client-generated ID (for offline vault creation). */
+  id?: string;
   name: string;
   pin: VaultPin | null;
   hidden: boolean;
   /** The wrapped vault key, if the vault is end-to-end encrypted, or a member's own copy. Opaque to the server. */
   encryption?: AnyEncryption | null;
+  ai_access?: AiAccessSetting;
+  members_need_pin?: boolean;
 }
 
-export async function createVault(db: Database, userId: string, input: VaultInput, now: number): Promise<Vault> {
-  const id = crypto.randomUUID();
+const CLIENT_VAULT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+export async function createVault(db: Database, userId: string, input: VaultInput, now: number): Promise<Vault | { error: 'conflict' }> {
+  const id = input.id ?? crypto.randomUUID();
+  if (input.id) {
+    const existing = await db.prepare(`SELECT owner_id FROM vaults WHERE id = ?`).bind(id).first<{ owner_id: string }>();
+    if (existing) {
+      if (existing.owner_id !== userId) return { error: 'conflict' };
+      const own = (await listVaults(db, userId)).find((v) => v.id === id);
+      if (own) return own;
+    }
+  }
   const { pin, name } = input;
   // A new vault is its maker's: only the owner's kind of encryption makes sense in it.
   const encryption = pin && input.encryption && !('member' in input.encryption) ? JSON.stringify(input.encryption) : null;
-  const aiAccess = pin ? 'off' : await getAiDefaultAccess(db, userId);
+  const override = !encryption && input.ai_access && input.ai_access !== 'default' ? input.ai_access : null;
+  const aiAccess: AiAccess = encryption ? 'off' : override ?? (pin ? 'off' : await getAiDefaultAccess(db, userId));
+  const membersNeedPin = pin && !encryption && input.members_need_pin ? 1 : 0;
   await db.batch([
     db
       .prepare(
-        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, encryption) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, encryption, members_need_pin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(id, userId, name, pin ? 'pin' : 'none', aiAccess, now, pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, pin && input.hidden ? 1 : 0, encryption),
+      .bind(id, userId, name, pin ? 'pin' : 'none', aiAccess, override, now, pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, pin && input.hidden ? 1 : 0, encryption, membersNeedPin),
     db.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(id, userId),
   ]);
   return (await listVaults(db, userId)).find((v) => v.id === id)!;
@@ -250,9 +266,13 @@ function isEncryption(value: unknown): boolean {
 }
 
 /** Reads the fields of a vault create or update, or returns null if any is invalid. */
-function parseVaultBody(body: Record<string, unknown> | null): VaultUpdate | null {
+function parseVaultBody(body: Record<string, unknown> | null, allowId = false): VaultUpdate | null {
   if (!body) return null;
   const out: VaultUpdate = {};
+  if (allowId && body.id !== undefined) {
+    if (typeof body.id !== 'string' || !CLIENT_VAULT_ID.test(body.id) || body.id.startsWith('vault-') || body.id.startsWith('diary-')) return null;
+    out.id = body.id;
+  }
   if (body.name !== undefined) {
     if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 80) return null;
     out.name = body.name.trim();
@@ -283,15 +303,24 @@ function parseVaultBody(body: Record<string, unknown> | null): VaultUpdate | nul
 /** Making a vault, changing it, and dropping its readable history once it is encrypted. */
 export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
   app.post('/vaults', async (c) => {
-    const input = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null));
+    const input = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null), true);
     if (!input?.name) return c.json({ error: 'Invalid vault' }, 400);
-    const vault = await createVault(
+    const created = await createVault(
       c.env.DB,
       c.get('user').id,
-      { name: input.name, pin: input.pin ?? null, hidden: input.hidden ?? false, encryption: input.encryption ?? null },
+      {
+        id: input.id,
+        name: input.name,
+        pin: input.pin ?? null,
+        hidden: input.hidden ?? false,
+        encryption: input.encryption ?? null,
+        ai_access: input.ai_access,
+        members_need_pin: input.members_need_pin,
+      },
       now(),
     );
-    return c.json(vault, 201);
+    if ('error' in created) return c.json({ error: 'Vault ID already exists' }, 409);
+    return c.json(created, 201);
   });
 
   app.patch('/vaults/:id', async (c) => {

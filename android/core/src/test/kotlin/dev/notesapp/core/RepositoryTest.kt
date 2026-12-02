@@ -262,6 +262,22 @@ class FakeServer : SyncApi {
 
     override suspend fun vaults(): List<Vault> { if (!reachable) throw ApiError.Offline(); return vaultList }
     override suspend fun shared() = SharedResponse(emptyList(), emptyList(), listOf(CommentCount("c-talk", 2)))
+    override suspend fun syncCreateVault(changes: VaultChanges): Vault {
+        if (!reachable) throw ApiError.Offline()
+        val id = changes.id ?: java.util.UUID.randomUUID().toString()
+        vaultList.firstOrNull { it.id == id }?.let { return it }
+        val v = VaultOps.newLocalVault(id, "u1", changes, 100L)
+        vaultList = vaultList + v
+        return v
+    }
+    override suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault {
+        if (!reachable) throw ApiError.Offline()
+        val idx = vaultList.indexOfFirst { it.id == id }
+        if (idx < 0) throw ApiError.Status(404)
+        val updated = VaultOps.apply(changes, vaultList[idx])
+        vaultList = vaultList.mapIndexed { i, v -> if (i == idx) updated else v }
+        return updated
+    }
 }
 
 class SyncTest {
@@ -343,6 +359,27 @@ class SyncTest {
         server.vaultList = listOf(personal)
         sync.sync()
         assertEquals(listOf("Before the PIN"), repo.allCards().map { it.title })
+    }
+
+    @Test fun offlineVaultCreateAndUpdateSyncsBeforeCards() = runBlocking {
+        val server = FakeServer().apply { reachable = false }
+        val a = makeRepo()
+        val b = makeRepo()
+        val syncA = SyncEngine(a, server)
+        val syncB = SyncEngine(b, server)
+        val v = a.createVaultLocal("u1", VaultChanges(id = "offline-vault-1", name = "Trip"))
+        a.updateVaultLocal(v.id, VaultChanges(name = "Kyoto Trip"))
+        val note = a.createNote(title = "Book Shinkansen", vaultId = v.id)
+        syncA.sync()
+        assertEquals(SyncEngine.State.offline, syncA.status.value.state)
+        assertEquals(2, syncA.status.value.pending)
+        server.reachable = true
+        syncA.sync()
+        assertEquals(SyncEngine.State.idle, syncA.status.value.state)
+        assertEquals(0, syncA.status.value.pending)
+        syncB.sync()
+        assertEquals("Kyoto Trip", b.vaults().firstOrNull { it.id == v.id }?.name)
+        assertEquals(v.id, b.card(note.id)?.vaultId)
     }
 
     @Test fun anEditDuringAPushThatLostIsKept() = runBlocking {

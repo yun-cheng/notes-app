@@ -158,7 +158,7 @@ struct SettingsPage: View {
                 Picker("Default for open vaults", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
                     ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
                 }
-                .disabled(offline || savingAiDefault || defaultAiAccess == nil)
+                .disabled(savingAiDefault)
                 Text("Applies to every unlocked vault you own, including new ones, unless you choose otherwise below. Private vaults default to off; end-to-end encrypted vaults are always off.")
                     .font(.caption).foregroundStyle(Theme.muted)
                 if ownedConfigurable.count > 6 {
@@ -176,7 +176,6 @@ struct SettingsPage: View {
                             Text("Read").tag(Vault.AIAccess.read)
                             Text("Read and write").tag(Vault.AIAccess.write)
                         }
-                        .disabled(offline)
                     } else {
                         Picker(vault.name, selection: Binding(get: { vault.aiAccessSetting }, set: { next in Task { await changeVaultAi(vault, next) } })) {
                             Text("Default (\(shownDefault.label))").tag(Vault.AIAccessSetting.default)
@@ -184,7 +183,6 @@ struct SettingsPage: View {
                             Text("Read").tag(Vault.AIAccessSetting.read)
                             Text("Read and write").tag(Vault.AIAccessSetting.write)
                         }
-                        .disabled(offline)
                     }
                 }
                 if !q.isEmpty && shownVaults.isEmpty {
@@ -248,11 +246,15 @@ struct SettingsPage: View {
     }
 
     private func load() async {
+        if let stored = try? await model.repo.meta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) {
+            defaultAiAccess = defaultAiAccess ?? stored
+        }
         do {
             drive = try await model.api.driveStatus()
             let info = try await model.api.aiAppsInfo()
             apps = info.apps
             defaultAiAccess = info.default_access ?? .off
+            try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
             offline = false
         } catch {
             offline = true
@@ -263,13 +265,13 @@ struct SettingsPage: View {
         savingAiDefault = true
         defer { savingAiDefault = false }
         do {
-            let res = try await model.api.setAiDefaultAccess(next)
-            defaultAiAccess = res.default_access
-            try await model.repo.putVaults(res.vaults)
+            _ = try await model.repo.setAiDefaultLocal(ownerId: model.accountId, access: next)
+            defaultAiAccess = next
             await model.refresh()
+            model.sync?.schedule(after: 0)
             model.say("Default AI access updated")
         } catch {
-            model.say((error as? APIError == .offline) ? "Connect to the internet to change AI access." : "That change couldn't be saved.")
+            model.say("That change couldn't be saved.")
         }
     }
 

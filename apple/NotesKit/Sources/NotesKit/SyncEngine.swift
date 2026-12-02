@@ -66,6 +66,8 @@ public final class SyncEngine {
         state = .syncing
         var next: State = .idle
         do {
+            // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
+            try await flushVaultOps()
             let refused = try await push()
             // Vaults first, so a card in a newly private vault is never shown before its lock is known.
             async let vaults = api.vaults()
@@ -87,6 +89,42 @@ public final class SyncEngine {
         }
         pending = (try? await repo.pendingCount()) ?? 0
         state = next
+    }
+
+    /// Replays queued offline vault creates, updates, and AI default changes before pushing cards.
+    private func flushVaultOps() async throws {
+        let ops = try await repo.pendingVaultOps()
+        for op in ops {
+            do {
+                switch op.op {
+                case .create:
+                    guard let id = op.id, var changes = op.changes else { continue }
+                    changes.id = id
+                    if let saved = try await api.syncCreateVault(changes) {
+                        try await repo.putVaults([saved])
+                        try await repo.finishVaultOp(op)
+                    }
+                case .update:
+                    guard let id = op.id, let changes = op.changes else { continue }
+                    if let saved = try await api.syncUpdateVault(id, changes) {
+                        try await repo.putVaults([saved])
+                        try await repo.finishVaultOp(op)
+                    }
+                case .ai_default:
+                    guard let access = op.ai_access else { continue }
+                    if let vaults = try await api.syncSetAiDefaultAccess(access) {
+                        try await repo.putVaults(vaults)
+                        try await repo.finishVaultOp(op)
+                    }
+                }
+            } catch APIError.offline {
+                throw APIError.offline
+            } catch APIError.signedOut {
+                throw APIError.signedOut
+            } catch APIError.status(let code) where (400..<500).contains(code) {
+                try await repo.finishVaultOp(op)
+            }
+        }
     }
 
     /// Pushes until nothing is left that can be pushed. Returns how many records the server refused.

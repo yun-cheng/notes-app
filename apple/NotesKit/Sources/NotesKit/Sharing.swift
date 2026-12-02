@@ -85,7 +85,8 @@ public struct VersionResponse: Codable, Sendable, Hashable {
 }
 
 /// What a vault's settings change: its name, this account's PIN, whether it's hidden, AI access, encryption.
-public struct VaultChanges: Encodable, Sendable {
+public struct VaultChanges: Codable, Sendable, Equatable {
+    public var id: String?
     public var name: String?
     public var pin: JSONValue??
     public var hidden: Bool?
@@ -93,7 +94,8 @@ public struct VaultChanges: Encodable, Sendable {
     public var encryption: JSONValue??
     public var members_need_pin: Bool?
 
-    public init(name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil) {
+    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil) {
+        self.id = id
         self.name = name
         self.pin = pin
         self.hidden = hidden
@@ -102,17 +104,48 @@ public struct VaultChanges: Encodable, Sendable {
         self.members_need_pin = members_need_pin
     }
 
-    enum Keys: String, CodingKey { case name, pin, hidden, ai_access, encryption, members_need_pin }
+    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, encryption, members_need_pin }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        if c.contains(.pin) {
+            let v = try c.decode(JSONValue.self, forKey: .pin)
+            pin = .some(v == .null ? nil : v)
+        } else { pin = nil }
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
+        ai_access = try c.decodeIfPresent(Vault.AIAccessSetting.self, forKey: .ai_access)
+        if c.contains(.encryption) {
+            let v = try c.decode(JSONValue.self, forKey: .encryption)
+            encryption = .some(v == .null ? nil : v)
+        } else { encryption = nil }
+        members_need_pin = try c.decodeIfPresent(Bool.self, forKey: .members_need_pin)
+    }
 
     /// A field left nil is left out; one set to `.some(nil)` is sent as null, to clear it.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
+        try c.encodeIfPresent(id, forKey: .id)
         try c.encodeIfPresent(name, forKey: .name)
         if let pin { try c.encode(pin ?? .null, forKey: .pin) }
         try c.encodeIfPresent(hidden, forKey: .hidden)
         try c.encodeIfPresent(ai_access, forKey: .ai_access)
         if let encryption { try c.encode(encryption ?? .null, forKey: .encryption) }
         try c.encodeIfPresent(members_need_pin, forKey: .members_need_pin)
+    }
+
+    /// Merges newer changes on top of earlier ones.
+    public func merging(_ other: VaultChanges) -> VaultChanges {
+        VaultChanges(
+            id: other.id ?? id,
+            name: other.name ?? name,
+            pin: other.pin != nil ? other.pin : pin,
+            hidden: other.hidden ?? hidden,
+            ai_access: other.ai_access ?? ai_access,
+            encryption: other.encryption != nil ? other.encryption : encryption,
+            members_need_pin: other.members_need_pin ?? members_need_pin
+        )
     }
 }
 
@@ -125,6 +158,9 @@ extension ServerAPI {
 
     public func createVault(_ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, "/vaults", method: "POST", body: changes) }
     public func updateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, Self.vault(id), method: "PATCH", body: changes) }
+    public func syncCreateVault(_ changes: VaultChanges) async throws -> Vault? { try await createVault(changes) }
+    public func syncUpdateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault? { try await updateVault(id, changes) }
+    public func syncSetAiDefaultAccess(_ access: Vault.AIAccess) async throws -> [Vault]? { try await setAiDefaultAccess(access).vaults }
     public func vaultPeople(_ id: String) async throws -> VaultPeople { try await json(VaultPeople.self, Self.vault(id) + "/members") }
 
     public func addMember(_ vaultId: String, email: String, role: Vault.Role) async throws -> VaultPeople {

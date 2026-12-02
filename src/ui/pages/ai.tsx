@@ -6,7 +6,8 @@ import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards } from '../../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
-import { answerOAuth, disconnectAiApp, fetchAiApps, fetchOAuthClient, updateAiDefaultAccess } from '../../sync/http';
+import { answerOAuth, disconnectAiApp, fetchAiApps, fetchOAuthClient } from '../../sync/http';
+import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
 import type { ConnectedApp } from '../../sync/protocol';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
@@ -121,7 +122,7 @@ function lastUsed(app: ConnectedApp): string {
 
 /** Settings: how to connect an AI app, default & per-vault AI access, and the apps already connected. */
 export function AiAppsSection() {
-  const { vaults, locked, repo } = useCards();
+  const { vaults, locked, repo, engine, accountId } = useCards();
   const toast = useToast();
   const [apps, setApps] = useState<ConnectedApp[] | null>(null);
   const [defaultAccess, setDefaultAccess] = useState<AiAccess | null>(null);
@@ -130,24 +131,30 @@ export function AiAppsSection() {
   const [offline, setOffline] = useState(false);
 
   useEffect(() => {
+    void repo.getMeta(AI_DEFAULT_ACCESS_KEY).then((stored) => {
+      if (stored === 'off' || stored === 'read' || stored === 'write') {
+        setDefaultAccess((cur) => cur ?? stored);
+      }
+    });
     fetchAiApps().then(
       (res) => {
         setApps(res.apps);
         setDefaultAccess(res.default_access);
+        void repo.setMeta(AI_DEFAULT_ACCESS_KEY, res.default_access);
       },
       () => setOffline(true),
     );
-  }, []);
+  }, [repo]);
 
   const changeDefault = async (next: AiAccess) => {
     setSavingDefault(true);
     try {
-      const res = await updateAiDefaultAccess(next);
-      setDefaultAccess(res.default_access);
-      await repo.putVaults(res.vaults);
+      await repo.setAiDefaultLocal(accountId, next);
+      setDefaultAccess(next);
+      void engine.sync();
       toast('Default AI access updated');
-    } catch (err) {
-      toast(err instanceof SyncOffline ? 'Connect to the internet to change AI access.' : "That change couldn't be saved.");
+    } catch {
+      toast("That change couldn't be saved.");
     } finally {
       setSavingDefault(false);
     }
@@ -200,7 +207,7 @@ export function AiAppsSection() {
           Default for open vaults
           <select
             value={shownDefault}
-            disabled={offline || savingDefault || defaultAccess === null}
+            disabled={savingDefault}
             aria-label="Default AI access for open vaults"
             onChange={(e) => void changeDefault(e.target.value as AiAccess)}
           >

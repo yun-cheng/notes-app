@@ -189,8 +189,8 @@ _Last checked 2026-12-03._
 
 | Web behavior | Mac | iPhone | Android | How |
 |---|---|---|---|---|
-| Vaults page: each vault with its count and its state (Locked, Encrypted, Needs your PIN, waiting to be let in); Create vault; Hidden vaults: Unlock | ✅ | ✅ | ✅ | C |
-| A vault's page: its entries with New note here, then Settings: Rename, Make private, Encrypt end to end, AI access on non-encrypted vaults (Default/Off/Read/Read and write on open vaults; Off by default/Read/Read and write on PIN-locked non-encrypted vaults), People with their roles (Can edit, Can view and comment), Remove, Share | ✅ | ✅ | ✅ | C |
+| Vaults page: each vault with its count and its state (Locked, Encrypted, Needs your PIN, waiting to be let in); Create vault (works offline, synced before cards when back online); Hidden vaults: Unlock | ✅ (offline since 2026-12-03) | ✅ (offline since 2026-12-03) | ✅ (offline since 2026-12-03) | C |
+| A vault's page: its entries with New note here, then Settings: Rename, Make private, Encrypt end to end, AI access on non-encrypted vaults (Default/Off/Read/Read and write on open vaults; Off by default/Read/Read and write on PIN-locked non-encrypted vaults) — all work offline and sync when back online; People with their roles (Can edit, Can view and comment), Remove, Share | ✅ (offline vault & AI updates since 2026-12-03) | ✅ (offline vault & AI updates since 2026-12-03) | ✅ (offline vault & AI updates since 2026-12-03) | C |
 | A private vault: a PIN lock, Change PIN, Remove PIN, Hide this vault until it is unlocked | ✅ | ✅ | ✅ | C |
 | Encrypt end to end: a recovery key shown once, which recovers a forgotten PIN; its photos and files sealed on the device too | ✅ | ✅ | ✅ | C |
 | In a shared vault each member can lock it with a PIN of their own, and an owner can require one of everyone; in an encrypted one a member sets a PIN and asks, and the owner lets them in; everyone sees a code made from its key to compare | ✅ | ✅ | ✅ | C |

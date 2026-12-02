@@ -1,0 +1,125 @@
+import type { VaultPin } from '../domain/pin';
+import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
+
+export interface VaultChanges {
+  id?: string;
+  name?: string;
+  pin?: VaultPin | null;
+  hidden?: boolean;
+  ai_access?: AiAccessSetting;
+  encryption?: Vault['encryption'];
+  members_need_pin?: boolean;
+}
+
+export type PendingVaultOp =
+  | { op: 'create'; id: string; changes: VaultChanges }
+  | { op: 'update'; id: string; changes: VaultChanges }
+  | { op: 'ai_default'; ai_access: AiAccess };
+
+export const PENDING_VAULT_OPS_KEY = 'pendingVaultOps';
+export const AI_DEFAULT_ACCESS_KEY = 'aiDefaultAccess';
+
+/** Builds the local Vault record for a vault created offline, matching the server's defaults. */
+export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'off'): Vault {
+  const pin = changes.pin ?? null;
+  const encryption = pin && changes.encryption && !('member' in changes.encryption) ? changes.encryption : null;
+  const override = !encryption && changes.ai_access && changes.ai_access !== 'default' ? changes.ai_access : null;
+  const aiAccess: AiAccess = encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
+  return {
+    id,
+    name: (changes.name ?? '').trim() || 'Untitled vault',
+    owner_id: ownerId,
+    lock: pin ? 'pin' : 'none',
+    ai_access: aiAccess,
+    ai_access_override: override,
+    created_at: now,
+    pin,
+    hidden: !!(pin && changes.hidden),
+    role: 'owner',
+    members: 1,
+    encryption,
+    members_need_pin: !!(pin && !encryption && changes.members_need_pin),
+  };
+}
+
+/** Applies a patch locally to an existing vault so UI updates immediately before syncing. */
+export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'off'): Vault {
+  const isOwner = (vault.role ?? 'owner') === 'owner';
+  const pin = changes.pin === undefined ? vault.pin : changes.pin;
+  const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
+  if (!isOwner) {
+    const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
+    return { ...vault, lock: pin ? 'pin' : 'none', pin, hidden, encryption };
+  }
+  const name = changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
+  const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
+  const membersNeedPin =
+    changes.members_need_pin === undefined ? (pin && !encryption ? vault.members_need_pin : false) : !!(pin && !encryption && changes.members_need_pin);
+  let override = vault.ai_access_override ?? null;
+  if (encryption) {
+    override = null;
+  } else if (changes.ai_access !== undefined) {
+    override = changes.ai_access === 'default' ? null : changes.ai_access;
+  } else if (pin && vault.lock !== 'pin') {
+    override = null;
+  }
+  const aiAccess: AiAccess = encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
+  return {
+    ...vault,
+    name,
+    lock: pin ? 'pin' : 'none',
+    pin,
+    hidden,
+    encryption,
+    members_need_pin: membersNeedPin,
+    ai_access: aiAccess,
+    ai_access_override: override,
+  };
+}
+
+/** Merges a new pending vault op into the queue, coalescing repeated edits to the same vault. */
+export function enqueueVaultOp(ops: readonly PendingVaultOp[], next: PendingVaultOp): PendingVaultOp[] {
+  if (next.op === 'ai_default') {
+    return [...ops.filter((o) => o.op !== 'ai_default'), next];
+  }
+  if (next.op === 'update') {
+    const idx = ops.findIndex((o) => (o.op === 'create' || o.op === 'update') && o.id === next.id);
+    if (idx >= 0) {
+      const prev = ops[idx] as { op: 'create' | 'update'; id: string; changes: VaultChanges };
+      const merged: PendingVaultOp = { op: prev.op, id: prev.id, changes: { ...prev.changes, ...next.changes } };
+      return ops.map((o, i) => (i === idx ? merged : o));
+    }
+  }
+  return [...ops, next];
+}
+
+/**
+ * Overlays still-pending offline vault creates/updates on top of the server's vault list so an offline-created vault
+ * or pending rename/lock is never overwritten by an in-flight pull.
+ */
+export function overlayPendingVaults(
+  serverVaults: readonly Vault[],
+  localVaults: readonly Vault[],
+  ops: readonly PendingVaultOp[],
+  defaultAi: AiAccess = 'off',
+): Vault[] {
+  if (!ops.length) return [...serverVaults];
+  let out = [...serverVaults];
+  let effectiveDefault = defaultAi;
+  for (const op of ops) {
+    if (op.op === 'ai_default') {
+      effectiveDefault = op.ai_access;
+      out = out.map((v) =>
+        (v.role ?? 'owner') === 'owner' && v.lock === 'none' && !v.encryption && !v.ai_access_override ? { ...v, ai_access: effectiveDefault } : v,
+      );
+    } else if (op.op === 'create') {
+      if (!out.some((v) => v.id === op.id)) {
+        const local = localVaults.find((v) => v.id === op.id);
+        if (local) out.push(local);
+      }
+    } else if (op.op === 'update') {
+      out = out.map((v) => (v.id === op.id ? applyVaultChanges(v, op.changes, effectiveDefault) : v));
+    }
+  }
+  return out;
+}

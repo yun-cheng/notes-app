@@ -432,7 +432,83 @@ public actor Repository {
         return out
     }
 
-    public func pendingCount() throws -> Int { try pushable().count }
+    public func pendingCount() throws -> Int { try pushable().count + pendingVaultOps().count }
+
+    /// Pending offline vault creates/updates queued for `SyncEngine` to replay before pushing cards.
+    public func pendingVaultOps() throws -> [PendingVaultOp] {
+        try store.getMeta(VaultOps.pendingKey, as: [PendingVaultOp].self) ?? []
+    }
+
+    /// Creates a vault locally right away and queues it for sync.
+    @discardableResult
+    public func createVaultLocal(ownerId: String, changes: VaultChanges) throws -> Vault {
+        let id = changes.id ?? newCardId()
+        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
+        let vault = VaultOps.newLocalVault(id: id, ownerId: ownerId, changes: changes, now: now(), defaultAi: defaultAi)
+        try store.putVaults([vault])
+        keyring.setVaults(try store.listVaults())
+        let ops = try pendingVaultOps()
+        try store.setMeta(VaultOps.pendingKey, VaultOps.enqueue(ops, PendingVaultOp(op: .create, id: id, changes: changes)))
+        changeHandler?()
+        return vault
+    }
+
+    /// Updates a vault locally right away and queues the patch for sync.
+    @discardableResult
+    public func updateVaultLocal(id: String, changes: VaultChanges) throws -> Vault {
+        guard let current = try store.listVaults().first(where: { $0.id == id }) else { throw APIError.status(404) }
+        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
+        let updated = VaultOps.apply(changes, to: current, defaultAi: defaultAi)
+        try store.putVaults([updated])
+        keyring.setVaults(try store.listVaults())
+        let ops = try pendingVaultOps()
+        try store.setMeta(VaultOps.pendingKey, VaultOps.enqueue(ops, PendingVaultOp(op: .update, id: id, changes: changes)))
+        changeHandler?()
+        return updated
+    }
+
+    /// Updates default AI access locally and queues it for sync.
+    @discardableResult
+    public func setAiDefaultLocal(ownerId: String, access: Vault.AIAccess) throws -> [Vault] {
+        let all = try store.listVaults()
+        let changed = all.compactMap { v -> Vault? in
+            guard v.owner_id == ownerId && !v.isPrivate && !v.isEncrypted && v.ai_access_override == nil && v.ai_access != access else { return nil }
+            var copy = v
+            copy.ai_access = access
+            return copy
+        }
+        if !changed.isEmpty { try store.putVaults(changed) }
+        try store.setMeta(VaultOps.defaultAiKey, access)
+        let ops = try pendingVaultOps()
+        try store.setMeta(VaultOps.pendingKey, VaultOps.enqueue(ops, PendingVaultOp(op: .ai_default, ai_access: access)))
+        changeHandler?()
+        return try store.listVaults()
+    }
+
+    /// Removes a flushed vault op, keeping any newer edits made while it was in flight.
+    public func finishVaultOp(_ sent: PendingVaultOp) throws {
+        let ops = try pendingVaultOps()
+        var next: [PendingVaultOp] = []
+        for item in ops {
+            if sent.op == .ai_default && item.op == .ai_default {
+                if item.ai_access != sent.ai_access { next.append(item) }
+            } else if (sent.op == .create || sent.op == .update) && item.op == sent.op && item.id == sent.id {
+                if item.changes != sent.changes, let c = item.changes, let s = sent.changes {
+                    var rem = VaultChanges()
+                    if c.name != s.name { rem.name = c.name }
+                    if c.pin != s.pin { rem.pin = c.pin }
+                    if c.hidden != s.hidden { rem.hidden = c.hidden }
+                    if c.ai_access != s.ai_access { rem.ai_access = c.ai_access }
+                    if c.encryption != s.encryption { rem.encryption = c.encryption }
+                    if c.members_need_pin != s.members_need_pin { rem.members_need_pin = c.members_need_pin }
+                    if rem != VaultChanges() { next.append(PendingVaultOp(op: .update, id: item.id, changes: rem)) }
+                }
+            } else {
+                next.append(item)
+            }
+        }
+        try store.setMeta(VaultOps.pendingKey, next)
+    }
 
     /// The cards changed here that the server doesn't have yet, which their bubbles mark with a clock.
     public func unsyncedIds() throws -> Set<String> { Set(try store.listDirty().map(\.id)) }
@@ -444,37 +520,40 @@ public actor Repository {
         if (try store.getMeta("vaultShares", as: [VaultShare].self) ?? []) != vaultShares { try store.setMeta("vaultShares", vaultShares) }
         let known = try store.listVaults()
         let knownShared = try store.getMeta("shared", as: [SharedCard].self) ?? []
+        let pendingOps = try pendingVaultOps()
+        let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
+        let effectiveVaults = VaultOps.overlay(server: vaults, local: known, ops: pendingOps, defaultAi: defaultAi)
         // A vault withheld until this account sets the PIN its owner asks for is listed, but its cards aren't here.
-        let vaultIds = Set(vaults.filter { !$0.isWithheld }.map(\.id))
+        let vaultIds = Set(effectiveVaults.filter { !$0.isWithheld }.map(\.id))
         let sharedIds = Set(shared.map(\.card_id))
         let outOfReach = { (r: CardRecord) in !vaultIds.contains(r.vault_id) && !sharedIds.contains(r.id) }
 
         // Most syncs change nothing here; then only cards made here and not yet accepted can be out of reach.
-        if Set(known) == Set(vaults) && Set(knownShared) == Set(shared) {
+        if Set(known) == Set(effectiveVaults) && Set(knownShared) == Set(shared) {
             let stray = try store.listDirty().filter(outOfReach).map(\.id)
             if !stray.isEmpty {
                 try store.deleteCards(stray)
                 mirrorRemove(stray)
                 changeHandler?()
             }
-            keyring.setVaults(vaults)
+            keyring.setVaults(effectiveVaults)
             return false
         }
         // A withheld vault counts as reached once it no longer is, so its cards, older than the cursor, are pulled again.
         let reached = { (list: [Vault]) in list.filter { !$0.isWithheld }.map { "v:\($0.id)" } }
         let before = Set(reached(known) + knownShared.map { "c:\($0.card_id)" })
-        let after = reached(vaults) + shared.map { "c:\($0.card_id)" }
+        let after = reached(effectiveVaults) + shared.map { "c:\($0.card_id)" }
         let gone = try store.listCards().filter(outOfReach).map(\.id)
-        try store.replaceVaults(vaults)
+        try store.replaceVaults(effectiveVaults)
         try store.setMeta("shared", shared)
-        keyring.setVaults(vaults)
+        keyring.setVaults(effectiveVaults)
         if !gone.isEmpty {
             try store.deleteCards(gone)
             mirrorRemove(gone)
         }
         // The log goes with the cards it's about, and keeps nothing readable from a vault since encrypted.
         let lost = Set(gone)
-        let encrypted = Set(vaults.filter(\.isEncrypted).map(\.id))
+        let encrypted = Set(effectiveVaults.filter(\.isEncrypted).map(\.id))
         try store.deleteChanges(
             try store.listChanges().filter { lost.contains($0.cardId) || (encrypted.contains($0.after.vault_id) && !VaultCrypto.isEncrypted($0.after.payload)) }
                 .compactMap(\.n))

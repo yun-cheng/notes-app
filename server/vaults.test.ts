@@ -136,4 +136,21 @@ describe('vaults', () => {
     const { call } = vaultApi();
     expect((await call('/api/vaults', { method: 'POST', body: '{"name":"A"}' })).status).toBe(401);
   });
+  it('accepts a client-generated vault id idempotently and rejects collisions or reserved prefixes', async () => {
+    const { signIn, create } = vaultApi();
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+    const id = 'offline-vault-1234';
+    const first = await create(ann.cookie, { id, name: 'Travel' });
+    expect(first.status).toBe(201);
+    expect(first.vault.id).toBe(id);
+    // Retrying the same create for the same owner is idempotent.
+    const retry = await create(ann.cookie, { id, name: 'Travel' });
+    expect(retry.status).toBe(201);
+    expect(retry.vault.id).toBe(id);
+    // Another user cannot take an existing ID, and reserved prefixes are rejected.
+    expect((await create(bob.cookie, { id, name: 'Stolen' })).status).toBe(409);
+    expect((await create(ann.cookie, { id: 'vault-spoof', name: 'Bad' })).status).toBe(400);
+    expect((await create(ann.cookie, { id: 'diary-spoof', name: 'Bad' })).status).toBe(400);
+  });
 });

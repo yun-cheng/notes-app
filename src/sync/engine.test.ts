@@ -50,6 +50,24 @@ function createServer() {
         if (res.status === 401) throw new SyncAuthExpired();
         return (await res.json()) as SharedResponse;
       },
+      async createVault(input: Record<string, unknown>) {
+        if (!t.online) throw new SyncOffline();
+        const res = await app.request('/api/vaults', { method: 'POST', headers: { cookie }, body: JSON.stringify(input) }, env);
+        if (res.status === 401) throw new SyncAuthExpired();
+        return (await res.json()) as Vault;
+      },
+      async updateVault(id: string, changes: Record<string, unknown>) {
+        if (!t.online) throw new SyncOffline();
+        const res = await app.request(`/api/vaults/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { cookie }, body: JSON.stringify(changes) }, env);
+        if (res.status === 401) throw new SyncAuthExpired();
+        return (await res.json()) as Vault;
+      },
+      async updateAiDefaultAccess(default_access: 'off' | 'read' | 'write') {
+        if (!t.online) throw new SyncOffline();
+        const res = await app.request('/api/ai/settings', { method: 'PATCH', headers: { cookie }, body: JSON.stringify({ default_access }) }, env);
+        if (res.status === 401) throw new SyncAuthExpired();
+        return (await res.json()) as { default_access: 'off' | 'read' | 'write'; vaults: Vault[] };
+      },
     };
     return t;
   };
@@ -398,6 +416,23 @@ describe('vaults across devices', () => {
     expect((await mac.store.listVaults()).map((v) => v.name)).toContain('Private');
     expect((await mac.cards()).map((c) => c.vaultId)).toEqual([vault.id]);
     expect(mac.engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+  });
+
+  it('creates and updates a vault offline, writes entries into it, and syncs everything once back online', async () => {
+    const { phone, mac, info } = await twoDevices();
+    phone.transport.online = false;
+    const vault = await phone.repo.createVaultLocal(info.user.id, { id: 'offline-vault-trip', name: 'Trip' });
+    await phone.repo.updateVaultLocal(vault.id, { name: 'Kyoto Trip' });
+    await phone.repo.createNote({ title: 'Book Shinkansen', vaultId: vault.id });
+    await phone.engine.sync();
+    expect(phone.engine.getStatus()).toMatchObject({ state: 'offline', pending: 2 });
+    // Come back online: vault create flushes first, then the note pushes into it cleanly.
+    phone.transport.online = true;
+    await phone.engine.sync();
+    expect(phone.engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+    await mac.engine.sync();
+    expect((await mac.store.listVaults()).find((v) => v.id === vault.id)?.name).toBe('Kyoto Trip');
+    expect((await mac.cards()).map((c) => ({ title: c.title, vaultId: c.vaultId }))).toEqual([{ title: 'Book Shinkansen', vaultId: vault.id }]);
   });
 });
 

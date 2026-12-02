@@ -1,16 +1,28 @@
-import type { CardRecord, Vault } from '../domain/types';
+import type { AiAccess, CardRecord, Vault } from '../domain/types';
 import { count } from '../domain/plural';
 import type { CardRepository } from '../storage/repository';
+import type { VaultChanges } from '../storage/vaultOps';
 import { PUSH_LIMIT, type PullResponse, type PushResult, type SharedResponse } from './protocol';
 
 export class SyncOffline extends Error {}
 export class SyncAuthExpired extends Error {}
+export class SyncHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export interface SyncTransport {
   push(records: CardRecord[]): Promise<PushResult[]>;
   pull(since: number): Promise<PullResponse>;
   vaults(): Promise<Vault[]>;
   shared(): Promise<SharedResponse>;
+  createVault?(input: VaultChanges & { id?: string }): Promise<Vault>;
+  updateVault?(id: string, changes: VaultChanges): Promise<Vault>;
+  updateAiDefaultAccess?(access: AiAccess): Promise<{ default_access: AiAccess; vaults: Vault[] }>;
 }
 
 export type SyncState = 'idle' | 'syncing' | 'offline' | 'expired' | 'error';
@@ -79,6 +91,8 @@ export class SyncEngine {
     this.publish({ state: 'syncing' });
     let state: SyncState = 'idle';
     try {
+      // Flush offline vault creates/updates first so cards written into a new vault push cleanly right after.
+      await this.flushVaultOps();
       const failed = await this.push();
       // Vaults first, so a card in a newly private vault is never shown before its lock is known.
       const [vaults, shared] = await Promise.all([this.transport.vaults(), this.transport.shared()]);
@@ -96,7 +110,42 @@ export class SyncEngine {
         state = 'error';
       }
     }
-    this.publish({ state, pending: (await this.repo.pushable()).length });
+    const [pushable, vaultOps] = await Promise.all([this.repo.pushable(), this.repo.pendingVaultOps()]);
+    this.publish({ state, pending: pushable.length + vaultOps.length });
+  }
+
+  /** Replays queued offline vault creates, updates, and AI default changes before pushing cards. */
+  private async flushVaultOps(): Promise<void> {
+    const ops = await this.repo.pendingVaultOps();
+    for (const op of ops) {
+      try {
+        if (op.op === 'create') {
+          if (!this.transport.createVault) continue;
+          const saved = await this.transport.createVault({ ...op.changes, id: op.id });
+          await this.repo.putVaults([saved]);
+          await this.repo.finishVaultOp(op);
+        } else if (op.op === 'update') {
+          if (!this.transport.updateVault) continue;
+          const saved = await this.transport.updateVault(op.id, op.changes);
+          await this.repo.putVaults([saved]);
+          await this.repo.finishVaultOp(op);
+        } else if (op.op === 'ai_default') {
+          if (!this.transport.updateAiDefaultAccess) continue;
+          const res = await this.transport.updateAiDefaultAccess(op.ai_access);
+          await this.repo.putVaults(res.vaults);
+          await this.repo.finishVaultOp(op);
+        }
+      } catch (err) {
+        if (err instanceof SyncOffline || err instanceof SyncAuthExpired) throw err;
+        // Drop permanent 4xx rejections so a stale op (e.g. a vault no longer owned) never blocks later syncs.
+        if (err instanceof SyncHttpError && err.status >= 400 && err.status < 500) {
+          console.error('Dropping rejected vault op', op, err);
+          await this.repo.finishVaultOp(op);
+          continue;
+        }
+        throw err;
+      }
+    }
   }
 
   /** Pushes until nothing is left that can be pushed. Returns how many records the server refused. */

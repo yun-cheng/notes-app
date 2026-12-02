@@ -351,7 +351,81 @@ class Repository(
         out
     }
 
-    suspend fun pendingCount() = pushable().size
+    suspend fun pendingCount() = pushable().size + pendingVaultOps().size
+
+    /** Pending offline vault creates/updates queued for `SyncEngine` to replay before pushing cards. */
+    suspend fun pendingVaultOps(): List<PendingVaultOp> = locked {
+        meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+    }
+
+    /** Creates a vault locally right away and queues it for sync. */
+    suspend fun createVaultLocal(ownerId: String, changes: VaultChanges): Vault = locked {
+        val id = changes.id ?: newId()
+        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
+        val vault = VaultOps.newLocalVault(id, ownerId, changes, now(), defaultAi)
+        store.putVaults(listOf(vault))
+        keyring.setVaults(store.listVaults())
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("create", id, changes)))
+        onChange?.invoke()
+        vault
+    }
+
+    /** Updates a vault locally right away and queues the patch for sync. */
+    suspend fun updateVaultLocal(id: String, changes: VaultChanges): Vault = locked {
+        val current = store.listVaults().firstOrNull { it.id == id } ?: throw ApiError.Status(404)
+        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
+        val updated = VaultOps.apply(changes, current, defaultAi)
+        store.putVaults(listOf(updated))
+        keyring.setVaults(store.listVaults())
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("update", id, changes)))
+        onChange?.invoke()
+        updated
+    }
+
+    /** Updates default AI access locally and queues it for sync. */
+    suspend fun setAiDefaultLocal(ownerId: String, access: String): List<Vault> = locked {
+        val changed = store.listVaults().mapNotNull { v ->
+            if (v.owner_id == ownerId && !v.isPrivate && !v.isEncrypted && v.ai_access_override == null && v.ai_access != access) v.copy(ai_access = access) else null
+        }
+        if (changed.isNotEmpty()) store.putVaults(changed)
+        store.setMeta(VaultOps.DEFAULT_AI_KEY, access)
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("ai_default", ai_access = access)))
+        onChange?.invoke()
+        store.listVaults()
+    }
+
+    /** Removes a flushed vault op, preserving any newer edits merged while it was in flight. */
+    suspend fun finishVaultOp(sent: PendingVaultOp) = locked {
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        val next = mutableListOf<PendingVaultOp>()
+        for (item in ops) {
+            if (sent.op == "ai_default" && item.op == "ai_default") {
+                if (item.ai_access != sent.ai_access) next.add(item)
+            } else if ((sent.op == "create" || sent.op == "update") && item.op == sent.op && item.id == sent.id) {
+                val c = item.changes
+                val s = sent.changes
+                if (c != null && s != null && c != s) {
+                    val rem = VaultChanges(
+                        name = if (c.name != s.name) c.name else null,
+                        pin = if (c.pin != s.pin) c.pin else null,
+                        clearPin = c.clearPin && !s.clearPin,
+                        hidden = if (c.hidden != s.hidden) c.hidden else null,
+                        ai_access = if (c.ai_access != s.ai_access) c.ai_access else null,
+                        encryption = if (c.encryption != s.encryption) c.encryption else null,
+                        clearEncryption = c.clearEncryption && !s.clearEncryption,
+                        members_need_pin = if (c.members_need_pin != s.members_need_pin) c.members_need_pin else null,
+                    )
+                    if (rem != VaultChanges()) next.add(PendingVaultOp("update", item.id, rem))
+                }
+            } else {
+                next.add(item)
+            }
+        }
+        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), next)
+    }
 
     /** The cards changed here that the server doesn't have yet, which their bubbles mark with a clock. */
     suspend fun unsyncedIds(): Set<String> = locked { store.listDirty().map { it.id }.toSet() }
@@ -363,25 +437,28 @@ class Repository(
         if ((meta("vaultShares", ListSerializer(VaultShare.serializer())) ?: emptyList()) != vaultShares) setMeta("vaultShares", ListSerializer(VaultShare.serializer()), vaultShares)
         val known = store.listVaults()
         val knownShared = meta("shared", ListSerializer(SharedCard.serializer())) ?: emptyList()
-        val vaultIds = vaults.filterNot { it.isWithheld }.map { it.id }.toSet()
+        val pendingOps = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
+        val effectiveVaults = VaultOps.overlay(vaults, known, pendingOps, defaultAi)
+        val vaultIds = effectiveVaults.filterNot { it.isWithheld }.map { it.id }.toSet()
         val sharedIds = shared.map { it.card_id }.toSet()
         val outOfReach = { r: CardRecord -> r.vault_id !in vaultIds && r.id !in sharedIds }
-        if (known.toSet() == vaults.toSet() && knownShared.toSet() == shared.toSet()) {
+        if (known.toSet() == effectiveVaults.toSet() && knownShared.toSet() == shared.toSet()) {
             val stray = store.listDirty().filter(outOfReach).map { it.id }
             if (stray.isNotEmpty()) { store.deleteCards(stray); mirrorRemove(stray); onChange?.invoke() }
-            keyring.setVaults(vaults)
+            keyring.setVaults(effectiveVaults)
             return@locked false
         }
         val reached = { list: List<Vault> -> list.filterNot { it.isWithheld }.map { "v:${it.id}" } }
         val before = (reached(known) + knownShared.map { "c:${it.card_id}" }).toSet()
-        val after = reached(vaults) + shared.map { "c:${it.card_id}" }
+        val after = reached(effectiveVaults) + shared.map { "c:${it.card_id}" }
         val gone = store.listCards().filter(outOfReach).map { it.id }
-        store.replaceVaults(vaults)
+        store.replaceVaults(effectiveVaults)
         setMeta("shared", ListSerializer(SharedCard.serializer()), shared)
-        keyring.setVaults(vaults)
+        keyring.setVaults(effectiveVaults)
         if (gone.isNotEmpty()) { store.deleteCards(gone); mirrorRemove(gone) }
         val lost = gone.toSet()
-        val encrypted = vaults.filter { it.isEncrypted }.map { it.id }.toSet()
+        val encrypted = effectiveVaults.filter { it.isEncrypted }.map { it.id }.toSet()
         store.deleteChanges(store.listChanges().filter { it.cardId in lost || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
         onChange?.invoke()
         after.any { it !in before }

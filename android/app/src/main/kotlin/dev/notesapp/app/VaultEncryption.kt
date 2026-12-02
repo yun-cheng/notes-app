@@ -67,9 +67,9 @@ class VaultEncryption(private val model: AppModel) {
     companion object { fun encryptingName(vaultId: String) = "encrypting:$vaultId" }
 
     suspend fun save(vault: Vault, changes: VaultChanges): Vault {
-        val updated = api.updateVault(vault.id, changes)
-        repo.putVaults(listOf(updated))
+        val updated = repo.updateVaultLocal(vault.id, changes)
         model.refresh()
+        model.sync?.schedule(model.scope, 0)
         return updated
     }
 

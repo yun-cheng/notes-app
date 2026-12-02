@@ -84,22 +84,27 @@ struct VaultsPage: View {
         Task {
             defer { working = false }
             do {
-                var vault = try await model.api.createVault(VaultChanges(name: n, pin: p.isEmpty ? nil : .some(VaultPin.hash(p))))
-                try await model.repo.putVaults([vault])
-                await model.refresh()
-                if !p.isEmpty {
-                    await model.open(vault.id)
-                    if encrypt {
-                        vault = model.vault(vault.id) ?? vault
-                        recoveryKey = try await VaultEncryption(model: model).encrypt(vault, pin: p)
-                    }
+                let hashed: JSONValue? = p.isEmpty ? nil : VaultPin.hash(p)
+                let made = (!p.isEmpty && encrypt) ? try await Task.detached { try VaultKeys.create(pin: p) }.value : nil
+                let changes = VaultChanges(
+                    name: n,
+                    pin: hashed.map { .some($0) },
+                    encryption: made.map { .some($0.encryption) }
+                )
+                let vault = try await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes)
+                if let made {
+                    model.repo.keyring.set(vault.id, key: made.key)
+                    recoveryKey = made.recoveryKey
                 }
+                await model.refresh()
+                if !p.isEmpty { await model.open(vault.id) }
+                model.sync?.schedule(after: 0)
                 name = ""
                 pin = ""
                 message = nil
                 model.say("Made \(n)")
             } catch {
-                message = "Making a vault needs a connection."
+                message = "That vault couldn't be created."
             }
         }
     }

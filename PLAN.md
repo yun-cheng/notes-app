@@ -18,6 +18,7 @@ Everything is a card: `note`, `todo`, `tag`. (Until 2026-11-14 there was a `diar
 - Todo adds status, due date, an optional due time and an optional repeat. Today and Upcoming are filters on the journal.
 - A note and a todo are the same entry written two ways, so one click turns either into the other (decided 2026-11-12): a todo's checkbox, due date, time and repeat go when it becomes a note, and a note becomes an open todo with no date. A note with no title gives its first line to the todo's title, and a todo with no details gives its title back as the note's text, so "buy milk" stays "buy milk" both ways. Undo puts back exactly what was there.
 - The diary is a vault every account starts with, named Diary. Its entries are notes and todos like any other, dated by when they were written.
+- Creating a vault (open, PIN-locked, or end-to-end encrypted) and updating vault or default AI access settings all work offline across web, Mac, iPhone and Android (since 2026-12-03): clients generate a vault UUID locally, apply changes immediately in local storage, queue the vault operations, and replay them in `SyncEngine` before pushing cards (with `POST /api/vaults` accepting client-provided IDs idempotently). Server-side coordination like sharing/inviting other users, disconnecting AI apps, or deleting the account still requires a connection.
 - Links and backlinks are in scope. Canvas/whiteboard is NOT needed for now.
 
 ### One journal for everything

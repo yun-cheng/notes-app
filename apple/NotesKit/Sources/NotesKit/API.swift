@@ -14,6 +14,15 @@ public protocol SyncAPI: Sendable {
     func pull(since: Int64) async throws -> PullResponse
     func vaults() async throws -> [Vault]
     func shared() async throws -> SharedResponse
+    func syncCreateVault(_ changes: VaultChanges) async throws -> Vault?
+    func syncUpdateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault?
+    func syncSetAiDefaultAccess(_ access: Vault.AIAccess) async throws -> [Vault]?
+}
+
+public extension SyncAPI {
+    func syncCreateVault(_ changes: VaultChanges) async throws -> Vault? { nil }
+    func syncUpdateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault? { nil }
+    func syncSetAiDefaultAccess(_ access: Vault.AIAccess) async throws -> [Vault]? { nil }
 }
 
 /// The notes server over HTTPS, signed in with a bearer token.

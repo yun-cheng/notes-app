@@ -8,7 +8,7 @@ import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
-import { createVault, updateVault, type VaultChanges } from '../../sync/http';
+import type { VaultChanges } from '../../sync/http';
 import { CardRow, Empty, Page, Section, useNewNote } from '../components';
 import { NotHere } from '../NotHere';
 import { Icon } from '../Icon';
@@ -23,15 +23,16 @@ import { VaultPeopleSection } from './people';
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
 
 function useVaultSaver() {
-  const { repo } = useCards();
+  const { repo, engine } = useCards();
   const toast = useToast();
-  return async (run: () => Promise<Vault>, done?: string): Promise<boolean> => {
+  return async (vaultId: string, changes: VaultChanges, done?: string): Promise<boolean> => {
     try {
-      await repo.putVaults([await run()]);
+      await repo.updateVaultLocal(vaultId, changes);
+      void engine.sync();
       if (done) toast(done);
       return true;
-    } catch (err) {
-      toast(err instanceof SyncOffline ? 'Connect to the internet to change a vault.' : "That change couldn't be saved.");
+    } catch {
+      toast("That change couldn't be saved.");
       return false;
     }
   };
@@ -55,7 +56,8 @@ function EncryptChoice({ on, onChange }: { on: boolean; onChange: (on: boolean) 
 }
 
 function CreateVaultForm() {
-  const save = useVaultSaver();
+  const { repo, engine, accountId, keyring, locks, vaults } = useCards();
+  const toast = useToast();
   const [name, setName] = useState('');
   const [pin, setPin] = useState('');
   const [encrypt, setEncrypt] = useState(true);
@@ -68,12 +70,21 @@ function CreateVaultForm() {
     if (!name.trim()) return;
     if (pin && pin.length < MIN_PIN_LENGTH) return setError(pinError);
     setError(null);
-    const hashed = pin ? await hashPin(pin) : null;
-    const sealed = pin && encrypt ? await createVaultKey(pin) : null;
-    if (await save(() => createVault({ name: name.trim(), pin: hashed, encryption: sealed?.encryption ?? null }))) {
+    try {
+      const hashed = pin ? await hashPin(pin) : null;
+      const sealed = pin && encrypt ? await createVaultKey(pin) : null;
+      const created = await repo.createVaultLocal(accountId, { name: name.trim(), pin: hashed, encryption: sealed?.encryption ?? null });
+      if (sealed) {
+        keyring.setVaults([...vaults, created]);
+        keyring.set(created.id, sealed.key);
+      }
+      if (pin) locks.unlockVerified(created.id);
+      void engine.sync();
       setName('');
       setPin('');
       if (sealed) setRecoveryKey(sealed.recoveryKey);
+    } catch {
+      toast("That vault couldn't be created.");
     }
   };
 
@@ -170,7 +181,7 @@ export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault;
   const isPrivate = vault.lock === 'pin';
   const value: AiAccessSetting = isPrivate ? vault.ai_access : (vault.ai_access_override ?? 'default');
   const defaultLabel = defaultAccess ? `Default (${AI_ACCESS_LABEL[defaultAccess]})` : value === 'default' ? `Default (${AI_ACCESS_LABEL[vault.ai_access]})` : 'Default';
-  const set = (next: AiAccessSetting) => void save(() => updateVault(vault.id, { ai_access: isPrivate && next === 'off' ? 'default' : next }));
+  const set = (next: AiAccessSetting) => void save(vault.id, { ai_access: isPrivate && next === 'off' ? 'default' : next });
   if (compact) {
     const sub = isPrivate ? (vault.ai_access !== 'off' ? 'Private · Custom' : 'Private') : value !== 'default' ? 'Custom' : null;
     return (
@@ -239,7 +250,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [error, setError] = useState<string | null>(null);
   const [canUseFingerprint, setCanUseFingerprint] = useState(false);
   const [fingerprintOn, setFingerprintOn] = useState(false);
-  const change = (changes: VaultChanges, done: string) => save(() => updateVault(vault.id, changes), done);
+  const change = (changes: VaultChanges, done: string) => save(vault.id, changes, done);
   // Each member's lock is their own; only the owner changes the rest, and only theirs can be encrypted.
   const owner = (vault.role ?? 'owner') === 'owner';
   const alone = (vault.members ?? 1) <= 1;
@@ -490,7 +501,7 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
       return;
     }
     const hashed = await hashPin(next);
-    if (!(await save(() => updateVault(vault.id, { pin: hashed }), 'Locked with your PIN'))) return;
+    if (!(await save(vault.id, { pin: hashed }, 'Locked with your PIN'))) return;
     // Just typed, so open here; its cards come with the next sync.
     locks.unlockVerified(vault.id);
     void engine.sync();

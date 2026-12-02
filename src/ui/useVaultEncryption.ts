@@ -4,7 +4,7 @@ import type { Vault } from '../domain/types';
 import { deviceKeyName, useCards } from '../state/CardsContext';
 import { encryptingName, finishEncrypting } from '../state/encrypting';
 import { writeOutComments } from '../state/sealedComments';
-import { giveVaultKey, updateVault, type VaultChanges, type VaultPeople } from '../sync/http';
+import { giveVaultKey, type VaultChanges, type VaultPeople } from '../sync/http';
 
 export class NeedsPin extends Error {}
 
@@ -20,10 +20,10 @@ export function useVaultEncryption() {
   const { repo, engine, keyring, vaults, locks, reseal, attachments } = useCards();
 
   const save = async (vault: Vault, changes: VaultChanges): Promise<Vault> => {
-    const updated = await updateVault(vault.id, changes);
-    await repo.putVaults([updated]);
+    const updated = await repo.updateVaultLocal(vault.id, changes);
     // The codec must know straight away, not when the vault list next loads.
     keyring.setVaults(vaults.map((v) => (v.id === updated.id ? updated : v)));
+    void engine.sync();
     return updated;
   };
 

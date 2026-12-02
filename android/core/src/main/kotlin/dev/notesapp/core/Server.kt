@@ -28,6 +28,9 @@ interface SyncApi {
     suspend fun pull(since: Long): PullResponse
     suspend fun vaults(): List<Vault>
     suspend fun shared(): SharedResponse
+    suspend fun syncCreateVault(changes: VaultChanges): Vault? = null
+    suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault? = null
+    suspend fun syncSetAiDefaultAccess(access: String): List<Vault>? = null
 }
 
 /** One request and its answer, so tests and the app can carry them their own way. */
@@ -99,13 +102,34 @@ object UrlConnectionTransport : Transport {
  * What a vault's settings change: its name, this account's PIN, whether it's hidden, AI access, encryption. A field
  * left null is left out; `clearPin` and `clearEncryption` send null to clear them.
  */
+@Serializable
 data class VaultChanges(
-    val name: String? = null, val pin: JsonElement? = null, val clearPin: Boolean = false, val hidden: Boolean? = null, val ai_access: String? = null,
+    val id: String? = null, val name: String? = null, val pin: JsonElement? = null, val clearPin: Boolean = false, val hidden: Boolean? = null, val ai_access: String? = null,
     val encryption: JsonElement? = null, val clearEncryption: Boolean = false, val members_need_pin: Boolean? = null,
 ) {
     val json: JsonObject get() = jobj(
-        "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j), "ai_access" to ai_access?.let(::j),
+        "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j), "ai_access" to ai_access?.let(::j),
         "encryption" to (if (clearEncryption) JsonNull else encryption), "members_need_pin" to members_need_pin?.let(::j),
+    )
+
+    fun merging(other: VaultChanges): VaultChanges = VaultChanges(
+        id = other.id ?: id,
+        name = other.name ?: name,
+        pin = when {
+            other.clearPin -> null
+            other.pin != null -> other.pin
+            else -> pin
+        },
+        clearPin = if (other.pin != null) false else (other.clearPin || clearPin),
+        hidden = other.hidden ?: hidden,
+        ai_access = other.ai_access ?: ai_access,
+        encryption = when {
+            other.clearEncryption -> null
+            other.encryption != null -> other.encryption
+            else -> encryption
+        },
+        clearEncryption = if (other.encryption != null) false else (other.clearEncryption || clearEncryption),
+        members_need_pin = other.members_need_pin ?: members_need_pin,
     )
 }
 
@@ -237,6 +261,9 @@ class ServerApi(
 
     suspend fun createVault(c: VaultChanges) = json(Vault.serializer(), "/vaults", "POST", c.json)
     suspend fun updateVault(id: String, c: VaultChanges) = json(Vault.serializer(), vault(id), "PATCH", c.json)
+    override suspend fun syncCreateVault(changes: VaultChanges): Vault = createVault(changes)
+    override suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault = updateVault(id, changes)
+    override suspend fun syncSetAiDefaultAccess(access: String): List<Vault> = setAiDefaultAccess(access).vaults
     suspend fun vaultPeople(id: String) = json(VaultPeople.serializer(), vault(id) + "/members")
     suspend fun addMember(vaultId: String, email: String, role: String) = json(VaultPeople.serializer(), vault(vaultId) + "/members", "POST", jobj("email" to j(email), "role" to j(role)))
     suspend fun removeMember(vaultId: String, userId: String) { ok(send(vault(vaultId) + "/members/" + part(userId), "DELETE")) }

@@ -1,10 +1,10 @@
 import type { ReminderBrowser } from '../reminders/sealed';
 import { deviceName } from '../domain/device';
-import type { VaultPin } from '../domain/pin';
 import type { StoredAttachment } from '../domain/attachments';
-import type { AiAccess, AiAccessSetting, CardRecord, JSONNode, Vault } from '../domain/types';
+import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
-import { SyncAuthExpired, SyncOffline, type SyncTransport } from './engine';
+import type { VaultChanges } from '../storage/vaultOps';
+import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
 import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VersionResponse, VersionsResponse } from './protocol';
 
 let requestAccount: string | null = null;
@@ -31,10 +31,10 @@ async function rawRequest(path: string, init?: RequestInit): Promise<Response> {
   }
 }
 
-/** A JSON request to the API. Other failures than `rawRequest`'s throw a plain error. */
+/** A JSON request to the API. Other failures than `rawRequest`'s throw a `SyncHttpError`. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await rawRequest(path, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
-  if (!res.ok) throw new Error(`Request to ${path} failed with status ${res.status}`);
+  if (!res.ok) throw new SyncHttpError(res.status, `Request to ${path} failed with status ${res.status}`);
   return (await res.json()) as T;
 }
 
@@ -51,6 +51,9 @@ export const httpTransport = (deviceId: () => Promise<string>): SyncTransport =>
   pull: (since) => request<PullResponse>(`/sync/pull?since=${since}`),
   vaults: async () => (await request<SessionInfo>('/me')).vaults,
   shared: () => request<SharedResponse>('/shared'),
+  createVault: (input) => createVault(input),
+  updateVault: (id, changes) => updateVault(id, changes),
+  updateAiDefaultAccess: (access) => updateAiDefaultAccess(access),
 });
 
 export const fetchConfig = () => request<ConfigResponse>('/config');
@@ -101,14 +104,7 @@ export async function deleteAccountOnServer(email: string): Promise<Account[]> {
 /** The accounts signed in on this browser, newest sign-in first. */
 export const fetchSignedInAccounts = async () => (await request<SignedInAccounts>('/auth/accounts')).accounts;
 
-export interface VaultChanges {
-  name?: string;
-  pin?: VaultPin | null;
-  hidden?: boolean;
-  ai_access?: AiAccessSetting;
-  encryption?: Vault['encryption'];
-  members_need_pin?: boolean;
-}
+export type { VaultChanges };
 
 export const createVault = (input: VaultChanges) => request<Vault>('/vaults', { method: 'POST', body: JSON.stringify(input) });
 

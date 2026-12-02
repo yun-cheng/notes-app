@@ -54,7 +54,7 @@ export function LockPanel({ vaultId }: { vaultId: string }) {
       if (member) await crypt.askForKey(vault, newPin);
       else if (!(await crypt.recover(vault, recoveryKey, newPin))) setError("That recovery key isn't right.");
     } catch {
-      setError('Connect to the internet to set a new PIN.');
+      setError("Couldn't set a new PIN. Try again.");
     } finally {
       setBusy(false);
     }

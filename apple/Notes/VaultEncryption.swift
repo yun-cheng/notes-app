@@ -24,9 +24,9 @@ struct VaultEncryption {
 
     @discardableResult
     func save(_ vault: Vault, _ changes: VaultChanges) async throws -> Vault {
-        let updated = try await api.updateVault(vault.id, changes)
-        try await repo.putVaults([updated])
+        let updated = try await repo.updateVaultLocal(id: vault.id, changes: changes)
         await model.refresh()
+        model.sync?.schedule(after: 0)
         return updated
     }
 

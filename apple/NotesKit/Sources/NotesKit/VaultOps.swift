@@ -1,0 +1,148 @@
+import Foundation
+
+/// A queued offline vault creation, vault update, or account default AI access change, flushed by `SyncEngine`
+/// before cards are pushed so entries written into an offline-created vault sync cleanly.
+public struct PendingVaultOp: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable { case create, update, ai_default }
+    public var op: Kind
+    public var id: String?
+    public var changes: VaultChanges?
+    public var ai_access: Vault.AIAccess?
+
+    public init(op: Kind, id: String? = nil, changes: VaultChanges? = nil, ai_access: Vault.AIAccess? = nil) {
+        self.op = op
+        self.id = id
+        self.changes = changes
+        self.ai_access = ai_access
+    }
+}
+
+public enum VaultOps {
+    public static let pendingKey = "pendingVaultOps"
+    public static let defaultAiKey = "aiDefaultAccess"
+
+    /// Builds a local `Vault` for an offline creation, matching the server's defaults.
+    public static func newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Int64, defaultAi: Vault.AIAccess = .off) -> Vault {
+        let pin: JSONValue? = changes.pin ?? nil
+        let hasPin = pin != nil && pin != .null
+        let rawEnc: JSONValue? = changes.encryption ?? nil
+        let isMemberEnc = rawEnc?.objectValue?.keys.contains("member") ?? false
+        let encryption: JSONValue? = hasPin && rawEnc != nil && rawEnc != .null && !isMemberEnc ? rawEnc : nil
+        let override: Vault.AIAccess? = if encryption != nil {
+            nil
+        } else if let req = changes.ai_access, req != .default {
+            Vault.AIAccess(rawValue: req.rawValue)
+        } else {
+            nil
+        }
+        let aiAccess: Vault.AIAccess = encryption != nil ? .off : (override ?? (hasPin ? .off : defaultAi))
+        let name = (changes.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Vault(
+            id: id,
+            name: name.isEmpty ? "Untitled vault" : name,
+            owner_id: ownerId,
+            lock: hasPin ? .pin : .none,
+            ai_access: aiAccess,
+            created_at: now,
+            pin: hasPin ? pin : nil,
+            hidden: hasPin && (changes.hidden ?? false),
+            role: .owner,
+            members: 1,
+            encryption: encryption,
+            waiting: nil,
+            members_need_pin: hasPin && encryption == nil && (changes.members_need_pin ?? false),
+            withheld: nil,
+            ai_access_override: override
+        )
+    }
+
+    /// Applies `changes` locally to an existing `Vault`.
+    public static func apply(_ changes: VaultChanges, to vault: Vault, defaultAi: Vault.AIAccess = .off) -> Vault {
+        var out = vault
+        let pin: JSONValue? = if let p = changes.pin { p == .null ? nil : p } else { vault.pin }
+        let hasPin = pin != nil && pin != .null
+        let hidden = hasPin && (changes.hidden ?? vault.hidden)
+        out.lock = hasPin ? .pin : .none
+        out.pin = hasPin ? pin : nil
+        out.hidden = hidden
+        if !vault.isOwner {
+            if let enc = changes.encryption { out.encryption = enc == .null ? nil : enc }
+            else if !hasPin { out.encryption = nil }
+            return out
+        }
+        if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
+        let encryption: JSONValue? = if let enc = changes.encryption {
+            enc == .null ? nil : enc
+        } else {
+            hasPin ? vault.encryption : nil
+        }
+        out.encryption = encryption
+        let hasEnc = encryption != nil && encryption != .null
+        if let mnp = changes.members_need_pin {
+            out.members_need_pin = hasPin && !hasEnc && mnp
+        } else if !hasPin || hasEnc {
+            out.members_need_pin = false
+        }
+        var override = vault.ai_access_override
+        if hasEnc {
+            override = nil
+        } else if let req = changes.ai_access {
+            override = req == .default ? nil : Vault.AIAccess(rawValue: req.rawValue)
+        } else if hasPin && !vault.isPrivate {
+            override = nil
+        }
+        out.ai_access_override = override
+        out.ai_access = hasEnc ? .off : (override ?? (hasPin ? .off : defaultAi))
+        return out
+    }
+
+    /// Coalesces a new vault op into the queue.
+    public static func enqueue(_ ops: [PendingVaultOp], _ next: PendingVaultOp) -> [PendingVaultOp] {
+        switch next.op {
+        case .ai_default:
+            return ops.filter { $0.op != .ai_default } + [next]
+        case .update:
+            if let id = next.id, let patch = next.changes,
+               let idx = ops.firstIndex(where: { ($0.op == .create || $0.op == .update) && $0.id == id }) {
+                var out = ops
+                let prev = ops[idx]
+                out[idx] = PendingVaultOp(op: prev.op, id: id, changes: (prev.changes ?? VaultChanges()).merging(patch))
+                return out
+            }
+            return ops + [next]
+        case .create:
+            return ops + [next]
+        }
+    }
+
+    /// Overlays pending offline creates/updates on top of the server's vault list so an offline-created vault or
+    /// pending rename/lock is preserved until synced.
+    public static func overlay(server: [Vault], local: [Vault], ops: [PendingVaultOp], defaultAi: Vault.AIAccess = .off) -> [Vault] {
+        guard !ops.isEmpty else { return server }
+        var out = server
+        var effectiveDefault = defaultAi
+        for op in ops {
+            switch op.op {
+            case .ai_default:
+                if let a = op.ai_access {
+                    effectiveDefault = a
+                    out = out.map { v in
+                        guard v.isOwner && !v.isPrivate && !v.isEncrypted && v.ai_access_override == nil else { return v }
+                        var copy = v
+                        copy.ai_access = a
+                        return copy
+                    }
+                }
+            case .create:
+                if let id = op.id, !out.contains(where: { $0.id == id }), let existing = local.first(where: { $0.id == id }) {
+                    out.append(existing)
+                }
+            case .update:
+                if let id = op.id, let patch = op.changes {
+                    out = out.map { $0.id == id ? apply(patch, to: $0, defaultAi: effectiveDefault) : $0 }
+                }
+            }
+        }
+        return out
+    }
+}

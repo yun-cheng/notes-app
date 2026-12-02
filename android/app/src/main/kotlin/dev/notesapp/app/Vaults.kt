@@ -1,6 +1,8 @@
 package dev.notesapp.app
 
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -193,20 +195,21 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
         working = true
         model.scope.launch {
             try {
-                var vault = model.api.createVault(VaultChanges(name = n, pin = if (p.isEmpty()) null else hashPin(p)))
-                model.repo.putVaults(listOf(vault))
-                model.refresh()
-                if (p.isNotEmpty()) {
-                    model.openVault(vault.id)
-                    if (encrypt) {
-                        vault = model.vault(vault.id) ?: vault
-                        recoveryKey = VaultEncryption(model).encrypt(vault, p)
-                    }
+                val hashed = if (p.isEmpty()) null else hashPin(p)
+                val made = if (p.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { dev.notesapp.core.VaultKeys.create(p) } else null
+                val changes = VaultChanges(name = n, pin = hashed, encryption = made?.encryption)
+                val vault = model.repo.createVaultLocal(model.accountId, changes)
+                if (made != null) {
+                    model.repo.keyring.set(vault.id, made.key)
+                    recoveryKey = made.recoveryKey
                 }
+                model.refresh()
+                if (p.isNotEmpty()) model.openVault(vault.id)
+                model.sync?.schedule(model.scope, 0)
                 name = ""; pin = ""; message = null
                 model.say("Made $n")
             } catch (_: Exception) {
-                message = "Making a vault needs a connection."
+                message = "That vault couldn't be created."
             }
             working = false
         }

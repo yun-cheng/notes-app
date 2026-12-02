@@ -73,6 +73,8 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         var synced = _status.value.lastSyncedAt
         var problem: String? = null
         try {
+            // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
+            flushVaultOps()
             val refused = push()
             // Vaults first, so a card in a newly private vault is never shown before its lock is known.
             coroutineScope {
@@ -96,6 +98,42 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         }
         val pending = runCatching { repo.pendingCount() }.getOrDefault(0)
         _status.value = Status(next, pending, synced, problem)
+    }
+
+    /** Replays queued offline vault creates, updates, and AI default changes before pushing cards. */
+    private suspend fun flushVaultOps() {
+        for (op in repo.pendingVaultOps()) {
+            try {
+                when (op.op) {
+                    "create" -> {
+                        val id = op.id ?: continue
+                        val changes = (op.changes ?: continue).copy(id = id)
+                        val saved = api.syncCreateVault(changes) ?: continue
+                        repo.putVaults(listOf(saved))
+                        repo.finishVaultOp(op)
+                    }
+                    "update" -> {
+                        val id = op.id ?: continue
+                        val changes = op.changes ?: continue
+                        val saved = api.syncUpdateVault(id, changes) ?: continue
+                        repo.putVaults(listOf(saved))
+                        repo.finishVaultOp(op)
+                    }
+                    "ai_default" -> {
+                        val access = op.ai_access ?: continue
+                        val vaults = api.syncSetAiDefaultAccess(access) ?: continue
+                        repo.putVaults(vaults)
+                        repo.finishVaultOp(op)
+                    }
+                }
+            } catch (e: ApiError.Offline) {
+                throw e
+            } catch (e: ApiError.SignedOut) {
+                throw e
+            } catch (e: ApiError.Status) {
+                if (e.code in 400..499) repo.finishVaultOp(op) else throw e
+            }
+        }
     }
 
     /** Pushes until nothing is left that can be pushed. Returns how many records the server refused. */

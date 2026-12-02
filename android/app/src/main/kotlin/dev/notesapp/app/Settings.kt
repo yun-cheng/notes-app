@@ -12,6 +12,7 @@ object Settings {
     fun init(context: Context) {
         prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         copyStyle = prefs?.getString("copyStyle", null) ?: "rich"
+        pasteStyle = prefs?.getString("pasteStyle", null) ?: "rich"
         photoStyle = prefs?.getString("photoStyle", null) ?: "large"
         linkStyle = prefs?.getString("linkStyle", null) ?: "card"
         railYears = prefs?.getString("railYears", null) ?: "entries"
@@ -36,6 +37,9 @@ object Settings {
     /** `markdown` pastes back whole; `plain` is just the words. */
     var copyStyle by mutableStateOf("rich")
         private set
+    /** `rich` keeps formatting, `markdown` reads as Markdown, `plain` drops formatting. */
+    var pasteStyle by mutableStateOf("rich")
+        private set
     /** `large`, `thumbs`, or `off` for a count. */
     var photoStyle by mutableStateOf("large")
         private set
@@ -59,6 +63,7 @@ object Settings {
     }
 
     fun copyAs(v: String) { copyStyle = v; save("copyStyle", v) }
+    fun pasteAs(v: String) { pasteStyle = v; save("pasteStyle", v) }
     fun photosAs(v: String) { photoStyle = v; save("photoStyle", v) }
     fun linksAs(v: String) { linkStyle = v; save("linkStyle", v) }
     fun railYearsAs(v: String) { railYears = v; save("railYears", v) }

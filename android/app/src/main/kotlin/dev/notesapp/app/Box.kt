@@ -105,6 +105,8 @@ import dev.notesapp.core.tagsForAll
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 
+private data class BoxPaste(val clip: PastedClip, val style: PasteStyle, val styles: List<PasteStyle>, val textSnapshot: String)
+
 /**
  * The box at the foot of the journal, as the web app's `JournalBox`: `[]` makes a todo, `#tag` files it, `#diary`
  * sends it to the Diary vault, and `@fri @3pm @weekly` give a todo its date, time and repeat. Return is a new line and
@@ -127,6 +129,7 @@ fun JournalBox(filter: StreamFilter) {
     }
     var previousText by remember(draftKey) { mutableStateOf(text) }
     var ignoringImageUrl by remember(draftKey) { mutableStateOf<String?>(null) }
+    var pastedBox by remember(draftKey) { mutableStateOf<BoxPaste?>(null) }
     var todos by remember(filter) { mutableStateOf(filter.effectiveType == StreamFilter.EntryType.todo) }
     var unlock by remember { mutableStateOf<Vault?>(null) }
     var focused by remember { mutableStateOf(false) }
@@ -184,6 +187,13 @@ fun JournalBox(filter: StreamFilter) {
                     return@LaunchedEffect
                 }
             }
+            if (pastedBox != null && pastedBox?.textSnapshot != text) pastedBox = null
+            if (pastedBox == null && previousText.isBlank() && text.length - previousText.length >= 2) {
+                val clip = PastedClip(text, null)
+                val style = PasteStyle.chosen
+                val styles = clip.distinct(style)
+                if (styles.size > 1) pastedBox = BoxPaste(clip, style, styles, text)
+            }
             previousText = text
             Drafts.set("journal", draftKey, Drafts.doc(text), onlyHere = encrypted)
         }
@@ -191,11 +201,21 @@ fun JournalBox(filter: StreamFilter) {
 
     fun send() {
         val typed = text
+        val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
         val added = Transcriber.fill(attached.toList())
         if (typed.isBlank() && added.isEmpty()) return
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
-        var entries = EntryParser.parseEntries(if (typed.isBlank() && todos && added.isNotEmpty()) "Photo" else typed, model.today, allTodos = todos)
+        var entries = if (pasteChoice != null && !todos) {
+            val doc = when (pasteChoice.style) {
+                PasteStyle.plain -> PastedClip.plainDoc(typed)
+                PasteStyle.markdown -> dev.notesapp.core.MarkdownImport.doc(typed)
+                PasteStyle.rich -> pasteChoice.clip.rich?.let { dev.notesapp.core.DocText(it).doc() } ?: PastedClip.plainDoc(typed)
+            }
+            EntryParser.entries(doc, model.today)
+        } else {
+            EntryParser.parseEntries(if (typed.isBlank() && todos && added.isNotEmpty()) "Photo" else typed, model.today, allTodos = todos)
+        }
         if (added.isNotEmpty()) {
             entries = if (entries.isEmpty()) EntryParser.entries(Doc.of(added), model.today)
             else {
@@ -208,7 +228,7 @@ fun JournalBox(filter: StreamFilter) {
         model.scope.launch {
             when (val r = model.save(entries, opts)) {
                 is SaveResult.Saved -> {
-                    if (textState.text.toString() == typed) { previousText = ""; setText(""); Drafts.set("journal", draftKey, null) }
+                    if (textState.text.toString() == typed) { previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null) }
                     val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
                     attached.removeAll { it["attrs"]["id"].str in sent }
                     model.caughtUp()
@@ -254,6 +274,9 @@ fun JournalBox(filter: StreamFilter) {
             }
         }
         if (recording.isRecording) VoiceRecordingBar(recording)
+        pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
+            PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
+        }
         val empty = text.isBlank() && attached.isEmpty()
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface).border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(22.dp))
@@ -292,6 +315,13 @@ fun JournalBox(filter: StreamFilter) {
                                 val fallback = if (text.isEmpty()) raw else "$text$raw"
                                 addImageUrl(imgUrl, fallback = fallback)
                                 return@consume true
+                            }
+                            if (raw != null && text.isBlank()) {
+                                val rich = html?.let(PastedClip::htmlToRichText)
+                                val clip = PastedClip(raw, rich)
+                                val style = PasteStyle.chosen
+                                val styles = clip.distinct(style)
+                                if (styles.size > 1) pastedBox = BoxPaste(clip, style, styles, raw)
                             }
                             false
                         }

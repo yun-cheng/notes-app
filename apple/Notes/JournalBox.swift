@@ -21,7 +21,17 @@ struct JournalBox: View {
     @State private var recordNow = 0
     @State private var recording = VoiceRecording()
     @State private var ignoringImageUrl: String?
+    /// A recent paste in the writing box whose formatting/Markdown can be switched before saving.
+    @State private var pastedBox: BoxPaste?
+    @Environment(\.fontResolutionContext) private var fontContext
     @FocusState private var focused: Bool
+
+    private struct BoxPaste {
+        let clip: PastedClip
+        var style: PasteStyle
+        let styles: [PasteStyle]
+        let textSnapshot: String
+    }
 
     /// The web's name for this view's draft, so the box's draft follows the account to its other devices.
     private var draftKey: String { filter.with { $0.sort = .written }.journalPath }
@@ -49,6 +59,12 @@ struct JournalBox: View {
                 TypeaheadMenu(title: mark == "#" ? "Tags" : "Due date", items: typeahead(mark, query)) { pickTypeahead($0) }
             }
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
+            if let offer = pastedBox, offer.styles.count > 1 {
+                HStack {
+                    PasteChoiceChip(style: offer.style, styles: offer.styles, pick: { pastedBox?.style = $0 }, dismiss: { pastedBox = nil })
+                    Spacer()
+                }
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 Button { todos.toggle() } label: {
                     Image(systemName: todos ? "checkmark.circle.fill" : "checkmark.circle")
@@ -84,6 +100,13 @@ struct JournalBox: View {
                     onPasteImageUrls: { urls, fallback in
                         for (i, url) in urls.enumerated() {
                             addImageUrl(url, fallback: i == 0 ? fallback : nil)
+                        }
+                    },
+                    onPasteClip: { clip in
+                        let style = PasteStyle.chosen
+                        let styles = clip.distinct(from: style)
+                        if styles.count > 1, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            pastedBox = BoxPaste(clip: clip, style: style, styles: styles, textSnapshot: clip.text)
                         }
                     }
                 )
@@ -136,6 +159,17 @@ struct JournalBox: View {
                     Drafts.shared.set("journal", draftKey, Drafts.doc(found.restored), onlyHere: encrypted)
                     addImageUrl(found.url, fallback: new)
                     return
+                }
+            }
+            if let offer = pastedBox, offer.textSnapshot != new {
+                pastedBox = nil
+            }
+            if pastedBox == nil, let inserted = Self.insertedSlice(from: old, to: new), inserted.count >= 2 {
+                let clip = PastedClip(text: inserted, rich: nil)
+                let style = PasteStyle.chosen
+                let styles = clip.distinct(from: style)
+                if styles.count > 1, old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    pastedBox = BoxPaste(clip: clip, style: style, styles: styles, textSnapshot: new)
                 }
             }
             Drafts.shared.set("journal", draftKey, Drafts.doc(new), onlyHere: encrypted)
@@ -399,14 +433,37 @@ struct JournalBox: View {
         }
     }
 
+    private static func insertedSlice(from old: String, to new: String) -> String? {
+        guard new.count > old.count else { return nil }
+        let o = Array(old), n = Array(new)
+        var p = 0
+        while p < o.count, p < n.count, o[p] == n[p] { p += 1 }
+        var q = 0
+        while q < o.count - p, q < n.count - p, o[o.count - 1 - q] == n[n.count - 1 - q] { q += 1 }
+        return String(n[p..<(n.count - q)])
+    }
+
     private func send() {
         let typed = text
+        let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
         let added = Transcriber.shared.fill(attached)
         guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !added.isEmpty else { return }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
-        var entries = EntryParser.parseEntries(words.isEmpty && todos && !added.isEmpty ? "Photo" : typed, today: model.today, allTodos: todos)
+        var entries = if let pasteChoice, !todos {
+            EntryParser.entries(from: {
+                switch pasteChoice.style {
+                case .plain: return PastedClip.plainDoc(typed)
+                case .markdown: return MarkdownImport.doc(typed)
+                case .rich:
+                    if let rich = pasteChoice.clip.rich { return DocText(text: rich, stash: [:]).doc(in: fontContext) }
+                    return PastedClip.plainDoc(typed)
+                }
+            }(), today: model.today)
+        } else {
+            EntryParser.parseEntries(words.isEmpty && todos && !added.isEmpty ? "Photo" : typed, today: model.today, allTodos: todos)
+        }
         if !added.isEmpty {
             if let last = entries.indices.last {
                 let words = (entries[last].content["content"]?.arrayValue ?? []).filter { !($0["type"] == "paragraph" && $0["content"] == nil) }
@@ -419,7 +476,7 @@ struct JournalBox: View {
         Task {
             switch await model.save(entries, opts) {
             case .saved(let ids, _):
-                if text == typed { text = "" }
+                if text == typed { text = ""; pastedBox = nil }
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 // Once the stream has it, so there's somewhere to scroll to.
@@ -786,6 +843,7 @@ private struct IOSBoxTextView: UIViewRepresentable {
     let onFocusChange: (Bool) -> Void
     let onPasteImage: (Data) -> Void
     let onPasteImageUrls: ([String], String?) -> Void
+    let onPasteClip: (PastedClip) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -873,6 +931,9 @@ private struct IOSBoxTextView: UIViewRepresentable {
                 let fallback = range.map { current.replacingCharacters(in: $0, with: str) } ?? (current + str)
                 parent.onPasteImageUrls([url], fallback)
                 return true
+            }
+            if let clip = PastedClip.fromPasteboard(), clip.rich != nil || clip.hasMarkdown {
+                parent.onPasteClip(clip)
             }
             return false
         }

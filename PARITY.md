@@ -22,7 +22,7 @@ Local testing: run `npm run dev` and point the native apps at `http://localhost:
 demo's photos, videos and voice messages won't load (the README says how). That was why photos and voice messages
 seemed broken on the Mac and iPhone: the API answers 503 for the demo's files, which only the dev server serves.
 
-_Last checked 2026-11-28._
+_Last checked 2026-12-03._
 
 ## Journal: bubbles
 
@@ -109,7 +109,7 @@ _Last checked 2026-11-28._
 | `/` lists what can be added | ✅ | ✅ | ✅ | T |
 | Typed `- `, `1. `, `> `, `#` become lists, quotes and headings | ✅ | ✅ | ✅ | C |
 | A draft is kept per view and follows the account to its other devices | ✅ | ✅ | ✅ | C |
-| Pasting keeps formatting; a chip offers Markdown or plain instead | ❌ the editor keeps formatting, with no choice | ❌ the same | ❌ the editor takes plain words only | C |
+| Pasting keeps formatting; a chip offers Markdown or plain instead | ✅ (since 2026-12-03: open entry and writing box honor Paste as and offer the other distinct styles via a chip; code blocks keep text as is) (C) | ✅ (since 2026-12-03: reads pasted formatting from the editor directly without triggering iOS's Allow Paste prompt) (C) | ✅ (since 2026-12-03: HTML formatting, Markdown and plain text in open entry and writing box, with post-paste style chip) (T/C) | T/C |
 | Buttons for a todo, a photo or video, a file and a voice message, beside Save | ✅ (T) | ✅ | ✅ | C |
 | A pasted picture, or a picture's address alone, becomes a photo; typing goes on after it | ✅ (since 2026-11-28: pasted images, files, HTML pictures and picture URLs) (C) | ✅ (since 2026-11-28: pasted images, HTML pictures and picture URLs without prompting until Paste is pressed) (C) | ✅ (since 2026-11-28: ReceiveContent images/HTML pictures and pasted/shared picture URLs) (T/C) | T/C |
 
@@ -151,7 +151,7 @@ _Last checked 2026-11-28._
 | Links, Files, Trash, History, Tags and Vaults on a phone, against the web's | ➖ | ✅ | ✅ | T |
 | "Today" moves on at midnight in an app left open | ✅ | ✅ | ✅ | C |
 | Backup & settings: account, backup, import, reminders, journal display, copy as, photos and files, AI apps, delete account | ✅ | ✅ | ✅ | T |
-| Backup & settings: Paste as (keep formatting, Markdown, plain) | ❌ | ❌ | ❌ | T |
+| Backup & settings: Paste as (keep formatting, Markdown, plain) | ✅ (since 2026-12-03) (C) | ✅ (since 2026-12-03) (C) | ✅ (since 2026-12-03) (C) | C |
 
 ## Everywhere
 
@@ -239,8 +239,6 @@ Reviewed 2026-11-24, after Android's sign-in turned out to send people to Chrome
 
 ## Not checked yet
 
-No rows marked **?** remain. Rows marked **C** were read in the code, not tried live yet, so they're next.
+No rows marked **?** or **❌** remain. Rows marked **C** were read in the code, not tried live yet, so they're next.
 
-Known gaps in the native apps:
-- **Paste as** (found 2026-11-25, missing on Mac, iPhone and Android): restyling a paste after the editor has taken it means reading the clipboard again, which on the iPhone asks "Allow Paste?" every time (and newer macOS is moving the same way), so it waits on a design that takes the paste itself; a first try is kept in `.git/paste-as-wip.patch`.
-(Locking open vaults by themselves, the wait after wrong PINs, the button back to the newest entries, dragging an open stack's cards into a new order, and pasting pictures or picture URLs into the writing box are done.)
+(Locking open vaults by themselves, the wait after wrong PINs, the button back to the newest entries, dragging an open stack's cards into a new order, pasting pictures or picture URLs into the writing box, and Paste as are all done.)

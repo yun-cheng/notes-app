@@ -233,6 +233,8 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
     var dirty by remember { mutableStateOf(0) }
     val save by rememberUpdatedState(onSave)
     var showHidden by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pasted by remember { mutableStateOf<PasteOffer?>(null) }
     val colors = EditorColors(Theme.accent, Theme.sunken, Theme.muted.copy(alpha = 0.3f), Theme.muted, Theme.muted.copy(alpha = 0.55f).takeIf { !showHidden })
 
     fun saveNow() { if (editable && dirty > 0) { save(DocText(rich, start.stash).doc()); dirty = 0 } }
@@ -290,11 +292,44 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
         set(rich.toggle(sel.min, sel.max, has, change), sel)
     }
 
+    /** Re-applies the last paste in another style while nothing has been typed since. */
+    fun repaste(style: PasteStyle) {
+        val offer = pasted ?: return
+        val styled = offer.clip.styled(style, model.index.titleOf)
+        val end = (offer.start + offer.length).coerceAtMost(rich.text.length)
+        val startAt = offer.start.coerceAtMost(end)
+        val next = rich.replace(startAt, end, styled)
+        set(next, TextRange(startAt + styled.text.length))
+        pasted = offer.copy(style = style, length = styled.text.length)
+    }
+
     /** After Return on a list item, starts the next item, or ends the list if the item was empty. */
     fun changed(next: TextFieldValue) {
         val old = rich.text
         var edited = rich.edited(next.text)
         var selection = next.selection
+        // Detect multi-char paste (outside a code block) and apply Settings.pasteStyle + post-paste choice chip.
+        if (next.text.length - old.length >= 2) {
+            var p = 0
+            while (p < old.length && p < next.text.length && old[p] == next.text[p]) p++
+            var q = 0
+            while (q < old.length - p && q < next.text.length - p && old[old.length - 1 - q] == next.text[next.text.length - 1 - q]) q++
+            val inserted = next.text.substring(p, next.text.length - q)
+            val fences = next.text.substring(0, p).split('\n').count { it.startsWith("```") }
+            if (inserted.length >= 2 && fences % 2 == 0) {
+                val clip = PastedClip.fromClipboardMatch(context, inserted)
+                val style = PasteStyle.chosen
+                val styles = clip.distinct(style)
+                if (styles.size > 1) {
+                    val styled = clip.styled(style, model.index.titleOf)
+                    val replaced = rich.replace(p, old.length - q, styled)
+                    set(replaced, TextRange(p + styled.text.length))
+                    pasted = PasteOffer(clip, style, styles, p, styled.text.length)
+                    return
+                }
+            }
+        }
+        if (next.text != old) pasted = null
         if (next.text.length == old.length + 1 && selection.collapsed) {
             val at = selection.start - 1
             if (at >= 0 && next.text[at] == '\n') {
@@ -365,8 +400,13 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
             cursorBrush = SolidColor(Theme.accent),
             visualTransformation = { _ -> TransformedText(styled(rich, colors), OffsetMapping.Identity) },
         )
+        pasted?.takeIf { it.styles.size > 1 }?.let { offer ->
+            PasteChoiceChip(offer.style, offer.styles, ::repaste) { pasted = null }
+        }
     }
 }
+
+private data class PasteOffer(val clip: PastedClip, val style: PasteStyle, val styles: List<PasteStyle>, val start: Int, val length: Int)
 
 @Composable
 private fun Tool(icon: ImageVector, label: String, action: () -> Unit) {

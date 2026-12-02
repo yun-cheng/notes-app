@@ -191,9 +191,11 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 "plain" -> "Copied text is just the words: lists keep their markers, links show their addresses."
                 else -> "Copied text keeps its bold, lists and links in apps like Gmail, Keep and Docs, and is plain words where only text goes."
             }
-            FormSection("Copy & paste", "$copyNote Entries pasted back into the journal come back whole either way.") {
+            val pasteChoice = PasteStyle.of(Settings.pasteStyle)
+            FormSection("Copy & paste", "$copyNote Entries pasted back into the journal come back whole either way. ${pasteChoice.note} Code blocks always take text as it is.") {
                 val styles = mapOf("rich" to "Rich text", "markdown" to "Markdown", "plain" to "Plain text")
                 ChoiceRow("Copy as", styles[Settings.copyStyle] ?: "Rich text") { close -> for ((k, l) in styles) MenuCheck(l, Settings.copyStyle == k) { Settings.copyAs(k); close() } }
+                ChoiceRow("Paste as", pasteChoice.label) { close -> for (p in PasteStyle.entries) MenuCheck(p.label, Settings.pasteStyle == p.key) { Settings.pasteAs(p.key); close() } }
             }
             FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the vault's owner.") {
                 if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")

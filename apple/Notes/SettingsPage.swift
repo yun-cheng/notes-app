@@ -12,6 +12,7 @@ struct SettingsPage: View {
     @AppStorage("photoStyle") private var photoStyle = "large"
     @AppStorage(RailYears.key) private var railYears = "entries"
     @AppStorage("copyStyle") private var copyStyle = "rich"
+    @AppStorage(PasteStyle.key) private var pasteStyle = PasteStyle.rich
     @State private var exporting: ExportFile?
     @State private var restoring = false
     @State private var importing = false
@@ -119,10 +120,13 @@ struct SettingsPage: View {
                     Text("Markdown").tag("markdown")
                     Text("Plain text").tag("plain")
                 }
+                Picker("Paste as", selection: $pasteStyle) {
+                    ForEach(PasteStyle.allCases) { Text($0.label).tag($0) }
+                }
             } header: {
                 Text("Copy & paste")
             } footer: {
-                Text((copyStyle == "markdown" ? "Copied text is Markdown, with **bold**, - lists and [links](…), and copied todos read [ ] Title @date #tag." : copyStyle == "plain" ? "Copied text is just the words: lists keep their markers, links show their addresses." : "Copied text keeps its bold, lists and links in apps like Mail, Notes and Docs, and is plain words where only text goes.") + " Entries pasted back into the journal come back whole either way.")
+                Text((copyStyle == "markdown" ? "Copied text is Markdown, with **bold**, - lists and [links](…), and copied todos read [ ] Title @date #tag." : copyStyle == "plain" ? "Copied text is just the words: lists keep their markers, links show their addresses." : "Copied text keeps its bold, lists and links in apps like Mail, Notes and Docs, and is plain words where only text goes.") + " Entries pasted back into the journal come back whole either way. " + pasteStyle.note + " Code blocks always take text as it is.")
             }
             Section {
                 if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }

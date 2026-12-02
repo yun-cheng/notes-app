@@ -26,6 +26,19 @@ struct DocEditor: View {
     @Environment(AppModel.self) private var model
 
     @State private var showHidden = false
+    /// The last paste while the text is still as it left it, offered in the other distinct styles (`PasteStyle`).
+    @State private var pasted: PasteOffer?
+    /// Set while the editor re-applies a paste itself so that edit isn't read as typing.
+    @State private var repasting = false
+
+    private struct PasteOffer {
+        let partId: UUID
+        let clip: PastedClip
+        var style: PasteStyle
+        let styles: [PasteStyle]
+        let start: Int
+        var length: Int
+    }
 
     init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, tools: Bool = false, placeholder: String = "", card: Card? = nil, onSave: @escaping (JSONValue) -> Void) {
         self.editable = editable
@@ -55,12 +68,21 @@ struct DocEditor: View {
                         }
                         .onChange(of: part.doc.text) { old, new in
                             current = part.id
+                            defer { scheduleSave() }
+                            if repasting {
+                                repasting = false
+                                return
+                            }
+                            if pasteArrived(part.id, old: old, new: new) { return }
+                            pasted = nil
                             continueList(part.id, old: old, new: new)
-                            scheduleSave()
                         }
                 } else if !(parts.count > 1 && part.doc.text.characters.isEmpty) {
                     Text(part.doc.text).frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
+            if editable, let pasted, pasted.styles.count > 1 {
+                PasteChoiceChip(style: pasted.style, styles: pasted.styles, pick: { repaste($0) }, dismiss: { self.pasted = nil })
             }
             if editable && tools {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -125,6 +147,55 @@ struct DocEditor: View {
             parts[i].node = now
         }
         if unchanged { saved = output() }
+    }
+
+    /// A paste the editor just took in its own way: re-applied in the style Settings picks, with its other distinct
+    /// styles offered via `PasteChoiceChip`. Reads directly from the inserted `AttributedString` (never touching the
+    /// system clipboard, so iOS never shows an "Allow Paste?" prompt). Inside a code block, text stays as it is.
+    private func pasteArrived(_ partId: UUID, old: AttributedString, new: AttributedString) -> Bool {
+        let o = Array(old.characters), n = Array(new.characters)
+        var p = 0
+        while p < o.count, p < n.count, o[p] == n[p] { p += 1 }
+        var q = 0
+        while q < o.count - p, q < n.count - p, o[o.count - 1 - q] == n[n.count - 1 - q] { q += 1 }
+        let insertedCount = n.count - p - q
+        guard insertedCount >= 2 else { return false }
+        let fences = String(n[0..<p]).components(separatedBy: "\n").filter { $0.hasPrefix("```") }.count
+        guard fences % 2 == 0 else { return false }
+        let startIdx = new.characters.index(new.startIndex, offsetBy: p)
+        let endIdx = new.characters.index(startIdx, offsetBy: insertedCount)
+        let slice = AttributedString(new[startIdx..<endIdx])
+        let clip = PastedClip(inserted: slice, fontContext: fontContext)
+        let style = PasteStyle.chosen
+        let styles = clip.distinct(from: style)
+        guard styles.count > 1 else { return false }
+        let length = put(clip.styled(style, titleOf: titleOf), in: partId, at: p, replacing: insertedCount)
+        pasted = PasteOffer(partId: partId, clip: clip, style: style, styles: styles, start: p, length: length)
+        return true
+    }
+
+    /// Re-applies the last paste in another style while nothing has been typed since.
+    private func repaste(_ style: PasteStyle) {
+        guard let offer = pasted else { return }
+        let length = put(offer.clip.styled(style, titleOf: titleOf), in: offer.partId, at: offer.start, replacing: offer.length)
+        pasted?.length = length
+        pasted?.style = style
+    }
+
+    /// Replaces `length` characters at `start` in `partId` with `styled`, placing the cursor after it.
+    private func put(_ styled: AttributedString, in partId: UUID, at start: Int, replacing length: Int) -> Int {
+        repasting = true
+        edit(partId) { text, selection in
+            let safeStart = min(start, text.characters.count)
+            let safeLen = min(length, text.characters.count - safeStart)
+            let a = text.characters.index(text.startIndex, offsetBy: safeStart)
+            let b = text.characters.index(a, offsetBy: safeLen)
+            text.replaceSubrange(a..<b, with: styled)
+            Self.dress(&text, showHidden: showHidden)
+            let end = text.characters.index(text.startIndex, offsetBy: min(safeStart + styled.characters.count, text.characters.count))
+            selection = AttributedTextSelection(range: end..<end)
+        }
+        return styled.characters.count
     }
 
     /// Edits the stretch of text with this ID, keeping its selection with the change.

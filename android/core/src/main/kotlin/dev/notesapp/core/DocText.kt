@@ -77,6 +77,9 @@ data class RichText(val text: String, val styles: List<TextStyle?>) {
     fun replace(start: Int, end: Int, with: String, style: TextStyle? = null) =
         RichText(text.substring(0, start) + with + text.substring(end), styles.subList(0, start) + List(with.length) { style } + styles.subList(end, styles.size))
 
+    fun replace(start: Int, end: Int, with: RichText) =
+        RichText(text.substring(0, start) + with.text + text.substring(end), styles.subList(0, start) + with.styles + styles.subList(end, styles.size))
+
     companion object { fun plain(text: String) = RichText(text, List(text.length) { null }) }
 }
 

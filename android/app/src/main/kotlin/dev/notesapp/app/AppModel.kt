@@ -93,17 +93,19 @@ class AppModel(private val context: Context, val site: String) {
     private var searchedIndex: CardIndex? = null
     private var searchJob: kotlinx.coroutines.Job? = null
 
+    fun warmSearch(forIndex: CardIndex = index) {
+        if (searchedIndex === forIndex) return
+        searchedIndex = forIndex
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            val built = kotlinx.coroutines.withContext(Dispatchers.Default) { CardSearch.build(forIndex) }
+            if (index === forIndex) readySearch = built
+        }
+    }
+
     fun searchFor(query: String): List<CardSearch.Hit> {
         if (query.isBlank()) return emptyList()
-        val now = index
-        if (searchedIndex !== now) {
-            searchedIndex = now
-            searchJob?.cancel()
-            searchJob = scope.launch {
-                val built = kotlinx.coroutines.withContext(Dispatchers.Default) { CardSearch(now) }
-                if (index === now) readySearch = built
-            }
-        }
+        warmSearch(index)
         return readySearch?.search(query) ?: emptyList()
     }
 
@@ -405,6 +407,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         loaded = true
         preview = null
+        warmSearch(next)
         if (!sameLock || next.todos != prevIndex.todos) {
             Reminders.reschedule(context, next)
         }

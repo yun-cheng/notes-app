@@ -158,4 +158,27 @@ class StackOrderTest {
         assertEquals(true, Doc.decodeDataImage("data:image/png;base64,iVBORw==") != null)
         assertNull(Doc.decodeDataImage("data:image/svg+xml;base64,PHN2Zz4="))
     }
+
+    @Test fun cardSearchExactPrefixTypoAndCjk() {
+        fun card(id: String, title: String, body: String = "", tags: List<String> = emptyList()) = Card(
+            id, "v1", 1000L, false, 1L,
+            jobj("type" to j("note"), "title" to j(title), "content" to Doc.fromText(body), "tags" to jstrings(tags)),
+        )
+        val tag = Card("t1", "v1", 1000L, false, 1L, jobj("type" to j("tag"), "title" to j("Groceries")))
+        val c1 = card("one", "Packing list", "passport and charger")
+        val c2 = card("two", "", "買菜 and errands", listOf("t1"))
+        val c3 = card("three", "Holiday photos", "packing souvenirs")
+        val search = CardSearch(CardIndex(listOf(tag, c1, c2, c3)))
+        // Title match ranks ahead of body match
+        assertEquals(listOf("one", "three"), search.search("packing").map { it.card.id })
+        // Prefix match
+        assertEquals(listOf("one"), search.search("passp").map { it.card.id })
+        // Typo match (edit distance 1 on 7+ char word)
+        assertEquals(listOf("three"), search.search("souvenrs").map { it.card.id })
+        // CJK single-character terms + tag match
+        assertEquals(listOf("two"), search.search("買").map { it.card.id })
+        assertEquals(listOf("t1", "two"), search.search("grocer").map { it.card.id })
+        // Multi-word AND
+        assertEquals(listOf("one"), search.search("packing charger").map { it.card.id })
+    }
 }

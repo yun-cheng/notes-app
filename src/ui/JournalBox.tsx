@@ -5,7 +5,6 @@ import { ScrollJump, toEnd } from './ScrollJump';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
-import { Placeholder } from '@tiptap/extensions';
 import { useEffect, useRef, useState } from 'react';
 import { diaryVault, mainVault } from '../domain/access';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
@@ -96,14 +95,30 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   // The vault to unlock before the text can be saved (a `#diary` line, say); its PIN is asked for right above the box.
   const [unlock, setUnlock] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const plusRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!plusOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (plusRef.current && !plusRef.current.contains(e.target as Node)) setPlusOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlusOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [plusOpen]);
 
   const todoFirst = effectiveType(filter) === 'todo';
-  const diaryId = diaryVault(vaults, accountId)?.id;
-  const diary = !!diaryId && filter.vaultId === diaryId;
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? mainVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, diary, filter, saving, vaults, sharedInto });
-  latest.current = { index, today, photoVault, diary, filter, saving, vaults, sharedInto };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -216,9 +231,6 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: { levels: [2, 3] }, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
-      Placeholder.configure({
-        placeholder: ({ editor: e }) => (e.isActive('taskItem') ? 'Todo · @ for a due date, time or repeat' : latest.current.diary ? 'Write in the diary' : 'Write a note · [] todo · #tag · / for more'),
-      }),
       Photo,
       FileBlock,
       CodeHighlight,
@@ -313,34 +325,80 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
           void submit();
         }}
       >
-        <button
-          type="button"
-          className={`composer__kind${todo ? ' is-active' : ''}`}
-          aria-pressed={todo}
-          aria-label="Todo"
-          title={todo ? 'Writing todos' : 'Make it a todo'}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => editor?.chain().focus().toggleTaskList().run()}
-        >
-          <Icon name="todo" size={20} />
-        </button>
+        <div className="composer__plus" ref={plusRef}>
+          <button
+            type="button"
+            className={`composer__kind${todo ? ' is-active' : ''}`}
+            aria-haspopup="menu"
+            aria-expanded={plusOpen}
+            aria-label="Add"
+            title={todo ? 'Add · writing todos' : 'Add'}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setPlusOpen((o) => !o)}
+          >
+            <Icon name="plus" size={20} />
+          </button>
+          {plusOpen && (
+            <div className="style-menu style-menu--up composer__menu" role="menu">
+              <div className="style-menu__group">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={todo}
+                  className="composer__menu-item"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPlusOpen(false);
+                    editor?.chain().focus().toggleTaskList().run();
+                  }}
+                >
+                  <Icon name="todo" size={18} />
+                  <span>Todo</span>
+                  {todo && <Icon name="check" size={16} />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="composer__menu-item"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPlusOpen(false);
+                    photoInput.pick();
+                  }}
+                >
+                  <Icon name="image" size={18} />
+                  <span>Photo or video</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="composer__menu-item"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPlusOpen(false);
+                    photoInput.pickFile();
+                  }}
+                >
+                  <Icon name="attach" size={18} />
+                  <span>Attach a file</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
         {/* Its voice messages are transcribed here, before it's saved, for the vault it will be saved in. */}
         <FileVault.Provider value={photoVault}>
           <EditorContent editor={editor} className="composer__editor" />
         </FileVault.Provider>
         {textMenu.view}
-        <button type="button" className="composer__kind" aria-label="Add a photo or video" title="Add a photo or video" onMouseDown={(e) => e.preventDefault()} onClick={photoInput.pick}>
-          <Icon name="image" size={20} />
-        </button>
-        <button type="button" className="composer__kind" aria-label="Attach a file" title="Attach a file" onMouseDown={(e) => e.preventDefault()} onClick={photoInput.pickFile}>
-          <Icon name="attach" size={20} />
-        </button>
         <button type="button" className={`composer__kind${photoInput.recording ? ' is-active' : ''}`} aria-label="Record a voice message" title="Record a voice message" onMouseDown={(e) => e.preventDefault()} onClick={photoInput.record}>
           <Icon name="mic" size={20} />
         </button>
-        <button type="submit" className="composer__send" aria-label="Save" disabled={empty || saving}>
-          <Icon name="send" size={20} />
-        </button>
+        {!empty && (
+          <button type="submit" className="composer__send" aria-label="Save" disabled={saving}>
+            <Icon name="send" size={20} />
+          </button>
+        )}
         {photoInput.input}
         {/* Back to where the newest entries are: the bottom in a chat, the top in other orders. */}
         <ScrollJump to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />

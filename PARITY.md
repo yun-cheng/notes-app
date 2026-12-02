@@ -102,7 +102,7 @@ _Last checked 2026-12-03._
 
 | Web behavior | Mac | iPhone | Android | How |
 |---|---|---|---|---|
-| Placeholder "Write a note · [] todo · #tag · / for more" | ✅ | ✅ | ✅ | T |
+| No placeholder hint in the writing box (keeps a single line on small phones); toggling todo causes no UI shift | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | C |
 | Enter saves, Shift+Enter a new line; on a phone Return is a new line and the arrow saves | ✅ | ✅ | ✅ | C |
 | `#` suggests tags, with a new one offered | ✅ | ✅ | ✅ | T |
 | `@` suggests today, tomorrow, the next six weekdays, a typed time and repeats | ✅ | ✅ | ✅ | T |
@@ -110,7 +110,7 @@ _Last checked 2026-12-03._
 | Typed `- `, `1. `, `> `, `#` become lists, quotes and headings | ✅ | ✅ | ✅ | C |
 | A draft is kept per view and follows the account to its other devices | ✅ | ✅ | ✅ | C |
 | Pasting keeps formatting; a chip offers Markdown or plain instead | ✅ (since 2026-12-03: open entry and writing box honor Paste as and offer the other distinct styles via a chip; code blocks keep text as is) (C) | ✅ (since 2026-12-03: reads pasted formatting from the editor directly without triggering iOS's Allow Paste prompt) (C) | ✅ (since 2026-12-03: HTML formatting, Markdown and plain text in open entry and writing box, with post-paste style chip) (T/C) | T/C |
-| Buttons for a todo, a photo or video, a file and a voice message, beside Save | ✅ (T) | ✅ | ✅ | C |
+| `+` menu holds Todo, Photo or video and Attach a file (tinted when writing todos); voice mic sits beside the input; Save shows only once there's something to save | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | C |
 | A pasted picture, or a picture's address alone, becomes a photo; typing goes on after it | ✅ (since 2026-11-28: pasted images, files, HTML pictures and picture URLs) (C) | ✅ (since 2026-11-28: pasted images, HTML pictures and picture URLs without prompting until Paste is pressed) (C) | ✅ (since 2026-11-28: ReceiveContent images/HTML pictures and pasted/shared picture URLs) (T/C) | T/C |
 
 ## Open entry

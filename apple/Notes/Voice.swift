@@ -671,10 +671,13 @@ struct VoiceRecordButton: View {
 
     var body: some View {
         Button(action: begin) {
-            Image(systemName: recording.isRecording ? "mic.fill" : "mic").foregroundStyle(recording.isRecording ? Theme.accent : Theme.muted)
+            Image(systemName: recording.isRecording ? "mic.fill" : "mic")
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(recording.isRecording ? Theme.accentSoft : .clear))
+                .foregroundStyle(recording.isRecording ? Theme.accent : Theme.muted)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .padding(.bottom, 8)
         .help("Record a voice message")
         .accessibilityLabel("Record a voice message")
         .onChange(of: start) { begin() }

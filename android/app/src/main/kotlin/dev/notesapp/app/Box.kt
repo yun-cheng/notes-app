@@ -40,7 +40,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import kotlinx.coroutines.Dispatchers
@@ -278,20 +277,49 @@ fun JournalBox(filter: StreamFilter) {
             PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
         }
         val empty = text.isBlank() && attached.isEmpty()
+        var plusOpen by remember { mutableStateOf(false) }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface).border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(22.dp))
-                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                if (todos) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (todos) "Every line is a todo" else "Write todos",
-                Modifier.padding(bottom = 6.dp).size(24.dp).clip(CircleShape).clickable { todos = !todos }, tint = if (todos) Theme.accent else Theme.muted,
-            )
+            Box {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape)
+                        .background(if (todos) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable { plusOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Add, if (todos) "Add · writing todos" else "Add", Modifier.size(22.dp), tint = if (todos) Theme.accent else Theme.muted)
+                }
+                DropdownMenu(plusOpen, { plusOpen = false }, containerColor = Theme.raised) {
+                    DropdownMenuItem(
+                        text = { Text("Todo", color = if (todos) Theme.accent else Theme.text) },
+                        leadingIcon = {
+                            Icon(
+                                if (todos) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+                                tint = if (todos) Theme.accent else Theme.muted,
+                            )
+                        },
+                        onClick = { plusOpen = false; todos = !todos },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Photo or video") },
+                        leadingIcon = { Icon(Icons.Outlined.Photo, null, tint = Theme.muted) },
+                        onClick = { plusOpen = false; pickers.photos() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Attach a file") },
+                        leadingIcon = { Icon(Icons.Outlined.AttachFile, null, tint = Theme.muted) },
+                        onClick = { plusOpen = false; pickers.files() },
+                    )
+                }
+            }
             BasicTextField(
                 state = textState,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 8.dp)
+                    .padding(vertical = 7.dp)
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
                     .contentReceiver { transferable ->
@@ -329,19 +357,14 @@ fun JournalBox(filter: StreamFilter) {
                 textStyle = TextStyle(color = Theme.text, fontSize = 16.sp),
                 cursorBrush = SolidColor(Theme.accent),
                 lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
-                decorator = TextFieldDecorator { inner ->
-                    val hint = if (todos) "Todo · @ for a due date, time or repeat" else if (model.diaryVault?.id == targetVault) "Write in the diary" else "Write a note · [] todo · #tag · / for more"
-                    if (text.isEmpty()) Text(hint, color = Theme.muted, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    inner()
-                },
             )
-            Icon(Icons.Outlined.Photo, "Add photos", Modifier.padding(bottom = 8.dp).size(22.dp).clickable { pickers.photos() }, tint = Theme.muted)
-            Icon(Icons.Outlined.AttachFile, "Attach a file", Modifier.padding(bottom = 8.dp).size(22.dp).clickable { pickers.files() }, tint = Theme.muted)
             VoiceRecordButton(targetVault, recording, recordNow) { attached.add(it) }
-            Box(
-                Modifier.size(34.dp).clip(CircleShape).background(if (empty) Theme.sunken else Theme.accent).clickable(enabled = !empty) { send() },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = if (empty) Theme.muted else Theme.onAccent) }
+            if (!empty) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { send() },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
+            }
         }
     }
     }

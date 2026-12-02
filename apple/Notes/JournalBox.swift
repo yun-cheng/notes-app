@@ -65,20 +65,32 @@ struct JournalBox: View {
                     Spacer()
                 }
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                Button { todos.toggle() } label: {
-                    Image(systemName: todos ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.title3)
+            let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty
+            HStack(alignment: .bottom, spacing: 6) {
+                Menu {
+                    Toggle(isOn: $todos) { Label("Todo", systemImage: "checkmark.circle") }
+                    Button { pickingPhotos = true } label: { Label("Photo or video", systemImage: "photo") }
+                    Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(todos ? Theme.accentSoft : .clear))
                         .foregroundStyle(todos ? Theme.accent : Theme.muted)
+                        .contentShape(Circle())
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .help(todos ? "Every line is a todo" : "Write todos")
-                .accessibilityLabel("Todos")
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(todos ? "Add · writing todos" : "Add")
+                .accessibilityLabel("Add")
                 #if os(macOS)
-                TextField(placeholder, text: $text, axis: .vertical)
+                TextField("", text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .focused($focused)
+                    .accessibilityLabel("Write in the journal")
                     // A picture or file pasted in is added to the box, as on the web; text pastes where the cursor is.
                     .onPasteCommand(of: [.image, .fileURL]) { _ in pasteFromClipboard() }
                     .onKeyPress(.return, phases: .down) { press in
@@ -93,7 +105,6 @@ struct JournalBox: View {
                 #else
                 IOSBoxTextView(
                     text: $text,
-                    placeholder: placeholder,
                     focusTrigger: model.focusBox,
                     onFocusChange: { focused = $0 },
                     onPasteImage: { addImageData($0) },
@@ -110,33 +121,23 @@ struct JournalBox: View {
                         }
                     }
                 )
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
                 #endif
-                PhotosPicker(selection: $picking, matching: .any(of: [.images, .videos])) {
-                    Image(systemName: "photo").foregroundStyle(Theme.muted)
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 8)
-                .accessibilityLabel("Add photos")
-                Button { importing = true } label: { Image(systemName: "paperclip").foregroundStyle(Theme.muted) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Attach a file")
-                    .padding(.bottom, 8)
                 VoiceRecordButton(vaultId: targetVault, recording: recording, start: recordNow) { node in attached.append(node) }
-                Button(action: send) {
-                    let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty
-                    Image(systemName: "arrow.up")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(empty ? Theme.sunken : Theme.accent))
-                        .foregroundStyle(empty ? Theme.muted : Theme.onAccent)
+                if !empty {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(Theme.accent))
+                            .foregroundStyle(Theme.onAccent)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Save")
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Save")
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 6)
+            .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: 22).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: 22).stroke(focused ? Theme.accent : Theme.line))
@@ -208,12 +209,6 @@ struct JournalBox: View {
                 send()
             }
         }
-    }
-
-    private var placeholder: String {
-        if todos { return "Todo · @ for a due date, time or repeat" }
-        if model.diaryVault.map({ $0.id == targetVault }) == true { return "Write in the diary" }
-        return "Write a note · [] todo · #tag · / for more"
     }
 
     /// What's typed after a / that starts the last line, while the box's menu of things to add is open.
@@ -838,7 +833,6 @@ import UIKit
 /// URLs without prompting the clipboard until the user explicitly chooses Paste, keeping focus so typing goes on.
 private struct IOSBoxTextView: UIViewRepresentable {
     @Binding var text: String
-    let placeholder: String
     let focusTrigger: Int
     let onFocusChange: (Bool) -> Void
     let onPasteImage: (Data) -> Void
@@ -855,14 +849,11 @@ private struct IOSBoxTextView: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.textColor = UIColor(Theme.text)
         view.tintColor = UIColor(Theme.accent)
+        view.accessibilityLabel = "Write in the journal"
         view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.placeholderLabel.text = placeholder
-        view.placeholderLabel.font = view.font
-        view.placeholderLabel.textColor = UIColor(Theme.muted)
-        view.placeholderLabel.isHidden = !text.isEmpty
         view.onPaste = { [weak coordinator = context.coordinator] in
             coordinator?.handlePaste(in: view) ?? false
         }
@@ -876,8 +867,6 @@ private struct IOSBoxTextView: UIViewRepresentable {
             view.text = text
             view.invalidateIntrinsicContentSize()
         }
-        view.placeholderLabel.text = placeholder
-        view.placeholderLabel.isHidden = !view.text.isEmpty
         if context.coordinator.lastFocusTrigger != focusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
             if focusTrigger > 0 && !view.isFirstResponder { view.becomeFirstResponder() }
@@ -905,7 +894,6 @@ private struct IOSBoxTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             let value = textView.text ?? ""
-            (textView as? PasteAwareTextView)?.placeholderLabel.isHidden = !value.isEmpty
             if parent.text != value { parent.text = value }
         }
 
@@ -942,20 +930,10 @@ private struct IOSBoxTextView: UIViewRepresentable {
 
 private final class PasteAwareTextView: UITextView {
     var onPaste: (() -> Bool)?
-    let placeholderLabel = UILabel()
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
-        placeholderLabel.numberOfLines = 1
-        placeholderLabel.lineBreakMode = .byTruncatingTail
-        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         clipsToBounds = true
-        addSubview(placeholderLabel)
-        NSLayoutConstraint.activate([
-            placeholderLabel.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor),
-            placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.trailingAnchor),
-            placeholderLabel.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor, constant: 6),
-        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }

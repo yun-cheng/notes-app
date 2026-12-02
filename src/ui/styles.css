@@ -786,10 +786,10 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .stream:has(~ .journal-dock--bare) { justify-content: flex-start; }
 .composer {
   position: relative;
-  display: flex; align-items: flex-end; gap: 6px; padding: 4px 4px 4px 14px;
+  display: flex; align-items: flex-end; gap: 4px; min-height: 46px; padding: 4px 6px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 2px 10px rgb(0 0 0 / 6%);
 }
-.composer--view-only { align-items: center; gap: 8px; min-height: 46px; padding-block: 0; color: var(--muted); font-size: 14px; }
+.composer--view-only { align-items: center; gap: 8px; min-height: 46px; padding: 0 6px 0 14px; color: var(--muted); font-size: 14px; }
 .composer--view-only p { flex: 1; min-width: 0; margin: 0; }
 /* As tall as the writing box it stands in for, so turning view only on or off doesn't move it. */
 .composer--view-only .btn { min-height: 36px; }
@@ -842,9 +842,8 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 }
 .composer:focus-within { border-color: var(--accent); }
 .composer__editor { flex: 1; min-width: 0; max-height: 40dvh; overflow-y: auto; }
-.composer__prose { min-height: 36px; padding: 7px 0; outline: none; line-height: 1.4; overflow-wrap: anywhere; }
+.composer__prose { min-height: 36px; padding: 7px 0; outline: none; line-height: 22px; overflow-wrap: anywhere; }
 .composer__prose p { margin: 0; }
-.composer__prose .is-empty::before { content: attr(data-placeholder); float: left; height: 0; color: var(--muted); pointer-events: none; }
 .composer__prose ul, .composer__prose ol { margin: 0; padding-left: 22px; }
 .composer__prose blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
 .composer__prose h2, .composer__prose h3 { margin: 0; font-size: 17px; }
@@ -852,7 +851,8 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .prose ul[data-type="taskList"], .composer__prose ul[data-type="taskList"] { padding-left: 0; list-style: none; }
 .prose ul[data-type="taskList"] ul[data-type="taskList"] { margin-top: 0.2em; }
 .prose ul[data-type="taskList"] > li, .composer__prose ul[data-type="taskList"] > li { display: flex; align-items: flex-start; gap: 8px; }
-.prose ul[data-type="taskList"] > li > label, .composer__prose ul[data-type="taskList"] > li > label { flex: none; margin-top: 2px; }
+.prose ul[data-type="taskList"] > li > label { flex: none; margin-top: 2px; }
+.composer__prose ul[data-type="taskList"] > li > label { flex: none; display: flex; align-items: center; height: 22px; margin-top: 0; }
 .prose ul[data-type="taskList"] > li > label input, .composer__prose ul[data-type="taskList"] > li > label input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
 .prose ul[data-type="taskList"] > li > div, .composer__prose ul[data-type="taskList"] > li > div { flex: 1; min-width: 0; }
 .prose ul[data-type="taskList"] > li[data-checked="true"] > div, .composer__prose ul[data-type="taskList"] > li[data-checked="true"] > div { color: var(--muted); }
@@ -861,8 +861,16 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .token { border-radius: 4px; padding: 0 2px; }
 .token--tag { background: var(--accent-soft); color: var(--accent); }
 .token--date { background: var(--sunken); color: var(--text); font-weight: 600; }
-.composer__kind { display: inline-grid; place-items: center; width: 32px; height: 36px; margin-left: -10px; flex: none; border-radius: 50%; color: var(--muted); }
-.composer__kind.is-active { color: var(--accent); }
+.composer__plus { position: relative; flex: none; }
+.style-menu.composer__menu { left: 0; right: auto; bottom: calc(100% + 8px); width: 200px; }
+.style-menu__group > .composer__menu-item { gap: 10px; padding: 0 10px; }
+.style-menu__group > .composer__menu-item[aria-checked="true"]::before { content: none; }
+.style-menu__group > .composer__menu-item > svg:first-child { color: var(--muted); flex: none; }
+.style-menu__group > .composer__menu-item[aria-checked="true"] > svg { color: var(--accent); }
+.style-menu__group > .composer__menu-item > svg:last-child:not(:first-child) { margin-left: auto; }
+.composer__kind { display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; color: var(--muted); }
+.composer__kind:hover { background: var(--sunken); color: var(--text); }
+.composer__kind.is-active { background: var(--accent-soft); color: var(--accent); }
 .composer__send { display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
 @media (min-width: 860px) {
   .page:has(> .stream) { min-height: calc(100dvh - 12px); }

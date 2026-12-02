@@ -621,10 +621,17 @@ fun VoiceRecordButton(vaultId: String, recording: VoiceRecording, start: Int = 0
     }
     // The box's /voice starts recording.
     LaunchedEffect(start) { if (start > 0) press() }
-    Icon(
-        if (recording.isRecording) Icons.Filled.Mic else Icons.Outlined.Mic, "Record a voice message",
-        Modifier.padding(bottom = 8.dp).size(22.dp).clickable { press() }, tint = if (recording.isRecording) Theme.accent else Theme.muted,
-    )
+    Box(
+        Modifier.size(34.dp).clip(CircleShape)
+            .background(if (recording.isRecording) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable { press() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (recording.isRecording) Icons.Filled.Mic else Icons.Outlined.Mic, "Record a voice message",
+            Modifier.size(22.dp), tint = if (recording.isRecording) Theme.accent else Theme.muted,
+        )
+    }
 }
 
 /** Records from the microphone at the rate the transcriber hears, keeping the samples, and makes an AAC file of them. */

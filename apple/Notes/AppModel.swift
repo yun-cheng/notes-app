@@ -97,6 +97,14 @@ final class AppModel {
     @ObservationIgnored var pinFailures = 0
     @ObservationIgnored var pinBlockedUntil = Date.distantPast
     private(set) var sync: SyncEngine?
+    @ObservationIgnored private var live: LiveSync?
+    @ObservationIgnored private var liveActive = true
+
+    func setLiveActive(_ active: Bool) {
+        liveActive = active
+        guard let live else { return }
+        Task { if active { await live.start() } else { await live.stop() } }
+    }
     /// What a toast says, with an action to undo, for a moment.
     var toast: Toast?
     /// The page shown, and the entry open over it.
@@ -233,6 +241,7 @@ final class AppModel {
 
     /// Opens an account's database and starts syncing it.
     private func open(account: Account, token: String) async {
+        if let old = live { await old.stop(); live = nil }
         sync = nil
         openVaults = []
         openStacks = []
@@ -262,12 +271,24 @@ final class AppModel {
         if let id = try? await repo.deviceId() { device = (id, Self.deviceName) }
         let engine = SyncEngine(repo: repo, api: ServerAPI(site: site, token: token, device: device))
         sync = engine
+        let repoRef = repo
+        let liveClient = LiveSync(
+            site: site,
+            token: token,
+            getCursor: { (try? await repoRef.cursor()) ?? 0 },
+            onSync: { await engine.sync() }
+        )
+        live = liveClient
         Drafts.shared.accountId = account.id
         Drafts.shared.api = ServerAPI(site: site, token: token, device: device)
         phase = .signedIn
         await refresh()
         await engine.sync()
-        if engine.state == .signedOut { signOut() }
+        if engine.state == .signedOut {
+            signOut()
+        } else if liveActive {
+            await liveClient.start()
+        }
     }
 
     /// Signed in, on its own or as another account: it goes first in the list, and is opened.
@@ -294,6 +315,9 @@ final class AppModel {
         let old = repo
         // Its photos and files on this device: what its cards hold, read before they go.
         let held = Set(cards.flatMap { c in ([c.content] + c.morePages).flatMap { p in Doc.photoIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) } } })
+        let oldLive = live
+        live = nil
+        if let oldLive { Task { await oldLive.stop() } }
         account = nil
         sync = nil
         cards = []

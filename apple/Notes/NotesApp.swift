@@ -29,11 +29,15 @@ struct NotesApp: App {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.newDay()
+                model.setLiveActive(true)
                 Task { await model.sync?.sync() }
                 VaultActivity.watch(model)
             }
             // Gone to the background, every private vault locks, as the web's do when the page is hidden.
-            if phase == .background { model.lockAll() }
+            if phase == .background {
+                model.setLiveActive(false)
+                model.lockAll()
+            }
             #if os(iOS)
             if phase == .background { BackgroundSync.plan() }
             #endif

@@ -7,6 +7,7 @@ import type { AppEnv, Database, Statement } from './db';
 import { unshare } from './shares';
 import { deviceOf, recordVersions, type Device, type Written } from './versions';
 import { syncReminders } from './reminders';
+import { notifyVaultMembers } from './live';
 
 interface CardRow extends Omit<CardRecord, 'deleted'> {
   deleted: number;
@@ -160,6 +161,12 @@ export async function pushRecords(
     await recordVersions(db, userId, written, via, device).catch((err) => console.error('Could not record versions', err));
     // So are reminders.
     await syncReminders(db, written.map((w) => w.record)).catch((err) => console.error('Could not note reminders', err));
+    // Wake any connected live sync streams for the touched vaults (including the previous vault on moves).
+    if (written.length) {
+      const vaults = written.flatMap((w) => [w.record.vault_id, ...(w.previous?.vault_id ? [w.previous.vault_id] : [])]);
+      const cards = written.map((w) => w.record.id);
+      await notifyVaultMembers(db, vaults, cards).catch((err) => console.error('Could not notify live streams', err));
+    }
   }
   return records.map((r) => results.get(r.id)!);
 }

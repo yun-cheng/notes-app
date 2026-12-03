@@ -94,6 +94,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        model.setLiveActive(false)
         // The screen going off locks them too.
         if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) model.lockAll()
     }
@@ -102,6 +103,7 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         ownScreen = false
         model.newDay()
+        model.setLiveActive(true)
         // Initial launch already runs refresh() + sync() in AppModel.begin(); avoid contending with it on first resume.
         if (model.loaded) model.scope.launchSync(model)
     }

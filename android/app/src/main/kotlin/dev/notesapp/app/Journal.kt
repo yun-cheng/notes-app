@@ -138,14 +138,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(filter) { model.replyingTo = null }
-    // Poll every 4 seconds while viewing an open shared vault so group chat feels live.
-    LaunchedEffect(liveSharedVault?.id) {
-        val vault = liveSharedVault ?: return@LaunchedEffect
-        while (true) {
-            kotlinx.coroutines.delay(4_000)
-            if (model.vault(vault.id) != null) model.sync?.sync()
-        }
-    }
     // Mark the open shared vault read up to its newest entry.
     LaunchedEffect(liveSharedVault?.id, all.size, all.lastOrNull()?.card?.createdAt) {
         val vault = liveSharedVault ?: return@LaunchedEffect

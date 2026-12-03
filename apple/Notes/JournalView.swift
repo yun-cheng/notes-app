@@ -5,7 +5,6 @@ import SwiftUI
 /// as the web app's `journal.tsx`. A filter row narrows it; the sidebar narrows it to a tag or a vault.
 struct JournalView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.phoneHeader) private var phoneHeader
@@ -348,15 +347,6 @@ struct JournalView: View {
         .onChange(of: filter) { _, f in
             shown = Self.pageSize
             if isPage { model.page = .journal(f) }
-        }
-        // Poll every 4 seconds while viewing an open shared vault so group chat feels live.
-        .task(id: "\(liveSharedVault?.id ?? "")|\(scenePhase == .active)") {
-            guard liveSharedVault != nil, scenePhase == .active else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
-                guard !Task.isCancelled else { break }
-                await model.sync?.sync()
-            }
         }
         // Mark the open shared vault read up to its newest entry.
         .task(id: "\(liveSharedVault?.id ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {

@@ -70,7 +70,7 @@ _Last updated 2026-12-03._
 
 | Telegram feature | Status | How `notes-app` handles it today |
 |---|---|---|
-| Live message delivery | ⚠️ | Active open shared vaults poll sync every 4 seconds (feels near-live with zero extra server infrastructure), rather than instant WebSocket/SSE push. |
+| Live message delivery | ✅ | Server-Sent Events stream (`/api/sync/events`) delivers new messages and comments live while active in the foreground (<10ms within the same Worker isolate, ≤1s across isolates, works on Cloudflare Workers Free & Paid without Durable Objects). |
 | Push notifications for new messages / replies | ❌ | Web Push / native notifications currently exist for todo due-date reminders, not yet for incoming chat messages or replies in shared vaults. |
 | Delivery & read receipts (`✓` / `✓✓`, "Seen by") | ⚠️ | Sync icon shows local-unsynced vs. synced to server; no per-recipient read receipts (`✓✓`) or "Seen by…" list. |
 | Typing & recording indicators ("Sam is typing…") | ❌ | Not supported (would need lightweight ephemeral presence or WebSockets). |

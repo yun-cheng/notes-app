@@ -9,6 +9,7 @@ import { DexieStore } from '../storage/dexieStore';
 import { localStorageJournal } from '../storage/journal';
 import { CardRepository, isSealed } from '../storage/repository';
 import { SyncEngine, type SyncStatus } from '../sync/engine';
+import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
 import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, sendDrafts } from '../sync/http';
 import { AttachmentKeeper } from '../photos/keeper';
@@ -449,12 +450,15 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
     let stopSync: (() => void) | null = null;
     let stopPhotos: (() => void) | null = null;
+    let stopLive: (() => void) | null = null;
+    const live = new LiveSync(accountId, () => repo.getCursor(), () => engine.sync());
     repo
       .init()
       .then(() => {
         if (!active) return;
         stopSync = engine.start();
         stopPhotos = photos.start();
+        stopLive = live.start();
       })
       .catch((e: unknown) => setError(String(e)));
     void navigator.storage?.persist?.();
@@ -483,8 +487,9 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       stopLocks();
       stopSync?.();
       stopPhotos?.();
+      stopLive?.();
     };
-  }, [repo, engine, locks, photos, unsynced]);
+  }, [repo, engine, locks, photos, unsynced, accountId]);
 
   current.current = value;
   // Told after the change is drawn, so what reads it sees the same cards as what's drawn around it.

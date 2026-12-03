@@ -24,6 +24,7 @@ import { memberRoutes } from './members';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
 import { publicRoutes, shareRoutes } from './shares';
 import { syncRoutes } from './sync';
+import { liveRoutes } from './live';
 import { reminderRoutes } from './reminders';
 import { listVaults, vaultRoutes } from './vaults';
 import { versionRoutes } from './versions';
@@ -197,6 +198,7 @@ export function createApp({
 
   vaultRoutes(app, now);
   syncRoutes(app, now);
+  liveRoutes(app);
   versionRoutes(app);
   aiSessionRoutes(app, now);
   photoRoutes(app, googleFetch, now);

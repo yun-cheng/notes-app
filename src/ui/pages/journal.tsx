@@ -46,7 +46,7 @@ export function JournalPage() {
 
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
-  const { index, vaults, locked, accountId, sharedInto, engine } = useCards();
+  const { index, vaults, locked, accountId, sharedInto } = useCards();
   const viewOnly = useViewOnly();
   const today = useToday();
   const filter = useJournalFilter();
@@ -77,19 +77,6 @@ function JournalStream() {
   useEffect(() => setReplyingTo(null), [filterKey]);
   const chatRoom = !!vault && (vault.members ?? 1) > 1 && (filter.sort ?? 'written') === 'written' && !filter.board;
   const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
-  // Poll sync every 4 seconds while viewing a shared vault so group chat feels live.
-  useEffect(() => {
-    if (!liveSharedVaultId) return;
-    const poll = () => {
-      if (document.visibilityState === 'visible') void engine.sync();
-    };
-    const timer = window.setInterval(poll, 4000);
-    document.addEventListener('visibilitychange', poll);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', poll);
-    };
-  }, [liveSharedVaultId, engine]);
   // Mark a shared vault read up to its newest visible entry while it is open.
   useEffect(() => {
     if (!liveSharedVaultId) return;

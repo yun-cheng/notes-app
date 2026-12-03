@@ -163,6 +163,13 @@ class AppModel(private val context: Context, val site: String) {
     internal var pinFailures = 0
     internal var pinBlockedUntil = 0L
     var sync by mutableStateOf<SyncEngine?>(null); private set
+    private var live: dev.notesapp.core.LiveSync? = null
+    private var liveActive = true
+
+    fun setLiveActive(active: Boolean) {
+        liveActive = active
+        if (active) live?.start() else live?.stop()
+    }
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
     var toast by mutableStateOf<Toast?>(null)
     var page by mutableStateOf<Page>(Page.Journal())
@@ -280,6 +287,16 @@ class AppModel(private val context: Context, val site: String) {
         device = repo.deviceId() to deviceName
         val engine = SyncEngine(repo, ServerApi(site, token, device))
         sync = engine
+        live?.stop()
+        val repoRef = repo
+        val liveClient = dev.notesapp.core.LiveSync(
+            site = site,
+            token = token,
+            scope = scope,
+            getCursor = { repoRef.cursor() },
+            onSync = { engine.sync() },
+        )
+        live = liveClient
         watching?.cancel()
         watching = scope.launch { engine.status.collectLatest { syncStatus = it; it.problem?.let { p -> android.util.Log.w("Notes", "Sync: $p") } } }
         Drafts.start(this, account.id)
@@ -287,6 +304,7 @@ class AppModel(private val context: Context, val site: String) {
         refresh()
         engine.sync()
         if (engine.status.value.state == SyncEngine.State.signedOut) signOut()
+        else if (liveActive) liveClient.start()
     }
 
     /**
@@ -321,6 +339,8 @@ class AppModel(private val context: Context, val site: String) {
         val engine = sync
         // Its photos and files on this device: what its cards hold, read before they go.
         val held = cards.flatMap { c -> (listOf(c.content) + c.morePages).flatMap { p -> Doc.photoIds(p) + Doc.files(p).flatMap { f -> listOfNotNull(f.id, f.poster) } } }.toSet()
+        live?.stop()
+        live = null
         account = null
         vaultSeen = emptyMap()
         sync = null

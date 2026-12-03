@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import type { CommentCount } from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH, writableVault } from './access';
 import type { AppEnv, Database } from './db';
+import { notifyVaultMembers } from './live';
 
 export interface Comment {
   id: string;
@@ -74,6 +75,8 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number) {
     await c.env.DB.prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
       .bind(crypto.randomUUID(), cardId, me, text, now())
       .run();
+    const cardRow = await c.env.DB.prepare(`SELECT vault_id FROM cards WHERE id = ?`).bind(cardId).first<{ vault_id: string }>();
+    if (cardRow) await notifyVaultMembers(c.env.DB, [cardRow.vault_id], [cardId]).catch(() => undefined);
     return c.json({ comments: await listComments(c.env.DB, cardId) }, 201);
   });
 

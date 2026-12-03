@@ -208,7 +208,7 @@ _Last checked 2026-12-03._
 | A comment written but not sent is kept for each entry on the device; resolved comments hide behind Hide resolved | ✅ | ✅ | ✅ | C |
 | Shared vault chat room: own entries align right with outgoing tint when viewing a shared vault in written order; other members' entries show sender avatar and name (grouped within 5 min), and also show sender name in the unified Journal | ✅ | ✅ | ✅ | C |
 | Reply / Quote any entry from its menu or bubble reply button: composer shows a reply banner, saved entry renders a clickable quoted strip that scrolls to and highlights the original (works offline and in encrypted vaults) | ✅ | ✅ | ✅ | C |
-| Live shared-vault chat sync (4s polling while open), unread message count badges on shared vaults in the sidebar/drawer, and member count in the room header | ✅ | ✅ | ✅ | C |
+| Live message delivery via Server-Sent Events (`/api/sync/events`) while active in the foreground, unread message count badges on shared vaults in the sidebar/drawer, and member count in the room header | ✅ | ✅ | ✅ | C |
 
 ## History and undo
 

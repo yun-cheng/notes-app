@@ -102,7 +102,7 @@ h1, h2, p { margin: 0; }
 .page__actions { display: flex; align-items: center; gap: 6px; flex: none; min-height: 40px; }
 /* A second row of the title bar: the filters, in one line that scrolls sideways, out to the screen's edges. */
 .page__head--below { flex-wrap: wrap; row-gap: 8px; }
-.page__below { flex: 0 0 100%; min-width: 0; margin: 0 -16px; }
+.page__below { flex: 0 0 calc(100% + 32px); min-width: 0; margin: 0 -16px; }
 /* A page's search (`PageSearch.tsx`), a row of the title bar above the filters. */
 .page-search { display: flex; align-items: center; gap: 8px; margin: 0 16px 8px; padding: 0 4px 0 12px; min-height: 40px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; color: var(--muted); }
 .page-search:focus-within { border-color: var(--accent); }
@@ -128,6 +128,17 @@ h1, h2, p { margin: 0; }
 .segmented.filter-switch { flex: none; padding: 2px; border: 0; border-radius: 999px; }
 .segmented.filter-switch button { min-height: 24px; padding: 0 10px; border-radius: 999px; font-size: 13px; font-weight: 400; }
 .segmented.filter-switch button[aria-pressed="true"] { font-weight: 500; }
+.segmented.filter-switch button { display: inline-flex; align-items: center; gap: 5px; }
+/* Notes, Todos and Stacks are icons, the one picked named too. */
+.segmented.filter-switch button:has(> svg:only-child) { padding: 0 8px; }
+.segmented.filter-switch button svg { flex: none; }
+/* A filter not in use is a round icon (its tooltip names it); in use it names its choice, with an × to take it off. */
+.chip.filter-chip--icon { padding: 0; }
+.filter-chip--icon .filter-chip__open, a.filter-chip--icon { justify-content: center; width: 28px; min-height: 28px; padding: 0; }
+a.filter-chip--icon { display: inline-flex; align-items: center; }
+.filter-chip--icon .filter-chip__open svg { opacity: 1; }
+.filter-chip.is-set .filter-chip__open { padding-left: 9px; }
+.filter-chip > .filter-chip__value:has(> svg) { display: inline-flex; align-items: center; gap: 5px; padding-left: 9px; }
 .filter-chip--clear-all { padding: 0 10px; border: 1px dashed var(--line); background: none; text-decoration: none; }
 .filter-chip--toggle { padding: 0 10px; text-decoration: none; }
 .filter-chip--toggle:hover { color: var(--text); }
@@ -951,6 +962,12 @@ button.tag-scope { max-width: 12em; overflow: hidden; text-overflow: ellipsis; w
 /* Journal filters: in the sidebar on a computer, in a sheet on a phone */
 .filters { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .filters__body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }
+/*
+ * In the sidebar its scroll bar sits at the sidebar's edge, thin, and only shows while the list is pointed at: with a
+ * mouse plugged in, macOS shows scroll bars all the time, and a full one inside the sidebar's margin looked stray.
+ */
+.sidebar .filters__body { margin-right: -12px; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.sidebar .filters__body:hover { scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
 .filters .sidebar__group { margin-top: 14px; }
 .filters .sidebar__group:first-child { margin-top: 4px; }
 .filters .sidebar__group h2 { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px 4px; }

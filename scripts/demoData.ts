@@ -326,6 +326,42 @@ async function sharedEncrypted(samDraft: (id: string, vaultId: string, when: num
   }
 }
 
+/**
+ * Spaces as chat rooms, with what their admins and members set. Sam's Neighbours lets you write in it, with a
+ * description, slow mode and only admins pinning, and a message Sam pinned; Sam's School news only lets its admins
+ * post, so it has no writing box for you. Your Family is pinned to the top of your list and tells you only of replies,
+ * at most every 5 minutes; Work is muted for a week. A Home folder holds Family and Health, kept beside any folder of
+ * your own.
+ */
+async function chatRooms(family: string, work: string, health: string, samDraft: (id: string, vaultId: string, when: number, payload: CardPayload) => Draft, author: { id: string; name: string }) {
+  const { vaults } = await call<SessionInfo>(SAM, '/me');
+  const room = async (name: string, chat: Record<string, unknown>) => {
+    const vault = vaults.find((v) => v.name === name && v.owner_id === SAM.id) ?? (await call<Vault>(SAM, '/vaults', { name }));
+    await call(SAM, `/vaults/${vault.id}`, { chat }, 'PATCH');
+    await call(SAM, `/vaults/${vault.id}/members`, { email: DEMO.email, role: 'editor' });
+    return vault;
+  };
+  const neighbours = await room('Neighbours', { description: 'Our street: parcels, parking and the summer party.', slowModeSeconds: 30, onlyAdminsPin: true });
+  const school = await room('School news', { description: 'Term dates and trips, from the class reps.', onlyAdminsPost: true });
+  const message = (id: string, vaultId: string, when: number, words: string, extra: Partial<NoteCard> = {}) =>
+    samDraft(id, vaultId, when, { type: 'note', title: '', tags: [], createdAt: when, author, content: lines(words), ...extra });
+  await push(
+    SAM,
+    [
+      message('demo-sam-neighbours-rules', neighbours.id, at(6, 9, 0), 'Bins go out Thursday night. Please keep the drive clear for the van on Fridays.', { pinnedAt: at(6, 9, 1) }),
+      message('demo-sam-neighbours-party', neighbours.id, at(1, 18, 30), 'Street party on the 21st! Bring a dish if you can.'),
+      message('demo-sam-school-trip', school.id, at(2, 8, 15), 'The museum trip is on Wednesday. Packed lunch, and back by 3.'),
+    ],
+    new Map(),
+  );
+
+  await call(DEMO, `/vaults/${family}`, { pinned_at: at(9, 9), notify: { mode: 'replies', throttleSeconds: 300 } }, 'PATCH');
+  await call(DEMO, `/vaults/${work}`, { notify: { mode: 'all', mutedUntil: Date.now() + 7 * 24 * 3600_000 } }, 'PATCH');
+  const { folders = [] } = await call<{ folders?: { id: string; name: string; vaultIds: string[] }[] }>(DEMO, '/shared');
+  const home = { id: 'demo-folder-home', name: 'Home', vaultIds: [family, health] };
+  await call(DEMO, '/chat-folders', { folders: [...folders.filter((f) => f.id !== home.id), home] }, 'PUT');
+}
+
 // ---- The demo ----
 
 export async function seed() {
@@ -768,7 +804,8 @@ export async function seed() {
   // Years of history behind all that (`demoHistory.ts`): about 10,000 entries in every vault, two more of which hold
   // it: Work, shared with Sam to edit, and Projects.
   const workVault = vaults.find((v) => v.name === 'Work' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Work' }));
-  await call(DEMO, `/vaults/${workVault.id}/members`, { email: SAM.email, role: 'editor' });
+  // Sam is an admin in it: Sam can rename it, set its room rules and manage its other members.
+  await call(DEMO, `/vaults/${workVault.id}/members`, { email: SAM.email, role: 'admin' });
   const projects = vaults.find((v) => v.name === 'Projects' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Projects' }));
   const past = history(
     { personal, family: family.id, work: workVault.id, projects: projects.id, diary: diaryKey ? diaryVault : null, health: health.encryption ? null : health.id },
@@ -866,6 +903,7 @@ export async function seed() {
   await call(SAM, `/cards/${launch}/comments`, { body: 'Who writes the help center articles?' });
   await call(DEMO, `/cards/${launch}/comments`, { body: 'Mia offered. I\'ll confirm on Monday.' });
 
+  await chatRooms(family.id, workVault.id, health.id, samDraft, samAuthor);
   await sharedEncrypted(samDraft);
 
   trashedAttachments(DEMO.id, family.id, personal);

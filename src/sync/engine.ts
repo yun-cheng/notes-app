@@ -71,6 +71,11 @@ export class SyncEngine {
     this.timer = setTimeout(() => void this.sync(), this.debounceMs);
   }
 
+  /** Resolves once no sync is running (at once if none is). */
+  settled(): Promise<void> {
+    return this.running ?? Promise.resolve();
+  }
+
   /** Runs a sync. If one is already running, another follows it. */
   sync(): Promise<void> {
     if (this.status.state === 'expired') return Promise.resolve();

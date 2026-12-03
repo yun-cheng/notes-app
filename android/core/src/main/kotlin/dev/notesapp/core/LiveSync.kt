@@ -18,14 +18,18 @@ import java.net.URL
  * Live message delivery via Server-Sent Events (`/api/sync/events`).
  * Runs while the app is in the foreground, triggering an immediate sync whenever another member writes
  * a card or posts a comment, with gentle backoff when offline or while the sync it starts keeps failing.
- * `onSync` says whether the sync worked.
+ * `onSync` is given what's new (the newest seq the server has for the account, and whether a comment came) and says
+ * whether the sync worked.
  */
+/** What a stream's `sync` event says is new. */
+data class LiveNews(val seq: Long, val comments: Boolean)
+
 class LiveSync(
     private val site: String,
     private val token: String,
     private val scope: CoroutineScope,
     private val getCursor: suspend () -> Long,
-    private val onSync: suspend () -> Boolean,
+    private val onSync: suspend (LiveNews) -> Boolean,
 ) {
     private var job: Job? = null
     @Volatile private var lastComments = 0L
@@ -57,6 +61,7 @@ class LiveSync(
             val url = URL("${site.trimEnd('/')}/api/sync/events?$query")
             var gotHello = false
             var shouldSync = false
+            var news = LiveNews(Long.MAX_VALUE, true)
             var unauthorized = false
             var conn: HttpURLConnection? = null
             try {
@@ -84,7 +89,9 @@ class LiveSync(
                                 runCatching {
                                     val obj = Json.parseToJsonElement(raw).jsonObject
                                     val comments = obj["comments"].long ?: 0L
-                                    if (comments > lastComments) lastComments = comments
+                                    val newComment = comments > lastComments
+                                    if (newComment) lastComments = comments
+                                    news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment)
                                 }
                                 if (currentEvent == "hello") {
                                     gotHello = true
@@ -107,12 +114,12 @@ class LiveSync(
 
             if (!context.isActive) break
             if (unauthorized) {
-                onSync()
+                onSync(LiveNews(Long.MAX_VALUE, true))
                 break
             }
             if (shouldSync) {
                 // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
-                if (onSync()) {
+                if (onSync(news)) {
                     failedSyncMs = 1_000L
                     delay(150)
                 } else {

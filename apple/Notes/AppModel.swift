@@ -363,7 +363,11 @@ final class AppModel {
             site: site,
             token: token,
             getCursor: { (try? await repoRef.cursor()) ?? 0 },
-            onSync: {
+            onSync: { news in
+                // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
+                // newest, there's nothing more to fetch, so it doesn't sync all over again.
+                await engine.settled()
+                if !news.comments, await engine.state == .idle, ((try? await repoRef.cursor()) ?? 0) >= news.seq { return true }
                 await engine.sync()
                 return await engine.state == .idle
             }

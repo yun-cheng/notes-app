@@ -369,7 +369,17 @@ class AppModel(private val context: Context, val site: String) {
             token = token,
             scope = scope,
             getCursor = { repoRef.cursor() },
-            onSync = { engine.sync(); engine.status.value.state == SyncEngine.State.idle },
+            onSync = { news ->
+                // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
+                // newest, there's nothing more to fetch, so it doesn't sync all over again.
+                engine.settled()
+                if (!news.comments && engine.status.value.state == SyncEngine.State.idle && repoRef.cursor() >= news.seq) {
+                    true
+                } else {
+                    engine.sync()
+                    engine.status.value.state == SyncEngine.State.idle
+                }
+            },
         )
         live = liveClient
         watching?.cancel()

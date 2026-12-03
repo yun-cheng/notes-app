@@ -42,6 +42,11 @@ public final class SyncEngine {
         }
     }
 
+    /// Returns once no sync is running (at once if none is).
+    public func settled() async {
+        if let running { await running.value }
+    }
+
     /// Runs a sync. If one is already running, another follows it.
     public func sync() async {
         if state == .signedOut { return }

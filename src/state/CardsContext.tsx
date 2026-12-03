@@ -458,7 +458,11 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     let stopSync: (() => void) | null = null;
     let stopPhotos: (() => void) | null = null;
     let stopLive: (() => void) | null = null;
-    const live = new LiveSync(accountId, () => repo.getCursor(), async () => {
+    const live = new LiveSync(accountId, () => repo.getCursor(), async (news) => {
+      // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
+      // nothing more to fetch, so it doesn't sync all over again.
+      await engine.settled();
+      if (!news.comments && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
       await engine.sync();
       return engine.getStatus().state === 'idle';
     });

@@ -2,6 +2,12 @@
  * Live message delivery client on the web: opens a Server-Sent Events stream (`/api/sync/events`) while the tab is
  * visible and online, triggering an immediate sync whenever another member writes a card or posts a comment.
  */
+/** What a stream's `sync` event says is new. */
+export interface LiveNews {
+  seq: number;
+  comments: boolean;
+}
+
 export class LiveSync {
   private source: EventSource | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -14,8 +20,11 @@ export class LiveSync {
   constructor(
     private accountId: string,
     private getCursor: () => Promise<number>,
-    /** Syncs, and says whether it worked: while it doesn't, the stream comes back slower and slower. */
-    private onSync: () => Promise<boolean>,
+    /**
+     * Syncs, and says whether it worked: while it doesn't, the stream comes back slower and slower. Given the newest
+     * seq the server has for this account, and whether a comment came since the last one this stream saw.
+     */
+    private onSync: (news: LiveNews) => Promise<boolean>,
   ) {}
 
   start(): () => void {
@@ -90,12 +99,15 @@ export class LiveSync {
 
     let gotHello = false;
     let handled = false;
-    const parsePayload = (ev: Event) => {
+    /** Takes the newest comment's time, and says what's new. */
+    const parsePayload = (ev: Event): LiveNews => {
       try {
-        const data = JSON.parse((ev as MessageEvent<string>).data) as { comments?: number };
-        if (typeof data.comments === 'number' && data.comments > this.lastComments) this.lastComments = data.comments;
+        const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number };
+        const comments = typeof data.comments === 'number' && data.comments > this.lastComments;
+        if (comments) this.lastComments = data.comments!;
+        return { seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER, comments };
       } catch {
-        // Ignore malformed event data.
+        return { seq: Number.MAX_SAFE_INTEGER, comments: true };
       }
     };
 
@@ -108,11 +120,11 @@ export class LiveSync {
     es.addEventListener('sync', (ev) => {
       if (handled) return;
       handled = true;
-      parsePayload(ev);
+      const news = parsePayload(ev);
       if (this.source === es) this.source = null;
       es.close();
       // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
-      void this.onSync()
+      void this.onSync(news)
         .catch(() => false)
         .then((ok) => {
           if (!this.running || document.visibilityState !== 'visible') return;

@@ -42,6 +42,9 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         debounce = scope.launch { delay(afterMs); sync() }
     }
 
+    /** Returns once no sync is running (at once if none is). */
+    suspend fun settled() = running.withLock { }
+
     /** Runs a sync. If one is already running, another follows it. */
     suspend fun sync() {
         if (stopped || _status.value.state == State.signedOut) return

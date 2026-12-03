@@ -3,12 +3,19 @@ import Foundation
 /// Live message delivery via Server-Sent Events (`/api/sync/events`).
 /// Runs while the app is active in the foreground, triggering an immediate sync whenever another member writes
 /// a card or posts a comment, with gentle backoff when offline or while the sync it starts keeps failing.
-/// `onSync` says whether the sync worked.
+/// `onSync` is given what's new (the newest seq the server has for the account, and whether a comment came) and says
+/// whether the sync worked.
+/// What a stream's `sync` event says is new.
+public struct LiveNews: Sendable {
+    public let seq: Int64
+    public let comments: Bool
+}
+
 public actor LiveSync {
     private let site: URL
     private let token: String
     private let getCursor: @Sendable () async -> Int64
-    private let onSync: @Sendable () async -> Bool
+    private let onSync: @Sendable (LiveNews) async -> Bool
     private var task: Task<Void, Never>?
     private var lastComments: Int64 = 0
 
@@ -16,7 +23,7 @@ public actor LiveSync {
         site: URL,
         token: String,
         getCursor: @escaping @Sendable () async -> Int64,
-        onSync: @escaping @Sendable () async -> Bool
+        onSync: @escaping @Sendable (LiveNews) async -> Bool
     ) {
         self.site = site
         self.token = token
@@ -57,6 +64,7 @@ public actor LiveSync {
 
             var gotHello = false
             var shouldSync = false
+            var news = LiveNews(seq: .max, comments: true)
             do {
                 let (bytes, response) = try await session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse else {
@@ -65,7 +73,7 @@ public actor LiveSync {
                     continue
                 }
                 if http.statusCode == 401 {
-                    _ = await onSync()
+                    _ = await onSync(LiveNews(seq: .max, comments: true))
                     return
                 }
                 guard http.statusCode == 200 else {
@@ -81,10 +89,11 @@ public actor LiveSync {
                     } else if line.hasPrefix("data:") {
                         let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                         if let data = raw.data(using: .utf8),
-                           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           let comments = (json["comments"] as? NSNumber)?.int64Value,
-                           comments > lastComments {
-                            lastComments = comments
+                           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                            let comments = (json["comments"] as? NSNumber)?.int64Value ?? 0
+                            let newComment = comments > lastComments
+                            if newComment { lastComments = comments }
+                            news = LiveNews(seq: (json["seq"] as? NSNumber)?.int64Value ?? .max, comments: newComment)
                         }
                         if currentEvent == "hello" {
                             gotHello = true
@@ -103,7 +112,7 @@ public actor LiveSync {
             if Task.isCancelled { break }
             if shouldSync {
                 // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
-                if await onSync() {
+                if await onSync(news) {
                     failedSyncMs = 1_000
                     try? await Task.sleep(for: .milliseconds(150))
                 } else {

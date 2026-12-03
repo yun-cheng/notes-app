@@ -1546,6 +1546,12 @@ span.bubble__template { color: var(--muted); cursor: default; }
 .stack__card.is-moving { opacity: 0.35; }
 .stack__card.is-moving .board__grip, .stack__card.is-moving .bubble__copy { visibility: hidden; }
 .stack__empty { margin: 4px 0; color: var(--muted); font-size: 14px; }
+.stack__add { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; margin-top: 2px; padding: 5px 10px; border-radius: 999px; color: var(--muted); font-size: 13px; font-weight: 500; }
+.stack__add:hover { background: var(--sunken); color: var(--text); }
+.stack__add-form { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 4px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--accent); border-radius: 12px; }
+.stack__add-form textarea { width: 100%; border: 0; background: none; resize: none; outline: none; font: inherit; font-size: 14px; line-height: 1.45; }
+.stack__add-actions { display: flex; align-items: center; gap: 6px; }
+.stack__add-actions .btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
 .stack-list { margin-top: 10px; }
 .stack-list h3 { margin-bottom: 4px; color: var(--muted); font: 600 12px/1.2 var(--sans); letter-spacing: 0.05em; text-transform: uppercase; }
 .stack-list ol { margin: 0; padding-left: 22px; }

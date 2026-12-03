@@ -20,6 +20,7 @@ import { TypeSwitch, ViewOnlyButton } from './BubbleTools';
 import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
+import { AddToStack } from './bubbles';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
@@ -381,11 +382,13 @@ function TemplateNote({ card }: { card: NoteCard | TodoCard }) {
   );
 }
 
-/** In a stack's sheet: its entries, in order, each opening in its own sheet. They're ordered in the journal. */
+/** In a stack's sheet: its entries, in order, each opening in its own sheet, plus an inline way to add a new one. */
 function StackList({ stack }: { stack: NoteCard }) {
   const { index } = useCards();
+  const may = usePermissions();
   const location = useLocation();
   const members = stackEntries(stack, index.byId, stacksOf(index));
+  const editable = may(stack).edit && !stack.deleted && !stack.archived;
   return (
     <section className="stack-list" aria-label="In this stack">
       <h3>In this stack</h3>
@@ -400,8 +403,9 @@ function StackList({ stack }: { stack: NoteCard }) {
           ))}
         </ol>
       ) : (
-        <p className="prose-note">Nothing yet. Pick this stack with entries in the journal, then Stack, to put them in.</p>
+        <p className="prose-note">Nothing yet.</p>
       )}
+      {editable && <AddToStack stack={stack} />}
     </section>
   );
 }

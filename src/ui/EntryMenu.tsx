@@ -16,11 +16,11 @@ import { DuePanel } from './TodoDue';
 import { TagPicker } from './components';
 import { useCanRestore, useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
-import { isStack } from '../domain/stacks';
+import { isStack, stackPlan } from '../domain/stacks';
 import { useCanChangeVaults, VaultChoices } from './VaultChoices';
 import { useTakeOut } from './useStacking';
 import { useLocation, useNavigate } from 'react-router';
-import { textToDoc, type FileInfo } from '../domain/content';
+import { displayTitle, textToDoc, type FileInfo } from '../domain/content';
 import { useFileActions } from './files';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';
@@ -267,7 +267,7 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
   const { repo, index } = useCards();
-  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | null>(null);
+  const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | null>(null);
   const movable = useCanChangeVaults(card);
   const may = usePermissions();
   const actions = useEntryActions();
@@ -277,7 +277,12 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
   const startFrom = useStartFromTemplate();
   const viewOnly = useViewOnly();
   const { stackOf, takeOut } = useTakeOut();
-  const inStack = !viewOnly && !!stackOf(card);
+  const { said } = useUndo();
+  const currentStack = stackOf(card);
+  const inStack = !viewOnly && !!currentStack;
+  const targetStacks = !viewOnly && !isStack(card) && !card.deleted
+    ? index.live.filter((c): c is NoteCard => isStack(c) && !c.archived && c.id !== currentStack?.id && may(c).edit)
+    : [];
   const can = may(card);
   const trashed = useInTrash();
   const canRestore = useCanRestore();
@@ -381,6 +386,30 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
       </ContextMenu>
     );
   }
+  if (panel === 'stack') {
+    const allStacks = index.live.filter((c): c is NoteCard => isStack(c));
+    return (
+      <ContextMenu at={at} label="Add to stack" onClose={onClose} layout={panel}>
+        <PanelHeader title="Add to stack" onBack={() => setPanel(null)} />
+        <div className="style-menu__group">
+          {targetStacks.map((s) => (
+            <Item
+              key={s.id}
+              icon="stack"
+              onClick={run(() => {
+                const action = repo.action();
+                const lists = stackPlan([card.id], s, allStacks);
+                for (const [id, stack] of lists) void repo.update(id, { stack });
+                said(`Added to “${displayTitle(s)}”`, action);
+              })}
+            >
+              {displayTitle(s)}
+            </Item>
+          ))}
+        </div>
+      </ContextMenu>
+    );
+  }
   if (panel === 'due' && card.type === 'todo') {
     return (
       <ContextMenu at={at} label="Due date" onClose={onClose} wide layout={panel}>
@@ -463,11 +492,16 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
         </div>
       )}
       {/* Its vaults; in an open stack, back out into the stream, which changes the stack, so it needs leave to change that. */}
-      {(movable || inStack) && (
+      {(movable || inStack || targetStacks.length > 0) && (
         <div className="style-menu__group">
           {movable && (
             <Item icon="vault" onClick={() => setPanel('vaults')}>
               Vaults…
+            </Item>
+          )}
+          {targetStacks.length > 0 && (
+            <Item icon="stack" onClick={() => setPanel('stack')}>
+              Add to stack…
             </Item>
           )}
           {inStack && (

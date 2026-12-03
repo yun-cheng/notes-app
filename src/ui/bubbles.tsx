@@ -26,6 +26,8 @@ import { languageLabel } from './codeLanguages';
 import { HighlightedCode } from './highlight';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
+import { useSaveEntries } from './useSaveEntry';
+import { composing } from './composing';
 import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
@@ -790,8 +792,77 @@ function StackCards({ stack, members }: { stack: NoteCard; members: Entry[] }) {
           <Attachments card={card} />
         </div>
       ))}
-      {members.length === 0 && <p className="stack__empty">Nothing in this stack yet. Pick it with entries, then Stack, to put them in.</p>}
+      {members.length === 0 && <p className="stack__empty">Nothing in this stack yet.</p>}
+      {can && !stack.deleted && !stack.archived && <AddToStack stack={stack} />}
     </div>
+  );
+}
+
+/** Inline quick-entry box to create a new note or todo directly inside a stack, as one undoable action. */
+export function AddToStack({ stack }: { stack: NoteCard }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const { saveText } = useSaveEntries();
+  const toast = useToast();
+
+  const save = async () => {
+    if (!text.trim()) return;
+    const result = await saveText(text, { vaultId: stack.vaultId, stackId: stack.id, template: stack.template });
+    if (result.unlock) toast('Unlock the vault first.');
+    else if (result.saved) setText('');
+  };
+
+  if (!open) {
+    return (
+      <button type="button" className="stack__add" onClick={() => setOpen(true)}>
+        <Icon name="plus" size={15} />
+        Add entry
+      </button>
+    );
+  }
+  return (
+    <form
+      className="stack__add-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <textarea
+        autoFocus
+        rows={2}
+        value={text}
+        aria-label={`New entry in ${displayTitle(stack)}`}
+        placeholder="Write an entry, or [] for a todo"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !composing(e)) {
+            e.preventDefault();
+            void save();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+            setText('');
+          }
+        }}
+      />
+      <div className="stack__add-actions">
+        <button type="submit" className="btn btn--primary" disabled={!text.trim()}>
+          Add
+        </button>
+        <button
+          type="button"
+          className="btn btn--quiet"
+          onClick={() => {
+            setOpen(false);
+            setText('');
+          }}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Add
 import dev.notesapp.core.label
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -593,6 +594,9 @@ fun StackCards(stack: Card, bubbleWidth: Dp) {
                     Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(accent))
                 }
             }
+            if (model.canEdit(stack) && !model.viewOnly && !stack.deleted && !stack.archived) {
+                AddToStackRow(stack)
+            }
         }
         val heldCard = draggingId?.let { id -> members.firstOrNull { it.id == id } }
         if (heldCard != null) {
@@ -616,7 +620,7 @@ fun StackList(stack: Card) {
     Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text("IN THIS STACK", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
         if (entries.isEmpty()) {
-            Text("Nothing yet. Pick this stack with entries in the journal, then Stack, to put them in.", fontSize = 14.sp, color = Theme.muted)
+            Text("Nothing yet.", fontSize = 14.sp, color = Theme.muted)
         } else {
             entries.forEachIndexed { index, entry ->
                 Row(
@@ -628,6 +632,63 @@ fun StackList(stack: Card) {
                     Text(entry.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text, fontSize = 15.sp)
                 }
             }
+        }
+        if (model.canEdit(stack) && !model.viewOnly && !stack.deleted && !stack.archived) {
+            AddToStackRow(stack)
+        }
+    }
+}
+
+/** Inline quick-entry input to write a new note or todo directly inside a stack, as one undoable action. */
+@Composable
+fun AddToStackRow(stack: Card) {
+    val model = LocalModel.current
+    var open by remember(stack.id) { mutableStateOf(false) }
+    var text by remember(stack.id) { mutableStateOf("") }
+    fun add() {
+        val typed = text.trim()
+        if (typed.isEmpty()) return
+        val entries = dev.notesapp.core.EntryParser.parseEntries(typed, model.today)
+        if (entries.isEmpty()) return
+        val opts = dev.notesapp.core.SaveOptions(vaultId = stack.vaultId, template = stack.template, stackId = stack.id)
+        model.scope.launch {
+            when (model.save(entries, opts)) {
+                is dev.notesapp.core.SaveResult.Saved -> text = ""
+                is dev.notesapp.core.SaveResult.Unlock -> model.say("Unlock the vault first.")
+                dev.notesapp.core.SaveResult.Nothing -> {}
+            }
+        }
+    }
+    if (open) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.surface).border(1.dp, Theme.accent, RoundedCornerShape(10.dp)).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 15.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
+                decorationBox = { inner ->
+                    if (text.isEmpty()) Text("Write an entry, or [] for a todo", color = Theme.muted, fontSize = 15.sp)
+                    inner()
+                },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Button(onClick = { add() }, enabled = text.isNotBlank(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    Text("Add", fontSize = 13.sp)
+                }
+                androidx.compose.material3.TextButton(onClick = { text = ""; open = false }) { Text("Cancel", fontSize = 13.sp) }
+            }
+        }
+    } else {
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).clickable { open = true }.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Outlined.Add, null, Modifier.size(16.dp), tint = Theme.muted)
+            Text("Add entry", fontSize = 13.sp, color = Theme.muted)
         }
     }
 }

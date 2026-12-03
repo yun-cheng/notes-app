@@ -176,7 +176,7 @@ _Last checked 2026-12-03._
 | Waiting: a todo leaves what's due without being done | ✅ | ✅ | ✅ | C |
 | Archive puts any entry away without trashing it; the Archive page holds them | ✅ | ✅ | ✅ | C |
 | Save as template saves a copy among the templates (the Templates filter), where Use it starts a new entry from it | ✅ | ✅ | ✅ | C |
-| Stack: picked entries become one, in an order of their own; Take out of the stack from the entry's menu | ✅ | ✅ | ✅ | C |
+| Stack: picked entries become one, in an order of their own; Add entry inline inside an open stack or stack sheet; Add to stack… / Take out of the stack from an entry's menu | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | C |
 | An open stack's cards are dragged into a new order | ✅ (since 2026-11-28) (C) | ✅ (since 2026-11-28) (C) | ✅ (since 2026-11-28; expanded in the journal and dragged by grip) (T) | T/C |
 | Add a page behind the first; numbered pages, turned with ‹ › round from the last to the first | ✅ | ✅ | ✅ | C |
 | Each entry's color and its preview style (Color and previews) | ✅ | ✅ | ✅ | C |

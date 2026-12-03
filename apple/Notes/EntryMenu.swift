@@ -81,7 +81,28 @@ struct EntryMenu: View {
         }
         Section {
             if model.canManage(card) { Button { model.panel = .vaults(card.id) } label: { Label("Vaults…", systemImage: "tray.2") } }
-            if let stack = model.index.stackOf[card.id], model.canEdit(card) {
+            let currentStack = model.index.stackOf[card.id]
+            let targetStacks = (!card.isStack && !card.deleted && !model.viewOnly)
+                ? model.index.live.filter { $0.isStack && !$0.archived && $0.id != currentStack && model.canEdit($0) }
+                : []
+            if !targetStacks.isEmpty {
+                Menu {
+                    ForEach(targetStacks) { target in
+                        Button(target.displayTitle) {
+                            let stacks = model.index.live.filter(\.isStack)
+                            let plan = stackPlan([card.id], into: target, stacks: stacks)
+                            let group = model.repo.action()
+                            model.perform { repo in
+                                for (stackId, list) in plan {
+                                    try await repo.update(stackId, group: group) { $0.stack = list }
+                                }
+                            }
+                            model.say("Added to “\(target.displayTitle)”", undoable: true)
+                        }
+                    }
+                } label: { Label("Add to stack", systemImage: "square.stack.3d.up") }
+            }
+            if let stack = currentStack, model.canEdit(card) {
                 Button {
                     let id = card.id
                     model.update(stack) { $0.stack = ($0.stack ?? []).filter { $0 != id } }

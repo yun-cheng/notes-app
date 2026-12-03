@@ -3,6 +3,7 @@ import { diaryVault, mainVault } from '../domain/access';
 import { isDateKey, parseDateKey } from '../domain/dates';
 import type { StreamFilter } from '../domain/stream';
 import { isGroupName, settleTags } from '../domain/tagGroups';
+import { isStack } from '../domain/stacks';
 import { tagNamedIn } from '../domain/tagScope';
 import type { Card, CardLocation } from '../domain/types';
 import { useToday, useServices } from '../state/CardsContext';
@@ -34,6 +35,8 @@ export interface SaveOptions {
   template?: boolean;
   /** Current location attached to the entry. */
   location?: CardLocation;
+  /** Append created entries to this stack in the same undoable action. */
+  stackId?: string;
 }
 
 /** What the journal is narrowed to, as defaults for what is written or pasted into it. */
@@ -97,13 +100,18 @@ export function useSaveEntries() {
     // Everything is asked for in one go, with no waiting in between, so it's one action to undo.
     const action = repo.action();
     const at = opts.date ? onDay(opts.date) : undefined;
+    const createdIds: string[] = [];
     const making: Promise<Card>[] = entries.map((entry, i) => {
-      const common = { id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main), vaultId: vaultOf(entry), createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i), template: opts.template || entry.template, location: opts.location };
+      const id = entry.id ?? repo.newId();
+      createdIds.push(id);
+      const common = { id, title: entry.title, content: entry.content, pages: entry.pages, tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main), vaultId: vaultOf(entry), createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i), template: opts.template || entry.template, location: opts.location };
       if (entry.kind === 'note') return repo.createNote(common);
       const due = entry.due ?? opts.due ?? null;
       return repo.createTodo({ ...common, due, start: entry.start, dueTime: entry.dueTime, repeat: entry.repeat, done: entry.done, waiting: opts.waiting });
     });
-    const [ids] = await Promise.all([Promise.all(making).then((cards) => cards.map((card) => card.id)), Promise.all(tagging)]);
+    const stackTarget = opts.stackId ? index.byId.get(opts.stackId) : undefined;
+    const stacking = stackTarget && isStack(stackTarget) ? repo.update(stackTarget.id, { stack: [...(stackTarget.stack ?? []), ...createdIds] }) : Promise.resolve();
+    const [ids] = await Promise.all([Promise.all(making).then((cards) => cards.map((card) => card.id)), Promise.all(tagging), stacking]);
     return { saved: entries.length, ids, action };
   };
 

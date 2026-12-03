@@ -491,7 +491,30 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
     fun item(label: String, color: Color? = null, action: () -> Unit) = @Composable {
         DropdownMenuItem(text = { Text(label, color = color ?: Theme.text) }, onClick = { onDismiss(); action() })
     }
-    DropdownMenu(open, onDismiss) {
+    var pickingStack by remember(open) { mutableStateOf(false) }
+    val stack = model.index.stackOf[card.id]
+    val targetStacks = if (!card.isStack && !card.deleted && !model.viewOnly) {
+        model.index.live.filter { it.isStack && !it.archived && it.id != stack && model.canEdit(it) }
+    } else emptyList()
+    DropdownMenu(open, { pickingStack = false; onDismiss() }) {
+        if (pickingStack) {
+            DropdownMenuItem(text = { Text("← Add to stack", fontWeight = FontWeight.SemiBold, color = Theme.muted) }, onClick = { pickingStack = false })
+            HorizontalDivider()
+            for (target in targetStacks) {
+                DropdownMenuItem(text = { Text(target.displayTitle, maxLines = 1) }, onClick = {
+                    pickingStack = false
+                    onDismiss()
+                    val stacks = model.index.live.filter { it.isStack }
+                    val plan = dev.notesapp.core.stackPlan(listOf(card.id), target, stacks)
+                    val group = model.repo.action()
+                    model.perform { repo ->
+                        for ((stackId, list) in plan) repo.update(stackId, group) { it.withStack(list) }
+                    }
+                    model.say("Added to “${target.displayTitle}”", undoable = true)
+                })
+            }
+            return@DropdownMenu
+        }
         if (card.deleted) {
             if (model.canWrite(card)) item("Restore") { model.perform { it.setDeleted(card.id, false) }; model.say("Restored") }()
             item("Copy") { copyEntry(context, model, card) }()
@@ -521,9 +544,9 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             text = { Text("View only") }, onClick = { onDismiss(); model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) } },
             trailingIcon = { Switch(card.viewOnly, null) },
         )
-        val stack = model.index.stackOf[card.id]
-        if (model.canManage(card) || (stack != null && edit)) HorizontalDivider()
+        if (model.canManage(card) || (stack != null && edit) || targetStacks.isNotEmpty()) HorizontalDivider()
         if (model.canManage(card)) item("Vaults…") { model.panel = EntryPanel.Vaults(card.id) }()
+        if (targetStacks.isNotEmpty()) DropdownMenuItem(text = { Text("Add to stack…") }, onClick = { pickingStack = true })
         if (stack != null && edit) item("Take out of the stack") { model.update(stack) { s -> s.withStack((s.stack ?: emptyList()).filter { x -> x != card.id }) } }()
         if (!inSheet) item("Pick") { onPick() }()
         if (model.canManage(card)) {

@@ -20,6 +20,8 @@ data class SaveOptions(
     val date: String? = null,
     val template: Boolean = false,
     val location: CardLocation? = null,
+    /** Append created entries to this stack in the same undoable action. */
+    val stackId: String? = null,
 ) {
     companion object {
         /** What the journal is narrowed to, as defaults for what is written into it. */
@@ -95,6 +97,11 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
             createdAt = createdAt, extra = extra, group = group,
         )
         ids.add(card.id)
+    }
+    if (opts.stackId != null && ids.isNotEmpty()) {
+        update(opts.stackId, group) { c ->
+            if (c.isStack) c.withStack((c.stack ?: emptyList()) + ids) else c
+        }
     }
     return SaveResult.Saved(ids, group)
 }

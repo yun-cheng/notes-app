@@ -476,7 +476,7 @@ struct StackCardsView: View {
         let memberIds = Set(members.map(\.id))
         VStack(alignment: .leading, spacing: 8) {
             if members.isEmpty {
-                Text("Nothing in this stack yet. Pick it with entries, then Stack, to put them in.")
+                Text("Nothing in this stack yet.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                     .padding(.vertical, 4)
@@ -529,6 +529,9 @@ struct StackCardsView: View {
                     }
                 }
             }
+            if model.canEdit(stack) && !model.viewOnly && !stack.deleted && !stack.archived {
+                AddToStackRow(stack: stack)
+            }
         }
         .padding(.leading, 14)
         .padding(.vertical, 2)
@@ -558,7 +561,7 @@ struct StackList: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("IN THIS STACK").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
             if entries.isEmpty {
-                Text("Nothing yet. Pick this stack with entries in the journal, then Stack, to put them in.")
+                Text("Nothing yet.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
             } else {
@@ -577,8 +580,73 @@ struct StackList: View {
                     .buttonStyle(.plain)
                 }
             }
+            if model.canEdit(stack) && !model.viewOnly && !stack.deleted && !stack.archived {
+                AddToStackRow(stack: stack)
+            }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Inline quick-entry input to write a new note or todo directly inside a stack, as one undoable action.
+struct AddToStackRow: View {
+    @Environment(AppModel.self) private var model
+    let stack: Card
+    @State private var open = false
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if open {
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Write an entry, or [] for a todo", text: $text, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .lineLimit(1...4)
+                    .focused($focused)
+                    .onSubmit { add() }
+                HStack(spacing: 8) {
+                    Button("Add", action: add)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel") { text = ""; open = false }
+                        .buttonStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.accent))
+            .onAppear { focused = true }
+        } else {
+            Button { open = true } label: {
+                Label("Add entry", systemImage: "plus")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func add() {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return }
+        let entries = EntryParser.parseEntries(typed, today: model.today)
+        guard !entries.isEmpty else { return }
+        let opts = SaveOptions(vaultId: stack.vaultId, template: stack.template, stackId: stack.id)
+        Task {
+            switch await model.save(entries, opts) {
+            case .saved:
+                text = ""
+            case .unlock:
+                model.say("Unlock the vault first.")
+            case .nothing:
+                break
+            }
+        }
     }
 }
 

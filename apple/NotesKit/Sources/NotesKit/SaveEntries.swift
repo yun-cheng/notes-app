@@ -14,8 +14,10 @@ public struct SaveOptions: Sendable {
     public var date: String?
     public var template = false
     public var location: CardLocation?
+    /// Append created entries to this stack in the same undoable action.
+    public var stackId: String?
 
-    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil) {
+    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil, stackId: String? = nil) {
         self.due = due
         self.waiting = waiting
         self.tagId = tagId
@@ -24,6 +26,7 @@ public struct SaveOptions: Sendable {
         self.date = date
         self.template = template
         self.location = location
+        self.stackId = stackId
     }
 
     /// What the journal is narrowed to, as defaults for what is written into it.
@@ -110,6 +113,13 @@ extension Repository {
                 due: entry.due ?? opts.due, dueTime: entry.dueTime, start: entry.start, repeat: entry.repeat, done: entry.done, waiting: opts.waiting,
                 createdAt: createdAt, extra: extra, group: group)
             ids.append(card.id)
+        }
+        if let stackId = opts.stackId, !ids.isEmpty {
+            let added = ids
+            _ = try update(stackId, group: group) { c in
+                guard c.isStack else { return }
+                c.stack = (c.stack ?? []) + added
+            }
         }
         return .saved(ids: ids, group: group)
     }

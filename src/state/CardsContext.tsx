@@ -458,7 +458,10 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     let stopSync: (() => void) | null = null;
     let stopPhotos: (() => void) | null = null;
     let stopLive: (() => void) | null = null;
-    const live = new LiveSync(accountId, () => repo.getCursor(), () => engine.sync());
+    const live = new LiveSync(accountId, () => repo.getCursor(), async () => {
+      await engine.sync();
+      return engine.getStatus().state === 'idle';
+    });
     repo
       .init()
       .then(() => {

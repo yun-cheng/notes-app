@@ -7,12 +7,15 @@ export class LiveSync {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private backoffMs = 1000;
+  /** How long to wait after a sync the stream started failed: kept apart from `backoffMs`, which a hello resets. */
+  private failedSyncMs = 1000;
   private lastComments = 0;
 
   constructor(
     private accountId: string,
     private getCursor: () => Promise<number>,
-    private onSync: () => Promise<void>,
+    /** Syncs, and says whether it worked: while it doesn't, the stream comes back slower and slower. */
+    private onSync: () => Promise<boolean>,
   ) {}
 
   start(): () => void {
@@ -105,13 +108,22 @@ export class LiveSync {
     es.addEventListener('sync', (ev) => {
       if (handled) return;
       handled = true;
-      this.backoffMs = 1000;
       parsePayload(ev);
       if (this.source === es) this.source = null;
       es.close();
-      void this.onSync().finally(() => {
-        if (this.running && document.visibilityState === 'visible') this.scheduleReconnect(150);
-      });
+      // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
+      void this.onSync()
+        .catch(() => false)
+        .then((ok) => {
+          if (!this.running || document.visibilityState !== 'visible') return;
+          if (ok) {
+            this.failedSyncMs = 1000;
+            this.scheduleReconnect(150);
+          } else {
+            this.scheduleReconnect(this.failedSyncMs);
+            this.failedSyncMs = Math.min(this.failedSyncMs * 2, 30_000);
+          }
+        });
     });
 
     es.onerror = () => {

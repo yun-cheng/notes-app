@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { CardIndex } from '../domain/cardIndex';
+import type { Vault } from '../domain/types';
 
 const keyFor = (accountId: string) => `notes-app:vault-seen:${accountId}`;
 const cache = new Map<string, Record<string, number>>();
@@ -50,20 +51,30 @@ export function useVaultSeen(accountId: string): Readonly<Record<string, number>
   );
 }
 
-/** Counts live entries in a shared vault written by other members after `seenAt`. */
-export function unreadInVault(
-  index: CardIndex,
-  sharedInto: ReadonlyMap<string, readonly string[]>,
-  vaultId: string,
-  accountId: string,
-  seenAt: number,
-): number {
-  let unread = 0;
-  for (const card of index.live) {
-    if (card.type === 'tag' || card.archived || card.template) continue;
-    if (card.vaultId !== vaultId && !sharedInto.get(card.id)?.includes(vaultId)) continue;
-    if (!card.author || card.author.id === accountId) continue;
-    if (card.createdAt > seenAt) unread++;
+type Unread = { index: CardIndex; sharedInto: ReadonlyMap<string, readonly string[]>; vaults: readonly Vault[]; locked: ReadonlySet<string>; accountId: string; seen: Readonly<Record<string, number>> };
+let lastUnread: { args: Unread; counts: Map<string, number> } | null = null;
+
+/**
+ * How many entries other members wrote in each shared space this device can read, after it last saw that space:
+ * spaces with none are left out. One pass over the cards for every space, kept until the cards, spaces or what's
+ * been seen change, as the sidebar and the browser tab's title both ask on every redraw.
+ */
+export function unreadBySpace(args: Unread): Map<string, number> {
+  const last = lastUnread?.args;
+  if (last && (Object.keys(args) as (keyof Unread)[]).every((k) => last[k] === args[k])) return lastUnread!.counts;
+  const { index, sharedInto, vaults, locked, accountId, seen } = args;
+  const counted = new Set(vaults.filter((v) => (v.members ?? 1) > 1 && !locked.has(v.id) && !v.withheld).map((v) => v.id));
+  const counts = new Map<string, number>();
+  const count = (vaultId: string, createdAt: number) => {
+    if (counted.has(vaultId) && createdAt > (seen[vaultId] ?? 0)) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
+  };
+  if (counted.size) {
+    for (const card of index.live) {
+      if (card.type === 'tag' || card.archived || card.template || !card.author || card.author.id === accountId) continue;
+      count(card.vaultId, card.createdAt);
+      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt);
+    }
   }
-  return unread;
+  lastUnread = { args, counts };
+  return counts;
 }

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { useCardsSelect, useServices } from '../state/CardsContext';
-import { unreadInVault, useVaultSeen } from './vaultSeen';
+import { unreadBySpace, useVaultSeen } from './vaultSeen';
 
 /** The app's own name, as the page was served ("Notes", or "Notes Dev" from the dev server). */
 const APP_NAME = typeof document === 'undefined' ? 'Notes' : document.title;
@@ -17,9 +17,7 @@ export function useTabTitle() {
   const spaceId = params.get('vault');
   const unread = useCardsSelect((v) => {
     let n = 0;
-    for (const vault of v.vaults) {
-      if ((vault.members ?? 1) > 1 && !v.locked.has(vault.id) && !vault.withheld) n += unreadInVault(v.index, v.sharedInto, vault.id, v.accountId, seen[vault.id] ?? 0);
-    }
+    for (const count of unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen }).values()) n += count;
     return n;
   });
   const name = useCardsSelect((v) => {

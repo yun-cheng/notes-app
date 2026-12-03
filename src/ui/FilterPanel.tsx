@@ -10,6 +10,8 @@ import {
 } from '../domain/chatFolders';
 import { quickNotesId } from '../domain/access';
 import { sortVaults } from '../domain/locks';
+import type { CardIndex } from '../domain/cardIndex';
+import type { Vault } from '../domain/types';
 import { isMutedNow } from '../domain/notifications';
 import { ChatFoldersDialog } from './ChatFoldersDialog';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
@@ -33,7 +35,7 @@ import {
   type TodoStatus,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
-import { unreadInVault, useVaultSeen } from './vaultSeen';
+import { unreadBySpace, useVaultSeen } from './vaultSeen';
 import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
@@ -302,6 +304,26 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
  * A filter chip: a compact icon button when unset (expanding to name its choice when set, with an × to take it off)
  * over a menu of its choices. The menu sits fixed, so the row's sideways scroll doesn't clip it.
  */
+let lastActivity: { args: unknown[]; activity: Map<string, VaultActivity> } | null = null;
+
+/**
+ * Each space's last message and its time, for the sidebar: a pass over every card, kept until the cards or spaces
+ * change, since the sidebar asks on every redraw.
+ */
+function spaceActivity(
+  vaults: readonly Vault[],
+  index: CardIndex,
+  sharedInto: ReadonlyMap<string, readonly string[]>,
+  locked: ReadonlySet<string>,
+  accountId: string,
+): Map<string, VaultActivity> {
+  const args = [vaults, index, sharedInto, locked, accountId];
+  if (lastActivity && args.every((a, i) => a === lastActivity!.args[i])) return lastActivity.activity;
+  const shown = sortVaults([...vaults]).filter((vault) => !(vault.hidden && locked.has(vault.id)));
+  lastActivity = { args, activity: computeVaultActivity(shown, index.live, sharedInto, locked, accountId) };
+  return lastActivity.activity;
+}
+
 function FilterMenu({
   name,
   hint,
@@ -459,15 +481,8 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       const counts = new Map<string, number>();
       for (const g of v.index.tagGroups.groups) for (const t of g.members) counts.set(t.id, tagCount(t.id));
       for (const t of shownTags) if (!counts.has(t.id)) counts.set(t.id, tagCount(t.id));
-      const unread = new Map<string, number>();
-      for (const vault of v.vaults) {
-        if ((vault.members ?? 1) > 1 && !v.locked.has(vault.id) && !vault.withheld) {
-          const n = unreadInVault(v.index, v.sharedInto, vault.id, v.accountId, seen[vault.id] ?? 0);
-          if (n > 0) unread.set(vault.id, n);
-        }
-      }
-      const shownVaults = sortVaults(v.vaults).filter((vault) => !(vault.hidden && v.locked.has(vault.id)));
-      const activity = computeVaultActivity(shownVaults, v.index.live, v.sharedInto, v.locked, v.accountId);
+      const unread = unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen });
+      const activity = spaceActivity(v.vaults, v.index, v.sharedInto, v.locked, v.accountId);
       return {
         archivedCount: v.index.archivedCount,
         trashCount: v.index.trash.length,

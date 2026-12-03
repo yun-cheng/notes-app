@@ -166,8 +166,13 @@ function JournalStream() {
   }, [openSpace, accountId]);
   const [pendingJump, setPendingJump] = useState<{ id: string; n: number } | null>(null);
   useEffect(() => setPendingJump(null), [filterKey]);
+  // What a jump reads, kept current without changing `jumpToEntry`: the bubbles take it through `chatActions`, and a
+  // new one on every edit or navigation would draw every bubble again past its `memo`.
+  const jumpFrom = useRef({ index, items, location });
+  jumpFrom.current = { index, items, location };
   const jumpToEntry = useCallback(
     (id: string) => {
+      const { index, items, location } = jumpFrom.current;
       const el = document.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(id)}"], [data-entry-id="${CSS.escape(id)}"]`);
       if (el) {
         el.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -187,7 +192,7 @@ function JournalStream() {
       const target = index.byId.get(id);
       if (target && target.type !== 'tag' && !target.deleted) void navigate(cardPath(target), { state: sheetState(location, target) });
     },
-    [index, items, navigate, location],
+    [navigate],
   );
   const chatActions = useMemo(() => ({ reply: (card: NoteCard | TodoCard) => setReplyingTo(card), jump: jumpToEntry }), [jumpToEntry]);
 

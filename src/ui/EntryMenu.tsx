@@ -43,10 +43,12 @@ export const Shield = ({ children }: { children: ReactNode }) => (
   </div>
 );
 
-/** What a bubble adds to its menu: opening it, and translating what it shows. */
+/** What a bubble adds to its menu: opening it, replying to it, and translating what it shows. */
 export interface MenuExtras {
   /** Opens the entry in its sheet, to edit where it may be changed. */
   open?: (edit?: boolean) => void;
+  /** Starts a reply to this entry in the journal box. */
+  reply?: () => void;
   translate?: () => void;
   /** Showing a translation: the item takes it away instead. */
   translated?: boolean;
@@ -430,12 +432,17 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
   // from changes), then where it goes (its vaults, out of its stack, the Archive, the Trash).
   return (
     <ContextMenu at={at} label="Entry" onClose={onClose} layout="entry">
-      {(extras.open || useIt || can.edit) && (
+      {(extras.open || extras.reply || useIt || can.edit) && (
         <div className="style-menu__group">
           {/* An entry shared only to read, or set to view only, just opens. */}
           {extras.open && (
             <Item icon={can.edit ? 'edit' : 'open'} hint="Enter" onClick={run(() => extras.open!(can.edit))}>
               {can.edit ? 'Edit' : 'Open'}
+            </Item>
+          )}
+          {extras.reply && !viewOnly && !card.archived && (
+            <Item icon="reply" onClick={run(extras.reply)}>
+              Reply
             </Item>
           )}
           {useIt && (

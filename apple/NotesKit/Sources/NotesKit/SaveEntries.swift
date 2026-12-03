@@ -16,8 +16,12 @@ public struct SaveOptions: Sendable {
     public var location: CardLocation?
     /// Append created entries to this stack in the same undoable action.
     public var stackId: String?
+    /// Author stamped on newly created entries.
+    public var author: CardAuthor?
+    /// Entry the first created entry replies to.
+    public var replyTo: CardReply?
 
-    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil, stackId: String? = nil) {
+    public init(due: String? = nil, waiting: Bool = false, tagId: String? = nil, tags: [String] = [], vaultId: String? = nil, date: String? = nil, template: Bool = false, location: CardLocation? = nil, stackId: String? = nil, author: CardAuthor? = nil, replyTo: CardReply? = nil) {
         self.due = due
         self.waiting = waiting
         self.tagId = tagId
@@ -27,13 +31,15 @@ public struct SaveOptions: Sendable {
         self.template = template
         self.location = location
         self.stackId = stackId
+        self.author = author
+        self.replyTo = replyTo
     }
 
     /// What the journal is narrowed to, as defaults for what is written into it.
-    public init(journal filter: StreamFilter, today: String, location: CardLocation? = nil) {
+    public init(journal filter: StreamFilter, today: String, location: CardLocation? = nil, replyTo: CardReply? = nil) {
         self.init(
             due: filter.status == .today ? today : nil, waiting: filter.status == .waiting, tagId: filter.tagId, vaultId: filter.vaultId,
-            date: filter.when.flatMap { DateKey.isKey($0) && $0 != today ? $0 : nil }, template: filter.template, location: location)
+            date: filter.when.flatMap { DateKey.isKey($0) && $0 != today ? $0 : nil }, template: filter.template, location: location, replyTo: replyTo)
     }
 }
 
@@ -108,6 +114,8 @@ extension Repository {
             let createdAt = entry.createdAt ?? at.map { $0 + Int64(i) }
             var extra: [String: JSONValue] = opts.template || entry.template ? ["template": true] : [:]
             if let loc = opts.location { extra["location"] = loc.json }
+            if let author = opts.author { extra["author"] = author.json }
+            if i == 0, let replyTo = opts.replyTo { extra["replyTo"] = replyTo.json }
             let card = try createEntry(
                 todo: entry.kind == .todo, id: entry.id, title: entry.title, content: entry.content, pages: entry.pages, tags: tags, vaultId: vault,
                 due: entry.due ?? opts.due, dueTime: entry.dueTime, start: entry.start, repeat: entry.repeat, done: entry.done, waiting: opts.waiting,

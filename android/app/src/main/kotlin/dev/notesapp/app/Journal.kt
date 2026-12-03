@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -133,6 +134,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     } else Stream.foldStacks(all, model.shown.stackOf)
     // Whether the stream reads like a chat, newest at the bottom.
     val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
+    val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && (filter.vaultId?.let { model.vault(it)?.members ?: 1 } ?: 1) > 1
+    var highlightedEntry by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(filter) { model.replyingTo = null }
     val visible = if (chat) all.takeLast(shown) else all.take(shown)
     val locked = filter.vaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
 
@@ -182,6 +186,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                 // the list opens (drawn from its top for a moment), and, in a chat, keeping the entry at the top where
                 // it is, as they come in above it.
                 val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
+                LaunchedEffect(model.jumpToEntry) {
+                    val targetId = model.jumpToEntry?.first ?: return@LaunchedEffect
+                    val at = all.indexOfFirst { it.card.id == targetId }
+                    if (at >= 0) {
+                        val need = if (chat) all.size - at else at + 1
+                        if (need > shown) shown = minOf(all.size, need + 20)
+                        val row = androidx.compose.runtime.snapshotFlow { latestRowOf[targetId] }.first { it != null }!!
+                        list.animateScrollToItem(row)
+                        highlightedEntry = targetId
+                        kotlinx.coroutines.delay(2000)
+                        if (highlightedEntry == targetId) highlightedEntry = null
+                    } else if (model.card(targetId) != null) {
+                        model.openEntry = targetId
+                    }
+                }
                 var settled by remember(filter) { mutableStateOf(false) }
                 LaunchedEffect(filter) { kotlinx.coroutines.delay(600); settled = true }
                 // Where it was left (`KeptPlaces`), drawn far enough to reach it; else a chat opens at its newest entry,
@@ -223,7 +242,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val bubbleWidth = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
+                    val bubbleWidth = if (maxWidth < 600.dp) {
+                        if (chatRoom) (maxWidth - 32.dp) * 0.86f else maxWidth - 32.dp
+                    } else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
                     LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
@@ -231,9 +252,25 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                             stickyHeader(key = "day:$day:${items.first().id}") {
                                 DayBadge(day, filter.sort) { if (DateKey.isKey(it)) pickDates = it }
                             }
-                            items(items, key = { it.card.id }) { item ->
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    BubbleView(item.card, bubbleWidth, item.card.id in picked, picked.isNotEmpty()) {
+                            itemsIndexed(items, key = { _, it -> it.card.id }) { idx, item ->
+                                val prev = if (idx > 0) items[idx - 1] else null
+                                val mine = chatRoom && item.card.author?.id == model.accountId
+                                val grouped = item.card.author != null &&
+                                    prev?.card?.author?.id == item.card.author?.id &&
+                                    kotlin.math.abs(item.at - (prev?.at ?: 0L)) <= 5 * 60_000L
+                                Column(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    BubbleView(
+                                        item.card, bubbleWidth,
+                                        picked = item.card.id in picked,
+                                        picking = picked.isNotEmpty(),
+                                        mine = mine,
+                                        grouped = grouped,
+                                        highlighted = highlightedEntry == item.card.id,
+                                    ) {
                                         picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
                                     }
                                     EntryAttachments(item.card)

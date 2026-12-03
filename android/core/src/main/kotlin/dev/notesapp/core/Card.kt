@@ -29,6 +29,43 @@ data class CardLocation(val lat: Double, val lng: Double, val label: String? = n
     }
 }
 
+/** Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted. */
+data class CardAuthor(val id: String, val name: String, val picture: String? = null) {
+    val json: JsonElement
+        get() = if (picture?.trim().isNullOrEmpty()) jobj("id" to j(id), "name" to j(name))
+        else jobj("id" to j(id), "name" to j(name), "picture" to j(picture!!.trim()))
+
+    companion object {
+        fun from(e: JsonElement?): CardAuthor? {
+            val id = e["id"].str?.takeIf { it.isNotEmpty() } ?: return null
+            val name = e["name"].str ?: return null
+            return CardAuthor(id, name, e["picture"].str?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    }
+}
+
+/** An entry this entry replies to, keeping a short snapshot in case the original is filtered out or deleted. */
+data class CardReply(val id: String, val authorName: String? = null, val preview: String? = null) {
+    val json: JsonElement
+        get() {
+            val fields = mutableListOf<Pair<String, JsonElement>>("id" to j(id))
+            authorName?.trim()?.takeIf { it.isNotEmpty() }?.let { fields.add("authorName" to j(it)) }
+            preview?.trim()?.takeIf { it.isNotEmpty() }?.let { fields.add("preview" to j(it)) }
+            return JsonObject(fields.toMap())
+        }
+
+    companion object {
+        fun from(e: JsonElement?): CardReply? {
+            val id = e["id"].str?.takeIf { it.isNotEmpty() } ?: return null
+            return CardReply(
+                id,
+                e["authorName"].str?.trim()?.takeIf { it.isNotEmpty() },
+                e["preview"].str?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+}
+
 /** How a todo comes back: every N days, weeks, months or years, or every weekday. */
 data class Repeat(val unit: Unit, val every: Int) {
     enum class Unit { day, week, month, year, weekday }
@@ -124,6 +161,14 @@ data class Card(
     /** Optional current location attached to the entry. */
     val location: CardLocation? get() = CardLocation.from(payload["location"])
     fun withLocation(loc: CardLocation?) = with("location", loc?.json ?: JsonNull)
+
+    /** Who wrote the entry, for shared vaults acting as chat rooms. */
+    val author: CardAuthor? get() = CardAuthor.from(payload["author"])
+    fun withAuthor(a: CardAuthor?) = with("author", a?.json ?: JsonNull)
+
+    /** Entry this one replies to, rendered as a quoted header inside the bubble. */
+    val replyTo: CardReply? get() = CardReply.from(payload["replyTo"])
+    fun withReplyTo(r: CardReply?) = with("replyTo", r?.json ?: JsonNull)
 
     /** Set on a stack only: the entries grouped in it, in order. */
     val stack: List<String>? get() = payload["stack"].arr?.mapNotNull { it.str }

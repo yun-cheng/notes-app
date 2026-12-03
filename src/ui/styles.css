@@ -751,7 +751,8 @@ a.change__title:hover { color: var(--accent); }
  * The body's rows are laid out in the bubble's grid.
  */
 .bubble--todo { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: 4px; row-gap: 2px; padding-left: 6px; }
-.bubble--todo .check { grid-column: 1; grid-row: 1; height: 24px; margin: 0; }
+.bubble--todo > .bubble__top { grid-column: 1 / -1; padding-left: 6px; }
+.bubble--todo .check { grid-column: 1; height: 24px; margin: 0; }
 .bubble--todo .bubble__body { display: contents; }
 .bubble--todo .bubble__body > * { grid-column: 2; }
 .bubble--todo .bubble__body > .bubble__tags,
@@ -1684,3 +1685,48 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .key-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .let-in .key-code { display: block; margin-top: 4px; }
 .let-in { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+
+/* Shared vault chat room: outgoing alignment, sender attribution, quoted replies, and composer reply banner. */
+.stream__item--mine { align-items: flex-end; }
+.stream__item--grouped { margin-top: -4px; }
+.stream__entry--mine { align-items: flex-end; }
+.bubble--mine { border-radius: 16px 16px 4px 16px; }
+.bubble--mine:not(.tint) {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.bubble--mine:not(.tint):hover { border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); }
+@media (max-width: 639px) {
+  .stream--chat .bubble, .stream--chat .attachments { max-width: 88%; }
+}
+.bubble__top { display: flex; flex-direction: column; gap: 4px; margin-bottom: 2px; min-width: 0; }
+.bubble__sender { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--accent); line-height: 1.2; }
+.bubble__avatar {
+  display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 700; object-fit: cover;
+}
+.bubble__sender-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubble__reply {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; max-width: 100%;
+  padding: 4px 8px; border: 0; border-left: 2.5px solid var(--accent); border-radius: 4px 8px 8px 4px;
+  background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); text-align: left; font: inherit; cursor: pointer;
+}
+.bubble__reply:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.bubble__reply-author { font-size: 11px; font-weight: 600; color: var(--accent); line-height: 1.2; }
+.bubble__reply-text {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--muted); line-height: 1.3;
+}
+.composer__reply {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 10px;
+  border-left: 3px solid var(--accent); border-radius: 6px 10px 10px 6px;
+  background: var(--surface); border-top: 1px solid var(--line); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.composer__reply-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.composer__reply-label { font-size: 11px; font-weight: 600; color: var(--accent); }
+.composer__reply-preview { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer__reply-close {
+  display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); cursor: pointer;
+}
+.composer__reply-close:hover { background: var(--sunken); color: var(--text); }

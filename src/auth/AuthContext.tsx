@@ -50,6 +50,11 @@ export function useAccount(): AuthValue {
   return value;
 }
 
+/** Current account when inside AuthGate, or null in tests without sign-in. */
+export function useOptionalAccount(): AuthValue | null {
+  return useContext(AuthContext);
+}
+
 const sameAccount = (a: Account, b: Account) => a.id === b.id && a.name === b.name && a.email === b.email && (a.picture ?? null) === (b.picture ?? null);
 
 /**

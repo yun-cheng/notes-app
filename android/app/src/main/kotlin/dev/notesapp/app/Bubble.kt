@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.outlined.AddReaction
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ChevronLeft
@@ -104,6 +105,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import dev.notesapp.core.Card
+import dev.notesapp.core.CardAuthor
+import dev.notesapp.core.CardReply
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
@@ -117,6 +120,7 @@ import java.util.Date
 import androidx.compose.foundation.layout.widthIn
 
 private val bubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp)
+private val mineBubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp)
 
 /**
  * One entry in the journal, as the web app's bubble: a note's title and text or a todo's checkbox and title, its tags
@@ -126,7 +130,16 @@ private val bubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, b
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BubbleView(card: Card, maxWidth: Dp, picked: Boolean = false, picking: Boolean = false, onPick: () -> Unit = {}) {
+fun BubbleView(
+    card: Card,
+    maxWidth: Dp,
+    picked: Boolean = false,
+    picking: Boolean = false,
+    mine: Boolean = false,
+    grouped: Boolean = false,
+    highlighted: Boolean = false,
+    onPick: () -> Unit = {},
+) {
     val model = LocalModel.current
     var page by remember(card.id) { mutableIntStateOf(0) }
     var unfolded by remember(card.id) { mutableStateOf(false) }
@@ -140,14 +153,26 @@ fun BubbleView(card: Card, maxWidth: Dp, picked: Boolean = false, picking: Boole
     val blank = remember(card.id, card.updatedAt, shown) { Doc.isBlank(doc) }
     val long = remember(card.id, card.updatedAt, shown) { Doc.previewLines(doc).size > 6 }
     val tint = card.color?.let { Theme.tint(it) }
-    val background = if (picked) Theme.accentSoft else tint?.copy(alpha = 0.16f) ?: Theme.surface
+    val shape = if (mine) mineBubbleShape else bubbleShape
+    val background = when {
+        picked -> Theme.accentSoft
+        tint != null -> tint.copy(alpha = 0.16f)
+        mine -> Theme.accent.copy(alpha = 0.10f)
+        else -> Theme.surface
+    }
+    val borderColor = when {
+        picked || highlighted -> Theme.accent
+        tint != null -> tint.copy(alpha = 0.5f)
+        mine -> Theme.accent.copy(alpha = 0.28f)
+        else -> Theme.line
+    }
     val paged = pages.size > 1
     Box(Modifier.widthIn(max = maxWidth)) {
         Column(
             Modifier
-                .clip(bubbleShape)
+                .clip(shape)
                 .background(background)
-                .border(if (picked) 2.dp else 1.dp, if (picked) Theme.accent else tint?.copy(alpha = 0.5f) ?: Theme.line, bubbleShape)
+                .border(if (picked || highlighted) 2.dp else 1.dp, borderColor, shape)
                 // A mouse's right button opens the menu, as on the web on a computer.
                 .pointerInput(card.id) {
                     awaitPointerEventScope {
@@ -162,6 +187,10 @@ fun BubbleView(card: Card, maxWidth: Dp, picked: Boolean = false, picking: Boole
                 .padding(start = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp, end = if (paged) 24.dp else 12.dp, top = 7.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            if (!mine && !grouped) {
+                card.author?.takeIf { it.id != model.accountId }?.let { SenderHeader(it) }
+            }
+            card.replyTo?.let { ReplyQuote(it) }
             if (page == 0) BubbleTranslation(card)
             // A translation shows in the words' place while it's shown, as the web's.
             val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
@@ -210,6 +239,60 @@ fun BubbleView(card: Card, maxWidth: Dp, picked: Boolean = false, picking: Boole
             }
         }
         EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
+    }
+}
+
+/** Compact sender avatar + name shown on another member's entry in shared vaults or the unified stream. */
+@Composable
+private fun SenderHeader(author: CardAuthor) {
+    val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, author.picture) {
+        value = author.picture?.let { WebImages.load(it) }
+    }
+    Row(
+        Modifier.padding(bottom = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (image != null) {
+            androidx.compose.foundation.Image(
+                image!!, null,
+                Modifier.size(18.dp).clip(CircleShape),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            )
+        } else {
+            val letter = author.name.trim().firstOrNull()?.uppercase() ?: "?"
+            Box(Modifier.size(18.dp).clip(CircleShape).background(Theme.accentSoft), contentAlignment = Alignment.Center) {
+                Text(letter, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.accent)
+            }
+        }
+        Text(author.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Quoted message header on a reply bubble; tapping scrolls to (or opens) the original entry. */
+@Composable
+private fun ReplyQuote(reply: CardReply) {
+    val model = LocalModel.current
+    val live = model.card(reply.id)?.takeIf { it.isEntry && !it.deleted }
+    val who = live?.author?.name ?: reply.authorName
+    val snippet = live?.displayTitle ?: reply.preview ?: "Original message"
+    val accent = Theme.accent
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 2.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Theme.sunken.copy(alpha = 0.65f))
+            .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.5.dp.toPx()) }
+            .clickable { model.jump(reply.id) }
+            .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (!who.isNullOrBlank()) {
+                Text(who, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(snippet, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -769,6 +852,13 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
             if (!card.deleted && model.canComment(card) && (model.commentCounts[card.id] ?: 0) == 0) Icon(
                 Icons.AutoMirrored.Outlined.Comment, "Comment",
                 Modifier.size(22.dp).clip(CircleShape).clickable { model.openEntry = card.id }.padding(4.dp), tint = Theme.muted,
+            )
+            if (!card.deleted && !card.archived && !model.viewOnly) Icon(
+                Icons.AutoMirrored.Outlined.Reply, "Reply",
+                Modifier.size(22.dp).clip(CircleShape).clickable {
+                    model.replyingTo = card
+                    model.focusBox++
+                }.padding(4.dp), tint = Theme.muted.copy(alpha = 0.7f),
             )
             Spacer(Modifier.weight(1f))
             if (card.template) {

@@ -97,6 +97,14 @@ final class AppModel {
     var lastSaved: String?
     /// Set by the Mac's New Note command and the sidebar's button: the journal box takes focus.
     var focusBox = 0
+    /// Entry currently being replied to in the journal box.
+    var replyingTo: Card?
+    /// Entry to scroll to and briefly highlight in the journal stream (e.g., tapping a quoted reply).
+    var jumpToEntry: (id: String, n: Int)?
+
+    func jump(to id: String) {
+        jumpToEntry = (id: id, n: (jumpToEntry?.n ?? 0) + 1)
+    }
     /// Text pasted in the journal outside a text field, for the writing box to take as if pasted there, as the web's.
     var pastedToBox: String?
     /// Bumped when Cmd+V on Mac pastes a picture, file or picture URL into the journal writing box.
@@ -536,8 +544,12 @@ final class AppModel {
             return .nothing
         }
         let context = saveContext
+        var stamped = opts
+        if stamped.author == nil, let account {
+            stamped.author = CardAuthor(id: account.id, name: account.name, picture: account.picture)
+        }
         do {
-            return try await repo.save(entries, opts, in: context)
+            return try await repo.save(entries, stamped, in: context)
         } catch {
             say("Couldn't save: \(error.localizedDescription)")
             return .nothing

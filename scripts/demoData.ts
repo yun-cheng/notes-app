@@ -368,8 +368,8 @@ export async function seed() {
     mine.push({ id, vaultId, at: when, payload: { createdAt: when, ...payload } as CardPayload });
     return id;
   };
-  /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, a template, reactions. */
-  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions' | 'location'>>;
+  /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, a template, reactions, location, author, replyTo. */
+  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo'>>;
   const tag = (id: string, title: string, pinned: boolean, description = '', color?: CardColor) =>
     add(id, personal, at(9, 9), { type: 'tag', title, pinned, tags: [], content: description ? lines(description) : doc(p()), ...(color ? { color } : {}) });
   /** A tag group: one choice (an entry takes at most one of its tags) or many, ordered to sort by or not. */
@@ -709,12 +709,21 @@ export async function seed() {
   note('demo-health-physio', at(2, 8, 0), doc(p('Physio: three sets of ten squats, then the stretches on the sheet.')), [], 'Physio exercises', health.id);
   todo('demo-health-refill', 'Refill the prescription', addDays(today, 1), { dueTime: '09:00', when: at(1, 8, 30), vaultId: health.id });
 
-  // A shared vault with Sam: notes from both of you. Chores is a tag kept to it and Personal (below): Sam has it too.
+  // A shared vault with Sam: notes from both of you, acting as both a shared collection and a chat room.
+  const demoAuthor = { id: DEMO.id, name: DEMO.name };
+  const samAuthor = { id: SAM.id, name: SAM.name };
   add('demo-tag-chores', family.id, at(9, 9), { type: 'tag', title: 'Chores', pinned: false, tags: [], content: doc(p()), scope: 'vault' });
-  note('demo-family-groceries', at(2, 17, 0), doc(p('Shared shopping list'), checklist(['Rice', true], ['Eggs', false], ['Dish soap', false])), ['demo-tag-chores'], '', family.id);
+  note('demo-family-groceries', at(2, 17, 0), doc(p('Shared shopping list'), checklist(['Rice', true], ['Eggs', false], ['Dish soap', false])), ['demo-tag-chores'], '', family.id, {
+    author: demoAuthor,
+  });
   // Reactions: Sam's and yours together on one, Sam's alone on the other; a press puts yours on or takes it off.
   note('demo-family-trip', at(1, 9, 30), doc(p('Summer trip: beach or mountains? Vote below.'), photo('lake', 'The lake by the cabins')), [], 'Summer trip', family.id, {
+    author: demoAuthor,
     reactions: { '🏔️': [SAM.id, DEMO.id], '🏖️': [SAM.id] },
+  });
+  note('demo-family-reply', ago(9), lines("Awesome, thanks! I'll start dinner at 5:45."), [], '', family.id, {
+    author: demoAuthor,
+    replyTo: { id: 'demo-sam-family', authorName: SAM.name, preview: 'Picked up the dry cleaning. Back by 6.' },
   });
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
@@ -790,14 +799,31 @@ export async function seed() {
         title: 'Party plan',
         tags: [],
         createdAt: at(1, 20, 0),
+        author: samAuthor,
         content: doc(p('Saturday at 7, at ours. Keep it quiet!'), checklist(['Cake from the bakery', false], ['Balloons', true], ['Playlist', false])),
       }),
-      samDraft('demo-sam-family', family.id, ago(12), { type: 'note', title: '', tags: ['demo-tag-chores'], createdAt: ago(12), content: lines('Picked up the dry cleaning. Back by 6.') }),
+      samDraft('demo-sam-family', family.id, ago(12), {
+        type: 'note',
+        title: '',
+        tags: ['demo-tag-chores'],
+        createdAt: ago(12),
+        author: samAuthor,
+        content: lines('Picked up the dry cleaning. Back by 6.'),
+      }),
+      samDraft('demo-sam-family-2', family.id, ago(6), {
+        type: 'note',
+        title: '',
+        tags: [],
+        createdAt: ago(6),
+        author: samAuthor,
+        content: lines('Sounds great — grabbing bread on the way too.'),
+      }),
       samDraft('demo-sam-recipe', samPersonal, at(4, 18, 0), {
         type: 'note',
         title: 'Grandma\'s dumplings',
         tags: [],
         createdAt: at(4, 18, 0),
+        author: samAuthor,
         content: doc(bullets('500 g pork mince', 'Napa cabbage, salted and squeezed', 'Ginger, scallion, soy sauce, sesame oil'), p('Fold, boil, and add cold water three times.')),
       }),
       samDraft('demo-sam-bookclub', bookClub.id, at(3, 19, 0), {
@@ -805,6 +831,7 @@ export async function seed() {
         title: 'Next book',
         tags: [],
         createdAt: at(3, 19, 0),
+        author: samAuthor,
         content: doc(p('November: ', text('Klara and the Sun', ['italic'])), p('Meet at the café on the 28th.'), file('reading-list', 'txt', 'text/plain')),
         // A vault you can only view: its reactions show, and none can be added, and its file opens and downloads but
         // has no share button, as only those who can change a vault share from it.

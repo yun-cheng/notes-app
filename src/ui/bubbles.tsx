@@ -1,10 +1,10 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
 import { cardPages, checklistProgress, formatLocation, linkedCardIds, locationMapUrl, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
-import { type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
+import { type CardAuthor, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
 import { setViewOnly, useInTrash, usePermissions } from './viewOnly';
 import { ScrollJump } from './ScrollJump';
@@ -52,15 +52,80 @@ export function PickCircle({ id }: { id: string }) {
   );
 }
 
+/** Reply and jump-to-quoted-entry hooks provided by the journal stream so bubbles stay memoized. */
+export interface StreamChatActions {
+  reply: (card: NoteCard | TodoCard) => void;
+  jump: (id: string) => void;
+}
+const StreamChatContext = createContext<StreamChatActions | null>(null);
+export const StreamChatProvider = StreamChatContext.Provider;
+
+/** Compact sender avatar + name shown on another member's entry in a shared vault or unified stream. */
+function SenderHeader({ author }: { author: CardAuthor }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const initial = (author.name.trim()[0] || '?').toUpperCase();
+  return (
+    <span className="bubble__sender">
+      {author.picture && broken !== author.picture ? (
+        <img className="bubble__avatar" src={author.picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(author.picture!)} />
+      ) : (
+        <span className="bubble__avatar" aria-hidden="true">
+          {initial}
+        </span>
+      )}
+      <span className="bubble__sender-name">{author.name}</span>
+    </span>
+  );
+}
+
+/** Quoted message header on a reply entry; clicking scrolls to (or opens) the original entry. */
+function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
+  const reply = card.replyTo;
+  const chat = useContext(StreamChatContext);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const live = useCardsSelect((v) => (reply ? v.index.byId.get(reply.id) : undefined));
+  if (!reply) return null;
+  const liveEntry = live && live.type !== 'tag' && !live.deleted ? live : undefined;
+  const who = liveEntry?.author?.name || reply.authorName;
+  const snippet = liveEntry ? displayTitle(liveEntry) : reply.preview || 'Original message';
+  const onClick = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (chat) chat.jump(reply.id);
+    else if (liveEntry) void navigate(cardPath(liveEntry), { state: sheetState(location, liveEntry) });
+  };
+  return (
+    <button type="button" className="bubble__reply" onClick={onClick} title="Jump to original entry">
+      {who && <span className="bubble__reply-author">{who}</span>}
+      <span className="bubble__reply-text">{snippet}</span>
+    </button>
+  );
+}
+
+/** Top strip of a bubble (sender header + quoted reply), omitted when neither is shown. */
+function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: boolean; grouped?: boolean }) {
+  const { accountId } = useServices();
+  const showSender = !mine && !grouped && !!card.author && card.author.id !== accountId;
+  const showReply = !!card.replyTo;
+  if (!showSender && !showReply) return null;
+  return (
+    <div className="bubble__top">
+      {showSender && <SenderHeader author={card.author!} />}
+      {showReply && <ReplyQuote card={card} />}
+    </div>
+  );
+}
+
 /**
  * An entry in the stream. Drawn again only when the entry itself changes, or what it shows of others (its tags'
  * names, the titles it links to, its vault, its comments): each reads those with `useCardsSelect`, not the cards
  * context, as one tick would otherwise redraw every bubble on screen.
  */
-export const EntryBubble = memo(function EntryBubble({ card, at }: { card: NoteCard | TodoCard; at: number }) {
-  if (card.type === 'todo') return <TodoBubble todo={card} at={at} />;
-  if (isStack(card)) return <StackEntry stack={card} at={at} />;
-  return <NoteBubble note={card} at={at} />;
+export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
+  if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
+  if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
+  return <NoteBubble note={card} at={at} mine={mine} grouped={grouped} />;
 });
 
 function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard; at: number; fold: Fold; pager: Pager; lead?: ReactNode }) {
@@ -102,6 +167,7 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
         {card.viewOnly && <ViewOnlyMark />}
         <ReactionsRow card={card} />
         <CommentButton card={card} />
+        <ReplyButton card={card} />
         <span className="bubble__end">
           {lead}
           {card.template && <UseTemplate card={card} />}
@@ -188,6 +254,27 @@ function CommentButton({ card }: { card: NoteCard | TodoCard }) {
   return (
     <button type="button" className="bubble__add bubble__comment" aria-label="Comment" title="Comment" onClick={open}>
       <Icon name="comment" size={12} />
+    </button>
+  );
+}
+
+/** Faint reply button beside react/comment, shown in the journal stream so any message can be quoted in one click. */
+function ReplyButton({ card }: { card: NoteCard | TodoCard }) {
+  const chat = useContext(StreamChatContext);
+  const trashed = useInTrash();
+  if (!chat || trashed || card.archived) return null;
+  return (
+    <button
+      type="button"
+      className="bubble__add bubble__comment"
+      aria-label="Reply"
+      title="Reply"
+      onClick={(e) => {
+        e.stopPropagation();
+        chat.reply(card);
+      }}
+    >
+      <Icon name="reply" size={12} />
     </button>
   );
 }
@@ -585,8 +672,10 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     void repo.update(card.id, withNewPage(card, translationPage(pieces)));
     said(`Saved as page ${pager.count + 1}`, action);
   };
+  const chat = useContext(StreamChatContext);
   const menu = useEntryMenu(card, {
     open,
+    reply: chat ? () => chat.reply(card) : undefined,
     translate: () => void translate(),
     translated: !!done,
     keptIn: kept && !done ? languageName(kept.to) : undefined,
@@ -630,10 +719,11 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   return { text, pager, menu, title: done ? done.pieces[0] : title, translated, selected: selectable.selected, handlers: { ...selectable.handlers, onKeyDown } };
 }
 
-function NoteBubble({ note, at }: { note: NoteCard; at: number }) {
+function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
   const { text, pager, menu, title, translated, selected, handlers } = useBubble(note, note.title.trim());
   return (
-    <div className={`bubble${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+    <div className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+      <BubbleTop card={note} mine={mine} grouped={grouped} />
       {translated}
       {title && (
         <strong className="bubble__title">
@@ -661,7 +751,7 @@ const PEEK = 3;
  * A stack in the stream: its name and text, the first few of its entries, and a button that opens it to show them
  * all, in its order, under it. Its cards fan out behind it.
  */
-function StackEntry({ stack, at }: { stack: NoteCard; at: number }) {
+function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
   const { index } = useCards();
   // A stack in the Trash has let its entries go back to the stream; shown there, it lists what restoring it takes back in.
   const of = stack.deleted ? new Map((stack.stack ?? []).filter((id) => !stacksOf(index).has(id)).map((id) => [id, stack.id])) : stacksOf(index);
@@ -679,7 +769,8 @@ function StackEntry({ stack, at }: { stack: NoteCard; at: number }) {
   const count = `${plural(members.length, 'card')}`;
   return (
     <>
-      <div className={`bubble bubble--stack${colorClass(stack)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+      <div className={`bubble bubble--stack${mine ? ' bubble--mine' : ''}${colorClass(stack)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+        <BubbleTop card={stack} mine={mine} grouped={grouped} />
         {translated}
         <span className="stack__head">
           <Icon name="stack" size={15} />
@@ -866,7 +957,7 @@ export function AddToStack({ stack }: { stack: NoteCard }) {
   );
 }
 
-function TodoBubble({ todo, at }: { todo: TodoCard; at: number }) {
+function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
   const may = usePermissions();
   const tick = useTickTodo();
   const { text, pager, menu, title, translated, selected, handlers } = useBubble(todo, displayTitle(todo));
@@ -874,11 +965,12 @@ function TodoBubble({ todo, at }: { todo: TodoCard; at: number }) {
   const waiting = !done && !!todo.waiting;
   return (
     <div
-      className={`bubble bubble--todo${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
+      className={`bubble bubble--todo${mine ? ' bubble--mine' : ''}${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
       role="article"
       aria-current={selected || undefined}
       {...handlers}
     >
+      <BubbleTop card={todo} mine={mine} grouped={grouped} />
       <label className={`check${waiting ? ' check--waiting' : ''}`}>
         <input
           type="checkbox"

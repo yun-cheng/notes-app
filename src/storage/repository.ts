@@ -1,4 +1,4 @@
-import { EMPTY_DOC, type AiAccess, type Card, type CardColor, type CardLocation, type CardPayload, type CardRecord, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
+import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
 import { AI_DEFAULT_ACCESS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
@@ -51,20 +51,24 @@ export interface ImportResult {
 }
 
 /** All card writes go through here, one at a time, so overlapping saves can't overwrite each other. */
-/** What a new entry can start with besides its words: a tint, previews, being a template, a location. */
+/** What a new entry can start with besides its words: a tint, previews, being a template, a location, author, or reply. */
 interface EntryExtras {
   color?: CardColor;
   preview?: PreviewStyle;
   template?: boolean;
   location?: CardLocation | null;
+  author?: CardAuthor | null;
+  replyTo?: CardReply | null;
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, author, replyTo }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
   ...(location ? { location } : {}),
+  ...(author ? { author } : {}),
+  ...(replyTo ? { replyTo } : {}),
 });
 
 export class CardRepository {

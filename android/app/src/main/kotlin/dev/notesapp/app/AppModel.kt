@@ -158,6 +158,14 @@ class AppModel(private val context: Context, val site: String) {
     /** The entry the journal box saved last, to scroll to. */
     var lastSaved by mutableStateOf<String?>(null)
     var focusBox by mutableIntStateOf(0)
+    /** Entry currently being replied to in the journal box. */
+    var replyingTo by mutableStateOf<Card?>(null)
+    /** Entry to scroll to and briefly highlight in the journal stream (e.g., tapping a quoted reply). */
+    var jumpToEntry by mutableStateOf<Pair<String, Int>?>(null)
+
+    fun jump(id: String) {
+        jumpToEntry = id to ((jumpToEntry?.second ?: 0) + 1)
+    }
     /** View only, for reading without changing anything by mistake. */
     var viewOnly by mutableStateOf(false)
     var today by mutableStateOf(DateKey.today()); private set
@@ -547,8 +555,11 @@ class AppModel(private val context: Context, val site: String) {
             say("View only is on. Turn it off to change anything.")
             return SaveResult.Nothing
         }
+        val stamped = if (opts.author == null && account != null) {
+            opts.copy(author = dev.notesapp.core.CardAuthor(account!!.id, account!!.name, account!!.picture))
+        } else opts
         return try {
-            repo.save(entries, opts, saveContext)
+            repo.save(entries, stamped, saveContext)
         } catch (e: Exception) {
             say("Couldn't save: ${e.message}")
             SaveResult.Nothing

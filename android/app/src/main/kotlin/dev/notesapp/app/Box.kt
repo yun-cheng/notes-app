@@ -69,6 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -87,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardLocation
+import dev.notesapp.core.CardReply
 import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
@@ -161,6 +165,7 @@ fun JournalBox(filter: StreamFilter) {
     }
 
     LaunchedEffect(model.focusBox) { if (model.focusBox > 0) runCatching { focus.requestFocus() } }
+    LaunchedEffect(model.replyingTo?.id) { if (model.replyingTo != null) runCatching { focus.requestFocus() } }
     LaunchedEffect(model.sharedText) {
         model.sharedText?.let { shared ->
             model.sharedText = null
@@ -235,12 +240,15 @@ fun JournalBox(filter: StreamFilter) {
                 else Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList()),
             )
         }
-        val opts = SaveOptions.journal(filter, model.today, location = loc)
+        val target = model.replyingTo
+        val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
         model.scope.launch {
             when (val r = model.save(entries, opts)) {
                 is SaveResult.Saved -> {
                     if (textState.text.toString() == typed) { previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null) }
                     if (location == loc) location = null
+                    if (model.replyingTo?.id == target?.id) model.replyingTo = null
                     val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
                     attached.removeAll { it["attrs"]["id"].str in sent }
                     model.caughtUp()
@@ -287,6 +295,36 @@ fun JournalBox(filter: StreamFilter) {
             }
         }
         if (recording.isRecording) VoiceRecordingBar(recording)
+        model.replyingTo?.let { target ->
+            val accent = Theme.accent
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Theme.surface)
+                    .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                    .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 3.dp.toPx()) }
+                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        "Replying to ${target.author?.name ?: "entry"}",
+                        fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        target.displayTitle,
+                        fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    Icons.Outlined.Close, "Cancel reply",
+                    Modifier.size(24.dp).clip(CircleShape).clickable { model.replyingTo = null }.padding(4.dp),
+                    tint = Theme.muted,
+                )
+            }
+        }
         if (locator.locating || location != null) {
             Row(
                 Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 10.dp, vertical = 4.dp),

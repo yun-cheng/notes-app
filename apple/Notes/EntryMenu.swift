@@ -38,6 +38,13 @@ struct EntryMenu: View {
         let edit = model.canEdit(card)
         Section {
             Button { model.openEntry = card.id } label: { Label(edit ? "Edit" : "Open", systemImage: edit ? "pencil" : "arrow.up.forward.square") }
+            if !model.viewOnly && !card.archived {
+                Button {
+                    model.replyingTo = card
+                    model.openEntry = nil
+                    model.focusBox += 1
+                } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+            }
             if card.template && !model.viewOnly {
                 Button { model.startFrom(card) } label: { Label("Use this template", systemImage: "doc.on.doc") }
             }

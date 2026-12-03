@@ -12,8 +12,8 @@ import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
-import { formatLocation } from '../domain/content';
-import type { CardLocation, JSONNode } from '../domain/types';
+import { displayTitle, formatLocation } from '../domain/content';
+import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation } from './location';
 import { useCards, useToday } from '../state/CardsContext';
 import { linkTitle } from '../domain/cardIndex';
@@ -87,7 +87,7 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
  * a todo and the rest as a note (see `entriesFromDoc`), into whatever the journal is narrowed to: its tag and
  * vault, a todo when it shows todos (due today when it shows what's due today), and the day it shows.
  */
-export function JournalBox({ filter }: { filter: StreamFilter }) {
+export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFilter; replyTo?: NoteCard | TodoCard | null; onClearReply?: () => void }) {
   const { index, vaults, accountId, locked, drafts, sharedInto } = useCards();
   const today = useToday();
   const toast = useToast();
@@ -133,8 +133,8 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? mainVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -165,7 +165,7 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
   const submit = async () => {
     const editor = editorRef.current;
     if (!editor || latest.current.saving) return;
-    const { filter: f, today: day, location: loc } = latest.current;
+    const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
     let entries = entriesFromDoc(editor.getJSON() as JSONNode, day);
     if (!entries.length && loc) {
       entries = [
@@ -175,13 +175,17 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
       ];
     }
     if (!entries.length) return;
+    const replyPayload: CardReply | undefined = target
+      ? { id: target.id, ...(target.author?.name ? { authorName: target.author.name } : {}), preview: displayTitle(target).slice(0, 120) }
+      : undefined;
     setSaving(true);
     try {
-      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined });
+      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: replyPayload });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
         editor.commands.setContent(start, { emitUpdate: false });
         setLocation(null);
+        clearReply?.();
         drafts.set('journal', draftKey, null);
         if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
       }
@@ -332,6 +336,11 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
     if (unlocked) editor?.commands.focus('end');
   }, [unlocked, editor]);
 
+  // Replying to an entry focuses the box so typing starts right away.
+  useEffect(() => {
+    if (replyTo) editor?.commands.focus('end');
+  }, [replyTo, editor]);
+
 
   const empty = (!editor || entriesFromDoc(editor.getJSON() as JSONNode, today).length === 0) && !location;
   const todo = !!editor?.isActive('taskList');
@@ -341,6 +350,17 @@ export function JournalBox({ filter }: { filter: StreamFilter }) {
         <div className="composer__unlock">
           <p>{vaults.find((v) => v.id === unlock)?.name ?? 'That vault'} is locked. Unlock it, then save again.</p>
           <LockPanel vaultId={unlock} />
+        </div>
+      )}
+      {replyTo && (
+        <div className="composer__reply">
+          <div className="composer__reply-body">
+            <span className="composer__reply-label">Replying to {replyTo.author?.name || 'entry'}</span>
+            <span className="composer__reply-preview">{displayTitle(replyTo)}</span>
+          </div>
+          <button type="button" className="composer__reply-close" aria-label="Cancel reply" onClick={() => onClearReply?.()}>
+            <Icon name="close" size={14} />
+          </button>
         </div>
       )}
       {(locating || location) && (

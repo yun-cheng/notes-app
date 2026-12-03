@@ -522,6 +522,11 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         }
         // In the web's order: what opens it; what it is; its color; what's done with it; where it goes.
         if (!inSheet) item(if (edit) "Edit" else "Open") { model.openEntry = card.id }()
+        if (!model.viewOnly && !card.archived) item("Reply") {
+            model.replyingTo = card
+            if (inSheet) model.openEntry = null
+            model.focusBox++
+        }()
         if (card.template && !model.viewOnly) item("Use this template") { model.startFrom(card) }()
         if (edit) {
             item("Tags…") { model.panel = EntryPanel.Tags(card.id) }()

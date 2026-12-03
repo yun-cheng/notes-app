@@ -12,6 +12,10 @@ struct BubbleView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     let card: Card
+    var mine = false
+    var grouped = false
+    var chatRoom = false
+    var highlighted = false
     var picked = false
     var onPick: () -> Void = {}
     /// A Shift-click: picks every entry from the last picked to this one; without it, Shift-click picks this one alone.
@@ -32,12 +36,18 @@ struct BubbleView: View {
         let long = BubbleMemo.value(model, card, "long\(shown)") { Doc.previewLines(doc).count > 6 }
         let fold = BubbleFold(long: long, unfolded: $unfolded)
         #if os(iOS)
-        let widthFraction: CGFloat = sizeClass == .compact ? 1 : 0.85
+        let widthFraction: CGFloat = sizeClass == .compact ? (chatRoom ? 0.86 : 1) : 0.85
         #else
         let widthFraction: CGFloat = 0.85
         #endif
         MaxWidth(fraction: widthFraction, limit: 560) {
         VStack(alignment: .leading, spacing: 2) {
+            if !mine && !grouped, let author = card.author, author.id != model.accountId {
+                SenderHeaderView(author: author)
+            }
+            if let reply = card.replyTo {
+                ReplyQuoteView(reply: reply)
+            }
             if page == 0 { BubbleTranslation(card: card) }
             if page == 0, let kept = TranslatedText.shown(card) {
                 HStack(alignment: .top, spacing: 6) {
@@ -83,7 +93,7 @@ struct BubbleView: View {
         .padding(.top, 7)
         .padding(.bottom, 5)
         .background(shape.fill(background))
-        .overlay(shape.stroke(picked ? Theme.accent : card.color.map { Theme.tint($0).opacity(0.5) } ?? (hovering ? Theme.muted : Theme.line), lineWidth: picked ? 2 : 1))
+        .overlay(shape.stroke(strokeColor, lineWidth: picked || highlighted ? 2 : 1))
         .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
         .overlay(alignment: .topTrailing) {
             #if os(macOS)
@@ -119,7 +129,7 @@ struct BubbleView: View {
         }
         #endif
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .onChange(of: model.turnPage?.n) {
             guard let turn = model.turnPage, turn.id == card.id, pages.count > 1 else { return }
             withAnimation(.easeOut(duration: 0.2)) { page = (page + turn.by + pages.count) % pages.count }
@@ -131,13 +141,95 @@ struct BubbleView: View {
     }
 
     private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 4, bottomTrailingRadius: 16, topTrailingRadius: 16)
+        UnevenRoundedRectangle(
+            topLeadingRadius: 16,
+            bottomLeadingRadius: mine ? 16 : 4,
+            bottomTrailingRadius: mine ? 4 : 16,
+            topTrailingRadius: 16
+        )
     }
 
     private var background: Color {
         if picked { return Theme.accentSoft }
         if let c = card.color { return Theme.tint(c).opacity(0.16) }
+        if mine { return Theme.accent.opacity(0.10) }
         return Theme.surface
+    }
+
+    private var strokeColor: Color {
+        if picked || highlighted { return Theme.accent }
+        if let c = card.color { return Theme.tint(c).opacity(0.5) }
+        if mine { return hovering ? Theme.accent.opacity(0.55) : Theme.accent.opacity(0.28) }
+        return hovering ? Theme.muted : Theme.line
+    }
+}
+
+/// Compact sender avatar + name shown on another member's entry in shared vaults or the unified stream.
+private struct SenderHeaderView: View {
+    let author: CardAuthor
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Group {
+                if let urlString = author.picture, let url = URL(string: urlString) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().scaledToFill()
+                        } else {
+                            initialCircle
+                        }
+                    }
+                } else {
+                    initialCircle
+                }
+            }
+            .frame(width: 18, height: 18)
+            .clipShape(Circle())
+            Text(author.name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .lineLimit(1)
+        }
+        .padding(.bottom, 2)
+    }
+
+    private var initialCircle: some View {
+        let letter = author.name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
+        return Circle()
+            .fill(Theme.accentSoft)
+            .overlay(Text(letter).font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent))
+    }
+}
+
+/// Quoted message header on a reply bubble; tapping scrolls to (or opens) the original entry.
+private struct ReplyQuoteView: View {
+    @Environment(AppModel.self) private var model
+    let reply: CardReply
+
+    var body: some View {
+        let live = model.card(reply.id).flatMap { $0.isEntry && !$0.deleted ? $0 : nil }
+        let who = live?.author?.name ?? reply.authorName
+        let snippet = live?.displayTitle ?? reply.preview ?? "Original message"
+        Button {
+            model.jump(to: reply.id)
+        } label: {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 1.5).fill(Theme.accent).frame(width: 2.5)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let who, !who.isEmpty {
+                        Text(who).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
+                    }
+                    Text(snippet).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken.opacity(0.65)))
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 2)
+        .help("Jump to original entry")
     }
 }
 
@@ -772,6 +864,16 @@ struct BubbleMeta: View {
                     .foregroundStyle(Theme.muted)
                     .help("Comment")
                     .accessibilityLabel("Comment")
+            }
+            if !card.deleted && !card.archived && !model.viewOnly {
+                Button {
+                    model.replyingTo = card
+                    model.focusBox += 1
+                } label: { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11)) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.muted.opacity(0.7))
+                    .help("Reply")
+                    .accessibilityLabel("Reply")
             }
             Spacer(minLength: 8).layoutPriority(-1)
             if card.template { UseTemplateButton(card: card) }

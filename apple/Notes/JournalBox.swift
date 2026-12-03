@@ -61,6 +61,34 @@ struct JournalBox: View {
                 TypeaheadMenu(title: mark == "#" ? "Tags" : "Due date", items: typeahead(mark, query)) { pickTypeahead($0) }
             }
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
+            if let target = model.replyingTo {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.accent).frame(width: 3)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Replying to \(target.author?.name ?? "entry")")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                        Text(target.displayTitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Button { model.replyingTo = nil } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel reply")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+            }
             if locating || location != nil {
                 HStack {
                     HStack(spacing: 4) {
@@ -203,6 +231,7 @@ struct JournalBox: View {
             if text.isEmpty, let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
         }
         .onChange(of: model.focusBox) { focused = true }
+        .onChange(of: model.replyingTo?.id) { _, id in if id != nil { focused = true } }
         // Gone from the page while recording: thrown away, as on the web.
         .onDisappear { recording.finish(keep: false) }
         .onChange(of: model.pastedToBox) { _, pasted in takePasted(pasted) }
@@ -507,12 +536,15 @@ struct JournalBox: View {
                 ? Entry(kind: .todo, diary: false, title: loc.displayName, content: Doc.empty, tags: [], due: nil)
                 : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
         }
-        let opts = SaveOptions(journal: filter, today: model.today, location: loc)
+        let target = model.replyingTo
+        let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
+        let opts = SaveOptions(journal: filter, today: model.today, location: loc, replyTo: reply)
         Task {
             switch await model.save(entries, opts) {
             case .saved(let ids, _):
                 if text == typed { text = ""; pastedBox = nil }
                 if location == loc { location = nil }
+                if model.replyingTo?.id == target?.id { model.replyingTo = nil }
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
                 attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
                 // Once the stream has it, so there's somewhere to scroll to.

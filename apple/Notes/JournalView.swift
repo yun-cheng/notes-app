@@ -39,6 +39,8 @@ struct JournalView: View {
     @State private var awayFromEnd = false
     /// Where the page is, for the rail beside it: its own object, so the stream isn't drawn again as it scrolls.
     @State private var railPlace = RailPlace()
+    /// Briefly rings an entry scrolled to from a quoted reply.
+    @State private var highlightedEntry: String?
 
     /// Whether its filter is the page the app shows, kept as the page changes; the phone's Today tab keeps its own.
     let isPage: Bool
@@ -86,6 +88,12 @@ struct JournalView: View {
     /// Whether the stream reads like a chat, newest at the bottom.
     private var chat: Bool { filter.sort == .written || filter.sort == .edited }
 
+    /// Whether viewing a shared vault in chronological order, where own messages align right like a chat room.
+    private var chatRoom: Bool {
+        guard filter.sort == .written, filter.board == nil, let vaultId = filter.vaultId, let vault = model.vault(vaultId) else { return false }
+        return (vault.members ?? 1) > 1
+    }
+
     var body: some View {
         let all = items
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
@@ -109,16 +117,22 @@ struct JournalView: View {
                             }
                             ForEach(groups(visible), id: \.day) { group in
                                 Section {
-                                    ForEach(group.items) { item in
+                                    ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
+                                        let prev = idx > 0 ? group.items[idx - 1] : nil
+                                        let mine = chatRoom && item.card.author?.id == model.accountId
+                                        let grouped = item.card.author != nil
+                                            && prev?.card.author?.id == item.card.author?.id
+                                            && abs(item.at - (prev?.at ?? 0)) <= 5 * 60_000
                                         PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? visible.map(\.card.id) : nil) }) {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                BubbleView(card: item.card, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
+                                            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                                                BubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                 EntryAttachments(card: item.card).streamPlace(item.card.id, part: "files")
                                                 if item.card.isStack, model.openStacks.contains(item.card.id) {
                                                     StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
                                                 }
                                             }
                                         }
+                                            .padding(.top, grouped ? -4 : 0)
                                             .streamPlace(item.card.id)
                                             .overlay(alignment: .leading) {
                                                 if focusedEntry == item.card.id {
@@ -268,6 +282,26 @@ struct JournalView: View {
                     }
                     .onChange(of: model.lastSaved) { _, id in
                         if let id { withAnimation(nil) { proxy.scrollTo(id, anchor: .bottom) } }
+                    }
+                    .onChange(of: model.jumpToEntry?.n) { _, _ in
+                        guard let id = model.jumpToEntry?.id else { return }
+                        if let at = all.firstIndex(where: { $0.card.id == id }) {
+                            let need = chat ? all.count - at : at + 1
+                            if need > shown { shown = min(all.count, need + 20) }
+                            DispatchQueue.main.async {
+                                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                            }
+                            highlightedEntry = id
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                if highlightedEntry == id { highlightedEntry = nil }
+                            }
+                        } else if model.card(id) != nil {
+                            model.openEntry = id
+                        }
+                    }
+                    .onChange(of: filter) { _, _ in
+                        model.replyingTo = nil
                     }
                 }
                 if !picked.isEmpty {

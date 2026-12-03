@@ -38,6 +38,20 @@ export interface CardLocation {
   label?: string;
 }
 
+/** Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted. */
+export interface CardAuthor {
+  id: string;
+  name: string;
+  picture?: string | null;
+}
+
+/** An entry this entry replies to, keeping a short snapshot in case the original is filtered out or deleted. */
+export interface CardReply {
+  id: string;
+  authorName?: string;
+  preview?: string;
+}
+
 /** A color an entry's bubble can be tinted with. */
 export const CARD_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;
 export type CardColor = (typeof CARD_COLORS)[number];
@@ -82,6 +96,10 @@ interface CardCommon extends CardEnvelope {
   reactions?: Record<string, string[]> | null;
   /** Optional current location attached to the entry. Missing or null on most cards. */
   location?: CardLocation | null;
+  /** Who wrote the entry, for shared vaults acting as chat rooms. Missing on older cards. */
+  author?: CardAuthor | null;
+  /** Entry this one replies to, rendered as a quoted header inside the bubble. Missing on most cards. */
+  replyTo?: CardReply | null;
 }
 
 export interface NoteCard extends CardCommon {

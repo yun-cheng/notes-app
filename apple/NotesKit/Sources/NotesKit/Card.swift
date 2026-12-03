@@ -58,6 +58,57 @@ public struct CardLocation: Sendable, Hashable {
     }
 }
 
+/// Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted.
+public struct CardAuthor: Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var picture: String?
+
+    public init(id: String, name: String, picture: String? = nil) {
+        self.id = id
+        self.name = name
+        self.picture = picture?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["id": .string(id), "name": .string(name)]
+        if let picture { obj["picture"] = .string(picture) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let id = obj["id"]?.stringValue, !id.isEmpty,
+              let name = obj["name"]?.stringValue else { return nil }
+        self.init(id: id, name: name, picture: obj["picture"]?.stringValue)
+    }
+}
+
+/// An entry this entry replies to, keeping a short snapshot in case the original is filtered out or deleted.
+public struct CardReply: Sendable, Hashable {
+    public var id: String
+    public var authorName: String?
+    public var preview: String?
+
+    public init(id: String, authorName: String? = nil, preview: String? = nil) {
+        self.id = id
+        self.authorName = authorName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.preview = preview?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["id": .string(id)]
+        if let authorName { obj["authorName"] = .string(authorName) }
+        if let preview { obj["preview"] = .string(preview) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue, let id = obj["id"]?.stringValue, !id.isEmpty else { return nil }
+        self.init(id: id, authorName: obj["authorName"]?.stringValue, preview: obj["preview"]?.stringValue)
+    }
+}
+
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
@@ -207,6 +258,18 @@ public struct Card: Identifiable, Sendable, Hashable {
     public var location: CardLocation? {
         get { CardLocation(payload["location"]) }
         set { payload["location"] = newValue?.json ?? .null }
+    }
+
+    /// Who wrote the entry, for shared vaults acting as chat rooms.
+    public var author: CardAuthor? {
+        get { CardAuthor(payload["author"]) }
+        set { payload["author"] = newValue?.json ?? .null }
+    }
+
+    /// Entry this one replies to, rendered as a quoted header inside the bubble.
+    public var replyTo: CardReply? {
+        get { CardReply(payload["replyTo"]) }
+        set { payload["replyTo"] = newValue?.json ?? .null }
     }
 
     // Stacks

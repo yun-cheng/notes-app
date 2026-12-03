@@ -5,7 +5,8 @@ import type { StreamFilter } from '../domain/stream';
 import { isGroupName, settleTags } from '../domain/tagGroups';
 import { isStack } from '../domain/stacks';
 import { tagNamedIn } from '../domain/tagScope';
-import type { Card, CardLocation } from '../domain/types';
+import type { Card, CardAuthor, CardLocation, CardReply } from '../domain/types';
+import { useOptionalAccount } from '../auth/AuthContext';
 import { useToday, useServices } from '../state/CardsContext';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -37,6 +38,8 @@ export interface SaveOptions {
   location?: CardLocation;
   /** Append created entries to this stack in the same undoable action. */
   stackId?: string;
+  /** Entry this one replies to. */
+  replyTo?: CardReply;
 }
 
 /** What the journal is narrowed to, as defaults for what is written or pasted into it. */
@@ -56,6 +59,7 @@ function onDay(date: string, now = new Date()): number {
 export function useSaveEntries() {
   // The cards as they are when saving: drawing nothing, it needn't redraw each time they change.
   const { repo, accountId, latest } = useServices();
+  const auth = useOptionalAccount();
   const today = useToday();
   const viewOnly = useViewOnly();
   const toast = useToast();
@@ -100,11 +104,26 @@ export function useSaveEntries() {
     // Everything is asked for in one go, with no waiting in between, so it's one action to undo.
     const action = repo.action();
     const at = opts.date ? onDay(opts.date) : undefined;
+    const author: CardAuthor | undefined = auth?.account
+      ? { id: auth.account.id, name: auth.account.name, ...(auth.account.picture ? { picture: auth.account.picture } : {}) }
+      : undefined;
     const createdIds: string[] = [];
     const making: Promise<Card>[] = entries.map((entry, i) => {
       const id = entry.id ?? repo.newId();
       createdIds.push(id);
-      const common = { id, title: entry.title, content: entry.content, pages: entry.pages, tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main), vaultId: vaultOf(entry), createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i), template: opts.template || entry.template, location: opts.location };
+      const common = {
+        id,
+        title: entry.title,
+        content: entry.content,
+        pages: entry.pages,
+        tags: tagIdsFor(entry.tags, vaultOf(entry) ?? main),
+        vaultId: vaultOf(entry),
+        createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i),
+        template: opts.template || entry.template,
+        location: opts.location,
+        author,
+        replyTo: i === 0 ? opts.replyTo : undefined,
+      };
       if (entry.kind === 'note') return repo.createNote(common);
       const due = entry.due ?? opts.due ?? null;
       return repo.createTodo({ ...common, due, start: entry.start, dueTime: entry.dueTime, repeat: entry.repeat, done: entry.done, waiting: opts.waiting });

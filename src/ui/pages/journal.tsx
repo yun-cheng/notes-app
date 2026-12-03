@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault } from '../../domain/access';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { STATE_BOARD } from '../../domain/board';
 import { isFiltered, parseFilter, sortGroup, streamItems, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
+import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
 import { ScrollRail } from '../ScrollRail';
@@ -16,7 +17,7 @@ import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
 import { LockPanel } from '../LockPanel';
 import { SetOwnPin } from './vaults';
-import { entryPath, journalPath } from '../paths';
+import { cardPath, entryPath, journalPath, sheetState } from '../paths';
 import { JournalBox } from '../JournalBox';
 import { Attachments } from '../Attachments';
 import { BatchBar } from '../BatchBar';
@@ -27,7 +28,7 @@ import { DatesDialog } from '../DatesDialog';
 import { Board, BoardSetup, lastBoard, useBoardKind } from './board';
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import type { ShowState } from '../showInJournal';
-import { EntryBubble, PickCircle, ViewOnlyBar } from '../bubbles';
+import { EntryBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 
 
 /**
@@ -69,6 +70,28 @@ function JournalStream() {
   const order = useMemo(() => (board ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : items.map((i) => i.card.id)), [board, items]);
   const selection = useSelectionState(order);
   useEntryShortcuts(selection, filter, !vaultLocked);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [replyingTo, setReplyingTo] = useState<NoteCard | TodoCard | null>(null);
+  useEffect(() => setReplyingTo(null), [filterKey]);
+  const chatRoom = !!vault && (vault.members ?? 1) > 1 && (filter.sort ?? 'written') === 'written' && !filter.board;
+  const jumpToEntry = useCallback(
+    (id: string) => {
+      const el = document.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(id)}"], [data-entry-id="${CSS.escape(id)}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('is-shown');
+        void el.offsetWidth;
+        el.classList.add('is-shown');
+        setTimeout(() => el.classList.remove('is-shown'), 2400);
+        return;
+      }
+      const target = index.byId.get(id);
+      if (target && target.type !== 'tag' && !target.deleted) void navigate(cardPath(target), { state: sheetState(location, target) });
+    },
+    [index, navigate, location],
+  );
+  const chatActions = useMemo(() => ({ reply: (card: NoteCard | TodoCard) => setReplyingTo(card), jump: jumpToEntry }), [jumpToEntry]);
 
   const selecting = selection.selecting;
   // The list of entries, which keeps its own place once it has any, rather than the board or a vault's lock.
@@ -145,12 +168,13 @@ function JournalStream() {
             </FloatDock>
           </>
         ) : (
-          <>
+          <StreamChatProvider value={chatActions}>
             <Stream
               key={`stream:${journalPath(filter)}`}
               place={`stream:${journalPath(filter)}`}
               items={items}
               sort={filter.sort ?? 'written'}
+              chatRoom={chatRoom}
               empty={
                 words
                   ? `Nothing here has “${words}” in it.`
@@ -178,11 +202,16 @@ function JournalStream() {
                 {viewOnly && !selecting && <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}
                 <div style={{ display: selecting || viewOnly ? 'none' : 'contents' }}>
-                  <JournalBox key={`composer:${journalPath({ ...filter, sort: undefined })}`} filter={filter} />
+                  <JournalBox
+                    key={`composer:${journalPath({ ...filter, sort: undefined })}`}
+                    filter={filter}
+                    replyTo={replyingTo}
+                    onClearReply={() => setReplyingTo(null)}
+                  />
                 </div>
               </div>
             )}
-          </>
+          </StreamChatProvider>
         )}
         <Outlet />
       </Page>
@@ -253,7 +282,7 @@ function BoardMenu({ filter }: { filter: StreamFilter }) {
  * Bubbles grouped by day. Written order opens at the newest, at the bottom, like a chat; other orders open at the top.
  * Left and come back to, it opens where it was (`scrollPlace`), kept by `place`, the view it shows.
  */
-export function Stream({ items, empty, sort, place: view }: { items: StreamItem[]; empty: string; sort: StreamSort; place: string }) {
+export function Stream({ items, empty, sort, place: view, chatRoom = false }: { items: StreamItem[]; empty: string; sort: StreamSort; place: string; chatRoom?: boolean }) {
   const today = useToday();
   const chat = sort === 'written';
   const { index, accountId } = useCards();
@@ -341,7 +370,7 @@ export function Stream({ items, empty, sort, place: view }: { items: StreamItem[
     else days.push({ day: item.day, items: [item] });
   }
   return (
-    <div ref={root} className={`stream${chat ? '' : ' stream--top'}${selection?.selecting ? ' stream--selecting' : ''}`}>
+    <div ref={root} className={`stream${chat ? '' : ' stream--top'}${chatRoom ? ' stream--chat' : ''}${selection?.selecting ? ' stream--selecting' : ''}`}>
       {items.length === 0 && <Empty>{empty}</Empty>}
       {before}
       {days.map(({ day, items: dayItems }) => (
@@ -353,15 +382,23 @@ export function Stream({ items, empty, sort, place: view }: { items: StreamItem[
           ) : (
             <p className="stream__day">{label(day)}</p>
           )}
-          {dayItems.map((item) => (
-            <div key={item.card.id} className="stream__item">
-              <div className="stream__entry" data-entry-id={item.card.id} data-rail-at={at++}>
-                {selection && <PickCircle id={item.card.id} />}
-                <EntryBubble card={item.card} at={item.at} />
-                <Attachments card={item.card} />
+          {dayItems.map((item, i) => {
+            const prev = i > 0 ? dayItems[i - 1] : undefined;
+            const mine = chatRoom && item.card.author?.id === accountId;
+            const grouped =
+              !!item.card.author &&
+              prev?.card.author?.id === item.card.author.id &&
+              Math.abs(item.at - prev.at) <= 5 * 60_000;
+            return (
+              <div key={item.card.id} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
+                <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={item.card.id} data-rail-at={at++}>
+                  {selection && <PickCircle id={item.card.id} />}
+                  <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
+                  <Attachments card={item.card} />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </section>
       ))}
       {after}

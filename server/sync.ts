@@ -8,6 +8,8 @@ import { unshare } from './shares';
 import { deviceOf, recordVersions, type Device, type Written } from './versions';
 import { syncReminders } from './reminders';
 import { notifyVaultMembers } from './live';
+import { notifyNewMessages } from './chatNotify';
+import type { SendPush } from './webpush';
 
 interface CardRow extends Omit<CardRecord, 'deleted'> {
   deleted: number;
@@ -63,6 +65,7 @@ export async function pushRecords(
   now: number,
   via: string | null = null,
   device: Device | null = null,
+  onWritten?: (written: Written[]) => Promise<void>,
 ): Promise<PushResult[]> {
   const writable = await writableVaults(db, userId);
   // Only the vaults written to: the table holds every account's.
@@ -166,6 +169,7 @@ export async function pushRecords(
       const vaults = written.flatMap((w) => [w.record.vault_id, ...(w.previous?.vault_id ? [w.previous.vault_id] : [])]);
       const cards = written.map((w) => w.record.id);
       await notifyVaultMembers(db, vaults, cards).catch((err) => console.error('Could not notify live streams', err));
+      if (onWritten) await onWritten(written).catch((err) => console.error('Could not send chat notifications', err));
     }
   }
   return records.map((r) => results.get(r.id)!);
@@ -217,7 +221,7 @@ function isRecord(value: unknown): value is CardRecord {
 }
 
 /** Sending a device's changes and taking in everyone else's. */
-export function syncRoutes(app: Hono<AppEnv>, now: () => number) {
+export function syncRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush) {
   app.post('/sync/push', async (c) => {
     const body = await c.req.json<{ records?: unknown }>().catch(() => null);
     const records = body?.records;
@@ -225,7 +229,21 @@ export function syncRoutes(app: Hono<AppEnv>, now: () => number) {
       return c.json({ error: 'Invalid records' }, 400);
     }
     if (new Set(records.map((r) => r.id)).size !== records.length) return c.json({ error: 'Duplicate records' }, 400);
-    return c.json({ results: await pushRecords(c.env.DB, c.get('user').id, records, now(), null, deviceOf(c)) });
+    const user = c.get('user');
+    const at = now();
+    const results = await pushRecords(c.env.DB, user.id, records, at, null, deviceOf(c), async (written) => {
+      const work = notifyNewMessages(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Chat push failed', err));
+      if (sendPush) {
+        await work;
+      } else {
+        try {
+          c.executionCtx.waitUntil(work);
+        } catch {
+          await work;
+        }
+      }
+    });
+    return c.json({ results });
   });
 
   app.get('/sync/pull', async (c) => {

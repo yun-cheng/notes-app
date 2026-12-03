@@ -38,6 +38,8 @@ data class Vault(
     val withheld: Boolean? = null,
     /** Explicit per-vault override, or null when following the owner's default AI access. */
     val ai_access_override: String? = null,
+    /** This account's notification settings for this vault (mode, throttle, mute, quiet schedule). */
+    val notify: VaultNotify? = null,
 ) {
     val isPrivate get() = lock == "pin"
     val isEncrypted get() = !encryption.isNull

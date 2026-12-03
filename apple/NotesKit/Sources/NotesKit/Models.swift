@@ -60,6 +60,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var withheld: Bool?
     /// Explicit per-vault override, or nil when following the owner's default AI access.
     public var ai_access_override: AIAccess? = nil
+    /// This account's notification settings for this vault (mode, throttle, mute, quiet schedule).
+    public var notify: VaultNotify? = nil
 
     public var aiAccessSetting: AIAccessSetting {
         switch ai_access_override {

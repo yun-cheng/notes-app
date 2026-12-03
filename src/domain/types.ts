@@ -1,4 +1,5 @@
 import type { AnyEncryption } from '../crypto/vaultKeys';
+import type { VaultNotify } from './notifications';
 import type { VaultPin } from './pin';
 
 export interface JSONNode {
@@ -213,4 +214,6 @@ export interface Vault {
    * hasn't been let in by the owner: the server sends none of its cards.
    */
   withheld?: boolean;
+  /** This account's notification settings for this vault (mode, throttle, mute, quiet schedule). */
+  notify?: VaultNotify | null;
 }

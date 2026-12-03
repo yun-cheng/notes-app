@@ -3,6 +3,8 @@ import type { CommentCount } from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH, writableVault } from './access';
 import type { AppEnv, Database } from './db';
 import { notifyVaultMembers } from './live';
+import { notifyNewComment } from './chatNotify';
+import type { SendPush } from './webpush';
 
 export interface Comment {
   id: string;
@@ -57,7 +59,7 @@ export async function openCommentCounts(db: Database, userId: string): Promise<C
 }
 
 /** Comments on a card. Anyone who can see it reads them; viewers of its vault and those shared with comment access or more may write. */
-export function commentRoutes(app: Hono<AppEnv>, now: () => number) {
+export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush) {
   app.get('/cards/:id/comments', async (c) => {
     const cardId = c.req.param('id');
     if (!(await cardAccess(c.env.DB, c.get('user').id, cardId))) return c.json({ error: 'Card not found' }, 404);
@@ -72,11 +74,22 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number) {
     const text = typeof body?.body === 'string' ? body.body.trim() : '';
     const encrypted = await inEncryptedVault(c.env.DB, cardId);
     if (!fits(text, encrypted)) return c.json({ error: encrypted ? 'A comment in an encrypted vault comes sealed' : `Write 1 to ${MAX_BODY} characters` }, 400);
+    const at = now();
     await c.env.DB.prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
-      .bind(crypto.randomUUID(), cardId, me, text, now())
+      .bind(crypto.randomUUID(), cardId, me, text, at)
       .run();
     const cardRow = await c.env.DB.prepare(`SELECT vault_id FROM cards WHERE id = ?`).bind(cardId).first<{ vault_id: string }>();
     if (cardRow) await notifyVaultMembers(c.env.DB, [cardRow.vault_id], [cardId]).catch(() => undefined);
+    const pushWork = notifyNewComment(c.env.DB, c.env, c.get('user'), cardId, text, at, sendPush).catch((err) => console.error('Comment push failed', err));
+    if (sendPush) {
+      await pushWork;
+    } else {
+      try {
+        c.executionCtx.waitUntil(pushWork);
+      } catch {
+        await pushWork;
+      }
+    }
     return c.json({ comments: await listComments(c.env.DB, cardId) }, 201);
   });
 

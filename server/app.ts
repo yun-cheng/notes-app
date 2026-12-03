@@ -32,6 +32,7 @@ import { transcribeRoutes } from './transcribe';
 import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
+import type { SendPush } from './webpush';
 
 type Env = AppEnv;
 
@@ -42,6 +43,8 @@ export interface AppOptions {
   googleFetch?: GoogleFetch;
   /** Fetches web pages for link previews, replaced in tests. */
   webFetch?: WebFetch;
+  /** Sends Web Push notifications, replaced in tests. */
+  sendPush?: SendPush;
 }
 
 const COOKIE = 'session';
@@ -66,6 +69,7 @@ export function createApp({
   now = Date.now,
   googleFetch = (input, init) => fetch(input, init),
   webFetch = (input, init) => fetch(input, init),
+  sendPush,
 }: AppOptions = {}) {
   const app = new Hono<Env>();
 
@@ -197,7 +201,7 @@ export function createApp({
   });
 
   vaultRoutes(app, now);
-  syncRoutes(app, now);
+  syncRoutes(app, now, sendPush);
   liveRoutes(app);
   versionRoutes(app);
   aiSessionRoutes(app, now);
@@ -208,7 +212,7 @@ export function createApp({
   transcribeRoutes(app, now);
   memberRoutes(app, now);
   shareRoutes(app, now);
-  commentRoutes(app, now);
+  commentRoutes(app, now, sendPush);
   pairingSessionRoutes(app, now);
   reminderRoutes(app, now);
   draftRoutes(app, now);

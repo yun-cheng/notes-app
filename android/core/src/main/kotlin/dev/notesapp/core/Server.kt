@@ -106,10 +106,12 @@ object UrlConnectionTransport : Transport {
 data class VaultChanges(
     val id: String? = null, val name: String? = null, val pin: JsonElement? = null, val clearPin: Boolean = false, val hidden: Boolean? = null, val ai_access: String? = null,
     val encryption: JsonElement? = null, val clearEncryption: Boolean = false, val members_need_pin: Boolean? = null,
+    val notify: VaultNotify? = null, val clearNotify: Boolean = false,
 ) {
     val json: JsonObject get() = jobj(
         "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j), "ai_access" to ai_access?.let(::j),
         "encryption" to (if (clearEncryption) JsonNull else encryption), "members_need_pin" to members_need_pin?.let(::j),
+        "notify" to (if (clearNotify) JsonNull else notify?.let { dev.notesapp.core.json.encodeToJsonElement(VaultNotify.serializer(), it) }),
     )
 
     fun merging(other: VaultChanges): VaultChanges = VaultChanges(
@@ -130,6 +132,12 @@ data class VaultChanges(
         },
         clearEncryption = if (other.encryption != null) false else (other.clearEncryption || clearEncryption),
         members_need_pin = other.members_need_pin ?: members_need_pin,
+        notify = when {
+            other.clearNotify -> null
+            other.notify != null -> other.notify
+            else -> notify
+        },
+        clearNotify = if (other.notify != null) false else (other.clearNotify || clearNotify),
     )
 }
 

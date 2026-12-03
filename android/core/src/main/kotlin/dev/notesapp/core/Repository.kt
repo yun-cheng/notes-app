@@ -417,6 +417,8 @@ class Repository(
                         encryption = if (c.encryption != s.encryption) c.encryption else null,
                         clearEncryption = c.clearEncryption && !s.clearEncryption,
                         members_need_pin = if (c.members_need_pin != s.members_need_pin) c.members_need_pin else null,
+                        notify = if (c.notify != s.notify) c.notify else null,
+                        clearNotify = c.clearNotify && !s.clearNotify,
                     )
                     if (rem != VaultChanges()) next.add(PendingVaultOp("update", item.id, rem))
                 }

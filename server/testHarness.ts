@@ -5,20 +5,21 @@ import { createApp } from './app';
 import type { GoogleFetch } from './drive';
 import type { AiBinding } from './translate';
 import type { WebFetch } from './unfurl';
+import type { SendPush } from './webpush';
 import { InvalidGoogleToken, type VerifyGoogleToken } from './auth';
 import { createTestDb } from './testDb';
 
 export const CLIENT_ID = 'test-client';
 export const DAY = 86_400_000;
 
-export function setup(options: { googleFetch?: GoogleFetch; webFetch?: WebFetch; clientSecret?: string; ai?: AiBinding } = {}) {
+export function setup(options: { googleFetch?: GoogleFetch; webFetch?: WebFetch; clientSecret?: string; ai?: AiBinding; sendPush?: SendPush; startAt?: number } = {}) {
   const db = createTestDb();
-  let clock = 1_000_000;
+  let clock = options.startAt ?? 1_000_000;
   const verifyGoogle: VerifyGoogleToken = async (credential) => {
     if (credential === 'bad') throw new InvalidGoogleToken('no');
     return { sub: credential, email: `${credential}@example.com`, name: credential, picture: `https://photos.example/${credential}.jpg` };
   };
-  const app = createApp({ verifyGoogle, now: () => clock, googleFetch: options.googleFetch, webFetch: options.webFetch });
+  const app = createApp({ verifyGoogle, now: () => clock, googleFetch: options.googleFetch, webFetch: options.webFetch, sendPush: options.sendPush });
   const env = { DB: db, GOOGLE_CLIENT_ID: CLIENT_ID, GOOGLE_CLIENT_SECRET: options.clientSecret, AI: options.ai };
   const call = (path: string, init: RequestInit = {}, cookie?: string) =>
     app.request(path, { ...init, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...init.headers } }, env);

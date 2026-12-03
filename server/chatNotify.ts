@@ -1,0 +1,271 @@
+import { displayTitle } from '../src/domain/content';
+import { parseVaultNotify, shouldNotifyVault, type VaultNotify } from '../src/domain/notifications';
+import { parsePayload } from '../src/domain/payload';
+import type { Account } from '../src/sync/protocol';
+import type { Bindings, Database } from './db';
+import { pushSubject, vapidKeys } from './reminders';
+import type { Written } from './versions';
+import { webPushSender, type PushTarget, type SendPush } from './webpush';
+
+/** Only notify for fresh messages (skip 12-year demo history backfills while allowing offline-queued sends). */
+const MAX_MESSAGE_AGE_MS = 24 * 60 * 60_000;
+
+interface SharedVaultInfo {
+  id: string;
+  name: string;
+  encrypted: boolean;
+}
+
+interface RecipientRow extends PushTarget {
+  sub_id: string;
+  user_id: string;
+  time_zone: string;
+  notify: string | null;
+  last_notified_at: number | null;
+}
+
+function parseNotifyColumn(raw: string | null): VaultNotify | null {
+  if (!raw) return null;
+  try {
+    return parseVaultNotify(JSON.parse(raw)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolves who authored `cardId`, for evaluating `mode: 'replies'` on shared vaults. */
+async function authorOfCard(db: Database, cardId: string): Promise<string | null> {
+  const row = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(cardId).first<{ payload: string }>();
+  if (row && !row.payload.startsWith('e1:')) {
+    try {
+      const card = parsePayload(row.payload);
+      if (card.author?.id) return card.author.id;
+    } catch {
+      // Fall through to version creator.
+    }
+  }
+  const creator = await db
+    .prepare(`SELECT user_id FROM card_versions WHERE card_id = ? ORDER BY seq ASC LIMIT 1`)
+    .bind(cardId)
+    .first<{ user_id: string }>();
+  return creator?.user_id ?? null;
+}
+
+interface DispatchMessage {
+  vault: SharedVaultInfo;
+  senderId: string;
+  senderName: string;
+  snippet: string;
+  isComment: boolean;
+  repliedToUserIds: Set<string>;
+}
+
+async function dispatchVaultPush(
+  db: Database,
+  msg: DispatchMessage,
+  send: SendPush,
+  now: number,
+): Promise<number> {
+  // Query recipients who currently have access to the vault (not withheld) and at least one push subscription.
+  const { results } = await db
+    .prepare(
+      `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, m.last_notified_at
+       FROM vault_access a
+       JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
+       JOIN push_subscriptions s ON s.user_id = a.user_id
+       WHERE a.vault_id = ? AND a.user_id != ?`,
+    )
+    .bind(msg.vault.id, msg.senderId)
+    .all<RecipientRow>();
+
+  if (!results.length) return 0;
+
+  // Group subscriptions by user so throttle & last_notified_at apply once per user across all their browsers.
+  const byUser = new Map<string, RecipientRow[]>();
+  for (const row of results) {
+    const list = byUser.get(row.user_id) ?? [];
+    list.push(row);
+    byUser.set(row.user_id, list);
+  }
+
+  let sent = 0;
+  const gone = new Set<string>();
+  const notifiedUsers: string[] = [];
+
+  for (const [userId, subs] of byUser) {
+    const notify = parseNotifyColumn(subs[0].notify);
+    const lastNotifiedAt = subs[0].last_notified_at ?? null;
+    const isReplyToMe = msg.repliedToUserIds.has(userId);
+    const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
+    const tag = `chat:${msg.vault.id}`;
+    const title = msg.isComment
+      ? `${msg.senderName} commented in ${msg.vault.name}`
+      : isReplyToMe
+        ? `${msg.senderName} replied in ${msg.vault.name}`
+        : `${msg.senderName} in ${msg.vault.name}`;
+
+    let userSent = false;
+    for (const sub of subs) {
+      if (gone.has(sub.sub_id)) continue;
+      if (!shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' })) continue;
+      const outcome = await send(sub, { title, body: msg.snippet, url, tag });
+      if (outcome === 'gone') {
+        gone.add(sub.sub_id);
+        continue;
+      }
+      if (outcome === 'sent') {
+        sent++;
+        userSent = true;
+      }
+    }
+    if (userSent) notifiedUsers.push(userId);
+  }
+
+  const updates = [
+    ...notifiedUsers.map((uid) =>
+      db.prepare(`UPDATE vault_members SET last_notified_at = ? WHERE vault_id = ? AND user_id = ?`).bind(now, msg.vault.id, uid),
+    ),
+    ...[...gone].map((id) => db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).bind(id)),
+  ];
+  if (updates.length) await db.batch(updates);
+  return sent;
+}
+
+/**
+ * Sends Web Push notifications to other members of shared vaults when new entries are pushed,
+ * honoring each member's per-vault notification settings (mode, throttle, temporary mute, quiet hours).
+ */
+export async function notifyNewMessages(
+  db: Database,
+  env: Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>,
+  sender: Pick<Account, 'id' | 'name'>,
+  written: Written[],
+  now: number,
+  sendOverride?: SendPush,
+): Promise<number> {
+  const fresh = written.filter((w) => !w.previous && !w.record.deleted && now - w.record.updated_at <= MAX_MESSAGE_AGE_MS);
+  if (!fresh.length) return 0;
+
+  let send = sendOverride;
+  if (!send) {
+    const keys = vapidKeys(env);
+    if (!keys) return 0;
+    send = webPushSender(keys, pushSubject(env), () => now);
+  }
+
+  const vaultIds = [...new Set(fresh.map((w) => w.record.vault_id))];
+  const { results: vaultRows } = await db
+    .prepare(
+      `SELECT v.id, v.name, v.encryption, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members
+       FROM vaults v WHERE v.id IN (${vaultIds.map(() => '?').join(',')})`,
+    )
+    .bind(...vaultIds)
+    .all<{ id: string; name: string; encryption: string | null; members: number }>();
+
+  const sharedVaults = new Map<string, SharedVaultInfo>();
+  for (const v of vaultRows) {
+    if (v.members > 1) sharedVaults.set(v.id, { id: v.id, name: v.name, encrypted: !!v.encryption });
+  }
+  if (!sharedVaults.size) return 0;
+
+  // Coalesce entries per vault into one clean notification when a batch pushes several cards at once.
+  const byVault = new Map<string, { vault: SharedVaultInfo; count: number; senderName: string; snippet: string; repliedToUserIds: Set<string> }>();
+  for (const w of fresh) {
+    const vault = sharedVaults.get(w.record.vault_id);
+    if (!vault) continue;
+
+    let senderName = sender.name;
+    let snippet = 'New message';
+    let replyToId: string | null = null;
+
+    if (vault.encrypted || w.record.payload.startsWith('e1:')) {
+      snippet = 'New encrypted message';
+    } else {
+      try {
+        const card = parsePayload(w.record.payload);
+        if (card.type === 'tag' || card.archived || card.template) continue;
+        if (card.author?.name) senderName = card.author.name;
+        const preview = displayTitle({ ...card, id: w.record.id, vaultId: w.record.vault_id, updatedAt: w.record.updated_at, deleted: false, seq: w.record.seq });
+        snippet = preview && preview !== 'Untitled' ? preview.slice(0, 140) : card.location ? `Shared a location` : 'New message';
+        replyToId = card.replyTo?.id ?? null;
+      } catch {
+        continue;
+      }
+    }
+
+    const entry = byVault.get(vault.id) ?? { vault, count: 0, senderName, snippet, repliedToUserIds: new Set<string>() };
+    entry.count++;
+    entry.senderName = senderName;
+    entry.snippet = entry.count > 1 ? `${entry.count} new messages` : snippet;
+    if (replyToId) {
+      const targetUser = await authorOfCard(db, replyToId);
+      if (targetUser && targetUser !== sender.id) entry.repliedToUserIds.add(targetUser);
+    }
+    byVault.set(vault.id, entry);
+  }
+
+  let total = 0;
+  for (const item of byVault.values()) {
+    total += await dispatchVaultPush(
+      db,
+      {
+        vault: item.vault,
+        senderId: sender.id,
+        senderName: item.senderName,
+        snippet: item.snippet,
+        isComment: false,
+        repliedToUserIds: item.repliedToUserIds,
+      },
+      send,
+      now,
+    );
+  }
+  return total;
+}
+
+/** Sends Web Push notifications to other members of a shared vault when a comment is posted on a card. */
+export async function notifyNewComment(
+  db: Database,
+  env: Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>,
+  sender: Pick<Account, 'id' | 'name'>,
+  cardId: string,
+  body: string,
+  now: number,
+  sendOverride?: SendPush,
+): Promise<number> {
+  let send = sendOverride;
+  if (!send) {
+    const keys = vapidKeys(env);
+    if (!keys) return 0;
+    send = webPushSender(keys, pushSubject(env), () => now);
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT v.id, v.name, v.encryption, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members
+       FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0`,
+    )
+    .bind(cardId)
+    .first<{ id: string; name: string; encryption: string | null; members: number }>();
+  if (!row || row.members <= 1) return 0;
+
+  const encrypted = !!row.encryption || body.startsWith('e1:');
+  const snippet = encrypted ? 'New encrypted comment' : body.slice(0, 140);
+  const repliedToUserIds = new Set<string>();
+  const cardAuthor = await authorOfCard(db, cardId);
+  if (cardAuthor && cardAuthor !== sender.id) repliedToUserIds.add(cardAuthor);
+
+  return dispatchVaultPush(
+    db,
+    {
+      vault: { id: row.id, name: row.name, encrypted },
+      senderId: sender.id,
+      senderName: sender.name,
+      snippet,
+      isComment: true,
+      repliedToUserIds,
+    },
+    send,
+    now,
+  );
+}

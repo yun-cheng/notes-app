@@ -64,6 +64,11 @@ object VaultOps {
         }
         val hasPin = pin != null
         val hidden = hasPin && (changes.hidden ?: vault.hidden)
+        val notify = when {
+            changes.clearNotify -> null
+            changes.notify != null -> changes.notify
+            else -> vault.notify
+        }
         if (!vault.isOwner) {
             val enc: JsonElement? = when {
                 changes.clearEncryption -> null
@@ -71,7 +76,7 @@ object VaultOps {
                 !hasPin -> null
                 else -> vault.encryption
             }
-            return vault.copy(lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = enc)
+            return vault.copy(lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = enc, notify = notify)
         }
         val name = changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name
         val encryption: JsonElement? = when {
@@ -107,6 +112,7 @@ object VaultOps {
             members_need_pin = membersNeedPin,
             ai_access = aiAccess,
             ai_access_override = override,
+            notify = notify,
         )
     }
 

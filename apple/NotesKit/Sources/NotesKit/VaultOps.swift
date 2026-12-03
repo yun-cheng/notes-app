@@ -65,6 +65,7 @@ public enum VaultOps {
         out.lock = hasPin ? .pin : .none
         out.pin = hasPin ? pin : nil
         out.hidden = hidden
+        if let notify = changes.notify { out.notify = notify }
         if !vault.isOwner {
             if let enc = changes.encryption { out.encryption = enc == .null ? nil : enc }
             else if !hasPin { out.encryption = nil }

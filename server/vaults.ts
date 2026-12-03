@@ -1,3 +1,5 @@
+import type { VaultNotify } from '../src/domain/notifications';
+import { parseVaultNotify } from '../src/domain/notifications';
 import type { VaultPin } from '../src/domain/pin';
 import type { AnyEncryption, MemberKey, VaultEncryption } from '../src/crypto/vaultKeys';
 import type { AiAccess, AiAccessSetting, Vault } from '../src/domain/types';
@@ -5,11 +7,12 @@ import type { Hono } from 'hono';
 import type { AppEnv, Database } from './db';
 import { unshare } from './shares';
 
-interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override'> {
+interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify'> {
   ai_access_override: AiAccess | null;
   encryption: string | null;
   member_key: string | null;
   key_grant: string | null;
+  notify: string | null;
   waiting: number;
   role: 'owner' | 'editor' | 'viewer';
   members: number;
@@ -39,7 +42,7 @@ const COLUMNS = `v.id, v.name, v.owner_id,
   END AS ai_access,
   CASE WHEN v.encryption IS NOT NULL THEN NULL ELSE v.ai_access_override END AS ai_access_override,
   v.created_at, v.encryption, v.members_need_pin, m.role,
-  m.encryption AS member_key, m.key_grant,
+  m.encryption AS member_key, m.key_grant, m.notify,
   CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
   ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden'].map(mine).join(', ')},
   ${WITHHELD} AS withheld,
@@ -56,9 +59,17 @@ function encryptionFor(row: VaultRow): AnyEncryption | null {
 }
 
 function toVault(row: VaultRow): Vault {
-  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, members_need_pin, withheld, waiting, ...rest } = row;
+  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, members_need_pin, withheld, waiting, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
   const pin = pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
+  let notify: VaultNotify | null = null;
+  if (rawNotify) {
+    try {
+      notify = parseVaultNotify(JSON.parse(rawNotify)) ?? null;
+    } catch {
+      notify = null;
+    }
+  }
   return {
     ...rest,
     pin,
@@ -67,6 +78,7 @@ function toVault(row: VaultRow): Vault {
     members_need_pin: !!members_need_pin,
     withheld: !!withheld,
     ...(waiting ? { waiting } : {}),
+    ...(notify ? { notify } : {}),
   };
 }
 
@@ -139,7 +151,7 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
   return (await listVaults(db, userId)).find((v) => v.id === id)!;
 }
 
-export type VaultUpdate = Partial<VaultInput> & { ai_access?: AiAccessSetting; members_need_pin?: boolean };
+export type VaultUpdate = Partial<VaultInput> & { ai_access?: AiAccessSetting; members_need_pin?: boolean; notify?: VaultNotify | null };
 
 export type UpdateResult = { vault: Vault } | { error: 'not_found' | 'default_vault' | 'private_ai' | 'needs_key' | 'encrypted_open' | 'not_owner' };
 
@@ -159,7 +171,7 @@ function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null,
  * or, from someone already let in, one with the vault key they sealed to it themselves. Without a PIN, the copy goes.
  */
 async function updateOwnLock(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
-  const { pin: newPin, hidden: newHidden, encryption: newCopy, ...rest } = update;
+  const { pin: newPin, hidden: newHidden, encryption: newCopy, notify: newNotify, ...rest } = update;
   if (Object.values(rest).some((v) => v !== undefined)) return { error: 'not_owner' };
   const sealedVault = !!current.encryption;
   const offered = newCopy && 'member' in newCopy && newCopy.member ? newCopy.member : null;
@@ -172,9 +184,10 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   const kept = offered ?? (pin ? had : null);
   const grant = grantKept(had, kept, offered);
   const copy = kept ? JSON.stringify({ kdf: kept.kdf, wrapped: kept.wrapped, public: kept.public }) : null;
+  const notifyJson = newNotify === undefined ? (current.notify ? JSON.stringify(current.notify) : null) : newNotify ? JSON.stringify(newNotify) : null;
   await db
-    .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, key_grant = ? WHERE vault_id = ? AND user_id = ?`)
-    .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, copy, grant, current.id, userId)
+    .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, key_grant = ?, notify = ? WHERE vault_id = ? AND user_id = ?`)
+    .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, copy, grant, notifyJson, current.id, userId)
     .run();
   return { vault: (await listVaults(db, userId)).find((v) => v.id === current.id)! };
 }
@@ -233,7 +246,11 @@ export async function updateVault(db: Database, userId: string, id: string, upda
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
   // Members' copies of a key that's gone are no use: readable again, they see it as before, by their own PIN if any.
   const copies = !encryption && current.encryption ? [db.prepare(`UPDATE vault_members SET encryption = NULL, key_grant = NULL WHERE vault_id = ?`).bind(id)] : [];
-  await db.batch([save, ...ending, ...copies]);
+  const notifyUpdate =
+    update.notify !== undefined
+      ? [db.prepare(`UPDATE vault_members SET notify = ? WHERE vault_id = ? AND user_id = ?`).bind(update.notify ? JSON.stringify(update.notify) : null, id, userId)]
+      : [];
+  await db.batch([save, ...ending, ...copies, ...notifyUpdate]);
   return { vault: (await listVaults(db, userId)).find((v) => v.id === id)! };
 }
 
@@ -296,6 +313,11 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
   if (body.members_need_pin !== undefined) {
     if (typeof body.members_need_pin !== 'boolean') return null;
     out.members_need_pin = body.members_need_pin;
+  }
+  if (body.notify !== undefined) {
+    const parsed = parseVaultNotify(body.notify);
+    if (parsed === undefined) return null;
+    out.notify = parsed;
   }
   return out;
 }

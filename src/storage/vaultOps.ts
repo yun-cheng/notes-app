@@ -1,3 +1,4 @@
+import type { VaultNotify } from '../domain/notifications';
 import type { VaultPin } from '../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
 
@@ -9,6 +10,7 @@ export interface VaultChanges {
   ai_access?: AiAccessSetting;
   encryption?: Vault['encryption'];
   members_need_pin?: boolean;
+  notify?: VaultNotify | null;
 }
 
 export type PendingVaultOp =
@@ -47,9 +49,10 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   const isOwner = (vault.role ?? 'owner') === 'owner';
   const pin = changes.pin === undefined ? vault.pin : changes.pin;
   const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
+  const notify = changes.notify === undefined ? vault.notify : changes.notify;
   if (!isOwner) {
     const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
-    return { ...vault, lock: pin ? 'pin' : 'none', pin, hidden, encryption };
+    return { ...vault, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify };
   }
   const name = changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
   const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
@@ -74,6 +77,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     members_need_pin: membersNeedPin,
     ai_access: aiAccess,
     ai_access_override: override,
+    notify,
   };
 }
 

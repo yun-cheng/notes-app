@@ -2,6 +2,7 @@ import { Extension, wrappingInputRule, type Editor as TiptapEditor, type Range }
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Plugin } from '@tiptap/pm/state';
 import { ScrollJump, toEnd } from './ScrollJump';
+import { useKeyboardLift } from './useKeyboardLift';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
@@ -91,6 +92,7 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
 export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFilter; replyTo?: NoteCard | TodoCard | null; onClearReply?: () => void }) {
   const { index, vaults, accountId, locked, drafts, sharedInto } = useCards();
   const today = useToday();
+  useKeyboardLift();
   const toast = useToast();
   const { saveEntries } = useSaveEntries();
   const menu = useTypeaheadMenu();

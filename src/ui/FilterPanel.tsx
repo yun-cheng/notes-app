@@ -3,8 +3,6 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   BUILTIN_ALL,
-  BUILTIN_PERSONAL,
-  BUILTIN_SHARED,
   computeVaultActivity,
   filterVaultsByFolder,
   sortVaultsByActivity,
@@ -14,6 +12,7 @@ import { quickNotesId } from '../domain/access';
 import { sortVaults } from '../domain/locks';
 import { isMutedNow } from '../domain/notifications';
 import { ChatFoldersDialog } from './ChatFoldersDialog';
+import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
   CONTAINS_LABEL,
   datedFilter,
@@ -50,11 +49,14 @@ import { useBackdropClose } from './useBackdrop';
 export function useJournalFilter(): StreamFilter {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
-  if (isDatedPage(pathname)) return datedFilter(parseFilter(params)) ?? {};
-  if (pathname === ARCHIVE_PATH) return { ...parseFilter(params), archived: true };
-  if (pathname === TRASH_PATH) return trashFilter(parseFilter(params));
-  if (isLibraryPage(pathname)) return libraryFilter(parseFilter(params));
-  return pathname === '/journal' || pathname === '/history' ? parseFilter(params) : {};
+  const scope = useFolderScope();
+  // A view across spaces keeps to the folder picked above the list of spaces, unless one space is picked.
+  const within = (f: StreamFilter): StreamFilter => (scope && !f.vaultId ? { ...f, vaultIds: scope.ids } : f);
+  if (isDatedPage(pathname)) return within(datedFilter(parseFilter(params)) ?? {});
+  if (pathname === ARCHIVE_PATH) return within({ ...parseFilter(params), archived: true });
+  if (pathname === TRASH_PATH) return within(trashFilter(parseFilter(params)));
+  if (isLibraryPage(pathname)) return within(libraryFilter(parseFilter(params)));
+  return pathname === '/journal' || pathname === '/history' ? within(parseFilter(params)) : {};
 }
 
 /**
@@ -103,6 +105,7 @@ const TYPE_ICON: Record<'note' | 'todo' | 'stack', IconName> = { note: 'note', t
  * Photos and Videos.
  */
 export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: ReactNode }) {
+  const scope = useFolderScope();
   const { index, vaults } = useCards();
   const today = useToday();
   const path = useFilterPath();
@@ -250,6 +253,18 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           <Link className="filter-chip__clear" to={path(without('tagId'))} aria-label={`Remove filter: ${tagTitle}`} title="Remove this filter">
             ×
           </Link>
+        </span>
+      )}
+      {/* A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing. */}
+      {filter.vaultIds && scope && (
+        <span className="chip filter-chip is-set">
+          <span className="filter-chip__value">
+            <Icon name="vault" size={13} />
+            In {scope.folder.label}
+          </span>
+          <button type="button" className="filter-chip__clear" aria-label={`Show every space, not only ${scope.folder.label}`} title="Show every space" onClick={() => pickFolder(BUILTIN_ALL)}>
+            ×
+          </button>
         </span>
       )}
       {/* A space's own journal is that space, named in the title: only elsewhere (Photos, the calendar) is it a filter to take off. */}
@@ -532,13 +547,6 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
     vaults.filter((v) => !(v.hidden && locked.has(v.id))),
     activity,
   );
-  const [folderId, setFolderId] = useState<string>(() => {
-    try {
-      return localStorage.getItem('notes-app:chat-folder') || BUILTIN_ALL;
-    } catch {
-      return BUILTIN_ALL;
-    }
-  });
   const [savedTab, setSavedTab] = useState<SidebarTab | null>(() => {
     try {
       const raw = localStorage.getItem(SIDEBAR_TAB_KEY);
@@ -559,27 +567,10 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
   let totalUnread = 0;
   for (const n of unread.values()) totalUnread += n;
   const [foldersOpen, setFoldersOpen] = useState(false);
-  const hasShared = shownVaults.some((v) => (v.members ?? 1) > 1);
-  const validFolder =
-    folderId === BUILTIN_ALL ||
-    (hasShared && (folderId === BUILTIN_SHARED || folderId === BUILTIN_PERSONAL)) ||
-    chatFolders.some((f) => f.id === folderId)
-      ? folderId
-      : BUILTIN_ALL;
-  const pickFolder = (id: string) => {
-    setFolderId(id);
-    try {
-      localStorage.setItem('notes-app:chat-folder', id);
-    } catch {
-      // Ignore storage errors.
-    }
-  };
+  // The folder picked here also scopes the views across spaces (`useJournalFilter`).
+  const validFolder = useFolder(shownVaults, chatFolders).id;
   const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
-  const folderTabs: { id: string; label: string }[] = [
-    { id: BUILTIN_ALL, label: 'All' },
-    ...(hasShared ? [{ id: BUILTIN_SHARED, label: 'Shared' }, { id: BUILTIN_PERSONAL, label: 'Personal' }] : []),
-    ...chatFolders.map((f) => ({ id: f.id, label: f.name })),
-  ];
+  const tabsOfFolders = folderTabs(shownVaults, chatFolders);
   const now = Date.now();
   const tz = (() => {
     try {
@@ -632,7 +623,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
           <nav aria-label="Spaces" className="sidebar__vaults">
             {shownVaults.length > 1 && (
               <div className="folder-tabs" role="tablist" aria-label="Folders">
-                {folderTabs.map((tab) => (
+                {tabsOfFolders.map((tab) => (
                   <button
                     key={tab.id}
                     type="button"

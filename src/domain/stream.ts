@@ -44,6 +44,11 @@ export interface StreamFilter {
   when?: When;
   tagId?: string;
   vaultId?: string;
+  /**
+   * The spaces of the folder picked above the list of spaces, when it isn't All and no one space is: a view across
+   * spaces (Today, the calendar, Photos) keeps to them. Not in the address; it's the folder's.
+   */
+  vaultIds?: readonly string[];
   has?: Contains;
   /** Archived entries instead of the rest. The journal leaves them out otherwise. */
   archived?: boolean;
@@ -253,12 +258,14 @@ export type SharedInto = ReadonlyMap<string, readonly string[]>;
 export function entryMatcher(filter: StreamFilter, today: string, sharedInto?: SharedInto): (card: Card, day?: string) => boolean {
   const { tagId, vaultId, status, has, archived, template } = filter;
   const type = effectiveType(filter);
+  const within = filter.vaultIds && !vaultId ? new Set(filter.vaultIds) : null;
   const [from, to] = filter.when ? whenRange(filter.when, today) : ['', '9999'];
   return (card, day = entryDay(card)) =>
     card.type !== 'tag' &&
     (!type || (type === 'stack' ? isStack(card) : card.type === type && !isStack(card))) &&
     (!tagId || card.tags.includes(tagId)) &&
     (!vaultId || card.vaultId === vaultId || !!sharedInto?.get(card.id)?.includes(vaultId)) &&
+    (!within || within.has(card.vaultId) || !!sharedInto?.get(card.id)?.some((v) => within.has(v))) &&
     (!status || (card.type === 'todo' && matchesStatus(card, status, today))) &&
     (!has || (has === 'link' ? linkUrls(card.content).length > 0 : has === 'file' ? fileAttachments(card.content).length > 0 : hasPhoto(card.content))) &&
     (!archived || !!card.archived) &&

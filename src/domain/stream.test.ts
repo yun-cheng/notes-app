@@ -33,6 +33,17 @@ describe('stream', () => {
     expect(ids(streamItems(buildIndex([...cards, family]), { vaultId: 'v', tagId: 'work' }, TODAY))).toEqual(['n1', 't1']);
   });
 
+  it('keeps a view across spaces to the spaces of the folder picked, unless one space is', () => {
+    const ids = (items: ReturnType<typeof streamItems>) => items.map((i) => i.card.id);
+    const family = note('fam', 'Family', { createdAt: at('2026-11-12', 11), vaultId: 'family', tags: ['work'] });
+    const all = buildIndex([...cards, family]);
+    expect(ids(streamItems(all, { tagId: 'work', vaultIds: ['family'] }, TODAY))).toEqual(['fam']);
+    // Shared into one of them counts too.
+    expect(ids(streamItems(all, { tagId: 'work', vaultIds: ['family'] }, TODAY, new Map([['n1', ['family']]])))).toEqual(['n1', 'fam']);
+    // A space picked is the space, whatever the folder.
+    expect(ids(streamItems(all, { vaultId: 'v', tagId: 'work', vaultIds: ['family'] }, TODAY))).toEqual(['n1', 't1']);
+  });
+
   it('shows an entry in a vault it was shared into, besides its own', () => {
     const into = new Map([['n1', ['family']]]);
     const ids = (vaultId: string) => streamItems(buildIndex(cards), { vaultId }, TODAY, into).map((i) => i.card.id);

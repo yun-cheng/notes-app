@@ -123,6 +123,7 @@ h1, h2, p { margin: 0; }
 .filter-chip > .filter-chip__value { padding: 0 2px 0 10px; }
 .chip .filter-chip__clear { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: 0 4px 0 -4px; border-radius: 50%; color: var(--muted); font-size: 16px; line-height: 1; text-decoration: none; }
 .chip > .filter-chip__value + .filter-chip__clear { margin-left: 2px; }
+button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: pointer; }
 .chip .filter-chip__clear:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 /* The type switch: a chip-high segmented control, so it sits in the row like the chips around it. */
 .segmented.filter-switch { flex: none; padding: 2px; border: 0; border-radius: 999px; }
@@ -1915,3 +1916,6 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .folder-form { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
 .folder-vaults { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
 .folder-form__actions { display: flex; gap: 8px; }
+/* Search kept to a folder says so, with a way to search every space instead. */
+.search-scope { margin: 8px 0 0; }
+.link-btn { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }

@@ -4,7 +4,7 @@ import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { STATE_BOARD } from '../../domain/board';
-import { isFiltered, parseFilter, sortGroup, streamItems, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
+import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
@@ -259,7 +259,12 @@ function JournalStream() {
                     ? vault.name
                     : tag
                       ? tag.title
-                      : 'Journal'}
+                      : // A view across spaces is named by what it shows: Due today, Waiting, a day.
+                        filter.status
+                        ? STATUS_LABEL[filter.status]
+                        : filter.when
+                          ? whenLabel(filter.when, today)
+                          : 'Journal'}
             {count}
             {!selecting && vault && (vault.members ?? 1) > 1 && (
               <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared space · Manage people & notifications">

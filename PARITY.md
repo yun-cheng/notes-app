@@ -209,6 +209,7 @@ _Last checked 2026-12-03._
 | Shared vault chat room: own entries align right with outgoing tint when viewing a shared vault in written order; other members' entries show sender avatar and name (grouped within 5 min), and also show sender name in the unified Journal | ✅ | ✅ | ✅ | C |
 | Reply / Quote any entry from its menu or bubble reply button: composer shows a reply banner, saved entry renders a clickable quoted strip that scrolls to and highlights the original (works offline and in encrypted vaults) | ✅ | ✅ | ✅ | C |
 | Live message delivery via Server-Sent Events (`/api/sync/events`) while active in the foreground, unread message count badges on shared vaults in the sidebar/drawer, and member count in the room header | ✅ | ✅ | ✅ | C |
+| Push / OS notifications for new messages and replies in shared vaults, with per-vault notification controls (All messages / Replies to me / Off, temporary silence for 15m–1w + Unmute, throttle cooldown, and scheduled quiet hours with weekdays & time zone; synced offline-first). Web delivers background Web Push via VAPID; Mac, iPhone and Android deliver local OS notifications on live/background sync and open the vault on tap | ✅ | ✅ | ✅ | C |
 
 ## History and undo
 

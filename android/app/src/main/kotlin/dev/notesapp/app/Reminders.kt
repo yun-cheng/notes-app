@@ -12,17 +12,19 @@ import dev.notesapp.core.CardIndex
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.TimeKey
+import dev.notesapp.core.Vault
 import java.time.LocalTime
 import java.time.ZoneId
 
 /**
- * Due-date reminders on this device, as the web app's: an open todo with a due date (not waiting, archived or a
- * template) reminds at its time less the lead, or for a date alone at the time picked. The device schedules them
- * itself, which works offline and for encrypted vaults alike.
+ * Due-date reminders and shared-vault chat notifications on this device, as the web app's: an open todo with a due
+ * date (not waiting, archived or a template) reminds at its time less the lead, or for a date alone at the time
+ * picked, and newly arrived messages/replies in shared vaults notify per vault rules.
  */
 object Reminders {
     private const val MOST = 60
     private const val CHANNEL = "due"
+    private const val MESSAGES_CHANNEL = "messages"
     /** What's scheduled now; null until this run of the app first schedules, so what an earlier run left is cleared. */
     private var scheduled: String? = null
 
@@ -93,7 +95,30 @@ object Reminders {
     }
 
     fun channel(c: Context) {
-        c.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Due todos", NotificationManager.IMPORTANCE_DEFAULT))
+        val nm = c.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Due todos", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(MESSAGES_CHANNEL, "Shared vault messages", NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    /** Fires a local OS notification for a newly received shared-vault message or reply. */
+    fun notifyMessage(c: Context, vault: Vault, sender: String?, body: String, isReply: Boolean) {
+        channel(c)
+        val open = PendingIntent.getActivity(
+            c,
+            ("chat:${vault.id}").hashCode(),
+            Intent(c, MainActivity::class.java).putExtra("vaultId", vault.id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val text = if (!sender.isNullOrBlank()) "$sender: $body" else body
+        val n = android.app.Notification.Builder(c, MESSAGES_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(if (isReply) "${vault.name} · Reply" else vault.name)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setGroup("chat:${vault.id}")
+            .setAutoCancel(true)
+            .build()
+        runCatching { c.getSystemService(NotificationManager::class.java).notify(("chat:${vault.id}").hashCode(), n) }
     }
 
     /** Nothing to do itself: the app's start, which a broadcast brings, reschedules the reminders. */

@@ -71,11 +71,11 @@ _Last updated 2026-12-03._
 | Telegram feature | Status | How `notes-app` handles it today |
 |---|---|---|
 | Live message delivery | ✅ | Server-Sent Events stream (`/api/sync/events`) delivers new messages and comments live while active in the foreground (<10ms within the same Worker isolate, ≤1s across isolates, works on Cloudflare Workers Free & Paid without Durable Objects). |
-| Push notifications for new messages / replies | ❌ | Web Push / native notifications currently exist for todo due-date reminders, not yet for incoming chat messages or replies in shared vaults. |
+| Push notifications for new messages / replies | ✅ | Server sends Web Push notifications (VAPID) for new shared-vault messages, replies, and comments even when the browser is closed (suppressing duplicates when that vault is focused; encrypted vaults send a privacy-preserving "New encrypted message"). Mac, iPhone, and Android fire local OS notifications on live/background sync and open the vault on tap. |
 | Delivery & read receipts (`✓` / `✓✓`, "Seen by") | ⚠️ | Sync icon shows local-unsynced vs. synced to server; no per-recipient read receipts (`✓✓`) or "Seen by…" list. |
 | Typing & recording indicators ("Sam is typing…") | ❌ | Not supported (would need lightweight ephemeral presence or WebSockets). |
 | Online status / Last seen | ❌ | Not supported. |
-| Per-chat mute / notification level | ❌ | Not applicable until chat message notifications exist. |
+| Per-chat mute / notification level | ✅ | Per-member per-vault notification settings (synced offline-first across all devices): **All messages / Replies to me / Off**, **temporary mute** (15m, 1h, 8h, 24h, 1w + Unmute), **throttle cooldown** (every message up to at most once per hour), and **scheduled quiet hours** (start–end supporting overnight windows like `22:00–08:00`, optional weekdays, local time zone). |
 
 ---
 
@@ -138,12 +138,12 @@ Grouped by impact and effort if we want to push the chat side closer to Telegram
 8. **Simple polls** — a lightweight poll block inside a card payload (one choice or multiple choice, votes keyed by account ID, works offline & in E2EE vaults).
 
 ### Medium effort (adds server/push plumbing)
-9. **Push notifications for new chat messages & replies** — reuse the existing Web Push / native reminder pipeline, with per-vault mute ("All / Replies & mentions / Muted").
+9. ~~**Push notifications for new chat messages & replies**~~ — **Done:** Web Push + native OS notifications with per-vault mode, temporary silence, throttle, and scheduled quiet hours.
 10. **Invite links for vaults** — shareable join link with optional expiration/role instead of requiring email invites.
 11. **Quote a selected text snippet** — highlight part of a bubble and choose "Reply to selection".
 12. **Read receipts (`✓✓` / "Seen by")** — piggyback on synced `vaultSeen` timestamps per member.
 
 ### Heavier / real-time infra (Durable Objects or WebSockets)
-13. **Instant push delivery (<100ms)** replacing 4-second polling.
+13. ~~**Instant push delivery (<100ms)** replacing 4-second polling.~~ — **Done:** Server-Sent Events (`/api/sync/events`) with instant in-isolate wakeups and 1s cross-isolate fallback.
 14. **Typing & voice-recording indicators** ("Sam is typing…") and optional online presence.
 15. **GIF / sticker picker** or **live location sharing**.

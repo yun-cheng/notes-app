@@ -21,6 +21,7 @@ struct NotesApp: App {
                 .task {
                     UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
                     ReminderDelegate.shared.open = { id in model.openEntry = id }
+                    ReminderDelegate.shared.openVault = { vaultId in model.page = .journal(StreamFilter(vaultId: vaultId)) }
                     // From launch too: an app that opens already active never sees the phase change to it below.
                     VaultActivity.watch(model)
                 }

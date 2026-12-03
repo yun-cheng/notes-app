@@ -22,6 +22,7 @@ struct JournalView: View {
     /// The entry the keyboard is on: ↑ ↓ move, Space picks, Enter opens.
     @State private var focusedEntry: String?
     @State private var showShortcuts = false
+    @State private var showNotify = false
     @FocusState private var streamFocused: Bool
     /// Where each entry is, for picking with a box and for the keys' "the entry in the middle" (`BoxPick`).
     @State private var places = StreamPlaces()
@@ -344,6 +345,9 @@ struct JournalView: View {
         .sheet(isPresented: $pickDates) { DatesDialog(filter: $filter) }
         .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
         .sheet(isPresented: $showShortcuts) { ShortcutsSheet() }
+        .sheet(isPresented: $showNotify) {
+            if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
+        }
         .onChange(of: filter) { _, f in
             shown = Self.pageSize
             if isPage { model.page = .journal(f) }
@@ -548,6 +552,13 @@ struct JournalView: View {
                 Label(model.viewOnly ? "Turn off view only" : "View only", systemImage: model.viewOnly ? "eye.fill" : "eye")
             }
             .help("View only: read without changing anything by mistake")
+            if let vault = liveSharedVault {
+                let silenced = vault.notify?.isMuted() ?? false
+                Button { showNotify = true } label: {
+                    Label("Notifications", systemImage: silenced ? "bell.slash" : "bell")
+                }
+                .help("Notifications: \(vault.notify?.describe() ?? "All messages")")
+            }
             Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
                 .keyboardShortcut("/", modifiers: [])
             if filter.board == nil {

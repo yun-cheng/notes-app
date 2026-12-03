@@ -261,6 +261,8 @@ class AppModel(private val context: Context, val site: String) {
     /** Opens an account's database and starts syncing it. */
     private suspend fun open(account: Account, token: String) {
         sync = null
+        knownCardIds.clear()
+        lastChatNotifiedAt.clear()
         openVaults = emptySet()
         openStacks = emptySet()
         searchJob?.cancel()
@@ -343,6 +345,8 @@ class AppModel(private val context: Context, val site: String) {
         live = null
         account = null
         vaultSeen = emptyMap()
+        knownCardIds.clear()
+        lastChatNotifiedAt.clear()
         sync = null
         cards = emptyList()
         indexed = null
@@ -461,6 +465,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         if (run != refreshes) return
         indexed = marks to locked
+        val wasLoaded = loaded
         cards = all
         cardsVersion++
         index = next
@@ -469,11 +474,69 @@ class AppModel(private val context: Context, val site: String) {
         }
         loaded = true
         preview = null
+        if (!wasLoaded) {
+            knownCardIds = all.map { it.id }.toMutableSet()
+        } else {
+            val arrived = all.filter { it.id !in knownCardIds }
+            for (c in all) knownCardIds.add(c.id)
+            if (arrived.isNotEmpty() && Reminders.on(context)) {
+                notifyNewMessages(arrived, vaults, next, waiting)
+            }
+        }
         warmSearch(next)
         if (!sameLock || next.todos != prevIndex.todos) {
             Reminders.reschedule(context, next)
         }
         Transcriber.apply(this)
+    }
+
+    private var knownCardIds = mutableSetOf<String>()
+    private val lastChatNotifiedAt = mutableMapOf<String, Long>()
+
+    private fun notifyNewMessages(arrived: List<Card>, currentVaults: List<Vault>, nextIndex: CardIndex, unsyncedIds: Set<String>) {
+        val nowMs = System.currentTimeMillis()
+        val vaultById = currentVaults.associateBy { it.id }
+        val activeVaultId = if (liveActive) (page as? Page.Journal)?.filter?.vaultId else null
+        data class Item(val sender: String?, val body: String, val isReplyToMe: Boolean)
+        val byVault = mutableMapOf<String, MutableList<Item>>()
+        for (card in arrived) {
+            if (card.deleted || card.id in unsyncedIds) continue
+            val vault = vaultById[card.vaultId] ?: continue
+            if ((vault.members ?: 1) <= 1) continue
+            if (vault.id == activeVaultId) continue
+            if (card.sealed) {
+                if (nowMs - card.updatedAt <= 10 * 60_000L) {
+                    byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(null, "New encrypted message", false))
+                }
+                continue
+            }
+            if (!card.isEntry || card.archived || card.template) continue
+            if (nowMs - card.createdAt > 10 * 60_000L) continue
+            val author = card.author ?: continue
+            if (author.id == accountId) continue
+            val isReplyToMe = card.replyTo?.let { r -> nextIndex.byId[r.id]?.author?.id == accountId } ?: false
+            val trimmedTitle = card.title.trim()
+            val plain = Doc.plainText(card.content).trim()
+            val snippet = when {
+                trimmedTitle.isNotEmpty() -> trimmedTitle
+                plain.isNotEmpty() -> plain
+                card.type == dev.notesapp.core.CardType.todo -> "New todo"
+                else -> "New message"
+            }
+            val body = if (snippet.length > 120) snippet.take(120) + "…" else snippet
+            byVault.getOrPut(vault.id) { mutableListOf() }.add(Item(author.name, body, isReplyToMe))
+        }
+        for ((vaultId, items) in byVault) {
+            val vault = vaultById[vaultId] ?: continue
+            if (items.isEmpty()) continue
+            val anyReply = items.any { it.isReplyToMe }
+            val allowed = vault.notify?.shouldNotify(isReplyToMe = anyReply, lastNotifiedAt = lastChatNotifiedAt[vaultId], nowMs = nowMs) ?: true
+            if (!allowed) continue
+            val chosen = items.lastOrNull { it.isReplyToMe } ?: items.last()
+            val text = if (items.size > 1) "${items.size} new messages" else chosen.body
+            Reminders.notifyMessage(context, vault, if (items.size > 1) null else chosen.sender, text, anyReply)
+            lastChatNotifiedAt[vaultId] = nowMs
+        }
     }
 
     /** What tells one version of a card from another without comparing its whole body. */

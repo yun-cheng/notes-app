@@ -99,6 +99,8 @@ final class AppModel {
     private(set) var sync: SyncEngine?
     @ObservationIgnored private var live: LiveSync?
     @ObservationIgnored private var liveActive = true
+    @ObservationIgnored private var knownCardIds: Set<String> = []
+    @ObservationIgnored private var lastChatNotifiedAt: [String: Int64] = [:]
 
     func setLiveActive(_ active: Bool) {
         liveActive = active
@@ -243,6 +245,8 @@ final class AppModel {
     private func open(account: Account, token: String) async {
         if let old = live { await old.stop(); live = nil }
         sync = nil
+        knownCardIds = []
+        lastChatNotifiedAt = [:]
         openVaults = []
         openStacks = []
         searchTask?.cancel()
@@ -320,6 +324,8 @@ final class AppModel {
         if let oldLive { Task { await oldLive.stop() } }
         account = nil
         sync = nil
+        knownCardIds = []
+        lastChatNotifiedAt = [:]
         cards = []
         index = CardIndex()
         searchTask?.cancel()
@@ -427,12 +433,63 @@ final class AppModel {
         }.value
         guard run == refreshes else { return }
         indexed = (marks, locked)
+        let wasLoaded = loaded
         cards = all
         self.index = index
         loaded = true
+        if !wasLoaded {
+            knownCardIds = Set(all.map(\.id))
+        } else {
+            let arrived = all.filter { !knownCardIds.contains($0.id) }
+            knownCardIds.formUnion(all.map(\.id))
+            if !arrived.isEmpty && Reminders.on {
+                notifyNewMessages(arrived, vaults: sorted, index: index, unsynced: waiting)
+            }
+        }
         Transcriber.shared.apply(model: self)
         if !sameLock || index.todos != prevTodos {
             Reminders.reschedule(index)
+        }
+    }
+
+    private func notifyNewMessages(_ arrived: [Card], vaults: [Vault], index: CardIndex, unsynced: Set<String>) {
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let activeVaultId: String? = {
+            guard liveActive, case .journal(let f) = page else { return nil }
+            return f.vaultId
+        }()
+        // Coalesce per vault if several messages arrive in one sync batch.
+        var byVault: [String: [(sender: String?, body: String, isReplyToMe: Bool)]] = [:]
+        for card in arrived {
+            guard !card.deleted, !unsynced.contains(card.id) else { continue }
+            guard let vault = vaultById[card.vaultId], (vault.members ?? 1) > 1 else { continue }
+            guard vault.id != activeVaultId else { continue }
+            if card.sealed {
+                guard nowMs - card.updatedAt <= 10 * 60_000 else { continue }
+                byVault[vault.id, default: []].append((nil, "New encrypted message", false))
+                continue
+            }
+            guard card.isEntry, !card.archived, !card.template else { continue }
+            guard nowMs - card.createdAt <= 10 * 60_000 else { continue }
+            guard let author = card.author, author.id != accountId else { continue }
+            let isReplyToMe = card.replyTo.flatMap { r in index.byId[r.id]?.author?.id == accountId } ?? false
+            let trimmedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let plain = Doc.plainText(card.content).trimmingCharacters(in: .whitespacesAndNewlines)
+            let snippet = !trimmedTitle.isEmpty ? trimmedTitle : !plain.isEmpty ? plain : (card.type == .todo ? "New todo" : "New message")
+            let body = snippet.count > 120 ? String(snippet.prefix(120)) + "…" : snippet
+            byVault[vault.id, default: []].append((author.name, body, isReplyToMe))
+        }
+        for (vaultId, items) in byVault {
+            guard let vault = vaultById[vaultId], !items.isEmpty else { continue }
+            let anyReply = items.contains { $0.isReplyToMe }
+            let allowed = vault.notify?.shouldNotify(isReplyToMe: anyReply, lastNotifiedAt: lastChatNotifiedAt[vaultId], at: now) ?? true
+            guard allowed else { continue }
+            let chosen = items.last(where: { $0.isReplyToMe }) ?? items.last!
+            let text = items.count > 1 ? "\(items.count) new messages" : chosen.body
+            Reminders.notifyMessage(vault: vault, sender: items.count > 1 ? nil : chosen.sender, body: text, isReply: anyReply)
+            lastChatNotifiedAt[vaultId] = nowMs
         }
     }
 

@@ -1741,3 +1741,23 @@ body:has(.viewer) .context-menu { z-index: 70; }
   text-decoration: none; vertical-align: middle;
 }
 .page__members:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.notify-dialog { max-width: 440px; width: calc(100vw - 32px); }
+.notify-editor { display: flex; flex-direction: column; gap: 14px; }
+.notify-group { display: flex; flex-direction: column; gap: 8px; }
+.notify-group__label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.notify-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.notify-pill {
+  padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); font-size: 13px; cursor: pointer;
+}
+.notify-pill:hover:not(:disabled) { background: var(--sunken); }
+.notify-pill:disabled { opacity: 0.45; cursor: not-allowed; }
+.notify-pill.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.notify-pill.is-all { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.notify-pill--day { padding: 4px 8px; font-size: 12px; min-width: 42px; text-align: center; }
+.notify-muted-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.notify-quiet { display: flex; flex-direction: column; gap: 10px; padding-left: 2px; }
+.notify-time-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.notify-time-field { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.notify-days { display: flex; flex-wrap: wrap; gap: 5px; }
+.icon-btn.is-muted { color: var(--muted); }

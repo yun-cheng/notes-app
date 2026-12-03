@@ -39,6 +39,8 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.ViewKanban
@@ -137,6 +139,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && (filter.vaultId?.let { model.vault(it)?.members ?: 1 } ?: 1) > 1
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
+    var showNotify by remember { mutableStateOf(false) }
     LaunchedEffect(filter) { model.replyingTo = null }
     // Mark the open shared vault read up to its newest entry.
     LaunchedEffect(liveSharedVault?.id, all.size, all.lastOrNull()?.card?.createdAt) {
@@ -167,6 +170,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
             SyncBadge()
             IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
                 Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
+            }
+            if (liveSharedVault != null) {
+                val silenced = liveSharedVault.notify?.isMuted() ?: false
+                IconButton(onClick = { showNotify = true }) {
+                    Icon(
+                        if (silenced) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
+                        "Notifications: ${liveSharedVault.notify?.describe() ?: "All messages"}",
+                        tint = if (silenced) Theme.muted else Theme.text,
+                    )
+                }
             }
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             SortMenu(filter, setFilter)
@@ -329,6 +342,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
         }
     }
     pickDates?.let { start -> DatesDialog(filter, start.ifEmpty { null }, setFilter) { pickDates = null } }
+    if (showNotify && liveSharedVault != null) VaultNotifyDialog(liveSharedVault.id) { showNotify = false }
 }
 
 private fun dayGroups(items: List<StreamItem>): List<Pair<String, List<StreamItem>>> {

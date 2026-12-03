@@ -141,11 +141,10 @@ export function RemindersSection() {
   };
 
   return (
-    <Section title="Reminders">
+    <Section title="Reminders & notifications">
       <p className="prose-note">
-        A notification when an open todo comes due, even with the app closed: at its time, or for a todo with only a date, at the time set below. Waiting todos don't remind.
-        Todos in an encrypted vault do once the vault has been open on one of your devices since their date was set: that device seals each notification for each of your
-        browsers, so the server learns only when to send it. This is set for each browser.
+        Push notifications in this browser, even with the app closed: due-date reminders for open todos, plus new messages and replies in your shared vaults (configurable per vault with mute, throttle, and quiet hours). Waiting todos don't remind.
+        Todos in an encrypted vault remind once the vault has been open on one of your devices since their date was set, and encrypted vault messages notify without revealing their text. This is set for each browser.
       </p>
       {blocked === 'checking' ? null : blocked ? (
         <p className="prose-note reminders__note">{note[blocked]}</p>

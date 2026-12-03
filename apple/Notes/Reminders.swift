@@ -68,16 +68,37 @@ enum Reminders {
             center.add(UNNotificationRequest(identifier: "due:\(card.id)", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
         }
     }
+
+    /// Fires a local OS notification for a newly received shared-vault message or reply.
+    static func notifyMessage(vault: Vault, sender: String?, body: String, isReply: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = isReply ? "\(vault.name) · Reply" : vault.name
+        if let sender, !sender.isEmpty {
+            content.body = "\(sender): \(body)"
+        } else {
+            content.body = body
+        }
+        content.sound = .default
+        content.userInfo = ["vaultId": vault.id]
+        content.threadIdentifier = "chat:\(vault.id)"
+        let request = UNNotificationRequest(identifier: "chat:\(vault.id):\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
 }
 
-/// Opens the entry a reminder is about when it's pressed.
+/// Opens the entry or shared vault a notification is about when it's pressed.
 final class ReminderDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = ReminderDelegate()
     var open: (@MainActor (String) -> Void)?
+    var openVault: (@MainActor (String) -> Void)?
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let id = response.notification.request.content.userInfo["cardId"] as? String else { return }
-        await MainActor.run { open?(id) }
+        let info = response.notification.request.content.userInfo
+        if let vaultId = info["vaultId"] as? String {
+            await MainActor.run { openVault?(vaultId) }
+        } else if let id = info["cardId"] as? String {
+            await MainActor.run { open?(id) }
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
@@ -93,7 +114,7 @@ struct RemindersSettings: View {
 
     var body: some View {
         Section {
-            Text("A notification when an open todo comes due, even with the app closed: at its time, or for a todo with only a date, at the time set below. Waiting todos don't remind. This is set for each device.")
+            Text("Notifications on this device for due todos and new messages or replies in shared vaults (configure mute, throttle, and quiet hours per shared vault). Waiting todos don't remind. This is set for each device.")
                 .foregroundStyle(Theme.muted)
             HStack {
                 Text("This device")
@@ -131,8 +152,198 @@ struct RemindersSettings: View {
             }
             DatePicker("Todos with only a date", selection: Binding(get: { DuePicker.date(at) }, set: { at = TimeKey.of($0); Reminders.reschedule(model.index) }), displayedComponents: .hourAndMinute)
         } header: {
-            Text("Reminders")
+            Text("Reminders & notifications")
         }
+    }
+}
+
+/// Per-member notification controls for a shared vault (mode, temporary mute, throttle, quiet hours).
+struct VaultNotifySection: View {
+    @Environment(AppModel.self) private var model
+    let vault: Vault
+
+    private static let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+    private var current: VaultNotify { vault.notify ?? VaultNotify() }
+    private var effectiveMode: NotifyMode { current.mode ?? .all }
+    private var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    private var tempMuted: Bool { (current.mutedUntil ?? 0) > nowMs }
+
+    var body: some View {
+        Section {
+            Picker("Notify for", selection: Binding(
+                get: { effectiveMode },
+                set: { nextMode in
+                    var next = current
+                    next.mode = nextMode == .all ? nil : nextMode
+                    if nextMode == .off { next.mutedUntil = nil }
+                    save(next)
+                }
+            )) {
+                Text("All messages").tag(NotifyMode.all)
+                if !vault.isEncrypted {
+                    Text("Replies to me").tag(NotifyMode.replies)
+                }
+                Text("Off").tag(NotifyMode.off)
+            }
+
+            if vault.isEncrypted {
+                Text("End-to-end encrypted vaults notify without revealing message text, so replies-only isn't available.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+
+            if effectiveMode != .off {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Silence temporarily")
+                        Spacer()
+                        if tempMuted, let until = current.mutedUntil {
+                            let target = Date(timeIntervalSince1970: Double(until) / 1000)
+                            Text("Until \(target.formatted(date: Calendar.current.isDateInToday(target) ? .omitted : .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                            Button("Unmute") {
+                                var next = current
+                                next.mutedUntil = nil
+                                save(next, toast: "Notifications unmuted")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(VaultNotify.muteDurations, id: \.label) { item in
+                                Button(item.label) {
+                                    var next = current
+                                    next.mutedUntil = Int64(Date().timeIntervalSince1970 * 1000) + item.ms
+                                    save(next, toast: "Muted for \(item.label)")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+
+                Picker("Throttle", selection: Binding(
+                    get: { current.throttleSeconds ?? 0 },
+                    set: { sec in
+                        var next = current
+                        next.throttleSeconds = sec > 0 ? sec : nil
+                        save(next)
+                    }
+                )) {
+                    ForEach(VaultNotify.throttleOptions, id: \.seconds) { option in
+                        Text(option.label).tag(option.seconds)
+                    }
+                }
+
+                Toggle("Scheduled quiet hours", isOn: Binding(
+                    get: { current.quiet != nil },
+                    set: { on in
+                        var next = current
+                        next.quiet = on ? QuietSchedule(start: "22:00", end: "08:00") : nil
+                        next.timeZone = on ? TimeZone.current.identifier : nil
+                        save(next)
+                    }
+                ))
+
+                if let quiet = current.quiet {
+                    DatePicker("From", selection: Binding(
+                        get: { DuePicker.date(quiet.start) },
+                        set: { d in updateQuiet(start: TimeKey.of(d), end: quiet.end, days: quiet.days) }
+                    ), displayedComponents: .hourAndMinute)
+
+                    DatePicker("To", selection: Binding(
+                        get: { DuePicker.date(quiet.end) },
+                        set: { d in updateQuiet(start: quiet.start, end: TimeKey.of(d), days: quiet.days) }
+                    ), displayedComponents: .hourAndMinute)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 4) {
+                            ForEach(0..<7, id: \.self) { day in
+                                let selected = quiet.days?.contains(day) == true
+                                let everyDay = quiet.days == nil || quiet.days?.isEmpty == true
+                                Button {
+                                    toggleDay(day, quiet: quiet)
+                                } label: {
+                                    Text(Self.dayNames[day])
+                                        .font(.caption.weight(selected ? .semibold : .regular))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? Theme.accent : everyDay ? Theme.accent.opacity(0.14) : Color.secondary.opacity(0.12))
+                                        .foregroundStyle(selected ? Color.white : everyDay ? Theme.accent : Color.primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Text("\(quiet.days?.isEmpty == false ? "Selected days only" : "Every day") · \(current.timeZone ?? TimeZone.current.identifier)")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+        } header: {
+            Text("Notifications")
+        }
+    }
+
+    private func updateQuiet(start: String, end: String, days: [Int]?) {
+        var next = current
+        next.quiet = QuietSchedule(start: start, end: end, days: days)
+        next.timeZone = TimeZone.current.identifier
+        save(next)
+    }
+
+    private func toggleDay(_ day: Int, quiet: QuietSchedule) {
+        var set = Set(quiet.days ?? [])
+        if set.contains(day) { set.remove(day) } else { set.insert(day) }
+        let days = set.isEmpty || set.count == 7 ? nil : Array(set).sorted()
+        updateQuiet(start: quiet.start, end: quiet.end, days: days)
+    }
+
+    private func save(_ next: VaultNotify, toast: String? = nil) {
+        let normalized = next.normalized
+        Task {
+            do {
+                _ = try await model.repo.updateVaultLocal(id: vault.id, changes: VaultChanges(notify: .some(normalized)))
+                model.sync?.schedule(after: 0)
+                if let toast { model.say(toast) }
+            } catch {
+                model.say("That change couldn't be saved.")
+            }
+        }
+    }
+}
+
+/// Sheet presentation of `VaultNotifySection` opened from a shared vault's toolbar bell button.
+struct VaultNotifySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
+    let vaultId: String
+
+    var body: some View {
+        NavigationStack {
+            if let vault = model.vault(vaultId) {
+                Form {
+                    VaultNotifySection(vault: vault)
+                }
+                .formStyle(.grouped)
+                .navigationTitle("Notifications · \(vault.name)")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+            } else {
+                ContentUnavailableView("Vault not found", systemImage: "bell.slash")
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 380)
+        #endif
     }
 }
 

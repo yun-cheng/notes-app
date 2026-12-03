@@ -367,6 +367,9 @@ fun VaultDetail(id: String, back: () -> Unit) {
                     }
                 }
             }
+            if (!vault.isWithheld && (vault.members ?: 1) > 1) FormSection("Notifications") {
+                VaultNotifyControls(vault)
+            }
             VaultPeopleSection(vault)
             busy?.let { b -> Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(b, color = Theme.text) } }
         }

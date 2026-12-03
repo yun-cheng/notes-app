@@ -158,8 +158,8 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
             FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.") {
                 FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
             }
-            FormSection("Reminders") {
-                FormText("A notification when an open todo comes due, even with the app closed: at its time, or for a todo with only a date, at the time set below. Waiting todos don't remind. This is set for each device.")
+            FormSection("Reminders & notifications") {
+                FormText("Notifications on this device for due todos and new messages or replies in shared vaults (configure mute, throttle, and quiet hours per shared vault). Waiting todos don't remind. This is set for each device.")
                 FormRow("This device") {
                     if (remindersOn) {
                         TextButton(onClick = { Reminders.test(context); model.say("Sent a test reminder") }) { Text("Send a test") }

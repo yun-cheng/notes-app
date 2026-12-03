@@ -12,6 +12,7 @@ import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page } from '../components';
 import { FilterBar, FilterSheetButton, SortMenu, useJournalFilter } from '../FilterPanel';
+import { VaultNotifyButton } from '../VaultNotifyPanel';
 import { Icon } from '../Icon';
 import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
@@ -139,6 +140,7 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
+      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && <VaultNotifyButton vault={vault} />}
       <FilterSheetButton filter={filter} />
     </>
   );
@@ -152,7 +154,7 @@ function JournalStream() {
             {selecting ? `${selection.ids.length} selected` : filter.archived ? 'Archive' : filter.template ? 'Templates' : 'Journal'}
             {count}
             {!selecting && vault && (vault.members ?? 1) > 1 && (
-              <Link className="page__members" to="/vaults" title="Shared vault · Manage people">
+              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared vault · Manage people & notifications">
                 {vault.members} members
               </Link>
             )}

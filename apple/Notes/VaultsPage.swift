@@ -197,6 +197,9 @@ struct VaultDetail: View {
                         }
                     }
                 }
+                if !vault.isWithheld && (vault.members ?? 1) > 1 {
+                    VaultNotifySection(vault: vault)
+                }
                 VaultPeopleSection(vault: vault)
                 if let busy { Section { HStack { ProgressView(); Text(busy) } } }
             }

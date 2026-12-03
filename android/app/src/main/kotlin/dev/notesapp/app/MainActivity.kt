@@ -108,10 +108,11 @@ class MainActivity : FragmentActivity() {
         if (model.loaded) model.scope.launchSync(model)
     }
 
-    /** A reminder opens its todo; text shared from another app goes into the journal box; Google Drive's answer is said. */
+    /** A reminder opens its todo; a chat notification opens its shared vault; text shared from another app goes into the journal box; Google Drive's answer is said. */
     private fun handle(intent: Intent?) {
         intent ?: return
         intent.getStringExtra("cardId")?.let { model.openEntry = it }
+        intent.getStringExtra("vaultId")?.let { model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = it)) }
         if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.let { model.sharedText = it }
         val data = intent.data
         if (data?.scheme == BuildConfig.APP_SCHEME && data.host == "drive") {

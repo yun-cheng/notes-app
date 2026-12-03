@@ -17,6 +17,7 @@ import { LockPanel } from '../LockPanel';
 import { useToast } from '../Toast';
 import { PinInput, PinStrength } from '../PinInput';
 import { RecoveryKeyDialog } from '../RecoveryKeyDialog';
+import { VaultNotifyEditor } from '../VaultNotifyPanel';
 import { NeedsPin, SealedOutOfReach, useVaultEncryption } from '../useVaultEncryption';
 import { VaultPeopleSection } from './people';
 
@@ -606,6 +607,11 @@ export function VaultPage() {
       )}
       {/* A member's own lock; the rest is the owner's. */}
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
+      {!vault.withheld && (vault.members ?? 1) > 1 && (
+        <Section title="Notifications">
+          <VaultNotifyEditor vault={vault} />
+        </Section>
+      )}
       <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
     </Page>
   );

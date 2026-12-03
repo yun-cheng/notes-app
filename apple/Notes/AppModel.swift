@@ -33,18 +33,39 @@ final class AppModel {
         UserDefaults.standard.set(vaultSeen.mapValues { NSNumber(value: $0) }, forKey: "vaultSeen:\(id)")
     }
 
-    func unreadCount(for vault: Vault) -> Int {
-        guard (vault.members ?? 1) > 1, !lockedVaults.contains(vault.id), vault.withheld != true else { return 0 }
-        let seen = vaultSeen[vault.id] ?? 0
-        var count = 0
-        for card in index.live {
-            guard card.isEntry, !card.archived, !card.template else { continue }
-            guard card.vaultId == vault.id || (sharedInto[card.id]?.contains(vault.id) == true) else { continue }
-            guard let author = card.author, author.id != accountId else { continue }
-            if card.createdAt > seen { count += 1 }
-        }
-        return count
+    /// What the sidebar's counts and previews were worked out from: they're worked out again only when it changes.
+    private struct SidebarKey: Equatable {
+        let index: Int, sharedInto: SharedInto, seen: [String: Int64], locked: Set<String>, vaults: [Vault]
     }
+    @ObservationIgnored private var unreadMemo: (key: SidebarKey, counts: [String: Int])?
+    @ObservationIgnored private var previewsMemo: (key: SidebarKey, previews: [String: VaultPreview])?
+    private var sidebarKey: SidebarKey {
+        // `index` is read so a view asking redraws when it changes; its version is what's compared.
+        _ = index
+        return SidebarKey(index: indexVersion, sharedInto: sharedInto, seen: vaultSeen, locked: lockedVaults, vaults: vaults)
+    }
+
+    /// How many entries other members wrote in each shared space this device can read since it was last seen here:
+    /// one pass over the cards for every space, as the sidebar asks for each row on every redraw.
+    func unreadCounts() -> [String: Int] {
+        let key = sidebarKey
+        if let memo = unreadMemo, memo.key == key { return memo.counts }
+        let counted = Set(vaults.filter { ($0.members ?? 1) > 1 && !key.locked.contains($0.id) && $0.withheld != true }.map(\.id))
+        var counts: [String: Int] = [:]
+        if !counted.isEmpty {
+            for card in index.live {
+                guard card.isEntry, !card.archived, !card.template, let author = card.author, author.id != accountId else { continue }
+                for vaultId in [card.vaultId] + (sharedInto[card.id] ?? []).filter({ $0 != card.vaultId })
+                where counted.contains(vaultId) && card.createdAt > (vaultSeen[vaultId] ?? 0) {
+                    counts[vaultId, default: 0] += 1
+                }
+            }
+        }
+        unreadMemo = (key, counts)
+        return counts
+    }
+
+    func unreadCount(for vault: Vault) -> Int { unreadCounts()[vault.id] ?? 0 }
     private(set) var vaults: [Vault] = []
     private(set) var shared: [SharedCard] = []
     /// Every card on the device, sealed ones too: `index` keeps locked ones out of every list.
@@ -108,7 +129,16 @@ final class AppModel {
         let timeLabel: String
     }
 
+    /// Each space's last message and its time, worked out again only when the cards or spaces change.
     func vaultPreviews() -> [String: VaultPreview] {
+        let key = sidebarKey
+        if let memo = previewsMemo, memo.key == key { return memo.previews }
+        let previews = computeVaultPreviews()
+        previewsMemo = (key, previews)
+        return previews
+    }
+
+    private func computeVaultPreviews() -> [String: VaultPreview] {
         var latestByVault: [String: Card] = [:]
         for card in index.live where card.isEntry && !card.archived && !card.template {
             if let prev = latestByVault[card.vaultId] {

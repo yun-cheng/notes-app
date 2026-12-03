@@ -97,19 +97,38 @@ class AppModel(private val context: Context, val site: String) {
         context.getSharedPreferences("vault_seen_$accId", Context.MODE_PRIVATE).edit().putLong(vaultId, at).apply()
     }
 
-    fun unreadCount(vault: Vault): Int {
-        if ((vault.members ?: 1) <= 1 || vault.id in lockedVaults || vault.withheld == true) return 0
-        val seen = vaultSeen[vault.id] ?: 0L
-        var count = 0
-        for (card in index.live) {
-            if (!card.isEntry || card.archived || card.template) continue
-            if (card.vaultId != vault.id && vault.id !in (sharedInto[card.id] ?: emptyList())) continue
-            val author = card.author ?: continue
-            if (author.id == accountId) continue
-            if (card.createdAt > seen) count++
-        }
-        return count
+    /** What the sidebar's counts and previews were worked out from: they're worked out again only when it changes. */
+    private class SidebarKey(val index: CardIndex, val sharedInto: SharedInto, val seen: Map<String, Long>, val locked: Set<String>, val vaults: List<Vault>) {
+        fun same(o: SidebarKey?) = o != null && o.index === index && o.sharedInto === sharedInto && o.seen === seen && o.locked == locked && o.vaults == vaults
     }
+    private var unreadMemo: Pair<SidebarKey, Map<String, Int>>? = null
+    private var previewsMemo: Pair<SidebarKey, Map<String, VaultPreview>>? = null
+    private val sidebarKey get() = SidebarKey(index, sharedInto, vaultSeen, lockedVaults, vaults)
+
+    /**
+     * How many entries other members wrote in each shared space this device can read since it was last seen here:
+     * one pass over the cards for every space, as the sidebar asks for each row on every recomposition.
+     */
+    fun unreadCounts(): Map<String, Int> {
+        val key = sidebarKey
+        unreadMemo?.let { (k, counts) -> if (key.same(k)) return counts }
+        val counted = vaults.filter { (it.members ?: 1) > 1 && it.id !in key.locked && it.withheld != true }.map { it.id }.toSet()
+        val counts = mutableMapOf<String, Int>()
+        if (counted.isNotEmpty()) {
+            for (card in key.index.live) {
+                if (!card.isEntry || card.archived || card.template) continue
+                val author = card.author ?: continue
+                if (author.id == accountId) continue
+                for (vaultId in listOf(card.vaultId) + (key.sharedInto[card.id] ?: emptyList()).filter { it != card.vaultId }) {
+                    if (vaultId in counted && card.createdAt > (key.seen[vaultId] ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
+                }
+            }
+        }
+        unreadMemo = key to counts
+        return counts
+    }
+
+    fun unreadCount(vault: Vault): Int = unreadCounts()[vault.id] ?: 0
     var accounts by mutableStateOf<List<Account>>(emptyList()); private set
     var vaults by mutableStateOf<List<Vault>>(emptyList()); private set
     var chatFolders by mutableStateOf<List<dev.notesapp.core.ChatFolder>>(emptyList()); private set
@@ -128,7 +147,14 @@ class AppModel(private val context: Context, val site: String) {
 
     data class VaultPreview(val lastAt: Long, val preview: String, val timeLabel: String)
 
+    /** Each space's last message and its time, worked out again only when the cards or spaces change. */
     fun vaultPreviews(): Map<String, VaultPreview> {
+        val key = sidebarKey
+        previewsMemo?.let { (k, previews) -> if (key.same(k)) return previews }
+        return computeVaultPreviews().also { previewsMemo = key to it }
+    }
+
+    private fun computeVaultPreviews(): Map<String, VaultPreview> {
         val latestByVault = mutableMapOf<String, Card>()
         for (card in index.live) {
             if (!card.isEntry || card.archived || card.template) continue

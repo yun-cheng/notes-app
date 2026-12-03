@@ -1,4 +1,5 @@
 import type { SharedCard } from '../sync/protocol';
+import { canPinWithRole, canPostWithRole } from './chatSettings';
 import type { Card, Vault } from './types';
 
 export interface Permissions {
@@ -9,6 +10,8 @@ export interface Permissions {
   manage: boolean;
   /** Share it onward. */
   share: boolean;
+  /** Pin or unpin it inside its vault. */
+  pin: boolean;
   /** Turn the card's own view only on or off: whoever could edit it without that. */
   protect: boolean;
   /** Set when the card reaches this account through a share rather than a vault. */
@@ -17,23 +20,30 @@ export interface Permissions {
   note: string | null;
 }
 
-const NONE: Permissions = { edit: false, comment: false, manage: false, share: false, protect: false, sharedBy: null, note: null };
+const NONE: Permissions = { edit: false, comment: false, manage: false, share: false, pin: false, protect: false, sharedBy: null, note: null };
 const SHARE_NOTE = { view: 'You can view it', comment: 'You can view and comment', edit: 'You can edit it' };
 
 /** What this account may do with a card, from its role in the card's vault or the share that reached it. */
 export function permissions(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCard>): Permissions {
   const can = reach(card, vaults, shared);
   // A card set to view only can still be read, commented on and shared; nothing changes it until that's turned off.
-  return card.viewOnly ? { ...can, edit: false, manage: false, protect: can.edit } : { ...can, protect: can.edit };
+  return card.viewOnly ? { ...can, edit: false, manage: false, pin: false, protect: can.edit } : { ...can, protect: can.edit };
 }
 
 function reach(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCard>): Omit<Permissions, 'protect'> {
   const vault = vaults.find((v) => v.id === card.vaultId);
   if (vault) {
     const role = vault.role ?? 'owner';
-    const write = role !== 'viewer';
-    const note = role === 'owner' ? null : `In ${vault.name}, shared with you as ${role === 'editor' ? 'an editor' : 'a viewer'}`;
-    return { edit: write, comment: true, manage: write, share: write, sharedBy: null, note };
+    const write = canPostWithRole(role, vault.chat);
+    const pin = canPinWithRole(role, vault.chat);
+    const roleWord = role === 'admin' ? 'an admin' : role === 'editor' ? 'an editor' : 'a viewer';
+    const note =
+      role === 'owner'
+        ? null
+        : vault.chat?.onlyAdminsPost && role === 'editor'
+          ? `In ${vault.name} (only admins can post)`
+          : `In ${vault.name}, shared with you as ${roleWord}`;
+    return { edit: write, comment: true, manage: write, share: write, pin, sharedBy: null, note };
   }
   const share = shared.get(card.id);
   if (!share) return NONE;
@@ -42,6 +52,7 @@ function reach(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCa
     comment: share.role !== 'view',
     manage: false,
     share: false,
+    pin: false,
     sharedBy: share.shared_by,
     note: `Shared with you by ${share.shared_by}. ${SHARE_NOTE[share.role]}.`,
   };
@@ -53,12 +64,11 @@ function reach(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCa
  * whose contents never reach the server. Sharing by a Google Drive link and transcribing voice both ask this.
  */
 /**
- * Whether this account can write in a vault right now: not locked here, not waiting to be let into it, and not only
- * a viewer of it.
+ * Whether this account can write in a vault right now: not locked here, not waiting to be let into it, and allowed to post.
  */
-export const canWriteIn = (vault: Vault, locked: ReadonlySet<string>) => !locked.has(vault.id) && !vault.withheld && (vault.role ?? 'owner') !== 'viewer';
+export const canWriteIn = (vault: Vault, locked: ReadonlySet<string>) => !locked.has(vault.id) && !vault.withheld && canPostWithRole(vault.role, vault.chat);
 
-export const canChangeInTheOpen = (vault: Vault | undefined) => !!vault && vault.role !== 'viewer' && !vault.encryption;
+export const canChangeInTheOpen = (vault: Vault | undefined) => !!vault && canPostWithRole(vault.role, vault.chat) && !vault.encryption;
 
 export const mainVault = (vaults: Vault[], accountId: string) => vaults.find((v) => v.id === `vault-${accountId}`) ?? vaults[0];
 

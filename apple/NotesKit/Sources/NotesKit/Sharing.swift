@@ -94,8 +94,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
     public var encryption: JSONValue??
     public var members_need_pin: Bool?
     public var notify: VaultNotify??
+    public var chat: Vault.ChatSettings??
 
-    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil) {
+    public init(id: String? = nil, name: String? = nil, pin: JSONValue?? = nil, hidden: Bool? = nil, ai_access: Vault.AIAccessSetting? = nil, encryption: JSONValue?? = nil, members_need_pin: Bool? = nil, notify: VaultNotify?? = nil, chat: Vault.ChatSettings?? = nil) {
         self.id = id
         self.name = name
         self.pin = pin
@@ -104,9 +105,10 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         self.encryption = encryption
         self.members_need_pin = members_need_pin
         self.notify = notify
+        self.chat = chat
     }
 
-    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, encryption, members_need_pin, notify }
+    enum Keys: String, CodingKey { case id, name, pin, hidden, ai_access, encryption, members_need_pin, notify, chat }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -126,6 +128,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if c.contains(.notify) {
             notify = .some(try c.decodeIfPresent(VaultNotify.self, forKey: .notify))
         } else { notify = nil }
+        if c.contains(.chat) {
+            chat = .some(try c.decodeIfPresent(Vault.ChatSettings.self, forKey: .chat))
+        } else { chat = nil }
     }
 
     /// A field left nil is left out; one set to `.some(nil)` is sent as null, to clear it.
@@ -141,6 +146,9 @@ public struct VaultChanges: Codable, Sendable, Equatable {
         if let notify {
             if let value = notify { try c.encode(value, forKey: .notify) } else { try c.encodeNil(forKey: .notify) }
         }
+        if let chat {
+            if let value = chat { try c.encode(value, forKey: .chat) } else { try c.encodeNil(forKey: .chat) }
+        }
     }
 
     /// Merges newer changes on top of earlier ones.
@@ -153,7 +161,8 @@ public struct VaultChanges: Codable, Sendable, Equatable {
             ai_access: other.ai_access ?? ai_access,
             encryption: other.encryption != nil ? other.encryption : encryption,
             members_need_pin: other.members_need_pin ?? members_need_pin,
-            notify: other.notify != nil ? other.notify : notify
+            notify: other.notify != nil ? other.notify : notify,
+            chat: other.chat != nil ? other.chat : chat
         )
     }
 }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -255,6 +257,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
     val model = LocalModel.current
     val vault = model.vault(id)
     var name by remember(id) { mutableStateOf(vault?.name ?: "") }
+    var roomDesc by remember(id, vault?.chat?.description) { mutableStateOf(vault?.chat?.description ?: "") }
     var pin by remember { mutableStateOf("") }
     var currentPin by remember { mutableStateOf("") }
     var encryptNew by remember { mutableStateOf(true) }
@@ -268,6 +271,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
         TopBar(vault?.name ?: "Not found", null) { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Theme.text) } }
         vault ?: return@Column
         val owner = vault.isOwner
+        val admin = vault.isAdmin
         fun step(label: String, work: suspend () -> Unit) {
             busy = label
             model.scope.launch {
@@ -290,9 +294,48 @@ fun VaultDetail(id: String, back: () -> Unit) {
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            if (owner) FormSection("Name") {
+            if (admin) FormSection("Name") {
                 FormField(name, { name = it }, "Vault name")
                 FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
+            }
+            if (!vault.isWithheld && ((vault.members ?: 1) > 1 || vault.chat != null)) {
+                val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
+                fun saveChat(next: dev.notesapp.core.VaultChatSettings, done: String) {
+                    val norm = next.normalized()
+                    change(VaultChanges(chat = norm, clearChat = norm == null), done)
+                }
+                if (admin) FormSection("Room controls") {
+                    FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
+                    FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
+                        saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
+                    }
+                    SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
+                        saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
+                    }
+                    SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
+                        saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
+                    }
+                    val slowSec = chat.slowModeSeconds ?: 0
+                    val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
+                    ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
+                        for ((sec, label) in dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS) {
+                            MenuCheck(label, slowSec == sec) {
+                                close()
+                                saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                            }
+                        }
+                    }
+                } else {
+                    val rules = listOfNotNull(
+                        if (chat.onlyAdminsPost == true) "Only admins can post" else null,
+                        if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
+                        chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
+                    )
+                    if (chat.description != null || rules.isNotEmpty()) FormSection("Room info") {
+                        chat.description?.let { FormText(it, muted = false) }
+                        if (rules.isNotEmpty()) FormText(rules.joinToString(" · "))
+                    }
+                }
             }
             FormSection(if (owner) "Lock" else "Your lock") {
                 if (vault.isEncrypted) FormText(
@@ -431,31 +474,54 @@ fun VaultPeopleSection(vault: Vault) {
         val r = role
         run { it.addMember(vault.id, address, r) }
     }
+    fun roleLabel(r: String) = when (r) {
+        "owner" -> "Owner"
+        "admin" -> "Admin"
+        "editor" -> "Can edit"
+        else -> "Can view and comment"
+    }
     fun detail(m: VaultMember): String {
-        var s = "${m.email} · ${when (m.role) { "owner" -> "Owner"; "editor" -> "Can edit"; else -> "Can view and comment" }}"
+        var s = "${m.email} · ${roleLabel(m.role)}"
         if (vault.needsMemberPins && !vault.isEncrypted && m.role != "owner" && !m.locked) s += " · No PIN yet, so sees nothing in it"
         if (vault.isEncrypted && m.role != "owner" && m.key == null) s += " · Hasn't set a PIN to ask for its key"
         if (vault.isEncrypted && m.key?.given == false) s += " · Asked for its key"
         return s
     }
-    val footer = if (!vault.isOwner) null else if (vault.isEncrypted) "Everyone here sees every card in this vault once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
+    val footer = if (!vault.isAdmin) null else if (vault.isEncrypted) "Everyone here sees every card in this vault once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
     else "Everyone here sees every card in this vault${if (vault.needsMemberPins) ", once they've locked it with a PIN of their own" else ""}. To share just one card, use Share on that card."
     FormSection("People", footer) {
         if (offline) FormText("Connect to the internet to see who can see this vault.")
         for (m in people?.members ?: emptyList()) {
+            val canManage = m.user_id != model.accountId && m.role != "owner" && (vault.isOwner || (vault.isAdmin && m.role != "admin"))
             FormRow(m.name + if (m.user_id == model.accountId) " (you)" else "", detail(m)) {
                 if (vault.isOwner && m.key?.given == false) TextButton(onClick = { letting = m }) { Text("Let in…") }
-                if (vault.isOwner && m.role != "owner") TextButton(onClick = { run("Removed ${m.name}") { it.removeMember(vault.id, m.user_id); it.vaultPeople(vault.id) } }) { Text("Remove", color = Theme.alert) }
+                if (canManage) {
+                    var menuOpen by remember(m.user_id) { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { menuOpen = true }) { Text(roleLabel(m.role)) }
+                        DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
+                            if (vault.isOwner) MenuCheck("Admin", m.role == "admin") { menuOpen = false; run("${m.name}: Admin") { it.addMember(vault.id, m.email, "admin") } }
+                            MenuCheck("Can edit", m.role == "editor") { menuOpen = false; run("${m.name}: Can edit") { it.addMember(vault.id, m.email, "editor") } }
+                            MenuCheck("Can view and comment", m.role == "viewer") { menuOpen = false; run("${m.name}: Can view and comment") { it.addMember(vault.id, m.email, "viewer") } }
+                            FormDivider()
+                            DropdownMenuItem(text = { Text("Remove", color = Theme.alert) }, onClick = {
+                                menuOpen = false
+                                run("Removed ${m.name}") { it.removeMember(vault.id, m.user_id); it.vaultPeople(vault.id) }
+                            })
+                        }
+                    }
+                }
             }
         }
         for (i in people?.invites ?: emptyList()) {
-            FormRow(i.email, "Invited · ${if (i.role == "viewer") "Can view and comment" else "Can edit"} · joins when they first sign in") {
-                if (vault.isOwner) TextButton(onClick = { run { it.cancelInvite(vault.id, i.email) } }) { Text("Cancel") }
+            FormRow(i.email, "Invited · ${roleLabel(i.role)} · joins when they first sign in") {
+                if (vault.isOwner || (vault.isAdmin && i.role != "admin")) TextButton(onClick = { run { it.cancelInvite(vault.id, i.email) } }) { Text("Cancel") }
             }
         }
-        if (vault.isOwner && people != null) {
+        if (vault.isAdmin && people != null) {
             FormField(email, { email = it }, "Email address", keyboard = androidx.compose.ui.text.input.KeyboardType.Email)
-            ChoiceRow("Role", if (role == "viewer") "Can view and comment" else "Can edit") { close ->
+            ChoiceRow("Role", roleLabel(role)) { close ->
+                if (vault.isOwner) MenuCheck("Admin", role == "admin") { role = "admin"; close() }
                 MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
                 MenuCheck("Can view and comment", role == "viewer") { role = "viewer"; close() }
             }

@@ -45,7 +45,7 @@ struct EntryMenu: View {
                     model.focusBox += 1
                 } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
             }
-            if edit && !card.archived && !card.template {
+            if model.canPin(card) && !card.archived && !card.template {
                 let pinning = card.pinnedAt == nil
                 Button {
                     let at: Int64? = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil

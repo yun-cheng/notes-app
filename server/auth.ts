@@ -81,7 +81,7 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
     db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(diaryId, user.id),
     // Whatever was shared with this email before the account existed now belongs to it.
     db
-      .prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) SELECT vault_id, ?, role FROM vault_invites WHERE email = lower(?)`)
+      .prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role, is_admin) SELECT vault_id, ?, role, is_admin FROM vault_invites WHERE email = lower(?)`)
       .bind(user.id, user.email),
     db.prepare(`DELETE FROM vault_invites WHERE email = lower(?)`).bind(user.email),
     db

@@ -1,4 +1,5 @@
 import type { AnyEncryption } from '../crypto/vaultKeys';
+import type { VaultChatSettings, VaultRole } from './chatSettings';
 import type { VaultNotify } from './notifications';
 import type { VaultPin } from './pin';
 
@@ -196,7 +197,7 @@ export interface Vault {
   /** Left out of the app entirely until unlocked. */
   hidden: boolean;
   /** This account's role in the vault, from the server. Missing for a vault made before sign-in. */
-  role?: 'owner' | 'editor' | 'viewer';
+  role?: VaultRole;
   /** How many people can see it, including the owner. */
   members?: number;
   /**
@@ -218,4 +219,6 @@ export interface Vault {
   withheld?: boolean;
   /** This account's notification settings for this vault (mode, throttle, mute, quiet schedule). */
   notify?: VaultNotify | null;
+  /** Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode). */
+  chat?: VaultChatSettings | null;
 }

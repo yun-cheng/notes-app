@@ -7,6 +7,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { useEffect, useRef, useState } from 'react';
 import { diaryVault, mainVault } from '../domain/access';
+import { formatSlowMode, isVaultAdmin } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
@@ -100,7 +101,19 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const [plusOpen, setPlusOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
   const [locating, setLocating] = useState(false);
+  const [slowUntil, setSlowUntil] = useState<number>(0);
+  const [nowSec, setNowSec] = useState(() => Date.now());
   const plusRef = useRef<HTMLDivElement>(null);
+
+  const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
+  const slowSeconds = activeVault && !isVaultAdmin(activeVault.role) ? (activeVault.chat?.slowModeSeconds ?? 0) : 0;
+  const slowRemaining = slowSeconds > 0 && slowUntil > nowSec ? Math.ceil((slowUntil - nowSec) / 1000) : 0;
+
+  useEffect(() => {
+    if (slowRemaining <= 0) return;
+    const id = window.setInterval(() => setNowSec(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [slowRemaining > 0]);
 
   const attachLocation = async () => {
     if (locating) return;
@@ -133,8 +146,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
   const photoVault = filter.vaultId ?? mainVault(vaults, accountId)?.id;
-  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply });
-  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply };
+  const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, slowSeconds, slowRemaining });
+  latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, slowSeconds, slowRemaining };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
@@ -165,6 +178,10 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const submit = async () => {
     const editor = editorRef.current;
     if (!editor || latest.current.saving) return;
+    if (latest.current.slowRemaining > 0) {
+      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
+      return;
+    }
     const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
     let entries = entriesFromDoc(editor.getJSON() as JSONNode, day);
     if (!entries.length && loc) {
@@ -187,6 +204,11 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         setLocation(null);
         clearReply?.();
         drafts.set('journal', draftKey, null);
+        if (latest.current.slowSeconds > 0) {
+          const t = Date.now();
+          setNowSec(t);
+          setSlowUntil(t + latest.current.slowSeconds * 1000);
+        }
         if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
       }
     } catch (err) {
@@ -374,6 +396,11 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
               </button>
             )}
           </span>
+        </div>
+      )}
+      {slowSeconds > 0 && (
+        <div className="composer__slow" role="status">
+          {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatSlowMode(slowSeconds)}`}
         </div>
       )}
       <form

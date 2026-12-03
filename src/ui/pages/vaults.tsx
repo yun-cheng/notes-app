@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
+import { canPostWithRole, formatSlowMode, isVaultAdmin, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
@@ -252,8 +253,9 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [canUseFingerprint, setCanUseFingerprint] = useState(false);
   const [fingerprintOn, setFingerprintOn] = useState(false);
   const change = (changes: VaultChanges, done: string) => save(vault.id, changes, done);
-  // Each member's lock is their own; only the owner changes the rest, and only theirs can be encrypted.
+  // Each member's lock is their own; owners and admins can rename; only the owner changes encryption & AI access.
   const owner = (vault.role ?? 'owner') === 'owner';
+  const admin = isVaultAdmin(vault.role);
   const alone = (vault.members ?? 1) <= 1;
   const isPrivate = vault.lock === 'pin';
   const encrypted = !!vault.encryption;
@@ -327,8 +329,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
   };
 
   return (
-    <Section title={owner ? 'Settings' : 'Your lock'}>
-      {owner && (
+    <Section title={admin ? 'Settings' : 'Your lock'}>
+      {admin && (
         <form
           className="lock-panel__row"
           onSubmit={(e) => {
@@ -555,6 +557,101 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
   );
 }
 
+function VaultAdminSection({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const admin = isVaultAdmin(vault.role);
+  const chat = vault.chat ?? {};
+  const [description, setDescription] = useState(chat.description ?? '');
+
+  useEffect(() => {
+    setDescription(vault.chat?.description ?? '');
+  }, [vault.id, vault.chat?.description]);
+
+  const updateChat = (patch: Partial<VaultChatSettings>, done?: string) => {
+    const merged: VaultChatSettings = { ...chat, ...patch };
+    const clean: VaultChatSettings = {};
+    if (merged.description?.trim()) clean.description = merged.description.trim();
+    if (merged.onlyAdminsPost) clean.onlyAdminsPost = true;
+    if (merged.onlyAdminsPin) clean.onlyAdminsPin = true;
+    if (merged.slowModeSeconds && merged.slowModeSeconds > 0) clean.slowModeSeconds = merged.slowModeSeconds;
+    const next = Object.keys(clean).length ? clean : null;
+    void save(vault.id, { chat: next }, done);
+  };
+
+  if (!admin) {
+    const rules: string[] = [];
+    if (chat.onlyAdminsPost) rules.push('Only admins can post');
+    if (chat.onlyAdminsPin) rules.push('Only admins can pin messages');
+    if (chat.slowModeSeconds) rules.push(`Slow mode: ${formatSlowMode(chat.slowModeSeconds)}`);
+    if (!chat.description && !rules.length) return null;
+    return (
+      <Section title="Room info">
+        {chat.description && <p className="prose-note">{chat.description}</p>}
+        {rules.length > 0 && <p className="prose-note">{rules.join(' · ')}</p>}
+      </Section>
+    );
+  }
+
+  return (
+    <Section title="Room controls">
+      <form
+        className="lock-panel__row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          updateChat({ description: description.trim() || null }, 'Room description updated');
+        }}
+      >
+        <input
+          className="text-input"
+          value={description}
+          placeholder="Room description or topic…"
+          aria-label="Room description"
+          maxLength={280}
+          onChange={(e) => setDescription(e.target.value)}
+        />
+        <button type="submit" className="btn" disabled={description.trim() === (chat.description ?? '')}>
+          Save
+        </button>
+      </form>
+      <div className="vault-options vault-gap">
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={!!chat.onlyAdminsPost}
+            onChange={(e) => updateChat({ onlyAdminsPost: e.target.checked }, e.target.checked ? 'Broadcast mode on (only admins can post)' : 'Everyone who can edit can post again')}
+          />
+          <span>Only admins can post (broadcast channel mode)</span>
+        </label>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={!!chat.onlyAdminsPin}
+            onChange={(e) => updateChat({ onlyAdminsPin: e.target.checked }, e.target.checked ? 'Only admins can pin messages' : 'Anyone who can edit can pin messages')}
+          />
+          <span>Only admins can pin messages</span>
+        </label>
+        <label className="field-row">
+          <span className="field-row__label">Slow mode (non-admins)</span>
+          <select
+            aria-label="Slow mode"
+            value={chat.slowModeSeconds ?? 0}
+            onChange={(e) => {
+              const sec = Number(e.target.value);
+              updateChat({ slowModeSeconds: sec || undefined }, sec ? `Slow mode: ${formatSlowMode(sec)}` : 'Slow mode off');
+            }}
+          >
+            {SLOW_MODE_OPTIONS.map((o) => (
+              <option key={o.seconds} value={o.seconds}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </Section>
+  );
+}
+
 export function VaultPage() {
   const { id } = useParams();
   const { index, vaults, locked, locks } = useCards();
@@ -586,7 +683,7 @@ export function VaultPage() {
               Lock now
             </button>
           )}
-          {vault.role !== 'viewer' && !vault.withheld && (
+          {canPostWithRole(vault.role, vault.chat) && !vault.withheld && (
             <button type="button" className="btn btn--primary" onClick={() => void newNote([], vault.id)}>
               New note here
             </button>
@@ -605,8 +702,9 @@ export function VaultPage() {
       ) : (
         <Empty>Nothing in this vault yet.</Empty>
       )}
-      {/* A member's own lock; the rest is the owner's. */}
+      {/* A member's own lock; admins also rename and manage room controls. */}
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
+      {!vault.withheld && ((vault.members ?? 1) > 1 || !!vault.chat) && <VaultAdminSection key={`admin-${vault.id}`} vault={vault} />}
       {!vault.withheld && (vault.members ?? 1) > 1 && (
         <Section title="Notifications">
           <VaultNotifyEditor vault={vault} />

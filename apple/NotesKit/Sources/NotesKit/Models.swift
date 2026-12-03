@@ -34,7 +34,38 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public enum AIAccessSetting: String, Codable, Sendable, CaseIterable {
         case `default`, off, read, write
     }
-    public enum Role: String, Codable, Sendable { case owner, editor, viewer }
+    public enum Role: String, Codable, Sendable { case owner, admin, editor, viewer }
+
+    /// Admin-controlled settings for a shared vault / chat room.
+    public struct ChatSettings: Codable, Sendable, Hashable {
+        public var description: String?
+        public var onlyAdminsPost: Bool?
+        public var onlyAdminsPin: Bool?
+        public var slowModeSeconds: Int?
+
+        public init(description: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil, slowModeSeconds: Int? = nil) {
+            let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.description = trimmed?.isEmpty == false ? trimmed : nil
+            self.onlyAdminsPost = onlyAdminsPost == true ? true : nil
+            self.onlyAdminsPin = onlyAdminsPin == true ? true : nil
+            self.slowModeSeconds = (slowModeSeconds ?? 0) > 0 ? slowModeSeconds : nil
+        }
+
+        public var normalized: ChatSettings? {
+            let c = ChatSettings(description: description, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin, slowModeSeconds: slowModeSeconds)
+            return (c.description == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil) ? nil : c
+        }
+
+        public static let slowModeOptions: [(seconds: Int, label: String)] = [
+            (0, "Off"),
+            (10, "10 seconds"),
+            (30, "30 seconds"),
+            (60, "1 minute"),
+            (300, "5 minutes"),
+            (900, "15 minutes"),
+            (3600, "1 hour"),
+        ]
+    }
 
     public var id: String
     public var name: String
@@ -62,6 +93,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var ai_access_override: AIAccess? = nil
     /// This account's notification settings for this vault (mode, throttle, mute, quiet schedule).
     public var notify: VaultNotify? = nil
+    /// Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode).
+    public var chat: ChatSettings? = nil
 
     public var aiAccessSetting: AIAccessSetting {
         switch ai_access_override {
@@ -75,6 +108,17 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var isPrivate: Bool { lock == .pin }
     public var isEncrypted: Bool { encryption.map { !$0.isNull } ?? false }
     public var isOwner: Bool { (role ?? .owner) == .owner }
+    public var isAdmin: Bool { let r = role ?? .owner; return r == .owner || r == .admin }
+    public var canPost: Bool {
+        if isAdmin { return true }
+        if role == .viewer { return false }
+        return chat?.onlyAdminsPost != true
+    }
+    public var canPin: Bool {
+        guard canPost else { return false }
+        if chat?.onlyAdminsPin == true { return isAdmin }
+        return true
+    }
     public var isWithheld: Bool { withheld ?? false }
     public var needsMemberPins: Bool { members_need_pin ?? false }
     /// This account's copy of the key is a member's, not the owner's.

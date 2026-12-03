@@ -502,6 +502,7 @@ public actor Repository {
                     if c.encryption != s.encryption { rem.encryption = c.encryption }
                     if c.members_need_pin != s.members_need_pin { rem.members_need_pin = c.members_need_pin }
                     if c.notify != s.notify { rem.notify = c.notify }
+                    if c.chat != s.chat { rem.chat = c.chat }
                     if rem != VaultChanges() { next.append(PendingVaultOp(op: .update, id: item.id, changes: rem)) }
                 }
             } else {

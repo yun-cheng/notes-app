@@ -1,0 +1,80 @@
+/** Admin-controlled settings for a shared vault / chat room. */
+export interface VaultChatSettings {
+  /** Short room description / topic / rules (max 280 chars). */
+  description?: string | null;
+  /** Announcement / broadcast mode: only owners and admins can send or edit entries. */
+  onlyAdminsPost?: boolean;
+  /** Only owners and admins can pin or unpin messages in this vault. */
+  onlyAdminsPin?: boolean;
+  /** Minimum seconds between new messages for non-admin members (0 = off). */
+  slowModeSeconds?: number;
+}
+
+export const SLOW_MODE_OPTIONS = [
+  { seconds: 0, label: 'Off' },
+  { seconds: 10, label: '10 seconds' },
+  { seconds: 30, label: '30 seconds' },
+  { seconds: 60, label: '1 minute' },
+  { seconds: 300, label: '5 minutes' },
+  { seconds: 900, label: '15 minutes' },
+  { seconds: 3600, label: '1 hour' },
+] as const;
+
+const MAX_DESCRIPTION = 280;
+const MAX_SLOW_MODE = 3600;
+
+export type VaultRole = 'owner' | 'admin' | 'editor' | 'viewer';
+
+/** Validates and normalizes `VaultChatSettings` from API input or DB; returns undefined if invalid. */
+export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: VaultChatSettings = {};
+
+  if (obj.description !== undefined && obj.description !== null) {
+    if (typeof obj.description !== 'string' || obj.description.length > MAX_DESCRIPTION) return undefined;
+    const trimmed = obj.description.trim();
+    if (trimmed) out.description = trimmed;
+  }
+
+  if (obj.onlyAdminsPost !== undefined) {
+    if (typeof obj.onlyAdminsPost !== 'boolean') return undefined;
+    if (obj.onlyAdminsPost) out.onlyAdminsPost = true;
+  }
+
+  if (obj.onlyAdminsPin !== undefined) {
+    if (typeof obj.onlyAdminsPin !== 'boolean') return undefined;
+    if (obj.onlyAdminsPin) out.onlyAdminsPin = true;
+  }
+
+  if (obj.slowModeSeconds !== undefined && obj.slowModeSeconds !== null) {
+    if (typeof obj.slowModeSeconds !== 'number' || !Number.isFinite(obj.slowModeSeconds) || obj.slowModeSeconds < 0 || obj.slowModeSeconds > MAX_SLOW_MODE) {
+      return undefined;
+    }
+    const sec = Math.floor(obj.slowModeSeconds);
+    if (sec > 0) out.slowModeSeconds = sec;
+  }
+
+  return Object.keys(out).length ? out : null;
+}
+
+export const isVaultAdmin = (role: VaultRole | undefined): boolean => role === undefined || role === 'owner' || role === 'admin';
+
+export const canPostWithRole = (role: VaultRole | undefined, chat?: VaultChatSettings | null): boolean => {
+  if (isVaultAdmin(role)) return true;
+  if (role === 'viewer') return false;
+  return !chat?.onlyAdminsPost;
+};
+
+export const canPinWithRole = (role: VaultRole | undefined, chat?: VaultChatSettings | null): boolean => {
+  if (!canPostWithRole(role, chat)) return false;
+  if (chat?.onlyAdminsPin) return isVaultAdmin(role);
+  return true;
+};
+
+export function formatSlowMode(seconds: number): string {
+  if (seconds >= 3600) return `${Math.round(seconds / 3600)}h`;
+  if (seconds >= 60) return `${Math.round(seconds / 60)}m`;
+  return `${seconds}s`;
+}

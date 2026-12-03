@@ -66,12 +66,15 @@ public enum VaultOps {
         out.pin = hasPin ? pin : nil
         out.hidden = hidden
         if let notify = changes.notify { out.notify = notify }
+        if vault.isAdmin {
+            if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
+            if let chat = changes.chat { out.chat = chat }
+        }
         if !vault.isOwner {
             if let enc = changes.encryption { out.encryption = enc == .null ? nil : enc }
             else if !hasPin { out.encryption = nil }
             return out
         }
-        if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
         let encryption: JSONValue? = if let enc = changes.encryption {
             enc == .null ? nil : enc
         } else {

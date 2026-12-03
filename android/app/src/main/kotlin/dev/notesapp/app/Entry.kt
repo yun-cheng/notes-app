@@ -527,7 +527,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             if (inSheet) model.openEntry = null
             model.focusBox++
         }()
-        if (edit && !card.archived && !card.template) {
+        if (model.canPin(card) && !card.archived && !card.template) {
             val pinning = card.pinnedAt == null
             item(if (pinning) "Pin" else "Unpin") {
                 val at = if (pinning) System.currentTimeMillis() else null

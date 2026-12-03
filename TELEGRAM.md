@@ -99,8 +99,8 @@ _Last updated 2026-12-03._
 
 | Telegram feature | Status | How `notes-app` handles it today |
 |---|---|---|
-| Group chats & broadcast channels | ✅ | Shared vaults with `Owner` / `Editor` / `Viewer` roles — a vault where others are `Viewer` works like a broadcast Channel. |
-| Room member header | ⚠️ | Header shows member count (e.g. `2 members`) and links to Manage vaults; no quick member popover or room photo/description in the header yet. |
+| Group chats, broadcast channels & admin controls | ✅ | Shared vaults with `Owner` / `Admin` / `Editor` / `Viewer` roles and inline role switching in People. Owners and admins control room description, **Only admins can post** (broadcast channel mode), **Only admins can pin messages**, and **Slow mode** (10s–1h cooldown enforced on the server for non-admins); admins can also rename rooms and manage editors/viewers. |
+| Room member header & room info | ✅ | Header shows member count (linking straight to the room's detail/controls page on Web; info button opens Room info & controls sheet/dialog on Mac, iPhone, and Android) plus the room description when set. |
 | Join room via invite link / QR code | ❌ | Members are currently invited by email address only. |
 | 1-on-1 Direct Messages | ⚠️ | Works by creating a 2-member vault, though there is no dedicated "New DM" flow or contact/username directory. |
 | End-to-end encryption (E2EE) | ✅ | Stronger than Telegram: full **multi-device, multi-member E2EE shared vaults** (messages, comments, photos, videos, voice, and files) with PIN unlock, recovery key, and key-verification codes. |

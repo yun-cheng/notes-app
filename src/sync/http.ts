@@ -311,14 +311,14 @@ export interface VaultPeople {
    * `locked`: whether they've locked the vault with a PIN of their own. `key`, in an encrypted vault: the public key
    * someone asked for its key with, and whether the owner let them in, or null if they haven't asked.
    */
-  members: { user_id: string; name: string; email: string; role: 'owner' | 'editor' | 'viewer'; locked: boolean; key?: { public: string; given: boolean } | null }[];
-  invites: { email: string; role: 'editor' | 'viewer' }[];
+  members: { user_id: string; name: string; email: string; role: 'owner' | 'admin' | 'editor' | 'viewer'; locked: boolean; key?: { public: string; given: boolean } | null }[];
+  invites: { email: string; role: 'admin' | 'editor' | 'viewer' }[];
 }
 
 const vaultPath = (id: string) => `/vaults/${encodeURIComponent(id)}`;
 
 export const fetchVaultPeople = (vaultId: string) => request<VaultPeople>(`${vaultPath(vaultId)}/members`);
-export const addVaultMember = (vaultId: string, email: string, role: 'editor' | 'viewer') =>
+export const addVaultMember = (vaultId: string, email: string, role: 'admin' | 'editor' | 'viewer') =>
   request<VaultPeople>(`${vaultPath(vaultId)}/members`, { method: 'POST', body: JSON.stringify({ email, role }) });
 export const removeVaultMember = (vaultId: string, userId: string) =>
   request<VaultPeople | { ok: true }>(`${vaultPath(vaultId)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });

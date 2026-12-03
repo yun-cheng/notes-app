@@ -445,7 +445,7 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
               Reply
             </Item>
           )}
-          {can.edit && !card.archived && !card.template && (
+          {can.pin && !card.archived && !card.template && (
             <Item
               icon="pin"
               onClick={run(() => {

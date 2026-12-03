@@ -16,6 +16,35 @@ data class CardRecord(
     val payload: String,
 )
 
+/** Admin-controlled settings for a shared vault / chat room. */
+@Serializable
+data class VaultChatSettings(
+    val description: String? = null,
+    val onlyAdminsPost: Boolean? = null,
+    val onlyAdminsPin: Boolean? = null,
+    val slowModeSeconds: Int? = null,
+) {
+    fun normalized(): VaultChatSettings? {
+        val desc = description?.trim()?.take(280)?.takeIf { it.isNotEmpty() }
+        val post = onlyAdminsPost?.takeIf { it }
+        val pin = onlyAdminsPin?.takeIf { it }
+        val slow = slowModeSeconds?.takeIf { it > 0 }
+        return if (desc == null && post == null && pin == null && slow == null) null else VaultChatSettings(desc, post, pin, slow)
+    }
+
+    companion object {
+        val SLOW_MODE_OPTIONS = listOf(
+            0 to "Off",
+            10 to "10 seconds",
+            30 to "30 seconds",
+            60 to "1 minute",
+            300 to "5 minutes",
+            900 to "15 minutes",
+            3600 to "1 hour",
+        )
+    }
+}
+
 @Serializable
 data class Vault(
     val id: String,
@@ -40,10 +69,15 @@ data class Vault(
     val ai_access_override: String? = null,
     /** This account's notification settings for this vault (mode, throttle, mute, quiet schedule). */
     val notify: VaultNotify? = null,
+    /** Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode). */
+    val chat: VaultChatSettings? = null,
 ) {
     val isPrivate get() = lock == "pin"
     val isEncrypted get() = !encryption.isNull
     val isOwner get() = (role ?: "owner") == "owner"
+    val isAdmin get() = (role ?: "owner").let { it == "owner" || it == "admin" }
+    val canPost get() = if (isAdmin) true else if (role == "viewer") false else chat?.onlyAdminsPost != true
+    val canPin get() = canPost && (chat?.onlyAdminsPin != true || isAdmin)
     val isWithheld get() = withheld == true
     val needsMemberPins get() = members_need_pin == true
     val isMemberCopy get() = encryption.obj?.containsKey("member") == true

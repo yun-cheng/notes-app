@@ -154,12 +154,14 @@ struct VaultDetail: View {
     @State private var confirmStop = false
     @State private var confirmRemove = false
     @State private var deviceOn = false
+    @State private var roomDescription = ""
 
     var body: some View {
         if let vault = model.vault(id) {
             let owner = vault.isOwner
+            let admin = vault.isAdmin
             Form {
-                if owner {
+                if admin {
                     Section("Name") {
                         HStack {
                             TextField("Vault name", text: $name)
@@ -169,6 +171,9 @@ struct VaultDetail: View {
                     }
                 }
                 Section(owner ? "Lock" : "Your lock") { lock(vault) }
+                if !vault.isWithheld && ((vault.members ?? 1) > 1 || vault.chat != nil) {
+                    roomControls(vault)
+                }
                 if owner && !vault.isEncrypted {
                     Section {
                         if vault.isPrivate {
@@ -207,6 +212,7 @@ struct VaultDetail: View {
             .navigationTitle(vault.name)
             .onAppear {
                 name = vault.name
+                roomDescription = vault.chat?.description ?? ""
                 deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
             }
             .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
@@ -222,6 +228,65 @@ struct VaultDetail: View {
             }
         } else {
             ContentUnavailableView("Not found", systemImage: "questionmark.folder")
+        }
+    }
+
+    @ViewBuilder
+    private func roomControls(_ vault: Vault) -> some View {
+        let chat = vault.chat ?? Vault.ChatSettings()
+        if vault.isAdmin {
+            Section("Room controls") {
+                HStack {
+                    TextField("Room description or topic…", text: $roomDescription)
+                    Button("Save") {
+                        var next = chat
+                        let trimmed = roomDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                        next.description = trimmed.isEmpty ? nil : String(trimmed.prefix(280))
+                        change(vault, VaultChanges(chat: .some(next.normalized)), done: "Room description updated")
+                    }
+                    .disabled(roomDescription.trimmingCharacters(in: .whitespacesAndNewlines) == (chat.description ?? ""))
+                }
+                Toggle("Only admins can post (broadcast mode)", isOn: Binding(
+                    get: { chat.onlyAdminsPost == true },
+                    set: { on in
+                        var next = chat
+                        next.onlyAdminsPost = on ? true : nil
+                        change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can post" : "Editors can post again")
+                    }
+                ))
+                Toggle("Only admins can pin messages", isOn: Binding(
+                    get: { chat.onlyAdminsPin == true },
+                    set: { on in
+                        var next = chat
+                        next.onlyAdminsPin = on ? true : nil
+                        change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can pin" : "Editors can pin")
+                    }
+                ))
+                Picker("Slow mode (non-admins)", selection: Binding(
+                    get: { chat.slowModeSeconds ?? 0 },
+                    set: { sec in
+                        var next = chat
+                        next.slowModeSeconds = sec > 0 ? sec : nil
+                        change(vault, VaultChanges(chat: .some(next.normalized)), done: sec > 0 ? "Slow mode updated" : "Slow mode off")
+                    }
+                )) {
+                    ForEach(Vault.ChatSettings.slowModeOptions, id: \.seconds) { opt in
+                        Text(opt.label).tag(opt.seconds)
+                    }
+                }
+            }
+        } else {
+            let rules: [String] = [
+                chat.onlyAdminsPost == true ? "Only admins can post" : nil,
+                chat.onlyAdminsPin == true ? "Only admins can pin" : nil,
+                (chat.slowModeSeconds ?? 0) > 0 ? "Slow mode: \(chat.slowModeSeconds!)s" : nil,
+            ].compactMap { $0 }
+            if chat.description != nil || !rules.isEmpty {
+                Section("Room info") {
+                    if let desc = chat.description { Text(desc).foregroundStyle(Theme.muted) }
+                    if !rules.isEmpty { Text(rules.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted) }
+                }
+            }
         }
     }
 
@@ -363,6 +428,7 @@ struct VaultPeopleSection: View {
         Section {
             if offline { Text("Connect to the internet to see who can see this vault.").foregroundStyle(Theme.muted) }
             ForEach(people?.members ?? []) { m in
+                let canManage = m.user_id != model.accountId && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.name + (m.user_id == model.accountId ? " (you)" : ""))
@@ -370,7 +436,18 @@ struct VaultPeopleSection: View {
                     }
                     Spacer()
                     if vault.isOwner, let key = m.key, !key.given { Button("Let in…") { letting = m } }
-                    if vault.isOwner && m.role != .owner {
+                    if canManage {
+                        Picker("", selection: Binding(
+                            get: { m.role },
+                            set: { nextRole in
+                                run(done: "\(m.name): \(roleLabel(nextRole))") { try await $0.addMember(vault.id, email: m.email, role: nextRole) }
+                            }
+                        )) {
+                            if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
+                            Text("Can edit").tag(Vault.Role.editor)
+                            Text("Can view and comment").tag(Vault.Role.viewer)
+                        }
+                        .labelsHidden().fixedSize()
                         Button("Remove", role: .destructive) { run(done: "Removed \(m.name)") { try await $0.removeMember(vault.id, userId: m.user_id); return try await $0.vaultPeople(vault.id) } }
                     }
                 }
@@ -379,16 +456,17 @@ struct VaultPeopleSection: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(i.email)
-                        Text("Invited · \(i.role == .viewer ? "Can view and comment" : "Can edit") · joins when they first sign in").font(.caption).foregroundStyle(Theme.muted)
+                        Text("Invited · \(roleLabel(i.role)) · joins when they first sign in").font(.caption).foregroundStyle(Theme.muted)
                     }
                     Spacer()
-                    if vault.isOwner { Button("Cancel") { run { try await $0.cancelInvite(vault.id, email: i.email) } } }
+                    if vault.isOwner || (vault.isAdmin && i.role != .admin) { Button("Cancel") { run { try await $0.cancelInvite(vault.id, email: i.email) } } }
                 }
             }
-            if vault.isOwner && people != nil {
+            if vault.isAdmin && people != nil {
                 HStack {
                     TextField("Email address", text: $email)
                     Picker("", selection: $role) {
+                        if vault.isOwner { Text("Admin").tag(Vault.Role.admin) }
                         Text("Can edit").tag(Vault.Role.editor)
                         Text("Can view and comment").tag(Vault.Role.viewer)
                     }
@@ -432,8 +510,17 @@ struct VaultPeopleSection: View {
         .sheet(item: $letting) { m in LetInSheet(vault: vault, person: m) { people = $0 } }
     }
 
+    private func roleLabel(_ r: Vault.Role) -> String {
+        switch r {
+        case .owner: "Owner"
+        case .admin: "Admin"
+        case .editor: "Can edit"
+        case .viewer: "Can view and comment"
+        }
+    }
+
     private func detail(_ m: VaultPeople.Member) -> String {
-        var s = "\(m.email) · \(m.role == .owner ? "Owner" : m.role == .editor ? "Can edit" : "Can view and comment")"
+        var s = "\(m.email) · \(roleLabel(m.role))"
         if vault.needsMemberPins && !vault.isEncrypted && m.role != .owner && !m.locked { s += " · No PIN yet, so sees nothing in it" }
         if vault.isEncrypted && m.role != .owner && m.key == nil { s += " · Hasn't set a PIN to ask for its key" }
         if vault.isEncrypted, let k = m.key, !k.given { s += " · Asked for its key" }

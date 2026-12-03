@@ -556,8 +556,14 @@ final class AppModel {
 
     /// Whether this account could change it, view only aside: who may turn the card's view only on and off.
     func canWrite(_ card: Card) -> Bool {
-        if let vault = vault(card.vaultId) { return vault.role != .viewer }
+        if let vault = vault(card.vaultId) { return vault.canPost }
         return shared.first { $0.card_id == card.id }?.role == .edit
+    }
+
+    /// Whether this account may pin or unpin the entry inside its vault.
+    func canPin(_ card: Card) -> Bool {
+        guard !viewOnly, !card.viewOnly, let vault = vault(card.vaultId) else { return false }
+        return vault.canPin
     }
 
     /// Whether this account may comment on the card, as the web's `useCanComment`: once it's on the server, in a vault

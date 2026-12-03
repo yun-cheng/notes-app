@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import { rec, setup } from './testHarness';
+
+function notePayload(text: string, extra: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    type: 'note',
+    title: '',
+    tags: [],
+    createdAt: Date.now(),
+    content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+    ...extra,
+  });
+}
+
+describe('vault admin controls', () => {
+  it('supports admin role, member management hierarchy, broadcast mode, slow mode, and pin restriction', async () => {
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({ startAt });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const cara = await t.signIn('cara');
+
+    const json = async <T>(res: Promise<Response> | Response) => (await (await res).json()) as T;
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+
+    // Owner creates shared room, promotes Ben to admin, adds Cara as editor.
+    const room = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Team' }));
+    expect((await send(ann.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: ben.user.email, role: 'admin' })).status).toBe(200);
+    expect((await send(ann.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cara.user.email, role: 'editor' })).status).toBe(200);
+
+    // Ben sees role 'admin' on his vault list.
+    const benMe = await json<{ vaults: { id: string; role: string }[] }>(send(ben.cookie, 'GET', '/api/me'));
+    expect(benMe.vaults.find((v) => v.id === room.id)?.role).toBe('admin');
+
+    // Admin (Ben) can change Cara's role to viewer and back, and can rename / update chat settings.
+    expect((await send(ben.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cara.user.email, role: 'viewer' })).status).toBe(200);
+    expect((await send(ben.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cara.user.email, role: 'editor' })).status).toBe(200);
+    // Admin cannot promote someone to admin or modify owner.
+    expect((await send(ben.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cara.user.email, role: 'admin' })).status).toBe(403);
+    expect((await send(ben.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: ann.user.email, role: 'editor' })).status).toBe(400);
+
+    // Editor (Cara) cannot update chat settings.
+    expect((await send(cara.cookie, 'PATCH', `/api/vaults/${room.id}`, { chat: { onlyAdminsPost: true } })).status).toBe(400);
+
+    // Admin (Ben) turns on broadcast mode (onlyAdminsPost) and sets description.
+    const updated = await json<{ name: string; chat?: { description?: string; onlyAdminsPost?: boolean } }>(
+      send(ben.cookie, 'PATCH', `/api/vaults/${room.id}`, { name: 'Team Announcements', chat: { description: 'Weekly updates', onlyAdminsPost: true } }),
+    );
+    expect(updated.name).toBe('Team Announcements');
+    expect(updated.chat?.description).toBe('Weekly updates');
+    expect(updated.chat?.onlyAdminsPost).toBe(true);
+
+    // Broadcast mode: Cara (editor) is blocked from posting, while Ben (admin) can post.
+    const caraBlocked = await t.push(cara.cookie, [rec(room.id, 'c1', { updated_at: startAt, payload: notePayload('Hi?') })]);
+    expect(caraBlocked[0].status).toBe('forbidden');
+    const benOk = await t.push(ben.cookie, [rec(room.id, 'b1', { updated_at: startAt, payload: notePayload('Welcome!') })]);
+    expect(benOk[0].status).toBe('ok');
+
+    // Switch to slow mode (30s) + onlyAdminsPin (disable broadcast mode).
+    expect(
+      (await send(ann.cookie, 'PATCH', `/api/vaults/${room.id}`, { chat: { description: 'Weekly updates', onlyAdminsPost: false, onlyAdminsPin: true, slowModeSeconds: 30 } })).status,
+    ).toBe(200);
+
+    // Cara can post her first message, but her second message 5 seconds later is blocked by slow mode.
+    const c1 = await t.push(cara.cookie, [rec(room.id, 'c1', { updated_at: startAt + 1000, payload: notePayload('First!') })]);
+    expect(c1[0].status).toBe('ok');
+    t.advance(5_000);
+    const c2 = await t.push(cara.cookie, [rec(room.id, 'c2', { updated_at: startAt + 6000, payload: notePayload('Too fast!') })]);
+    expect(c2[0].status).toBe('forbidden');
+
+    // Admin (Ben) bypasses slow mode completely.
+    const b2 = await t.push(ben.cookie, [rec(room.id, 'b2', { updated_at: startAt + 6000, payload: notePayload('Admin rapid 1') })]);
+    const b3 = await t.push(ben.cookie, [rec(room.id, 'b3', { updated_at: startAt + 6500, payload: notePayload('Admin rapid 2') })]);
+    expect(b2[0].status).toBe('ok');
+    expect(b3[0].status).toBe('ok');
+
+    // After 30s passes, Cara can post again.
+    t.advance(30_000);
+    const c2Ok = await t.push(cara.cookie, [rec(room.id, 'c2', { updated_at: startAt + 36_000, payload: notePayload('Now ok!') })]);
+    expect(c2Ok[0].status).toBe('ok');
+
+    // Pin restriction: Cara cannot pin her own message, while Ben (admin) can.
+    const c1Seq = c1[0].status === 'ok' ? c1[0].seq : 0;
+    const caraPin = await t.push(cara.cookie, [
+      rec(room.id, 'c1', { seq: c1Seq, updated_at: startAt + 40_000, payload: notePayload('First!', { pinnedAt: startAt + 40_000 }) }),
+    ]);
+    expect(caraPin[0].status).toBe('forbidden');
+    const benPin = await t.push(ben.cookie, [
+      rec(room.id, 'c1', { seq: c1Seq, updated_at: startAt + 41_000, payload: notePayload('First!', { pinnedAt: startAt + 41_000 }) }),
+    ]);
+    expect(benPin[0].status).toBe('ok');
+
+    // Admin (Ben) can remove Cara, but cannot remove Ann (owner).
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${room.id}/members/${cara.user.id}`)).status).toBe(200);
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${room.id}/members/${ann.user.id}`)).status).toBe(404);
+  });
+});

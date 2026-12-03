@@ -15,7 +15,7 @@ import type { Database } from './db';
 export type AccessLevel = 'read' | 'comment' | 'write';
 
 const RANK: Record<AccessLevel, number> = { read: 1, comment: 2, write: 3 };
-const VAULT_LEVEL: Record<string, AccessLevel> = { owner: 'write', editor: 'write', viewer: 'comment' };
+const VAULT_LEVEL: Record<string, AccessLevel> = { owner: 'write', admin: 'write', editor: 'write', viewer: 'comment' };
 const SHARE_LEVEL: Record<string, AccessLevel> = { edit: 'write', comment: 'comment', view: 'read' };
 
 export interface CardAccess {
@@ -24,27 +24,33 @@ export interface CardAccess {
   member: boolean;
 }
 
+/** SQL condition on `vault_access` row `alias` for whether the user may write in that vault. */
+const CAN_WRITE_ACCESS = (alias = '') => {
+  const p = alias ? `${alias}.` : '';
+  return `(${p}role IN ('owner', 'admin') OR (${p}role = 'editor' AND ${p}only_admins_post = 0))`;
+};
+
 /** SQL matching shares that reach `?` (the user, bound twice): directly, or through a vault they belong to. */
 export const SHARED_WITH = `((s.target_type = 'user' AND s.target_id = ?) OR (s.target_type = 'vault' AND s.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))`;
 
 /** SQL matching shares that let `?` (the user, bound twice) edit: directly, or through a vault they can edit. */
-export const EDITABLE_SHARE = `(s.role = 'edit' AND ((s.target_type = 'user' AND s.target_id = ?) OR (s.target_type = 'vault' AND s.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = ? AND role IN ('owner', 'editor')))))`;
+export const EDITABLE_SHARE = `(s.role = 'edit' AND ((s.target_type = 'user' AND s.target_id = ?) OR (s.target_type = 'vault' AND s.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = ? AND ${CAN_WRITE_ACCESS()}))))`;
 
 /** SQL for a share's role as it reaches `?` (the user): edit through a vault they only view is comment. */
-const REACHING_ROLE = `CASE WHEN s.role = 'edit' AND s.target_type = 'vault' AND NOT EXISTS (SELECT 1 FROM vault_access vm WHERE vm.vault_id = s.target_id AND vm.user_id = ? AND vm.role IN ('owner', 'editor')) THEN 'comment' ELSE s.role END`;
+const REACHING_ROLE = `CASE WHEN s.role = 'edit' AND s.target_type = 'vault' AND NOT EXISTS (SELECT 1 FROM vault_access vm WHERE vm.vault_id = s.target_id AND vm.user_id = ? AND ${CAN_WRITE_ACCESS('vm')}) THEN 'comment' ELSE s.role END`;
 
 export async function cardAccess(db: Database, userId: string, cardId: string): Promise<CardAccess | null> {
   const [member, shares] = await Promise.all([
     db
-      .prepare(`SELECT m.role FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id AND m.user_id = ? WHERE c.id = ?`)
+      .prepare(`SELECT m.role, m.only_admins_post FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id AND m.user_id = ? WHERE c.id = ?`)
       .bind(userId, cardId)
-      .first<{ role: string }>(),
+      .first<{ role: string; only_admins_post: number }>(),
     db
       .prepare(`SELECT ${REACHING_ROLE} AS role FROM card_shares s WHERE s.card_id = ? AND ${SHARED_WITH}`)
       .bind(userId, cardId, userId, userId)
       .all<{ role: string }>(),
   ]);
-  let best: AccessLevel | null = member ? VAULT_LEVEL[member.role] : null;
+  let best: AccessLevel | null = member ? (member.role === 'editor' && member.only_admins_post ? 'comment' : VAULT_LEVEL[member.role]) : null;
   for (const { role } of shares.results) {
     const level = SHARE_LEVEL[role];
     if (!best || RANK[level] > RANK[best]) best = level;
@@ -91,13 +97,13 @@ export async function inEncryptedVault(db: Database, cardId: string): Promise<bo
   return !!(await db.prepare(`SELECT 1 AS yes FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND v.encryption IS NOT NULL`).bind(cardId).first());
 }
 
-/** SQL listing the vaults `?` (the user) can change: as their owner, or an editor let in. */
-export const EDITABLE_VAULTS = `SELECT vault_id FROM vault_access WHERE user_id = ? AND role IN ('owner', 'editor')`;
+/** SQL listing the vaults `?` (the user) can change: as their owner, admin, or an editor when posting isn't admin-only. */
+export const EDITABLE_VAULTS = `SELECT vault_id FROM vault_access WHERE user_id = ? AND ${CAN_WRITE_ACCESS()}`;
 
-/** A vault this account can change (as its owner or an editor let in), and whether it's encrypted; null otherwise. */
+/** A vault this account can change (as its owner, admin, or editor when posting isn't admin-only), and whether it's encrypted; null otherwise. */
 export async function writableVault(db: Database, vaultId: string, userId: string): Promise<{ encrypted: boolean } | null> {
   const row = await db
-    .prepare(`SELECT v.encryption FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND m.role IN ('owner', 'editor')`)
+    .prepare(`SELECT v.encryption FROM vaults v JOIN vault_access m ON m.vault_id = v.id WHERE v.id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`)
     .bind(vaultId, userId)
     .first<{ encryption: string | null }>();
   return row ? { encrypted: !!row.encryption } : null;

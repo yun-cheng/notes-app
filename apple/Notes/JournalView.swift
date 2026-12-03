@@ -23,6 +23,7 @@ struct JournalView: View {
     @State private var focusedEntry: String?
     @State private var showShortcuts = false
     @State private var showNotify = false
+    @State private var showRoomInfo = false
     @State private var pinnedIndex = 0
     @State private var showAllPinned = false
     @FocusState private var streamFocused: Bool
@@ -164,7 +165,7 @@ struct JournalView: View {
                 .buttonStyle(.plain)
                 .help("View all pinned messages")
             }
-            if model.canEdit(current) {
+            if model.canPin(current) {
                 Button {
                     model.update(current.id) { $0.pinnedAt = nil }
                     model.say("Unpinned")
@@ -195,6 +196,14 @@ struct JournalView: View {
         let locked = lockedVault
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: $pickDates)
+            if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template {
+                Text(desc)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 3)
+            }
             if !pinnedEntries.isEmpty {
                 pinnedBanner(pinnedEntries)
             }
@@ -404,6 +413,13 @@ struct JournalView: View {
                     BatchBar(picked: $picked, all: all.map(\.card.id))
                 } else if model.viewOnly {
                     ViewOnlyBar()
+                } else if let v = filter.vaultId.flatMap({ model.vault($0) }), !v.canPost {
+                    Text(v.chat?.onlyAdminsPost == true && v.role != .viewer ? "Only admins can post in this vault." : "You have view-only access to this vault.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Theme.surface)
                 } else {
                     JournalBox(filter: filter)
                 }
@@ -424,6 +440,19 @@ struct JournalView: View {
         .sheet(isPresented: $showNotify) {
             if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
         }
+        .sheet(isPresented: $showRoomInfo) {
+            if let vault = liveSharedVault {
+                NavigationStack {
+                    VaultDetail(id: vault.id)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomInfo = false } }
+                        }
+                }
+                #if os(macOS)
+                .frame(minWidth: 480, minHeight: 480)
+                #endif
+            }
+        }
         .sheet(isPresented: $showAllPinned) {
             NavigationStack {
                 List {
@@ -439,7 +468,7 @@ struct JournalView: View {
                             }
                             .buttonStyle(.plain)
                             Spacer()
-                            if model.canEdit(entry) {
+                            if model.canPin(entry) {
                                 Button("Unpin") {
                                     model.update(entry.id) { $0.pinnedAt = nil }
                                     model.say("Unpinned")
@@ -669,6 +698,10 @@ struct JournalView: View {
                     Label("Notifications", systemImage: silenced ? "bell.slash" : "bell")
                 }
                 .help("Notifications: \(vault.notify?.describe() ?? "All messages")")
+                Button { showRoomInfo = true } label: {
+                    Label("Room info & controls", systemImage: "info.circle")
+                }
+                .help("Room info, people & admin controls")
             }
             Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
                 .keyboardShortcut("/", modifiers: [])

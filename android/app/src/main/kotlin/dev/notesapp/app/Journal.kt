@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -143,6 +144,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     var showNotify by remember { mutableStateOf(false) }
+    var showRoomInfo by remember { mutableStateOf(false) }
     var pinnedIndex by remember(filter.vaultId) { mutableIntStateOf(0) }
     var showAllPinned by remember { mutableStateOf(false) }
     val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto) {
@@ -192,12 +194,19 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                         tint = if (silenced) Theme.muted else Theme.text,
                     )
                 }
+                IconButton(onClick = { showRoomInfo = true }) {
+                    Icon(Icons.Outlined.Info, "Room info & controls", tint = Theme.text)
+                }
             }
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             SortMenu(filter, setFilter)
             if (openDrawer == null) BoardMenu(filter, setFilter)
         }
         FilterRow(filter, setFilter, { pickDates = "" })
+        val roomDesc = liveSharedVault?.chat?.description
+        if (roomDesc != null && !filter.archived && !filter.template) {
+            Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
+        }
         if (pinnedEntries.isNotEmpty()) {
             val safeIdx = pinnedIndex % pinnedEntries.size
             val currentPin = pinnedEntries[safeIdx]
@@ -240,7 +249,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                         Icon(Icons.AutoMirrored.Outlined.List, "View all pinned messages", Modifier.size(18.dp), tint = Theme.muted)
                     }
                 }
-                if (model.canEdit(currentPin)) {
+                if (model.canPin(currentPin)) {
                     IconButton(onClick = {
                         model.update(currentPin.id) { it.withPinnedAt(null) }
                         model.say("Unpinned")
@@ -399,14 +408,35 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                         scope.launch { if (chat) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) } else list.scrollToItem(0) }
                     }
                 }
+                val activeVault = filter.vaultId?.let { model.vault(it) }
                 if (picked.isNotEmpty()) BatchBar(picked, all.map { it.card.id }) { picked = it }
                 else if (model.viewOnly) ViewOnlyBar()
+                else if (activeVault != null && !activeVault.canPost) {
+                    Box(
+                        Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (activeVault.chat?.onlyAdminsPost == true && activeVault.role != "viewer") "Only admins can post in this vault." else "You have view-only access to this vault.",
+                            fontSize = 13.sp,
+                            color = Theme.muted,
+                        )
+                    }
+                }
                 else JournalBox(filter)
             }
         }
     }
     pickDates?.let { start -> DatesDialog(filter, start.ifEmpty { null }, setFilter) { pickDates = null } }
     if (showNotify && liveSharedVault != null) VaultNotifyDialog(liveSharedVault.id) { showNotify = false }
+    if (showRoomInfo && liveSharedVault != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showRoomInfo = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            VaultDetail(liveSharedVault.id) { showRoomInfo = false }
+        }
+    }
     if (showAllPinned && pinnedEntries.isNotEmpty()) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showAllPinned = false },
@@ -436,7 +466,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (model.canEdit(entry)) {
+                            if (model.canPin(entry)) {
                                 TextButton(onClick = {
                                     model.update(entry.id) { it.withPinnedAt(null) }
                                     model.say("Unpinned")

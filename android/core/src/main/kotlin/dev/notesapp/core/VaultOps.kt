@@ -69,6 +69,12 @@ object VaultOps {
             changes.notify != null -> changes.notify
             else -> vault.notify
         }
+        val chat = if (vault.isAdmin) when {
+            changes.clearChat -> null
+            changes.chat != null -> changes.chat
+            else -> vault.chat
+        } else vault.chat
+        val name = if (vault.isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
         if (!vault.isOwner) {
             val enc: JsonElement? = when {
                 changes.clearEncryption -> null
@@ -76,9 +82,8 @@ object VaultOps {
                 !hasPin -> null
                 else -> vault.encryption
             }
-            return vault.copy(lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = enc, notify = notify)
+            return vault.copy(name = name, lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = enc, notify = notify, chat = chat)
         }
-        val name = changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name
         val encryption: JsonElement? = when {
             changes.clearEncryption -> null
             changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
@@ -113,6 +118,7 @@ object VaultOps {
             ai_access = aiAccess,
             ai_access_override = override,
             notify = notify,
+            chat = chat,
         )
     }
 

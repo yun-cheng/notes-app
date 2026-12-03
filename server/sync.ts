@@ -1,3 +1,4 @@
+import { parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
 import { DAY } from '../src/domain/dates';
 import type { CardRecord } from '../src/domain/types';
 import { MAX_PAYLOAD_BYTES, PULL_LIMIT, PUSH_LIMIT, type PullResponse, type PushResult } from '../src/sync/protocol';
@@ -70,11 +71,27 @@ export async function pushRecords(
   const writable = await writableVaults(db, userId);
   // Only the vaults written to: the table holds every account's.
   const targets = [...new Set(records.map((r) => r.vault_id))];
-  const { results: sealed } = await db
-    .prepare(`SELECT id FROM vaults WHERE encryption IS NOT NULL AND id IN (${targets.map(() => '?').join(',')})`)
-    .bind(...targets)
-    .all<{ id: string }>();
-  const encrypted = new Set(sealed.map((v) => v.id));
+  const { results: vaultRows } = await db
+    .prepare(
+      `SELECT v.id, v.encryption, v.chat_settings, m.role, m.is_admin, m.last_posted_at
+       FROM vaults v LEFT JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?
+       WHERE v.id IN (${targets.map(() => '?').join(',')})`,
+    )
+    .bind(userId, ...targets)
+    .all<{ id: string; encryption: string | null; chat_settings: string | null; role: string | null; is_admin: number | null; last_posted_at: number | null }>();
+  const encrypted = new Set(vaultRows.filter((v) => !!v.encryption).map((v) => v.id));
+  const vaultMeta = new Map<string, { isAdmin: boolean; chat: VaultChatSettings | null; lastPostedAt: number | null }>();
+  for (const v of vaultRows) {
+    let chat: VaultChatSettings | null = null;
+    if (v.chat_settings) {
+      try {
+        chat = parseVaultChatSettings(JSON.parse(v.chat_settings)) ?? null;
+      } catch {
+        chat = null;
+      }
+    }
+    vaultMeta.set(v.id, { isAdmin: v.role === 'owner' || (v.role === 'editor' && !!v.is_admin), chat, lastPostedAt: v.last_posted_at });
+  }
   const editable = await editableShares(db, userId, records.map((r) => r.id));
   const { results: rows } = await db
     .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN (${records.map(() => '?').join(',')})`)
@@ -82,11 +99,35 @@ export async function pushRecords(
     .all<CardRow>();
   const existing = new Map(rows.map((r) => [r.id, toRecord(r)]));
 
+  const pinnedOf = (payload: string): number | null => {
+    if (payload.startsWith('e1:')) return null;
+    try {
+      const p = JSON.parse(payload) as { pinnedAt?: unknown };
+      return typeof p.pinnedAt === 'number' ? p.pinnedAt : null;
+    } catch {
+      return null;
+    }
+  };
+
   const results = new Map<string, PushResult>();
   const writes: Write[] = [];
+  const slowPostedVaults = new Set<string>();
   for (const record of records) {
     const { id } = record;
     const current = existing.get(id);
+    const meta = vaultMeta.get(record.vault_id);
+    const slowSec = !meta?.isAdmin ? (meta?.chat?.slowModeSeconds ?? 0) : 0;
+    const slowBlocked =
+      !current &&
+      !record.deleted &&
+      slowSec > 0 &&
+      (slowPostedVaults.has(record.vault_id) || (meta?.lastPostedAt != null && now - meta.lastPostedAt < slowSec * 1000));
+    const pinBlocked =
+      !meta?.isAdmin &&
+      !!meta?.chat?.onlyAdminsPin &&
+      !encrypted.has(record.vault_id) &&
+      pinnedOf(record.payload) !== (current ? pinnedOf(current.payload) : null);
+
     if (new TextEncoder().encode(record.payload).length > MAX_PAYLOAD_BYTES) {
       results.set(id, { id, status: 'too_large' });
     } else if (record.updated_at > now + MAX_CLOCK_AHEAD) {
@@ -95,10 +136,11 @@ export async function pushRecords(
     } else if (encrypted.has(record.vault_id) && !record.payload.startsWith('e1:')) {
       // An encrypted vault only takes ciphertext, so a device that missed the change can't write plaintext into it.
       results.set(id, { id, status: 'forbidden' });
-    } else if (!mayWrite(record, current, writable, editable)) {
+    } else if (!mayWrite(record, current, writable, editable) || slowBlocked || pinBlocked) {
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!current) {
+      if (!record.deleted && slowSec > 0) slowPostedVaults.add(record.vault_id);
       writes.push({ record, expected: null, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (current.seq === record.seq) {
       writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'ok', seq }) });
@@ -166,6 +208,14 @@ export async function pushRecords(
     await syncReminders(db, written.map((w) => w.record)).catch((err) => console.error('Could not note reminders', err));
     // Wake any connected live sync streams for the touched vaults (including the previous vault on moves).
     if (written.length) {
+      const createdVaults = [...new Set(written.filter((w) => !w.previous && !w.record.deleted).map((w) => w.record.vault_id))];
+      if (createdVaults.length) {
+        await db
+          .batch(
+            createdVaults.map((vid) => db.prepare(`UPDATE vault_members SET last_posted_at = ? WHERE vault_id = ? AND user_id = ?`).bind(now, vid, userId)),
+          )
+          .catch(() => undefined);
+      }
       const vaults = written.flatMap((w) => [w.record.vault_id, ...(w.previous?.vault_id ? [w.previous.vault_id] : [])]);
       const cards = written.map((w) => w.record.id);
       await notifyVaultMembers(db, vaults, cards).catch((err) => console.error('Could not notify live streams', err));

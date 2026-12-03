@@ -1,3 +1,4 @@
+import type { VaultChatSettings } from '../domain/chatSettings';
 import type { VaultNotify } from '../domain/notifications';
 import type { VaultPin } from '../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
@@ -11,6 +12,7 @@ export interface VaultChanges {
   encryption?: Vault['encryption'];
   members_need_pin?: boolean;
   notify?: VaultNotify | null;
+  chat?: VaultChatSettings | null;
 }
 
 export type PendingVaultOp =
@@ -46,15 +48,18 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
 
 /** Applies a patch locally to an existing vault so UI updates immediately before syncing. */
 export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'off'): Vault {
-  const isOwner = (vault.role ?? 'owner') === 'owner';
+  const role = vault.role ?? 'owner';
+  const isOwner = role === 'owner';
+  const isAdmin = role === 'owner' || role === 'admin';
   const pin = changes.pin === undefined ? vault.pin : changes.pin;
   const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
   const notify = changes.notify === undefined ? vault.notify : changes.notify;
+  const chat = isAdmin && changes.chat !== undefined ? changes.chat : vault.chat;
+  const name = isAdmin && changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
   if (!isOwner) {
     const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
-    return { ...vault, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify };
+    return { ...vault, name, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify, chat };
   }
-  const name = changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
   const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
   const membersNeedPin =
     changes.members_need_pin === undefined ? (pin && !encryption ? vault.members_need_pin : false) : !!(pin && !encryption && changes.members_need_pin);
@@ -78,6 +83,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     ai_access: aiAccess,
     ai_access_override: override,
     notify,
+    chat,
   };
 }
 

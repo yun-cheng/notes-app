@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault } from '../../domain/access';
+import { canPinWithRole, canPostWithRole } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { STATE_BOARD } from '../../domain/board';
 import { isFiltered, parseFilter, sortGroup, streamItems, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
@@ -175,7 +176,10 @@ function JournalStream() {
           <>
             {search.field}
             <FilterBar filter={filter} />
-            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} canUnpin={!viewOnly && vault?.role !== 'viewer'} />
+            {vault && !vaultLocked && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
+              <div className="vault-topic">{vault.chat.description}</div>
+            )}
+            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
           </>
         }
       >
@@ -227,8 +231,13 @@ function JournalStream() {
               <div className="journal-dock">
                 {selecting && <BatchBar selection={selection} />}
                 {viewOnly && !selecting && <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />}
+                {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
+                  <div className="readonly-bar" role="status">
+                    {vault.chat?.onlyAdminsPost && vault.role !== 'viewer' ? 'Only admins can post in this vault.' : 'You have view-only access to this vault.'}
+                  </div>
+                )}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}
-                <div style={{ display: selecting || viewOnly ? 'none' : 'contents' }}>
+                <div style={{ display: selecting || viewOnly || (vault && !canPostWithRole(vault.role, vault.chat)) ? 'none' : 'contents' }}>
                   <JournalBox
                     key={`composer:${journalPath({ ...filter, sort: undefined })}`}
                     filter={filter}

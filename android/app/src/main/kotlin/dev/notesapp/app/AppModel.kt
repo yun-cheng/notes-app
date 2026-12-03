@@ -580,8 +580,14 @@ class AppModel(private val context: Context, val site: String) {
 
     /** Whether this account could change it, view only aside. */
     fun canWrite(card: Card): Boolean {
-        vault(card.vaultId)?.let { return it.role != "viewer" }
+        vault(card.vaultId)?.let { return it.canPost }
         return shared.firstOrNull { it.card_id == card.id }?.role == "edit"
+    }
+
+    /** Whether this account may pin or unpin the entry inside its vault. */
+    fun canPin(card: Card): Boolean {
+        if (viewOnly || card.viewOnly) return false
+        return vault(card.vaultId)?.canPin == true
     }
 
     /** Whether this account may comment on the card, as the web's `useCanComment`: once it's on the server, in a vault with other people in it, or shared with this account to comment or edit. */

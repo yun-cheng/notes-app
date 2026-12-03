@@ -11,9 +11,9 @@ import { PinInput } from '../PinInput';
 import { useVaultEncryption } from '../useVaultEncryption';
 import { KeyCode, VaultKeyCode } from '../KeyCode';
 
-const ROLE_LABEL = { owner: 'Owner', editor: 'Can edit', viewer: 'Can view and comment' } as const;
+const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', editor: 'Can edit', viewer: 'Can view and comment' } as const;
 
-/** Who can see a vault. Its owner adds people by email; anyone else can leave. */
+/** Who can see a vault. Owners and admins manage people; anyone else can leave. */
 export function VaultPeopleSection({ vault }: { vault: Vault }) {
   const { engine, accountId, keyring } = useCards();
   const toast = useToast();
@@ -21,8 +21,10 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
   const [people, setPeople] = useState<VaultPeople | null>(null);
   const [offline, setOffline] = useState(false);
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<'editor' | 'viewer'>('editor');
-  const owner = (vault.role ?? 'owner') === 'owner';
+  const [role, setRole] = useState<'admin' | 'editor' | 'viewer'>('editor');
+  const myRole = vault.role ?? 'owner';
+  const owner = myRole === 'owner';
+  const admin = owner || myRole === 'admin';
   const encrypted = !!vault.encryption;
   const vaultKey = keyring.key(vault.id);
 
@@ -67,35 +69,52 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       {offline && <Empty>Connect to the internet to see who can see this vault.</Empty>}
       {people && (
         <div className="list">
-          {people.members.map((m) => (
-            <div className="row" key={m.user_id}>
-              <span className="row__body">
-                <span className="row__title">
-                  {m.name}
-                  {m.user_id === accountId ? ' (you)' : ''}
+          {people.members.map((m) => {
+            const canManageMember = m.user_id !== accountId && m.role !== 'owner' && (owner || (admin && m.role !== 'admin'));
+            return (
+              <div className="row" key={m.user_id}>
+                <span className="row__body">
+                  <span className="row__title">
+                    {m.name}
+                    {m.user_id === accountId ? ' (you)' : ''}
+                  </span>
+                  <span className="row__preview">
+                    {m.email} · {ROLE_LABEL[m.role]}
+                    {vault.members_need_pin && !encrypted && m.role !== 'owner' && !m.locked ? ' · No PIN yet, so sees nothing in it' : ''}
+                    {encrypted && m.role !== 'owner' && !m.key && ' · Hasn’t set a PIN to ask for its key, so sees nothing in it'}
+                    {encrypted && m.key && !m.key.given && ' · Asked for its key'}
+                  </span>
+                  {owner && m.key && !m.key.given && <LetIn vault={vault} person={m} onDone={setPeople} />}
                 </span>
-                <span className="row__preview">
-                  {m.email} · {ROLE_LABEL[m.role]}
-                  {vault.members_need_pin && !encrypted && m.role !== 'owner' && !m.locked ? ' · No PIN yet, so sees nothing in it' : ''}
-                  {encrypted && m.role !== 'owner' && !m.key && ' · Hasn’t set a PIN to ask for its key, so sees nothing in it'}
-                  {encrypted && m.key && !m.key.given && ' · Asked for its key'}
-                </span>
-                {owner && m.key && !m.key.given && <LetIn vault={vault} person={m} onDone={setPeople} />}
-              </span>
-              {owner && m.role !== 'owner' && (
-                <button type="button" className="btn" onClick={() => void run(() => removeVaultMember(vault.id, m.user_id), `Removed ${m.name}`)}>
-                  Remove
-                </button>
-              )}
-            </div>
-          ))}
+                {canManageMember && (
+                  <span className="member-actions">
+                    <select
+                      aria-label={`Role for ${m.name}`}
+                      value={m.role}
+                      onChange={(e) => {
+                        const nextRole = e.target.value as 'admin' | 'editor' | 'viewer';
+                        void run(() => addVaultMember(vault.id, m.email, nextRole), `${m.name}: ${ROLE_LABEL[nextRole]}`);
+                      }}
+                    >
+                      {owner && <option value="admin">Admin</option>}
+                      <option value="editor">Can edit</option>
+                      <option value="viewer">Can view and comment</option>
+                    </select>
+                    <button type="button" className="btn" onClick={() => void run(() => removeVaultMember(vault.id, m.user_id), `Removed ${m.name}`)}>
+                      Remove
+                    </button>
+                  </span>
+                )}
+              </div>
+            );
+          })}
           {people.invites.map((i) => (
             <div className="row" key={i.email}>
               <span className="row__body">
                 <span className="row__title">{i.email}</span>
                 <span className="row__preview">Invited · {ROLE_LABEL[i.role]} · joins when they first sign in</span>
               </span>
-              {owner && (
+              {(owner || (admin && i.role !== 'admin')) && (
                 <button type="button" className="btn" onClick={() => void run(() => cancelVaultInvite(vault.id, i.email))}>
                   Cancel
                 </button>
@@ -104,10 +123,11 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
           ))}
         </div>
       )}
-      {owner && people && (
+      {admin && people && (
         <form className="share-form vault-gap" onSubmit={(e) => void add(e)}>
           <input className="text-input" type="email" value={email} placeholder="Email address" aria-label="Email address to share with" onChange={(e) => setEmail(e.target.value)} />
-          <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as 'editor' | 'viewer')}>
+          <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as 'admin' | 'editor' | 'viewer')}>
+            {owner && <option value="admin">Admin</option>}
             <option value="editor">Can edit</option>
             <option value="viewer">Can view and comment</option>
           </select>

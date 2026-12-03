@@ -154,6 +154,11 @@ interface CachedScope {
   vaultsKey: string;
   maxSeq: number;
   rowCount: number;
+  /**
+   * How many of the `rowCount` cards aren't kept (shared in, but not readable by the AI). A card that leaves the
+   * account's reach, or is deleted for good, while another arrives leaves `rowCount` as it was but changes this.
+   */
+  uncounted: number;
   closedSet: Set<string>;
   cardsById: Map<string, Card>;
   records: Map<string, CardRecord>;
@@ -189,14 +194,22 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
             .first<{ seq: number | null; n: number }>()
         : db.prepare(`SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards WHERE vault_id IN (${marks(ids)})`).bind(...ids).first<{ seq: number | null; n: number }>()
       : Promise.resolve(null),
+    // How many of the shares into an open vault the AI may read now (as `loadOpenShares` picks them): their home
+    // vault being locked, encrypted or opened to AI, or the card moving to another, changes it, and reloads.
     open.length
       ? db
-          .prepare(`SELECT COUNT(*) AS n, MAX(created_at) AS at FROM card_shares WHERE target_type = 'vault' AND target_id IN (${marks(open)})`)
+          .prepare(
+            `SELECT COUNT(*) AS n, MAX(s.created_at) AS at,
+               SUM(CASE WHEN v.encryption IS NULL AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write')) THEN 1 ELSE 0 END) AS readable,
+               GROUP_CONCAT(DISTINCT c.vault_id) AS homes
+             FROM card_shares s JOIN cards c ON c.id = s.card_id JOIN vaults v ON v.id = c.vault_id
+             WHERE s.target_type = 'vault' AND s.target_id IN (${marks(open)})`,
+          )
           .bind(...open)
-          .first<{ n: number; at: number | null }>()
+          .first<{ n: number; at: number | null; readable: number | null; homes: string | null }>()
       : Promise.resolve(null),
   ]);
-  const vaultsKey = JSON.stringify([all, sharesMeta?.n ?? 0, sharesMeta?.at ?? 0]);
+  const vaultsKey = JSON.stringify([all, sharesMeta?.n ?? 0, sharesMeta?.at ?? 0, sharesMeta?.readable ?? 0, sharesMeta?.homes ?? '']);
   const latestSeq = latest?.seq ?? 0;
   const latestCount = latest?.n ?? 0;
   const kept = scopes.get(userId);
@@ -234,12 +247,15 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
         kept.cardsById.set(row.id, card);
       }
     }
-    kept.maxSeq = latestSeq;
-    kept.rowCount = latestCount;
-    kept.index = buildIndex([...kept.cardsById.values()], closedSet);
-    scopes.delete(userId);
-    scopes.set(userId, kept);
-    return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
+    // Otherwise a card went out of reach unseen: read everything again, below.
+    if (latestCount - kept.cardsById.size === kept.uncounted) {
+      kept.maxSeq = latestSeq;
+      kept.rowCount = latestCount;
+      kept.index = buildIndex([...kept.cardsById.values()], closedSet);
+      scopes.delete(userId);
+      scopes.set(userId, kept);
+      return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
+    }
   }
 
   const [{ results: rows }, { results: hidden }, { sharedInto, sharedCardIds }] = await Promise.all([
@@ -275,7 +291,7 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
   }
   const index = buildIndex([...cardsById.values()], closedSet);
   scopes.delete(userId);
-  scopes.set(userId, { vaultsKey, maxSeq: latestSeq, rowCount: latestCount, closedSet, cardsById, records, sharedInto, index });
+  scopes.set(userId, { vaultsKey, maxSeq: latestSeq, rowCount: latestCount, uncounted: latestCount - cardsById.size, closedSet, cardsById, records, sharedInto, index });
   // A few accounts' at most, the least recently used let go.
   while (scopes.size > 20) scopes.delete(scopes.keys().next().value!);
   return { vaults, all, index, records, sharedInto };
@@ -360,6 +376,12 @@ async function fetchVisibleTags(db: Database, open: string[], sharedCardIds: str
   return results;
 }
 
+/**
+ * Whether SQL can find these [[link]] titles as the app does: its LOWER() and TRIM() know only ASCII letters and
+ * spaces, where the app lowercases and trims any. Others are looked up among all the cards instead.
+ */
+const sqlFindsTitles = (titles: string[]) => titles.every((t) => /^[\x20-\x7e]*$/.test(t));
+
 async function fetchWikiTargets(db: Database, titles: string[], open: string[], sharedCardIds: string[]): Promise<RawCardRow[]> {
   if (!titles.length || (!open.length && !sharedCardIds.length)) return [];
   const vis = visibleWhere(open, sharedCardIds);
@@ -433,6 +455,7 @@ async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: 
       ...(Array.isArray(args.pages) ? args.pages.filter((p): p is string => typeof p === 'string') : []),
     ];
     const wikiTitles = extractWikiTitles(mdTexts);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
     const [tags, tpl, links] = await Promise.all([
       needTags || tplId ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       tplId ? fetchVisibleByIds(db, [tplId], open, sharedCardIds) : Promise.resolve([]),
@@ -452,6 +475,7 @@ async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: 
       typeof args.append_markdown === 'string' ? args.append_markdown : undefined,
       typeof args.add_page === 'string' ? args.add_page : undefined,
     ]);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
     const [target, tags, links] = await Promise.all([
       fetchVisibleByIds(db, id ? [id] : [], open, sharedCardIds),
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
@@ -469,6 +493,7 @@ async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: 
       ...(Array.isArray(args.remove_card_ids) ? args.remove_card_ids.filter((x): x is string => typeof x === 'string') : []),
     ];
     const wikiTitles = extractWikiTitles([typeof args.markdown === 'string' ? args.markdown : undefined]);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
     const [stacks, targets, links] = await Promise.all([
       db
         .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE deleted = 0 AND ${jsonField('$.stack')} IS NOT NULL AND ${vis.sql}`)

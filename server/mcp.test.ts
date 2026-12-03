@@ -515,6 +515,41 @@ describe('MCP server', () => {
     expect((await tool('get_card', { id: 'private-1' })).error).toBe(true);
     expect(sealed.id).toBeTruthy();
   });
+  it('stops reading a shared card once its own space closes, or once it leaves reach, with the cache warm', async () => {
+    const { tool, call, patch, push, signIn, ann } = await world();
+    const work = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Work' }) }, ann.cookie)).json()) as { id: string };
+    await patch(work.id, { ai_access: 'write' });
+    const bob = await signIn('bob');
+    await call(`/api/vaults/${work.id}/members`, { method: 'POST', body: JSON.stringify({ email: bob.user.email, role: 'editor' }) }, ann.cookie);
+    const pushed = await push(bob.cookie, [
+      rec(bob.vault, 'bob-note', { payload: payload({ type: 'note', title: 'Bob memo', content: doc(para('Shared brief')) }) }),
+      rec(work.id, 'bob-work', { payload: payload({ type: 'note', title: 'Bob plan', content: doc(para('Moving soon')) }) }),
+    ]);
+    await call('/api/cards/bob-note/shares', { method: 'POST', body: JSON.stringify({ vault_id: work.id, role: 'view' }) }, bob.cookie);
+    expect((await tool('search_cards', { query: 'brief' })).text).toContain('Bob memo');
+    expect((await tool('search_cards', { query: 'moving' })).text).toContain('Bob plan');
+
+    // Bob moves his memo into a space of his own and locks it with a PIN, not opened to AI.
+    const bobs = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Bob private' }) }, bob.cookie)).json()) as { id: string };
+    await push(bob.cookie, [rec(bobs.id, 'bob-note', { seq: pushed[0].status === 'ok' ? pushed[0].seq : 0, payload: payload({ type: 'note', title: 'Bob memo', content: doc(para('Shared brief')) }) })]);
+    await call(`/api/vaults/${bobs.id}`, { method: 'PATCH', body: JSON.stringify({ pin }) }, bob.cookie);
+    expect((await tool('search_cards', { query: 'brief' })).text).toBe('Nothing matches "brief".');
+
+    // Bob moves his Work card out to his own space while Ann writes a new one: the count stays the same.
+    await push(bob.cookie, [rec(bob.vault, 'bob-work', { seq: pushed[1].status === 'ok' ? pushed[1].seq : 0, payload: payload({ type: 'note', title: 'Bob plan', content: doc(para('Moving soon')) }) })]);
+    await push(ann.cookie, [rec(work.id, 'ann-new', { payload: payload({ type: 'note', title: 'Ann note', content: doc(para('Hello')) }) })]);
+    expect((await tool('search_cards', { query: 'moving' })).text).toBe('Nothing matches "moving".');
+    expect((await tool('search_cards', { query: 'hello' })).text).toContain('Ann note');
+  });
+
+  it('links [[titles]] with letters beyond ASCII on a cold start', async () => {
+    const { tool, push, ann } = await world();
+    await push(ann.cookie, [rec(ann.vault, 'about', { payload: payload({ type: 'note', title: 'Über uns', content: doc(para('Wir')) }) })]);
+    clearMcpScopeCache();
+    expect((await tool('create_note', { title: 'Team page', markdown: 'See [[über uns]].' })).error).toBe(false);
+    expect((await tool('get_card', { id: 'about' })).text).toContain('Team page');
+  });
+
   it('avoids full-account scans on cold targeted tools and delta-syncs warm searches after writes', async () => {
     const { tool, db, ann } = await world();
     // Seed 400 extra notes directly into the open vault.

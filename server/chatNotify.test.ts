@@ -155,4 +155,37 @@ describe('chat push notifications & per-vault notification settings', () => {
     ]);
     expect(sent).toHaveLength(0);
   });
+
+  it('tells of a reply to an entry from before entries named their author, by who saved it first', async () => {
+    const sent: { endpoint: string; msg: PushMessage }[] = [];
+    const sendPush: SendPush = async (target, message) => {
+      if (!(message instanceof Uint8Array)) sent.push({ endpoint: target.endpoint, msg: message as PushMessage });
+      return 'sent';
+    };
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({ sendPush, startAt });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+    await send(ann.cookie, 'PUT', '/api/push/subscription', {
+      endpoint: 'https://push.example/ann',
+      keys: { p256dh: 'B'.repeat(80), auth: 'A'.repeat(22) },
+      timeZone: 'UTC',
+      locale: 'en-US',
+      remindAt: '09:00',
+      lead: 0,
+    });
+    const family = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: ben.user.email, role: 'editor' });
+    await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { notify: { mode: 'replies' } });
+    const old = JSON.stringify({ type: 'note', title: 'Old plan', tags: [], createdAt: startAt, content: { type: 'doc', content: [] } });
+    await t.push(ann.cookie, [rec(family.id, 'old-1', { updated_at: startAt, payload: old })]);
+    sent.length = 0;
+    await t.push(ben.cookie, [
+      rec(family.id, 'reply-1', { updated_at: startAt + 1000, payload: notePayload('Still on?', { id: ben.user.id, name: 'Ben' }, { replyTo: { id: 'old-1', authorName: '', preview: 'Old plan' } }) }),
+    ]);
+    expect(sent.map((s) => s.endpoint)).toEqual(['https://push.example/ann']);
+  });
 });
+

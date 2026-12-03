@@ -45,7 +45,7 @@ async function authorOfCard(db: Database, cardId: string): Promise<string | null
     }
   }
   const creator = await db
-    .prepare(`SELECT user_id FROM card_versions WHERE card_id = ? ORDER BY seq ASC LIMIT 1`)
+    .prepare(`SELECT author_id AS user_id FROM card_versions WHERE card_id = ? ORDER BY id ASC LIMIT 1`)
     .bind(cardId)
     .first<{ user_id: string }>();
   return creator?.user_id ?? null;

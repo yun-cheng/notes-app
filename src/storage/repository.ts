@@ -1,6 +1,6 @@
 import type { ChatFolder } from '../domain/chatFolders';
 import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
-import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, type PendingVaultOp, type VaultChanges } from './vaultOps';
+import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, spaceName, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
@@ -738,8 +738,9 @@ export class CardRepository {
   }
 
   /** Creates a vault locally right away and queues it for sync, so it can be used offline immediately. */
-  createVaultLocal(ownerId: string, changes: VaultChanges): Promise<Vault> {
-    const id = changes.id ?? this.newId();
+  createVaultLocal(ownerId: string, asked: VaultChanges): Promise<Vault> {
+    const id = asked.id ?? this.newId();
+    const changes = { ...asked, name: spaceName(asked.name) };
     return this.enqueue(async () => {
       const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'off';
       const vault = newLocalVault(id, ownerId, changes, this.now(), defaultAi);

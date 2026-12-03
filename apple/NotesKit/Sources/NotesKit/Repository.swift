@@ -441,7 +441,9 @@ public actor Repository {
 
     /// Creates a vault locally right away and queues it for sync.
     @discardableResult
-    public func createVaultLocal(ownerId: String, changes: VaultChanges) throws -> Vault {
+    public func createVaultLocal(ownerId: String, changes asked: VaultChanges) throws -> Vault {
+        var changes = asked
+        changes.name = VaultOps.spaceName(asked.name)
         let id = changes.id ?? newCardId()
         let defaultAi = try store.getMeta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) ?? .off
         let vault = VaultOps.newLocalVault(id: id, ownerId: ownerId, changes: changes, now: now(), defaultAi: defaultAi)
@@ -529,6 +531,7 @@ public actor Repository {
                     if c.members_need_pin != s.members_need_pin { rem.members_need_pin = c.members_need_pin }
                     if c.notify != s.notify { rem.notify = c.notify }
                     if c.chat != s.chat { rem.chat = c.chat }
+                    if c.pinned_at != s.pinned_at { rem.pinned_at = c.pinned_at }
                     if rem != VaultChanges() { next.append(PendingVaultOp(op: .update, id: item.id, changes: rem)) }
                 }
             } else {

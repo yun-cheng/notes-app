@@ -468,6 +468,15 @@ describe('vaults the server refuses', () => {
     expect((await phone.store.listVaults()).find((v) => v.id === main.id)?.lock).toBe('none');
   });
 
+  it('cuts a long name made offline to what the server takes, so the space reaches it', async () => {
+    const { phone, mac, info } = await twoDevices();
+    const vault = await phone.repo.createVaultLocal(info.user.id, { id: 'offline-long-name', name: `  ${'🙂'.repeat(50)}  ` });
+    await phone.engine.sync();
+    expect(phone.engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+    await mac.engine.sync();
+    expect((await mac.store.listVaults()).find((v) => v.id === vault.id)?.name).toBe('🙂'.repeat(40));
+  });
+
   it('keeps a space pinned before it reached the server', async () => {
     const { phone, mac, info } = await twoDevices();
     phone.transport.online = false;

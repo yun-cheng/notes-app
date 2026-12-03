@@ -22,6 +22,17 @@ object VaultOps {
     const val CHAT_FOLDERS_KEY = "chatFolders"
 
     /** Builds a local `Vault` for an offline creation, matching the server's defaults. */
+    /**
+     * A new vault's name as the server takes it: trimmed, never empty, and at most 80 UTF-16 units (as the server
+     * counts them), cut between whole code points, so a vault made here can always reach it.
+     */
+    fun spaceName(name: String?): String {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Untitled vault"
+        if (trimmed.length <= 80) return trimmed
+        val end = if (Character.isHighSurrogate(trimmed[79])) 79 else 80
+        return trimmed.substring(0, end).trimEnd()
+    }
+
     fun newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Long, defaultAi: String = "off"): Vault {
         val pin: JsonElement? = if (changes.clearPin) null else changes.pin?.takeUnless { it.isNull }
         val hasPin = pin != null
@@ -39,7 +50,7 @@ object VaultOps {
             hasPin -> "off"
             else -> defaultAi
         }
-        val name = changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Untitled vault"
+        val name = spaceName(changes.name)
         return Vault(
             id = id,
             name = name,

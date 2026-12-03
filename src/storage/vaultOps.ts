@@ -27,6 +27,24 @@ export const PENDING_VAULT_OPS_KEY = 'pendingVaultOps';
 export const AI_DEFAULT_ACCESS_KEY = 'aiDefaultAccess';
 export const CHAT_FOLDERS_KEY = 'chatFolders';
 
+/** The longest name the server takes, in UTF-16 units as it counts them. */
+export const MAX_SPACE_NAME = 80;
+
+/**
+ * A new space's name as the server takes it: trimmed, never empty, and cut to its limit, so a space made here can
+ * always reach it (a refused create stays queued for good).
+ */
+export function spaceName(name: string | undefined): string {
+  const trimmed = (name ?? '').trim() || 'Untitled space';
+  let out = '';
+  // Whole characters only, so an emoji is never cut in half.
+  for (const ch of trimmed) {
+    if (out.length + ch.length > MAX_SPACE_NAME) break;
+    out += ch;
+  }
+  return out.trimEnd();
+}
+
 /** Builds the local Vault record for a vault created offline, matching the server's defaults. */
 export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'off'): Vault {
   const pin = changes.pin ?? null;
@@ -35,7 +53,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
   const aiAccess: AiAccess = encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
   return {
     id,
-    name: (changes.name ?? '').trim() || 'Untitled space',
+    name: spaceName(changes.name),
     owner_id: ownerId,
     lock: pin ? 'pin' : 'none',
     ai_access: aiAccess,

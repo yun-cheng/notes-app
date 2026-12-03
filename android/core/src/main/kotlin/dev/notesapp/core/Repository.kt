@@ -359,7 +359,8 @@ class Repository(
     }
 
     /** Creates a vault locally right away and queues it for sync. */
-    suspend fun createVaultLocal(ownerId: String, changes: VaultChanges): Vault = locked {
+    suspend fun createVaultLocal(ownerId: String, asked: VaultChanges): Vault = locked {
+        val changes = asked.copy(name = VaultOps.spaceName(asked.name))
         val id = changes.id ?: newId()
         val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
         val vault = VaultOps.newLocalVault(id, ownerId, changes, now(), defaultAi)
@@ -444,6 +445,8 @@ class Repository(
                         clearNotify = c.clearNotify && !s.clearNotify,
                         chat = if (c.chat != s.chat) c.chat else null,
                         clearChat = c.clearChat && !s.clearChat,
+                        pinned_at = if (c.pinned_at != s.pinned_at) c.pinned_at else null,
+                        clearPinnedAt = c.clearPinnedAt && !s.clearPinnedAt,
                     )
                     if (rem != VaultChanges()) next.add(PendingVaultOp("update", item.id, rem))
                 }

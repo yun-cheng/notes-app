@@ -25,6 +25,18 @@ public enum VaultOps {
     public static let chatFoldersKey = "chatFolders"
 
     /// Builds a local `Vault` for an offline creation, matching the server's defaults.
+    /// A new vault's name as the server takes it: trimmed, never empty, and at most 80 UTF-16 units (as the server
+    /// counts them), cut between whole characters, so a vault made here can always reach it.
+    public static func spaceName(_ name: String?) -> String {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = ""
+        for ch in trimmed.isEmpty ? "Untitled vault" : trimmed {
+            if out.utf16.count + String(ch).utf16.count > 80 { break }
+            out.append(ch)
+        }
+        return out.trimmingCharacters(in: .whitespaces)
+    }
+
     public static func newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Int64, defaultAi: Vault.AIAccess = .off) -> Vault {
         let pin: JSONValue? = changes.pin ?? nil
         let hasPin = pin != nil && pin != .null
@@ -39,10 +51,9 @@ public enum VaultOps {
             nil
         }
         let aiAccess: Vault.AIAccess = encryption != nil ? .off : (override ?? (hasPin ? .off : defaultAi))
-        let name = (changes.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return Vault(
             id: id,
-            name: name.isEmpty ? "Untitled vault" : name,
+            name: spaceName(changes.name),
             owner_id: ownerId,
             lock: hasPin ? .pin : .none,
             ai_access: aiAccess,

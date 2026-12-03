@@ -195,11 +195,14 @@ final class AppModel {
         if openStacks.contains(id) { openStacks.remove(id) } else { openStacks.insert(id) }
     }
 
+    /// `target` is the place among every entry shown, the moved one included, where the drop line was drawn: above
+    /// the entry at that place. `moveInStack` counts the other entries only.
     func reorderStack(_ stack: Card, moving id: String, to target: Int) {
         guard canEdit(stack) else { return }
         let list = stack.stack ?? []
         let shown = index.stackEntries(stack).map(\.id)
-        let next = moveInStack(list, shown: shown, id: id, to: target)
+        let from = shown.firstIndex(of: id) ?? shown.count
+        let next = moveInStack(list, shown: shown, id: id, to: from < target ? target - 1 : target)
         guard next != list else { return }
         update(stack.id) { $0.stack = next }
     }

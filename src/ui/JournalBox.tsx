@@ -8,7 +8,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
-import { formatSlowMode, isVaultAdmin } from '../domain/chatSettings';
+import { formatDuration, isVaultAdmin } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
@@ -404,7 +404,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       )}
       {slowSeconds > 0 && (
         <div className="composer__slow" role="status">
-          {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatSlowMode(slowSeconds)}`}
+          {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatDuration(slowSeconds)}`}
         </div>
       )}
       <form

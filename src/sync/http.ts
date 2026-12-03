@@ -6,7 +6,9 @@ import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { MemberRole } from '../domain/chatSettings';
+export type { VaultPeople } from './protocol';
 
 let requestAccount: string | null = null;
 
@@ -311,19 +313,11 @@ export async function transcribePiece(vaultId: string, wav: Uint8Array<ArrayBuff
   return { error: res.status === 403 ? 'encrypted' : res.status === 429 ? 'limit' : res.status === 501 ? 'not_set_up' : 'failed' };
 }
 
-export interface VaultPeople {
-  /**
-   * `locked`: whether they've locked the vault with a PIN of their own. `key`, in an encrypted vault: the public key
-   * someone asked for its key with, and whether the owner let them in, or null if they haven't asked.
-   */
-  members: { user_id: string; name: string; email: string; role: 'owner' | 'admin' | 'editor' | 'viewer'; locked: boolean; key?: { public: string; given: boolean } | null }[];
-  invites: { email: string; role: 'admin' | 'editor' | 'viewer' }[];
-}
 
 const vaultPath = (id: string) => `/vaults/${encodeURIComponent(id)}`;
 
 export const fetchVaultPeople = (vaultId: string) => request<VaultPeople>(`${vaultPath(vaultId)}/members`);
-export const addVaultMember = (vaultId: string, email: string, role: 'admin' | 'editor' | 'viewer') =>
+export const addVaultMember = (vaultId: string, email: string, role: MemberRole) =>
   request<VaultPeople>(`${vaultPath(vaultId)}/members`, { method: 'POST', body: JSON.stringify({ email, role }) });
 export const removeVaultMember = (vaultId: string, userId: string) =>
   request<VaultPeople | { ok: true }>(`${vaultPath(vaultId)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });

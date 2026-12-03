@@ -4,7 +4,9 @@ import { useNavigate } from 'react-router';
 import type { Vault } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
-import { addVaultMember, cancelVaultInvite, fetchVaultPeople, removeVaultMember, type VaultPeople } from '../../sync/http';
+import { addVaultMember, cancelVaultInvite, fetchVaultPeople, removeVaultMember } from '../../sync/http';
+import type { VaultPeople } from '../../sync/protocol';
+import { canManageRole, isVaultAdmin, type MemberRole } from '../../domain/chatSettings';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
 import { PinInput } from '../PinInput';
@@ -21,10 +23,10 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
   const [people, setPeople] = useState<VaultPeople | null>(null);
   const [offline, setOffline] = useState(false);
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<'admin' | 'editor' | 'viewer'>('editor');
+  const [role, setRole] = useState<MemberRole>('editor');
   const myRole = vault.role ?? 'owner';
   const owner = myRole === 'owner';
-  const admin = owner || myRole === 'admin';
+  const admin = isVaultAdmin(myRole);
   const encrypted = !!vault.encryption;
   const vaultKey = keyring.key(vault.id);
 
@@ -70,7 +72,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       {people && (
         <div className="list">
           {people.members.map((m) => {
-            const canManageMember = m.user_id !== accountId && m.role !== 'owner' && (owner || (admin && m.role !== 'admin'));
+            const canManageMember = m.user_id !== accountId && canManageRole(myRole, m.role);
             return (
               <div className="row" key={m.user_id}>
                 <span className="row__body">
@@ -92,7 +94,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                       aria-label={`Role for ${m.name}`}
                       value={m.role}
                       onChange={(e) => {
-                        const nextRole = e.target.value as 'admin' | 'editor' | 'viewer';
+                        const nextRole = e.target.value as MemberRole;
                         void run(() => addVaultMember(vault.id, m.email, nextRole), `${m.name}: ${ROLE_LABEL[nextRole]}`);
                       }}
                     >
@@ -114,7 +116,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                 <span className="row__title">{i.email}</span>
                 <span className="row__preview">Invited · {ROLE_LABEL[i.role]} · joins when they first sign in</span>
               </span>
-              {(owner || (admin && i.role !== 'admin')) && (
+              {canManageRole(myRole, i.role) && (
                 <button type="button" className="btn" onClick={() => void run(() => cancelVaultInvite(vault.id, i.email))}>
                   Cancel
                 </button>
@@ -126,7 +128,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       {admin && people && (
         <form className="share-form vault-gap" onSubmit={(e) => void add(e)}>
           <input className="text-input" type="email" value={email} placeholder="Email address" aria-label="Email address to share with" onChange={(e) => setEmail(e.target.value)} />
-          <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as 'admin' | 'editor' | 'viewer')}>
+          <select value={role} aria-label="Role" onChange={(e) => setRole(e.target.value as MemberRole)}>
             {owner && <option value="admin">Admin</option>}
             <option value="editor">Can edit</option>
             <option value="viewer">Can view and comment</option>

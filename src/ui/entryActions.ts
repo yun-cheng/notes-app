@@ -1,3 +1,4 @@
+import { planBatch } from '../domain/batch';
 import { linkTitle } from '../domain/cardIndex';
 import { count } from '../domain/plural';
 import { displayTitle } from '../domain/content';
@@ -190,5 +191,15 @@ export function useEntryActions() {
     if (await repo.retype(id, type)) said(type === 'todo' ? 'Made it a todo' : 'Made it a note', action);
   };
 
-  return { copy, cut, trash, restore, archive, move, paste, retype };
+  /** Pins entries to the top of their space, or unpins them, where this account may, as one action with an undo. */
+  const pin = async (ids: string[], on: boolean) => {
+    const pinnable = cardsFor(ids).filter((c) => !c.archived && !c.template && may(c).pin);
+    const steps = planBatch(pinnable, { kind: 'pin', pinnedAt: on ? Date.now() : null });
+    if (!steps.length) return;
+    const action = repo.action();
+    await Promise.all(steps.map((s) => repo.update(s.id, s.patch)));
+    said(`${on ? 'Pinned' : 'Unpinned'} ${entries(steps.length)}`, action);
+  };
+
+  return { copy, cut, trash, restore, archive, move, paste, retype, pin };
 }

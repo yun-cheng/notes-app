@@ -12,7 +12,7 @@ import { quickNotesId } from '../domain/access';
 import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Vault } from '../domain/types';
-import { isMutedNow } from '../domain/notifications';
+import { deviceTimeZone, isMutedNow } from '../domain/notifications';
 import { ChatFoldersDialog } from './ChatFoldersDialog';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
@@ -587,13 +587,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
   const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
   const tabsOfFolders = folderTabs(shownVaults, chatFolders);
   const now = Date.now();
-  const tz = (() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    } catch {
-      return 'UTC';
-    }
-  })();
+  const tz = deviceTimeZone();
   const tagCount = (id: string) => counts.get(id) ?? 0;
 
   return (

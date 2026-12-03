@@ -1,3 +1,4 @@
+import { formatDuration } from './chatSettings';
 import { isTimeKey } from './dates';
 
 /** Which chat events in a vault can trigger a notification. */
@@ -122,6 +123,23 @@ function localClock(now: number, timeZone: string): { weekday: number; minutes: 
   return { weekday, minutes: hour * 60 + minute };
 }
 
+/** This device's time zone, which quiet hours are kept in: UTC when it can't be told. */
+export function deviceTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+/** When a temporary mute ends: a time today, else the date and time. */
+export function mutedUntilLabel(mutedUntil: number, now: number): string {
+  const d = new Date(mutedUntil);
+  return new Date(now).toDateString() === d.toDateString()
+    ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleDateString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 /** Whether `now` falls inside the recurring quiet hours schedule in `timeZone`. */
 export function isQuietNow(quiet: QuietSchedule, now: number, timeZone: string): boolean {
   const start = minutesOf(quiet.start);
@@ -160,11 +178,8 @@ export interface NotifyCheck {
 
 /** Evaluates all per-vault notification rules (mode, temporary mute, quiet schedule, and throttle). */
 export function shouldNotifyVault(notify: VaultNotify | null | undefined, check: NotifyCheck): boolean {
-  const mode = notify?.mode ?? 'all';
-  if (mode === 'off') return false;
-  if (mode === 'replies' && !check.isReplyToMe) return false;
-  if (notify?.mutedUntil && notify.mutedUntil > check.now) return false;
-  if (notify?.quiet && isQuietNow(notify.quiet, check.now, notify.timeZone || check.timeZone)) return false;
+  if (notify?.mode === 'replies' && !check.isReplyToMe) return false;
+  if (isMutedNow(notify, check.now, check.timeZone)) return false;
   const throttle = notify?.throttleSeconds ?? 0;
   if (throttle > 0 && check.lastNotifiedAt && check.now - check.lastNotifiedAt < throttle * 1000) return false;
   return true;
@@ -174,20 +189,9 @@ export function shouldNotifyVault(notify: VaultNotify | null | undefined, check:
 export function describeNotify(notify: VaultNotify | null | undefined, now: number, timeZone: string): string {
   if (!notify) return 'All messages';
   if (notify.mode === 'off') return 'Off';
-  if (notify.mutedUntil && notify.mutedUntil > now) {
-    const d = new Date(notify.mutedUntil);
-    const sameDay = new Date(now).toDateString() === d.toDateString();
-    const label = sameDay
-      ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-      : d.toLocaleDateString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    return `Muted until ${label}`;
-  }
+  if (notify.mutedUntil && notify.mutedUntil > now) return `Muted until ${mutedUntilLabel(notify.mutedUntil, now)}`;
   const parts: string[] = [notify.mode === 'replies' ? 'Replies only' : 'All messages'];
-  if (notify.throttleSeconds && notify.throttleSeconds > 0) {
-    const sec = notify.throttleSeconds;
-    const span = sec >= 3600 ? `${Math.round(sec / 3600)}h` : sec >= 60 ? `${Math.round(sec / 60)}m` : `${sec}s`;
-    parts.push(`every ${span}`);
-  }
+  if (notify.throttleSeconds && notify.throttleSeconds > 0) parts.push(`every ${formatDuration(notify.throttleSeconds)}`);
   if (notify.quiet) {
     parts.push(isQuietNow(notify.quiet, now, notify.timeZone || timeZone) ? `Quiet until ${notify.quiet.end}` : `Quiet ${notify.quiet.start}–${notify.quiet.end}`);
   }

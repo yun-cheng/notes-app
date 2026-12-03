@@ -24,6 +24,14 @@ const MAX_DESCRIPTION = 280;
 const MAX_SLOW_MODE = 3600;
 
 export type VaultRole = 'owner' | 'admin' | 'editor' | 'viewer';
+/** A role someone can be given in a vault: any but its owner's. */
+export type MemberRole = Exclude<VaultRole, 'owner'>;
+
+/**
+ * Whether someone with role `mine` may change or remove someone with role `theirs`: the owner may anyone else, an
+ * admin editors and viewers, and nobody the owner.
+ */
+export const canManageRole = (mine: VaultRole, theirs: VaultRole): boolean => theirs !== 'owner' && (mine === 'owner' || (mine === 'admin' && theirs !== 'admin'));
 
 /** Validates and normalizes `VaultChatSettings` from API input or DB; returns undefined if invalid. */
 export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null | undefined {
@@ -73,7 +81,7 @@ export const canPinWithRole = (role: VaultRole | undefined, chat?: VaultChatSett
   return true;
 };
 
-export function formatSlowMode(seconds: number): string {
+export function formatDuration(seconds: number): string {
   if (seconds >= 3600) return `${Math.round(seconds / 3600)}h`;
   if (seconds >= 60) return `${Math.round(seconds / 60)}m`;
   return `${seconds}s`;

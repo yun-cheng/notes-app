@@ -161,13 +161,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
             aria-pressed={allPinned}
             aria-label={allPinned ? 'Unpin' : 'Pin'}
             title={allPinned ? 'Unpin from the top of the space' : 'Pin to the top of the space'}
-            onClick={() =>
-              void apply(
-                { kind: 'pin', pinnedAt: allPinned ? null : Date.now() },
-                (n) => (allPinned ? `Unpinned ${entries(n)}` : `Pinned ${entries(n)}`),
-                pinnable,
-              )
-            }
+            onClick={() => void actions.pin(selection.ids, !allPinned)}
           >
             <Icon name="pin" />
           </button>

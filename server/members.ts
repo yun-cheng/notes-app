@@ -1,29 +1,9 @@
 import type { Hono } from 'hono';
-import type { VaultRole } from '../src/domain/chatSettings';
+import { canManageRole, type MemberRole, type VaultRole } from '../src/domain/chatSettings';
+import type { Member, VaultPeople } from '../src/sync/protocol';
 import { ROLE_SQL } from './access';
 import type { AppEnv, Database } from './db';
 
-export type MemberRole = 'admin' | 'editor' | 'viewer';
-
-export interface Member {
-  user_id: string;
-  name: string;
-  email: string;
-  role: VaultRole;
-  /** Whether they've locked the vault with a PIN of their own, as its owner may ask everyone to. */
-  locked: boolean;
-  /**
-   * In an encrypted vault, someone who asked for its key: their public key, for the owner to seal it to and to show as
-   * a code to compare, and whether the owner let them in.
-   */
-  key?: { public: string; given: boolean } | null;
-}
-
-export interface VaultPeople {
-  members: Member[];
-  /** Invited by email, not signed in yet. */
-  invites: { email: string; role: MemberRole }[];
-}
 
 /** A vault key sealed for one member: an ephemeral public key, a nonce, the key and its tag, in base64. */
 const MAX_GRANT = 400;
@@ -150,7 +130,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     const me = c.get('user').id;
     const [mine, theirs] = await Promise.all([roleIn(c.env.DB, vaultId, me), roleIn(c.env.DB, vaultId, target)]);
     if (!mine || !theirs || theirs === 'owner') return c.json({ error: 'Member not found' }, 404);
-    const canRemove = target === me || mine === 'owner' || (mine === 'admin' && theirs !== 'admin');
+    const canRemove = target === me || canManageRole(mine, theirs);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);
     await c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target).run();
     return c.json(target === me ? { ok: true } : await vaultPeople(c.env.DB, vaultId));

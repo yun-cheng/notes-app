@@ -1,4 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
+import type { MemberRole, VaultRole } from '../domain/chatSettings';
 import type { AiAccess, CardRecord, Vault } from '../domain/types';
 
 export const PUSH_LIMIT = 40;
@@ -196,4 +197,25 @@ export interface ServerDraft extends DraftChange {
 export interface DraftsResponse {
   drafts: ServerDraft[];
   at: number;
+}
+
+/** Someone in a vault, as its People list shows them. */
+export interface Member {
+  user_id: string;
+  name: string;
+  email: string;
+  role: VaultRole;
+  /** Whether they've locked the vault with a PIN of their own, as its owner may ask everyone to. */
+  locked: boolean;
+  /**
+   * In an encrypted vault, someone who asked for its key: their public key, for the owner to seal it to and to show as
+   * a code to compare, and whether the owner let them in.
+   */
+  key?: { public: string; given: boolean } | null;
+}
+
+export interface VaultPeople {
+  members: Member[];
+  /** Invited by email, not signed in yet. */
+  invites: { email: string; role: MemberRole }[];
 }

@@ -1,5 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
-import type { VaultChatSettings } from '../domain/chatSettings';
+import { isVaultAdmin, type VaultChatSettings } from '../domain/chatSettings';
 import type { VaultNotify } from '../domain/notifications';
 import type { VaultPin } from '../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../domain/types';
@@ -45,18 +45,22 @@ export function spaceName(name: string | undefined): string {
   return out.trimEnd();
 }
 
+/** What AI apps may do in a vault, as the server works it out: never in an encrypted one, else its own setting, else off behind a PIN, else the account's default. */
+function aiAccessFor(encryption: Vault['encryption'], override: AiAccess | null, pin: VaultPin | null, defaultAi: AiAccess): AiAccess {
+  return encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
+}
+
 /** Builds the local Vault record for a vault created offline, matching the server's defaults. */
 export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'off'): Vault {
   const pin = changes.pin ?? null;
   const encryption = pin && changes.encryption && !('member' in changes.encryption) ? changes.encryption : null;
   const override = !encryption && changes.ai_access && changes.ai_access !== 'default' ? changes.ai_access : null;
-  const aiAccess: AiAccess = encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
   return {
     id,
     name: spaceName(changes.name),
     owner_id: ownerId,
     lock: pin ? 'pin' : 'none',
-    ai_access: aiAccess,
+    ai_access: aiAccessFor(encryption, override, pin, defaultAi),
     ai_access_override: override,
     created_at: now,
     pin,
@@ -70,20 +74,16 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
 
 /** Applies a patch locally to an existing vault so UI updates immediately before syncing. */
 export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'off'): Vault {
-  const role = vault.role ?? 'owner';
-  const isOwner = role === 'owner';
-  const isAdmin = role === 'owner' || role === 'admin';
+  const isOwner = (vault.role ?? 'owner') === 'owner';
+  const isAdmin = isVaultAdmin(vault.role);
   const pin = changes.pin === undefined ? vault.pin : changes.pin;
   const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
   const notify = changes.notify === undefined ? vault.notify : changes.notify;
   const chat = isAdmin && changes.chat !== undefined ? changes.chat : vault.chat;
   const pinned_at = changes.pinned_at === undefined ? vault.pinned_at : changes.pinned_at;
   const name = isAdmin && changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
-  if (!isOwner) {
-    const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
-    return { ...vault, name, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify, chat, pinned_at };
-  }
   const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
+  if (!isOwner) return { ...vault, name, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify, chat, pinned_at };
   const membersNeedPin =
     changes.members_need_pin === undefined ? (pin && !encryption ? vault.members_need_pin : false) : !!(pin && !encryption && changes.members_need_pin);
   let override = vault.ai_access_override ?? null;
@@ -94,7 +94,6 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   } else if (pin && vault.lock !== 'pin') {
     override = null;
   }
-  const aiAccess: AiAccess = encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
   return {
     ...vault,
     name,
@@ -103,7 +102,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     hidden,
     encryption,
     members_need_pin: membersNeedPin,
-    ai_access: aiAccess,
+    ai_access: aiAccessFor(encryption ?? null, override, pin ?? null, defaultAi),
     ai_access_override: override,
     notify,
     chat,
@@ -113,12 +112,8 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
 
 /** Merges a new pending vault op into the queue, coalescing repeated edits to the same vault. */
 export function enqueueVaultOp(ops: readonly PendingVaultOp[], next: PendingVaultOp): PendingVaultOp[] {
-  if (next.op === 'ai_default') {
-    return [...ops.filter((o) => o.op !== 'ai_default'), next];
-  }
-  if (next.op === 'folders') {
-    return [...ops.filter((o) => o.op !== 'folders'), next];
-  }
+  // Only the latest default AI access, or folder list, is sent.
+  if (next.op === 'ai_default' || next.op === 'folders') return [...ops.filter((o) => o.op !== next.op), next];
   if (next.op === 'update') {
     const idx = ops.findIndex((o) => (o.op === 'create' || o.op === 'update') && o.id === next.id);
     if (idx >= 0) {

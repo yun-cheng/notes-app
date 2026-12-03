@@ -365,15 +365,7 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
             {pinnable.length > 0 && (
               <Item
                 icon="pin"
-                onClick={run(() => {
-                  const targets = pinnable.filter((c) => Boolean(c.pinnedAt) !== pinning);
-                  if (!targets.length) return;
-                  const action = repo.action();
-                  const atTime = pinning ? Date.now() : null;
-                  void Promise.all(targets.map((c) => repo.update(c.id, { pinnedAt: atTime })));
-                  said(pinning ? `Pinned ${entries(targets.length)}` : `Unpinned ${entries(targets.length)}`, action);
-                  selection.clear();
-                })}
+                onClick={run(() => (selection.clear(), actions.pin(ids, pinning)))}
               >
                 {pinning ? 'Pin' : 'Unpin'}
               </Item>

@@ -3,7 +3,10 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import {
   describeNotify,
+  deviceTimeZone,
   isMutedNow,
+  mutedUntilLabel,
+  parseVaultNotify,
   MUTE_DURATIONS,
   THROTTLE_OPTIONS,
   type NotifyMode,
@@ -18,42 +21,19 @@ import { useBackdropClose } from './useBackdrop';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
-function localTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
+/**
+ * Settings as the server keeps them (`parseVaultNotify`), without a mute that has run out, and with a time zone only
+ * alongside quiet hours: null when they're the default.
+ */
 function normalizeNotify(next: VaultNotify): VaultNotify | null {
-  const mode = next.mode ?? 'all';
-  const throttle = next.throttleSeconds && next.throttleSeconds > 0 ? next.throttleSeconds : undefined;
-  const mutedUntil = next.mutedUntil && next.mutedUntil > Date.now() ? next.mutedUntil : undefined;
-  const quiet = next.quiet
-    ? {
-        start: next.quiet.start,
-        end: next.quiet.end,
-        ...(next.quiet.days?.length && next.quiet.days.length < 7 ? { days: [...new Set(next.quiet.days)].sort((a, b) => a - b) } : {}),
-      }
-    : undefined;
-  const timeZone = quiet ? next.timeZone || localTimeZone() : undefined;
-  if (mode === 'all' && !throttle && !mutedUntil && !quiet) return null;
-  return {
-    ...(mode !== 'all' ? { mode } : {}),
-    ...(throttle ? { throttleSeconds: throttle } : {}),
-    ...(mutedUntil ? { mutedUntil } : {}),
-    ...(quiet ? { quiet, timeZone } : {}),
-  };
-}
-
-function formatUntil(ms: number): string {
-  const d = new Date(ms);
-  const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  return sameDay
-    ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const { mutedUntil, timeZone, ...rest } = next;
+  return (
+    parseVaultNotify({
+      ...rest,
+      ...(mutedUntil && mutedUntil > Date.now() ? { mutedUntil } : {}),
+      ...(rest.quiet ? { timeZone: timeZone || deviceTimeZone() } : {}),
+    }) ?? null
+  );
 }
 
 /**
@@ -64,7 +44,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
   const { repo, engine } = useCards();
   const toast = useToast();
   const [now, setNow] = useState(() => Date.now());
-  const tz = localTimeZone();
+  const tz = deviceTimeZone();
   const current: VaultNotify = vault.notify ?? {};
   const mode: NotifyMode = current.mode ?? 'all';
   const encrypted = !!vault.encryption;
@@ -157,7 +137,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
             <div className="notify-group__label">Silence temporarily</div>
             {tempMuted && current.mutedUntil ? (
               <div className="notify-muted-row">
-                <span className="prose-note">Muted until {formatUntil(current.mutedUntil)}</span>
+                <span className="prose-note">Muted until {mutedUntilLabel(current.mutedUntil, now)}</span>
                 <button type="button" className="btn btn--quiet" onClick={unmute}>
                   Unmute
                 </button>
@@ -254,7 +234,7 @@ export function VaultNotifyButton({ vault }: { vault: Vault }) {
   const [open, setOpen] = useState(false);
   const backdrop = useBackdropClose(() => setOpen(false));
   const now = Date.now();
-  const tz = localTimeZone();
+  const tz = deviceTimeZone();
   const silenced = isMutedNow(vault.notify, now, tz);
   const summary = describeNotify(vault.notify, now, tz);
 

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { canPostWithRole, formatSlowMode, isVaultAdmin, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
+import { canPostWithRole, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
@@ -567,22 +567,17 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
     setDescription(vault.chat?.description ?? '');
   }, [vault.id, vault.chat?.description]);
 
+  // Kept as the server keeps them: nothing set is null, and settings it would refuse aren't sent.
   const updateChat = (patch: Partial<VaultChatSettings>, done?: string) => {
-    const merged: VaultChatSettings = { ...chat, ...patch };
-    const clean: VaultChatSettings = {};
-    if (merged.description?.trim()) clean.description = merged.description.trim();
-    if (merged.onlyAdminsPost) clean.onlyAdminsPost = true;
-    if (merged.onlyAdminsPin) clean.onlyAdminsPin = true;
-    if (merged.slowModeSeconds && merged.slowModeSeconds > 0) clean.slowModeSeconds = merged.slowModeSeconds;
-    const next = Object.keys(clean).length ? clean : null;
-    void save(vault.id, { chat: next }, done);
+    const next = parseVaultChatSettings({ ...chat, ...patch });
+    if (next !== undefined) void save(vault.id, { chat: next }, done);
   };
 
   if (!admin) {
     const rules: string[] = [];
     if (chat.onlyAdminsPost) rules.push('Only admins can post');
     if (chat.onlyAdminsPin) rules.push('Only admins can pin messages');
-    if (chat.slowModeSeconds) rules.push(`Slow mode: ${formatSlowMode(chat.slowModeSeconds)}`);
+    if (chat.slowModeSeconds) rules.push(`Slow mode: ${formatDuration(chat.slowModeSeconds)}`);
     if (!chat.description && !rules.length) return null;
     return (
       <Section title="About this space">
@@ -637,7 +632,7 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
             value={chat.slowModeSeconds ?? 0}
             onChange={(e) => {
               const sec = Number(e.target.value);
-              updateChat({ slowModeSeconds: sec || undefined }, sec ? `Slow mode: ${formatSlowMode(sec)}` : 'Slow mode off');
+              updateChat({ slowModeSeconds: sec || undefined }, sec ? `Slow mode: ${formatDuration(sec)}` : 'Slow mode off');
             }}
           >
             {SLOW_MODE_OPTIONS.map((o) => (

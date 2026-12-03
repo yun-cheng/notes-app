@@ -369,7 +369,7 @@ export async function seed() {
     return id;
   };
   /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, a template, reactions, location, author, replyTo. */
-  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo'>>;
+  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo' | 'pinnedAt'>>;
   const tag = (id: string, title: string, pinned: boolean, description = '', color?: CardColor) =>
     add(id, personal, at(9, 9), { type: 'tag', title, pinned, tags: [], content: description ? lines(description) : doc(p()), ...(color ? { color } : {}) });
   /** A tag group: one choice (an entry takes at most one of its tags) or many, ordered to sort by or not. */
@@ -720,6 +720,7 @@ export async function seed() {
   note('demo-family-trip', at(1, 9, 30), doc(p('Summer trip: beach or mountains? Vote below.'), photo('lake', 'The lake by the cabins')), [], 'Summer trip', family.id, {
     author: demoAuthor,
     reactions: { '🏔️': [SAM.id, DEMO.id], '🏖️': [SAM.id] },
+    pinnedAt: at(1, 9, 35),
   });
   note('demo-family-reply', ago(9), lines("Awesome, thanks! I'll start dinner at 5:45."), [], '', family.id, {
     author: demoAuthor,

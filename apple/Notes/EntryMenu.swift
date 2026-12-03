@@ -45,6 +45,14 @@ struct EntryMenu: View {
                     model.focusBox += 1
                 } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
             }
+            if edit && !card.archived && !card.template {
+                let pinning = card.pinnedAt == nil
+                Button {
+                    let at: Int64? = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+                    model.update(card.id) { $0.pinnedAt = at }
+                    model.say(pinning ? "Pinned" : "Unpinned")
+                } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
+            }
             if card.template && !model.viewOnly {
                 Button { model.startFrom(card) } label: { Label("Use this template", systemImage: "doc.on.doc") }
             }

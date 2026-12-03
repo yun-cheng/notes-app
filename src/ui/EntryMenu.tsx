@@ -445,6 +445,19 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
               Reply
             </Item>
           )}
+          {can.edit && !card.archived && !card.template && (
+            <Item
+              icon="pin"
+              onClick={run(() => {
+                const action = repo.action();
+                const pinning = !card.pinnedAt;
+                void repo.update(card.id, { pinnedAt: pinning ? Date.now() : null });
+                said(pinning ? 'Pinned' : 'Unpinned', action);
+              })}
+            >
+              {card.pinnedAt ? 'Unpin' : 'Pin'}
+            </Item>
+          )}
           {useIt && (
             <Item icon="template" onClick={run(() => startFrom(card))}>
               Use this template

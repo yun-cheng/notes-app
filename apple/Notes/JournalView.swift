@@ -23,6 +23,8 @@ struct JournalView: View {
     @State private var focusedEntry: String?
     @State private var showShortcuts = false
     @State private var showNotify = false
+    @State private var pinnedIndex = 0
+    @State private var showAllPinned = false
     @FocusState private var streamFocused: Bool
     /// Where each entry is, for picking with a box and for the keys' "the entry in the middle" (`BoxPick`).
     @State private var places = StreamPlaces()
@@ -101,6 +103,15 @@ struct JournalView: View {
         return vault
     }
 
+    /// Pinned entries in the currently open vault, newest-pinned first.
+    private var pinnedEntries: [Card] {
+        guard let vaultId = filter.vaultId, !model.lockedVaults.contains(vaultId), let vault = model.vault(vaultId), vault.withheld != true,
+              !filter.archived, !filter.template, filter.board == nil else { return [] }
+        return model.index.live
+            .filter { $0.isEntry && !$0.archived && !$0.template && $0.pinnedAt != nil && ($0.vaultId == vaultId || model.sharedInto[$0.id]?.contains(vaultId) == true) }
+            .sorted { ($0.pinnedAt ?? 0) > ($1.pinnedAt ?? 0) }
+    }
+
     private func isGrouped(_ item: StreamItem, after prev: StreamItem?) -> Bool {
         guard let prev, let author = item.card.author, prev.card.author?.id == author.id else { return false }
         return abs(item.at - prev.at) <= 5 * 60_000
@@ -116,12 +127,77 @@ struct JournalView: View {
         #endif
     }
 
+    @ViewBuilder
+    private func pinnedBanner(_ pinned: [Card]) -> some View {
+        let safeIdx = pinnedIndex % max(1, pinned.count)
+        let current = pinned[safeIdx]
+        let preview = current.author.map { "\($0.name): \(current.displayTitle)" } ?? current.displayTitle
+        HStack(spacing: 8) {
+            Button {
+                model.jumpToEntry = (current.id, (model.jumpToEntry?.n ?? 0) + 1)
+                if pinned.count > 1 { pinnedIndex = (safeIdx + 1) % pinned.count }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(pinned.count > 1 ? "Pinned message \(safeIdx + 1) of \(pinned.count)" : "Pinned message")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                        Text(preview)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if pinned.count > 1 {
+                Button { showAllPinned = true } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .help("View all pinned messages")
+            }
+            if model.canEdit(current) {
+                Button {
+                    model.update(current.id) { $0.pinnedAt = nil }
+                    model.say("Unpinned")
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .help("Unpin")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Theme.surface)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Theme.accent).frame(width: 3)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, lineWidth: 1))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+    }
+
     var body: some View {
         let all = items
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: $pickDates)
+            if !pinnedEntries.isEmpty {
+                pinnedBanner(pinnedEntries)
+            }
             VoiceBar()
             if searching { PageSearchField(query: $query, close: { searching = false; query = "" }) }
             if let locked {
@@ -347,6 +423,41 @@ struct JournalView: View {
         .sheet(isPresented: $showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $showNotify) {
             if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
+        }
+        .sheet(isPresented: $showAllPinned) {
+            NavigationStack {
+                List {
+                    ForEach(pinnedEntries) { entry in
+                        HStack {
+                            Button {
+                                showAllPinned = false
+                                model.jumpToEntry = (entry.id, (model.jumpToEntry?.n ?? 0) + 1)
+                            } label: {
+                                Text(entry.author.map { "\($0.name): \(entry.displayTitle)" } ?? entry.displayTitle)
+                                    .lineLimit(2)
+                                    .foregroundStyle(Theme.text)
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                            if model.canEdit(entry) {
+                                Button("Unpin") {
+                                    model.update(entry.id) { $0.pinnedAt = nil }
+                                    model.say("Unpinned")
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(Theme.muted)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Pinned messages (\(pinnedEntries.count))")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllPinned = false } }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 380, minHeight: 300)
+            #endif
         }
         .onChange(of: filter) { _, f in
             shown = Self.pageSize

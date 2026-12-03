@@ -170,6 +170,10 @@ data class Card(
     val replyTo: CardReply? get() = CardReply.from(payload["replyTo"])
     fun withReplyTo(r: CardReply?) = with("replyTo", r?.json ?: JsonNull)
 
+    /** Epoch ms when pinned inside its vault, shown in the pinned banner at the top of the vault. */
+    val pinnedAt: Long? get() = payload["pinnedAt"].long
+    fun withPinnedAt(at: Long?) = with("pinnedAt", at?.let(::j))
+
     /** Set on a stack only: the entries grouped in it, in order. */
     val stack: List<String>? get() = payload["stack"].arr?.mapNotNull { it.str }
     fun withStack(s: List<String>?) = with("stack", s?.let(::jstrings))

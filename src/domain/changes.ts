@@ -98,6 +98,7 @@ export function describeChange({ before, after, fields }: Pick<Change, 'before' 
   if (has('start')) return 'Changed start date';
   if (has('repeat')) return 'Changed repeat';
   if (has('pinned') && after.type === 'tag') return after.pinned ? 'Pinned' : 'Unpinned';
+  if (has('pinnedAt') && after.type !== 'tag') return after.pinnedAt ? 'Pinned' : 'Unpinned';
   if (has('color')) return 'Changed color';
   if (has('preview')) return 'Changed style';
   if (has('reactions')) return 'Changed reactions';

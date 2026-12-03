@@ -74,6 +74,7 @@ object Changes {
             has("start") -> "Changed start date"
             has("repeat") -> "Changed repeat"
             has("pinned") && a.type == CardType.tag -> if (a.pinned) "Pinned" else "Unpinned"
+            has("pinnedAt") && a.type != CardType.tag -> if (a.pinnedAt != null) "Pinned" else "Unpinned"
             has("color") -> "Changed color"
             has("preview") -> "Changed style"
             has("reactions") -> "Changed reactions"

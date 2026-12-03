@@ -527,6 +527,14 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             if (inSheet) model.openEntry = null
             model.focusBox++
         }()
+        if (edit && !card.archived && !card.template) {
+            val pinning = card.pinnedAt == null
+            item(if (pinning) "Pin" else "Unpin") {
+                val at = if (pinning) System.currentTimeMillis() else null
+                model.update(card.id) { it.withPinnedAt(at) }
+                model.say(if (pinning) "Pinned" else "Unpinned")
+            }()
+        }
         if (card.template && !model.viewOnly) item("Use this template") { model.startFrom(card) }()
         if (edit) {
             item("Tags…") { model.panel = EntryPanel.Tags(card.id) }()

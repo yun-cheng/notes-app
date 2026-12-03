@@ -101,6 +101,8 @@ interface CardCommon extends CardEnvelope {
   author?: CardAuthor | null;
   /** Entry this one replies to, rendered as a quoted header inside the bubble. Missing on most cards. */
   replyTo?: CardReply | null;
+  /** Epoch ms when pinned inside its vault, rendered in the pinned banner at the top of the vault. Missing on most cards. */
+  pinnedAt?: number | null;
 }
 
 export interface NoteCard extends CardCommon {

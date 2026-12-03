@@ -1761,3 +1761,28 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .notify-time-field { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .notify-days { display: flex; flex-wrap: wrap; gap: 5px; }
 .icon-btn.is-muted { color: var(--muted); }
+.pinned-banner {
+  display: flex; align-items: center; gap: 4px; margin: 4px 0 2px; padding: 6px 8px 6px 10px;
+  border-radius: 10px; background: var(--surface); border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+}
+.pinned-banner__main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: inherit;
+}
+.pinned-banner__icon { color: var(--accent); flex-shrink: 0; display: inline-flex; }
+.pinned-banner__body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pinned-banner__label { font-size: 11px; font-weight: 600; color: var(--accent); line-height: 1.2; }
+.pinned-banner__text { font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pinned-banner__btn {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
+  border: none; background: none; color: var(--muted); cursor: pointer; flex-shrink: 0;
+}
+.pinned-banner__btn:hover { background: var(--sunken); color: var(--text); }
+.pinned-dialog { max-width: 440px; width: calc(100vw - 32px); }
+.pinned-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.pinned-list__row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--sunken); }
+.pinned-list__jump {
+  flex: 1; min-width: 0; background: none; border: none; padding: 2px 0; text-align: left; cursor: pointer; color: var(--text);
+}
+.pinned-list__text { font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

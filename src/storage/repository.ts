@@ -59,16 +59,18 @@ interface EntryExtras {
   location?: CardLocation | null;
   author?: CardAuthor | null;
   replyTo?: CardReply | null;
+  pinnedAt?: number | null;
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location, author, replyTo }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, author, replyTo, pinnedAt }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
   ...(location ? { location } : {}),
   ...(author ? { author } : {}),
   ...(replyTo ? { replyTo } : {}),
+  ...(pinnedAt ? { pinnedAt } : {}),
 });
 
 export class CardRepository {

@@ -16,6 +16,8 @@ export interface CardPatch {
   repeat?: Repeat | null;
   waiting?: boolean;
   pinned?: boolean;
+  /** Epoch ms when pinned inside its vault; null unpins. */
+  pinnedAt?: number | null;
   /** Replaces the whole style; `{}` goes back to the device's setting. */
   preview?: PreviewStyle;
   /** null takes the color off. */

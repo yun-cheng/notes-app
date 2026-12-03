@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.ViewKanban
@@ -140,6 +143,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     var showNotify by remember { mutableStateOf(false) }
+    var pinnedIndex by remember(filter.vaultId) { mutableIntStateOf(0) }
+    var showAllPinned by remember { mutableStateOf(false) }
+    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto) {
+        val vid = filter.vaultId
+        if (vid == null || vid in model.lockedVaults || filter.archived || filter.template || filter.board != null) emptyList()
+        else model.shown.live
+            .filter { it.isEntry && !it.archived && !it.template && it.pinnedAt != null && (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true) }
+            .sortedByDescending { it.pinnedAt ?: 0L }
+    }
     LaunchedEffect(filter) { model.replyingTo = null }
     // Mark the open shared vault read up to its newest entry.
     LaunchedEffect(liveSharedVault?.id, all.size, all.lastOrNull()?.card?.createdAt) {
@@ -186,6 +198,58 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
             if (openDrawer == null) BoardMenu(filter, setFilter)
         }
         FilterRow(filter, setFilter, { pickDates = "" })
+        if (pinnedEntries.isNotEmpty()) {
+            val safeIdx = pinnedIndex % pinnedEntries.size
+            val currentPin = pinnedEntries[safeIdx]
+            val pinPreview = currentPin.author?.name?.let { "$it: ${currentPin.displayTitle}" } ?: currentPin.displayTitle
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Theme.surface)
+                    .border(1.dp, Theme.line, RoundedCornerShape(10.dp)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(3.dp).height(44.dp).background(Theme.accent))
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .clickable {
+                            model.jumpToEntry = currentPin.id to ((model.jumpToEntry?.second ?: 0) + 1)
+                            if (pinnedEntries.size > 1) pinnedIndex = (safeIdx + 1) % pinnedEntries.size
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.PushPin, null, Modifier.size(15.dp), tint = Theme.accent)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (pinnedEntries.size > 1) "Pinned message ${safeIdx + 1} of ${pinnedEntries.size}" else "Pinned message",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Theme.accent,
+                            maxLines = 1,
+                        )
+                        Text(pinPreview, fontSize = 13.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (pinnedEntries.size > 1) {
+                    IconButton(onClick = { showAllPinned = true }, Modifier.size(36.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.List, "View all pinned messages", Modifier.size(18.dp), tint = Theme.muted)
+                    }
+                }
+                if (model.canEdit(currentPin)) {
+                    IconButton(onClick = {
+                        model.update(currentPin.id) { it.withPinnedAt(null) }
+                        model.say("Unpinned")
+                    }, Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.Close, "Unpin", Modifier.size(16.dp), tint = Theme.muted)
+                    }
+                }
+            }
+        }
         VoiceBar()
         if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
         when {
@@ -343,6 +407,50 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     }
     pickDates?.let { start -> DatesDialog(filter, start.ifEmpty { null }, setFilter) { pickDates = null } }
     if (showNotify && liveSharedVault != null) VaultNotifyDialog(liveSharedVault.id) { showNotify = false }
+    if (showAllPinned && pinnedEntries.isNotEmpty()) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showAllPinned = false },
+            title = { Text("Pinned messages (${pinnedEntries.size})") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (entry in pinnedEntries) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Theme.sunken)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                entry.author?.name?.let { "$it: ${entry.displayTitle}" } ?: entry.displayTitle,
+                                Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        showAllPinned = false
+                                        model.jumpToEntry = entry.id to ((model.jumpToEntry?.second ?: 0) + 1)
+                                    },
+                                fontSize = 14.sp,
+                                color = Theme.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (model.canEdit(entry)) {
+                                TextButton(onClick = {
+                                    model.update(entry.id) { it.withPinnedAt(null) }
+                                    model.say("Unpinned")
+                                    if (pinnedEntries.size <= 1) showAllPinned = false
+                                }) { Text("Unpin") }
+                            }
+                        }
+                    }
+                }
+            },
+            containerColor = Theme.raised,
+            confirmButton = { TextButton(onClick = { showAllPinned = false }) { Text("Done") } },
+        )
+    }
 }
 
 private fun dayGroups(items: List<StreamItem>): List<Pair<String, List<StreamItem>>> {

@@ -25,7 +25,7 @@ _Last updated 2026-12-03._
 | Delete messages | ⚠️ | Move to Trash (with 30-day restore and undo) removes it for all vault members; no "delete for me only" option. |
 | Multi-select & batch actions | ✅ | Pick multiple entries (circles, Shift-click, box-drag, long-press) to copy, cut, move, tag, stack, archive, or trash together. |
 | Forward messages to another chat | ⚠️ | `Vaults…` lets you move an entry to another vault or share it into additional vaults (`Also in`), keeping it live-linked rather than copying with a "Forwarded from" header. No quick "Forward to…" copy action yet. |
-| Pin messages to the top of a chat | ❌ | No pinned-message banner at the top of a vault room yet. |
+| Pin messages to the top of a chat | ✅ | Any entry can be pinned/unpinned from its menu (`pinnedAt` in the card payload, offline & E2EE safe). A slim banner at the top of the vault jumps smoothly to and highlights the pinned entry, cycles through multiple pins, and opens a full pinned-messages list. |
 | Mention members (`@name`) with autocomplete & `@` badge | ❌ | `@` is currently reserved for todo due dates/times/repeats; no member mentions yet. |
 | Hashtags (`#tag`) | ✅ | First-class `#tag` creation, autocomplete, tag groups, colors, and vault-scoped tags. |
 | Unread messages divider line & jump to first unread | ❌ | Opening a shared vault jumps to the bottom (or last scroll place), not an "Unread messages" banner inside the stream. |
@@ -129,7 +129,7 @@ Grouped by impact and effort if we want to push the chat side closer to Telegram
 
 ### High-impact, lightweight (fits current architecture cleanly)
 1. **Chat-style vault list** — show last message preview, sender, and relative timestamp on shared vaults in the sidebar/drawer, and sort active rooms (or add a dedicated **Chats** view/section).
-2. **Pinned messages in a vault** — pin one or more entries to a slim banner at the top of a vault (click to jump, cycle through multiple pins).
+2. ~~**Pinned messages in a vault**~~ — **Done:** Pin/unpin any entry from its menu, with a slim top banner that jumps to and highlights the pin, cycles through multiple pins, and lists all pinned messages.
 3. **Unread divider & "Mark as unread"** — show an "Unread messages" separator in the stream on open, plus a manual "Mark as unread" action on a vault.
 4. **Member `@mentions`** — autocomplete vault members in the composer (e.g. `@Sam`), highlight mentions in bubbles, and badge unread mentions.
 5. **Quick Forward (`Forward to…`)** — send a copy (or link) of an entry straight into another vault from its menu.

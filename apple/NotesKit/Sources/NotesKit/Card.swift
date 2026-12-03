@@ -272,6 +272,14 @@ public struct Card: Identifiable, Sendable, Hashable {
         set { payload["replyTo"] = newValue?.json ?? .null }
     }
 
+    /// Epoch ms when pinned inside its vault, shown in the pinned banner at the top of the vault.
+    public var pinnedAt: Int64? {
+        get { payload["pinnedAt"]?.intValue }
+        set {
+            if let newValue { payload["pinnedAt"] = .int(newValue) } else { payload.removeValue(forKey: "pinnedAt") }
+        }
+    }
+
     // Stacks
 
     /// Set on a stack only: the entries grouped in it, in order.

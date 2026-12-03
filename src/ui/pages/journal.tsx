@@ -12,6 +12,7 @@ import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page } from '../components';
 import { FilterBar, FilterSheetButton, SortMenu, useJournalFilter } from '../FilterPanel';
+import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
 import { Icon } from '../Icon';
 import { MOD } from '../Shortcuts';
@@ -56,6 +57,15 @@ function JournalStream() {
   const vault = vaults.find((v) => v.id === filter.vaultId);
   const filtered = isFiltered(filter);
   const vaultLocked = !!vault && locked.has(vault.id);
+  const pinnedEntries = useMemo(() => {
+    if (!vault || vaultLocked || vault.withheld || filter.archived || filter.template || filter.board) return [];
+    return index.live
+      .filter(
+        (c): c is NoteCard | TodoCard =>
+          c.type !== 'tag' && !c.archived && !c.template && !!c.pinnedAt && (c.vaultId === vault.id || !!sharedInto.get(c.id)?.includes(vault.id)),
+      )
+      .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
+  }, [vault, vaultLocked, filter.archived, filter.template, filter.board, index.live, sharedInto]);
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
   const search = usePageSearch({ placeholder: 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
   const { words, found } = search;
@@ -165,6 +175,7 @@ function JournalStream() {
           <>
             {search.field}
             <FilterBar filter={filter} />
+            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} canUnpin={!viewOnly && vault?.role !== 'viewer'} />
           </>
         }
       >

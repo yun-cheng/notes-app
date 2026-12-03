@@ -210,6 +210,7 @@ _Last checked 2026-12-03._
 | Reply / Quote any entry from its menu or bubble reply button: composer shows a reply banner, saved entry renders a clickable quoted strip that scrolls to and highlights the original (works offline and in encrypted vaults) | ✅ | ✅ | ✅ | C |
 | Live message delivery via Server-Sent Events (`/api/sync/events`) while active in the foreground, unread message count badges on shared vaults in the sidebar/drawer, and member count in the room header | ✅ | ✅ | ✅ | C |
 | Push / OS notifications for new messages and replies in shared vaults, with per-vault notification controls (All messages / Replies to me / Off, temporary silence for 15m–1w + Unmute, throttle cooldown, and scheduled quiet hours with weekdays & time zone; synced offline-first). Web delivers background Web Push via VAPID; Mac, iPhone and Android deliver local OS notifications on live/background sync and open the vault on tap | ✅ | ✅ | ✅ | C |
+| Pinned messages in a vault: Pin / Unpin any entry from its menu; a slim banner at the top of the vault jumps to and highlights the pinned entry, cycles through multiple pins, and opens a list of all pinned entries (works offline and in encrypted vaults) | ✅ | ✅ | ✅ | C |
 
 ## History and undo
 

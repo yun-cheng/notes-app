@@ -11,7 +11,8 @@ export type BatchEdit =
   | { kind: 'status'; status: 'open' | 'done' }
   | { kind: 'waiting'; waiting: boolean }
   | { kind: 'due'; due: string | null }
-  | { kind: 'type'; type: EntryType };
+  | { kind: 'type'; type: EntryType }
+  | { kind: 'pin'; pinnedAt: number | null };
 
 /** The fields a batch edit touches, as the repository's update takes them. */
 export interface BatchPatch {
@@ -24,6 +25,7 @@ export interface BatchPatch {
   dueTime?: string | null;
   repeat?: Repeat | null;
   waiting?: boolean;
+  pinnedAt?: number | null;
 }
 
 /** One card's change, with the patch that puts it back. */
@@ -65,6 +67,8 @@ export function planBatch(cards: Card[], edit: BatchEdit, groupOf: Map<string, T
     } else if (edit.kind === 'type' && (card.type === 'note' || card.type === 'todo')) {
       const change = retypePatch(card, edit.type);
       if (change) steps.push({ id: card.id, ...change });
+    } else if (edit.kind === 'pin' && Boolean(card.pinnedAt) !== Boolean(edit.pinnedAt)) {
+      steps.push({ id: card.id, patch: { pinnedAt: edit.pinnedAt }, undo: { pinnedAt: card.pinnedAt ?? null } });
     }
   }
   return steps;

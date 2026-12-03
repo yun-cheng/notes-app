@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -453,6 +454,8 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
     val cards = picked.mapNotNull { model.card(it) }.sortedBy { it.createdAt }
     val editable = cards.filter { model.canEdit(it) }
     val manageable = cards.filter { model.canManage(it) }
+    val pinnable = cards.filter { !it.archived && !it.template && model.canPin(it) }
+    val allPinned = pinnable.isNotEmpty() && pinnable.all { it.pinnedAt != null }
     val todos = editable.filter { it.type == CardType.todo }
     val open = todos.filter { !it.isDone }
     val waiting = open.isNotEmpty() && open.all { it.waiting }
@@ -521,6 +524,14 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                 }
             }
             if (editable.size > 1) tool(Icons.Outlined.Layers, "Stack") { stack(model, cards); set(emptySet()) }
+            if (pinnable.isNotEmpty()) tool(Icons.Outlined.PushPin, if (allPinned) "Unpin" else "Pin", active = allPinned) {
+                val pinning = !allPinned
+                val targets = pinnable.filter { (it.pinnedAt != null) != pinning }
+                val now = if (pinning) System.currentTimeMillis() else null
+                model.performEach(targets.map { it.id }, if (pinning) "Pinned ${targets.size}" else "Unpinned ${targets.size}") { repo, id, group ->
+                    repo.update(id, group) { it.withPinnedAt(now) }
+                }
+            }
             tool(Icons.Outlined.ContentCopy, "Copy", enabled = cards.isNotEmpty()) { copyEntries(context, model, cards) }
             tool(Icons.Outlined.Archive, if (archiving) "Archive" else "Unarchive", enabled = manageable.isNotEmpty()) { model.archive(manageable.map { it.id }, archiving); set(emptySet()) }
             tool(Icons.Outlined.Delete, "Move to Trash", enabled = manageable.isNotEmpty()) { model.trash(manageable.map { it.id }); set(emptySet()) }

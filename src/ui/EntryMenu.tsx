@@ -336,10 +336,13 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
 
   if (selection && selection.has(card.id) && selection.ids.length > 1) {
     const ids = selection.ids;
-    const manageable = ids.map((id) => index.byId.get(id)).filter((c) => !!c && may(c).manage);
+    const pickedCards = ids.map((id) => index.byId.get(id)).filter((c): c is Entry => !!c && c.type !== 'tag' && !c.deleted);
+    const manageable = pickedCards.filter((c) => may(c).manage);
+    const pinnable = pickedCards.filter((c) => !c.archived && !c.template && may(c).pin);
     const removable = manageable.length;
     // Archive while any of them is out in the journal; all archived already, bring them back.
-    const archiving = manageable.some((c) => !c!.archived);
+    const archiving = manageable.some((c) => !c.archived);
+    const pinning = pinnable.some((c) => !c.pinnedAt);
     const n = entries(ids.length);
     return (
       <ContextMenu at={at} label={`${n} selected`} onClose={onClose}>
@@ -357,14 +360,34 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
             Stop selecting
           </Item>
         </div>
-        {removable > 0 && (
+        {(pinnable.length > 0 || removable > 0) && (
           <div className="style-menu__group">
-            <Item icon="archive" onClick={run(() => (selection.clear(), actions.archive(ids, archiving)))}>
-              {archiving ? 'Archive' : 'Unarchive'}
-            </Item>
-            <Item icon="trash" danger onClick={run(() => (selection.clear(), actions.trash(ids)))}>
-              Move to Trash
-            </Item>
+            {pinnable.length > 0 && (
+              <Item
+                icon="pin"
+                onClick={run(() => {
+                  const targets = pinnable.filter((c) => Boolean(c.pinnedAt) !== pinning);
+                  if (!targets.length) return;
+                  const action = repo.action();
+                  const atTime = pinning ? Date.now() : null;
+                  void Promise.all(targets.map((c) => repo.update(c.id, { pinnedAt: atTime })));
+                  said(pinning ? `Pinned ${entries(targets.length)}` : `Unpinned ${entries(targets.length)}`, action);
+                  selection.clear();
+                })}
+              >
+                {pinning ? 'Pin' : 'Unpin'}
+              </Item>
+            )}
+            {removable > 0 && (
+              <>
+                <Item icon="archive" onClick={run(() => (selection.clear(), actions.archive(ids, archiving)))}>
+                  {archiving ? 'Archive' : 'Unarchive'}
+                </Item>
+                <Item icon="trash" danger onClick={run(() => (selection.clear(), actions.trash(ids)))}>
+                  Move to Trash
+                </Item>
+              </>
+            )}
           </div>
         )}
       </ContextMenu>

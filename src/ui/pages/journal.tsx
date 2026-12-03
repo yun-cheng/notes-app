@@ -96,21 +96,30 @@ function JournalStream() {
     for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
     if (latestAt > 0) markVaultSeen(accountId, liveSharedVaultId, latestAt);
   }, [liveSharedVaultId, listed, accountId]);
+  const [pendingJump, setPendingJump] = useState<{ id: string; n: number } | null>(null);
+  useEffect(() => setPendingJump(null), [filterKey]);
   const jumpToEntry = useCallback(
     (id: string) => {
       const el = document.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(id)}"], [data-entry-id="${CSS.escape(id)}"]`);
       if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.scrollIntoView({ behavior: 'instant', block: 'center' });
+        const bubble = el.querySelector<HTMLElement>('[role="article"]');
+        if (bubble) revealBubble(bubble);
         el.classList.remove('is-shown');
         void el.offsetWidth;
         el.classList.add('is-shown');
         setTimeout(() => el.classList.remove('is-shown'), 2400);
         return;
       }
+      const holder = items.some((i) => i.card.id === id) ? id : stacksOf(index).get(id);
+      if (holder && items.some((i) => i.card.id === holder)) {
+        setPendingJump((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
+        return;
+      }
       const target = index.byId.get(id);
       if (target && target.type !== 'tag' && !target.deleted) void navigate(cardPath(target), { state: sheetState(location, target) });
     },
-    [index, navigate, location],
+    [index, items, navigate, location],
   );
   const chatActions = useMemo(() => ({ reply: (card: NoteCard | TodoCard) => setReplyingTo(card), jump: jumpToEntry }), [jumpToEntry]);
 
@@ -162,7 +171,17 @@ function JournalStream() {
         ownPlace={streamShown}
         title={
           <>
-            {selecting ? `${selection.ids.length} selected` : filter.archived ? 'Archive' : filter.template ? 'Templates' : 'Journal'}
+            {selecting
+              ? `${selection.ids.length} selected`
+              : filter.archived
+                ? 'Archive'
+                : filter.template
+                  ? 'Templates'
+                  : vault
+                    ? vault.name
+                    : tag
+                      ? tag.title
+                      : 'Journal'}
             {count}
             {!selecting && vault && (vault.members ?? 1) > 1 && (
               <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared vault · Manage people & notifications">
@@ -206,6 +225,7 @@ function JournalStream() {
               items={items}
               sort={filter.sort ?? 'written'}
               chatRoom={chatRoom}
+              jumpTo={pendingJump}
               empty={
                 words
                   ? `Nothing here has “${words}” in it.`
@@ -318,7 +338,21 @@ function BoardMenu({ filter }: { filter: StreamFilter }) {
  * Bubbles grouped by day. Written order opens at the newest, at the bottom, like a chat; other orders open at the top.
  * Left and come back to, it opens where it was (`scrollPlace`), kept by `place`, the view it shows.
  */
-export function Stream({ items, empty, sort, place: view, chatRoom = false }: { items: StreamItem[]; empty: string; sort: StreamSort; place: string; chatRoom?: boolean }) {
+export function Stream({
+  items,
+  empty,
+  sort,
+  place: view,
+  chatRoom = false,
+  jumpTo = null,
+}: {
+  items: StreamItem[];
+  empty: string;
+  sort: StreamSort;
+  place: string;
+  chatRoom?: boolean;
+  jumpTo?: { id: string; n: number } | null;
+}) {
   const today = useToday();
   const chat = sort === 'written';
   const { index, accountId } = useCards();
@@ -371,6 +405,25 @@ export function Stream({ items, empty, sort, place: view, chatRoom = false }: { 
   const root = useRef<HTMLDivElement>(null);
   const box = useBoxSelect(root, selection);
   const { shown, first, before, after, reveal } = useShownItems(items, chat, reach, 'entries', back?.at);
+  const jumpedRef = useRef<number>(0);
+  useLayoutEffect(() => {
+    if (!jumpTo || jumpTo.n === jumpedRef.current) return;
+    const el = root.current?.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(jumpTo.id)}"], [data-entry-id="${CSS.escape(jumpTo.id)}"]`);
+    if (el) {
+      jumpedRef.current = jumpTo.n;
+      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+      const bubble = el.querySelector<HTMLElement>('[role="article"]');
+      if (bubble) revealBubble(bubble);
+      el.classList.remove('is-shown');
+      void el.offsetWidth;
+      el.classList.add('is-shown');
+      setTimeout(() => el.classList.remove('is-shown'), 2400);
+      return;
+    }
+    const targetHolder = items.some((i) => i.card.id === jumpTo.id) ? jumpTo.id : stacksOf(index).get(jumpTo.id);
+    const idx = targetHolder ? items.findIndex((i) => i.card.id === targetHolder) : -1;
+    if (idx >= 0) reveal(idx);
+  }, [jumpTo, shown, items, index, reveal]);
   useKeepOnLeave(() => {
     if (scrolled.current && root.current) keepPlace(place, root.current, (at) => items[at]?.card.id, chat);
   });

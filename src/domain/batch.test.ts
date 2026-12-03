@@ -40,6 +40,16 @@ describe('batch edits', () => {
     expect(planBatch([a, t], { kind: 'type', type: 'note' }).map((s) => s.id)).toEqual(['t']);
   });
 
+  it('pins and unpins entries, skipping those already in that state', () => {
+    const pinned = note('p', 'Pinned', { pinnedAt: 100 });
+    expect(planBatch([a, pinned], { kind: 'pin', pinnedAt: 500 })).toEqual([
+      { id: 'a', patch: { pinnedAt: 500 }, undo: { pinnedAt: null } },
+    ]);
+    expect(planBatch([a, pinned], { kind: 'pin', pinnedAt: null })).toEqual([
+      { id: 'p', patch: { pinnedAt: null }, undo: { pinnedAt: 100 } },
+    ]);
+  });
+
   it('moves a repeating todo on instead of finishing it', () => {
     const gym = todo('g', '2026-11-12', { repeat: { unit: 'day', every: 2 } });
     expect(planBatch([t, gym], { kind: 'status', status: 'done' }, new Map(), '2026-11-12')).toEqual([

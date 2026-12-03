@@ -125,8 +125,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     val title = when {
         filter.archived -> "Archive"
         filter.template -> "Templates"
-        filter.tagId != null -> model.card(filter.tagId!!)?.displayTitle ?: "Tag"
         filter.vaultId != null -> model.vault(filter.vaultId!!)?.name ?: "Vault"
+        filter.tagId != null -> model.card(filter.tagId!!)?.displayTitle ?: "Tag"
         filter.status == StreamFilter.TodoStatus.today -> "Today"
         else -> "Journal"
     }
@@ -294,7 +294,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                         val need = if (chat) all.size - at else at + 1
                         if (need > shown) shown = minOf(all.size, need + 20)
                         val row = androidx.compose.runtime.snapshotFlow { latestRowOf[targetId] }.first { it != null }!!
-                        list.animateScrollToItem(row)
+                        list.scrollToItem(row)
                         highlightedEntry = targetId
                         kotlinx.coroutines.delay(2000)
                         if (highlightedEntry == targetId) highlightedEntry = null

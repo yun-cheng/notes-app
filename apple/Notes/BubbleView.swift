@@ -1262,6 +1262,8 @@ struct SeveralMenu: View {
     var body: some View {
         let cards = ids.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
         let manageable = cards.filter(model.canManage)
+        let pinnable = cards.filter { !$0.archived && !$0.template && model.canPin($0) }
+        let pinning = pinnable.contains { $0.pinnedAt == nil }
         let archiving = manageable.contains { !$0.archived }
         Section("\(cards.count) selected") {
             Button { Clipboard.copyEntries(cards, model: model); model.say("Copied \(cards.count)") } label: { Label("Copy", systemImage: "doc.on.doc") }
@@ -1274,10 +1276,22 @@ struct SeveralMenu: View {
             }
             Button(action: stop) { Label("Stop selecting", systemImage: "checkmark") }
         }
-        if !manageable.isEmpty {
+        if !pinnable.isEmpty || !manageable.isEmpty {
             Section {
-                Button { stop(); model.archive(manageable.map(\.id), archiving) } label: { Label(archiving ? "Archive" : "Unarchive", systemImage: "archivebox") }
-                Button(role: .destructive) { stop(); model.trash(manageable.map(\.id)) } label: { Label("Move to Trash", systemImage: "trash") }
+                if !pinnable.isEmpty {
+                    Button {
+                        let targets = pinnable.filter { ($0.pinnedAt != nil) != pinning }
+                        let now = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+                        stop()
+                        model.performEach(targets.map(\.id), say: pinning ? "Pinned \(targets.count)" : "Unpinned \(targets.count)") { repo, id, group in
+                            try await repo.update(id, group: group) { $0.pinnedAt = now }
+                        }
+                    } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
+                }
+                if !manageable.isEmpty {
+                    Button { stop(); model.archive(manageable.map(\.id), archiving) } label: { Label(archiving ? "Archive" : "Unarchive", systemImage: "archivebox") }
+                    Button(role: .destructive) { stop(); model.trash(manageable.map(\.id)) } label: { Label("Move to Trash", systemImage: "trash") }
+                }
             }
         }
     }

@@ -575,6 +575,8 @@ struct BatchBar: View {
         let cards = picked.compactMap { model.card($0) }.sorted { $0.createdAt < $1.createdAt }
         let editable = cards.filter { model.canEdit($0) }
         let manageable = cards.filter { model.canManage($0) }
+        let pinnable = cards.filter { !$0.archived && !$0.template && model.canPin($0) }
+        let allPinned = !pinnable.isEmpty && pinnable.allSatisfy { $0.pinnedAt != nil }
         let todos = editable.filter { $0.type == .todo }
         let open = todos.filter { !$0.isDone }
         let waiting = !open.isEmpty && open.allSatisfy(\.waiting)
@@ -620,6 +622,16 @@ struct BatchBar: View {
                     }
                     if editable.count > 1 {
                         tool("square.stack", "Stack", cards.contains(where: \.isStack) ? "Put them in the stack picked with them" : "Stack them: one entry holding them, in an order of their own") { stack(cards) }
+                    }
+                    if !pinnable.isEmpty {
+                        tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the vault" : "Pin to the top of the vault", active: allPinned) {
+                            let pinning = !allPinned
+                            let targets = pinnable.filter { ($0.pinnedAt != nil) != pinning }
+                            let now = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+                            model.performEach(targets.map(\.id), say: pinning ? "Pinned \(targets.count)" : "Unpinned \(targets.count)") { repo, id, group in
+                                try await repo.update(id, group: group) { $0.pinnedAt = now }
+                            }
+                        }
                     }
                     tool("doc.on.doc", "Copy", "Copy") {
                         Clipboard.copyEntries(cards, model: model)

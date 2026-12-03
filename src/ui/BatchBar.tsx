@@ -34,6 +34,8 @@ export function BatchBar({ selection }: { selection: Selection }) {
   const cards = selection.ids.map((id) => index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
   const editable = cards.filter((c) => may(c).edit);
   const manageable = cards.filter((c) => may(c).manage);
+  const pinnable = cards.filter((c) => c.type !== 'tag' && !c.archived && !c.template && may(c).pin);
+  const allPinned = pinnable.length > 0 && pinnable.every((c) => !!c.pinnedAt);
   const todos = editable.filter((c) => c.type === 'todo');
   // Waiting is for open todos: mark them while any isn't, and take it off when all are.
   const openTodos = todos.filter((c) => c.type === 'todo' && c.status === 'open');
@@ -49,13 +51,13 @@ export function BatchBar({ selection }: { selection: Selection }) {
   };
   const skipped = (n: number) => (n ? `; ${entries(n)} couldn't be changed` : '');
 
-  const apply = async (edit: BatchEdit, done: (n: number) => string) => {
-    const steps = planBatch(editable, edit, index.tagGroups.groupOf, today);
+  const apply = async (edit: BatchEdit, done: (n: number) => string, pool: Card[] = editable) => {
+    const steps = planBatch(pool, edit, index.tagGroups.groupOf, today);
     if (!steps.length) return;
     // A tag made for this (`BatchTags`) was asked for a moment ago, so it's part of the same action.
     const action = repo.action();
     await Promise.all(steps.map((s) => repo.update(s.id, s.patch)));
-    toast(`${done(steps.length)}${skipped(cards.length - editable.length)}`, {
+    toast(`${done(steps.length)}${skipped(cards.length - pool.length)}`, {
       action: undoButton(action),
     });
   };
@@ -150,6 +152,24 @@ export function BatchBar({ selection }: { selection: Selection }) {
             onClick={stack}
           >
             <Icon name="stack" />
+          </button>
+        )}
+        {pinnable.length > 0 && (
+          <button
+            type="button"
+            className={`icon-btn${allPinned ? ' is-active' : ''}`}
+            aria-pressed={allPinned}
+            aria-label={allPinned ? 'Unpin' : 'Pin'}
+            title={allPinned ? 'Unpin from the top of the vault' : 'Pin to the top of the vault'}
+            onClick={() =>
+              void apply(
+                { kind: 'pin', pinnedAt: allPinned ? null : Date.now() },
+                (n) => (allPinned ? `Unpinned ${entries(n)}` : `Pinned ${entries(n)}`),
+                pinnable,
+              )
+            }
+          >
+            <Icon name="pin" />
           </button>
         )}
         <button type="button" className="icon-btn" disabled={none} aria-label="Copy" title={`Copy (${MOD}C)`} onClick={(e) => actions.copy(selection.ids, undefined, e.currentTarget)}>

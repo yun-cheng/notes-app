@@ -69,8 +69,8 @@ struct JournalView: View {
     private var title: String {
         if filter.archived { return "Archive" }
         if filter.template { return "Templates" }
-        if let tag = filter.tagId { return model.card(tag)?.displayTitle ?? "Tag" }
         if let vault = filter.vaultId { return model.vault(vault)?.name ?? "Vault" }
+        if let tag = filter.tagId { return model.card(tag)?.displayTitle ?? "Tag" }
         if filter.status == .today { return "Today" }
         return "Journal"
     }
@@ -394,7 +394,7 @@ struct JournalView: View {
                             let need = chat ? all.count - at : at + 1
                             if need > shown { shown = min(all.count, need + 20) }
                             DispatchQueue.main.async {
-                                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                                withAnimation(nil) { proxy.scrollTo(id, anchor: .center) }
                             }
                             highlightedEntry = id
                             Task {

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -16,17 +17,20 @@ import java.net.URL
 /**
  * Live message delivery via Server-Sent Events (`/api/sync/events`).
  * Runs while the app is in the foreground, triggering an immediate sync whenever another member writes
- * a card or posts a comment, with gentle backoff when offline.
+ * a card or posts a comment, with gentle backoff when offline or while the sync it starts keeps failing.
+ * `onSync` says whether the sync worked.
  */
 class LiveSync(
     private val site: String,
     private val token: String,
     private val scope: CoroutineScope,
     private val getCursor: suspend () -> Long,
-    private val onSync: suspend () -> Unit,
+    private val onSync: suspend () -> Boolean,
 ) {
     private var job: Job? = null
     @Volatile private var lastComments = 0L
+    /** The open stream, closed by `stop()`: a blocking read doesn't notice its coroutine being cancelled. */
+    @Volatile private var open: HttpURLConnection? = null
 
     fun start() {
         if (job?.isActive == true) return
@@ -36,11 +40,15 @@ class LiveSync(
     fun stop() {
         job?.cancel()
         job = null
+        open?.disconnect()
     }
 
     private suspend fun loop() {
         var backoffMs = 1_000L
-        while (scope.isActive) {
+        var failedSyncMs = 1_000L
+        // This loop's own job, which `stop()` cancels, not the app's scope, which lives on.
+        val context = currentCoroutineContext()
+        while (context.isActive) {
             val since = runCatching { getCursor() }.getOrDefault(0L)
             val query = buildString {
                 append("since=").append(since)
@@ -59,13 +67,15 @@ class LiveSync(
                     connectTimeout = 10_000
                     readTimeout = 35_000
                 }
+                open = conn
+                if (!context.isActive) break
                 val code = conn.responseCode
                 if (code == 401) {
                     unauthorized = true
                 } else if (code == 200) {
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         var currentEvent = ""
-                        while (scope.isActive) {
+                        while (context.isActive) {
                             val line = reader.readLine() ?: break
                             if (line.startsWith("event:")) {
                                 currentEvent = line.substring(6).trim()
@@ -92,16 +102,23 @@ class LiveSync(
                 // Network hiccup or cancellation: handled below with backoff.
             } finally {
                 conn?.disconnect()
+                if (open === conn) open = null
             }
 
-            if (!scope.isActive) break
+            if (!context.isActive) break
             if (unauthorized) {
                 onSync()
                 break
             }
             if (shouldSync) {
-                onSync()
-                delay(150)
+                // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
+                if (onSync()) {
+                    failedSyncMs = 1_000L
+                    delay(150)
+                } else {
+                    delay(failedSyncMs)
+                    failedSyncMs = minOf(failedSyncMs * 2, 30_000L)
+                }
             } else if (gotHello) {
                 delay(250)
             } else {

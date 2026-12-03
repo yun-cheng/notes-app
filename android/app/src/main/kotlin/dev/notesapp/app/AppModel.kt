@@ -368,7 +368,7 @@ class AppModel(private val context: Context, val site: String) {
             token = token,
             scope = scope,
             getCursor = { repoRef.cursor() },
-            onSync = { engine.sync() },
+            onSync = { engine.sync(); engine.status.value.state == SyncEngine.State.idle },
         )
         live = liveClient
         watching?.cancel()

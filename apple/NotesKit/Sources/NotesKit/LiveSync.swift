@@ -2,12 +2,13 @@ import Foundation
 
 /// Live message delivery via Server-Sent Events (`/api/sync/events`).
 /// Runs while the app is active in the foreground, triggering an immediate sync whenever another member writes
-/// a card or posts a comment, with gentle backoff when offline.
+/// a card or posts a comment, with gentle backoff when offline or while the sync it starts keeps failing.
+/// `onSync` says whether the sync worked.
 public actor LiveSync {
     private let site: URL
     private let token: String
     private let getCursor: @Sendable () async -> Int64
-    private let onSync: @Sendable () async -> Void
+    private let onSync: @Sendable () async -> Bool
     private var task: Task<Void, Never>?
     private var lastComments: Int64 = 0
 
@@ -15,7 +16,7 @@ public actor LiveSync {
         site: URL,
         token: String,
         getCursor: @escaping @Sendable () async -> Int64,
-        onSync: @escaping @Sendable () async -> Void
+        onSync: @escaping @Sendable () async -> Bool
     ) {
         self.site = site
         self.token = token
@@ -35,6 +36,7 @@ public actor LiveSync {
 
     private func loop() async {
         var backoffMs: UInt64 = 1_000
+        var failedSyncMs: UInt64 = 1_000
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 35
         config.timeoutIntervalForResource = 40
@@ -63,7 +65,7 @@ public actor LiveSync {
                     continue
                 }
                 if http.statusCode == 401 {
-                    await onSync()
+                    _ = await onSync()
                     return
                 }
                 guard http.statusCode == 200 else {
@@ -100,8 +102,14 @@ public actor LiveSync {
 
             if Task.isCancelled { break }
             if shouldSync {
-                await onSync()
-                try? await Task.sleep(for: .milliseconds(150))
+                // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
+                if await onSync() {
+                    failedSyncMs = 1_000
+                    try? await Task.sleep(for: .milliseconds(150))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(failedSyncMs))
+                    failedSyncMs = min(failedSyncMs * 2, 30_000)
+                }
             } else if gotHello {
                 try? await Task.sleep(for: .milliseconds(250))
             } else {

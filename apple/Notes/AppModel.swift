@@ -356,7 +356,10 @@ final class AppModel {
             site: site,
             token: token,
             getCursor: { (try? await repoRef.cursor()) ?? 0 },
-            onSync: { await engine.sync() }
+            onSync: {
+                await engine.sync()
+                return await engine.state == .idle
+            }
         )
         live = liveClient
         Drafts.shared.accountId = account.id

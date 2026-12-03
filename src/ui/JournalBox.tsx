@@ -281,7 +281,9 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ heading: { levels: [2, 3] }, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
+      // No empty line kept after a list or a code block: in a one-line box a todo would show as two rows, and Enter
+      // on an empty item leaves the list here anyway.
+      StarterKit.configure({ heading: { levels: [2, 3] }, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' }, trailingNode: false }),
       Photo,
       FileBlock,
       CodeHighlight,

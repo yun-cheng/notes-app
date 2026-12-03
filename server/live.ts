@@ -7,9 +7,10 @@ import type { AppEnv, Database } from './db';
  *
  * Clients open an SSE connection with their current sync cursor (`since`). Within the same Worker isolate (including
  * local dev and users on the same Cloudflare edge), pushes and comments wake listeners immediately (<10ms). Across
- * isolates, a lightweight 1-second DB watermark check catches remote writes within a second. Each stream stays open
- * at most 25 seconds so it works cleanly on Cloudflare Workers (Free and Paid) without Durable Objects, and clients
- * reconnect seamlessly.
+ * isolates, the same writes bump each reader's `users.live_mark`, which an open stream reads once a second: one row,
+ * where checking every card the account reaches would read thousands each time. The full watermark is read once, as
+ * a stream opens. Each stream stays open at most 25 seconds so it works cleanly on Cloudflare Workers (Free and Paid)
+ * without Durable Objects, and clients reconnect seamlessly.
  */
 
 const DEFAULT_TIMEOUT_MS = 25_000;
@@ -72,7 +73,19 @@ export async function notifyVaultMembers(db: Database, vaultIds: string[], cardI
     for (const r of direct.results) targets.add(r.user_id);
     for (const r of viaVault.results) targets.add(r.user_id);
   }
-  if (targets.size) notifyUsers(targets);
+  if (!targets.size) return;
+  const ids = [...targets];
+  await db
+    .prepare(`UPDATE users SET live_mark = live_mark + 1 WHERE id IN (${ids.map(() => '?').join(',')})`)
+    .bind(...ids)
+    .run()
+    .catch((err) => console.error('Could not mark live streams', err));
+  notifyUsers(targets);
+}
+
+/** The account's change counter, which `notifyVaultMembers` bumps. */
+async function liveMark(db: Database, userId: string): Promise<number> {
+  return (await db.prepare(`SELECT live_mark FROM users WHERE id = ?`).bind(userId).first<{ live_mark: number }>())?.live_mark ?? 0;
 }
 
 interface Watermark {
@@ -80,40 +93,47 @@ interface Watermark {
   comments: number;
 }
 
-/** Highest card/move seq and latest comment timestamp visible to `userId`. */
-export async function latestWatermark(db: Database, userId: string): Promise<Watermark> {
-  const [cardsRow, movesRow, commentsRow] = await Promise.all([
+/**
+ * Highest card/move seq visible to `userId`, and the newest comment on a card it reaches after `commentsSince` (or
+ * `now` when the stream has none yet, so a first stream starts from now). Each part goes by index: the newest seq in
+ * each vault the account is in, and only comments newer than the last one seen.
+ */
+export async function latestWatermark(db: Database, userId: string, commentsSince = 0, now = Date.now()): Promise<Watermark> {
+  const [cardsRow, commentsRow] = await Promise.all([
     db
       .prepare(
-        `SELECT COALESCE(MAX(c.seq), 0) AS seq FROM cards c
-         WHERE c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-            OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})`,
+        `SELECT COALESCE(MAX(seq), 0) AS seq FROM (
+           SELECT (SELECT MAX(c.seq) FROM cards c WHERE c.vault_id = a.vault_id) AS seq FROM vault_access a WHERE a.user_id = ?
+           UNION ALL
+           SELECT (SELECT MAX(m.seq) FROM card_moves m WHERE m.vault_id = a.vault_id) FROM vault_access a WHERE a.user_id = ?
+           UNION ALL
+           SELECT c.seq FROM card_shares s JOIN cards c ON c.id = s.card_id WHERE ${SHARED_WITH}
+         )`,
       )
-      .bind(userId, userId, userId)
+      .bind(userId, userId, userId, userId)
       .first<{ seq: number }>(),
-    db
-      .prepare(`SELECT COALESCE(MAX(m.seq), 0) AS seq FROM card_moves m WHERE m.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)`)
-      .bind(userId)
-      .first<{ seq: number }>(),
-    db
-      .prepare(
-        `SELECT COALESCE(MAX(k.created_at), 0) AS at FROM comments k
-         WHERE k.card_id IN (SELECT c.id FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE m.user_id = ? AND c.deleted = 0)
-            OR k.card_id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})`,
-      )
-      .bind(userId, userId, userId)
-      .first<{ at: number }>(),
+    commentsSince > 0
+      ? db
+          .prepare(
+            `SELECT COALESCE(MAX(k.created_at), 0) AS at FROM comments k
+             WHERE k.created_at > ?
+               AND (EXISTS (SELECT 1 FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE c.id = k.card_id AND m.user_id = ? AND c.deleted = 0)
+                 OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = k.card_id AND ${SHARED_WITH}))`,
+          )
+          .bind(commentsSince, userId, userId, userId)
+          .first<{ at: number }>()
+      : Promise.resolve({ at: now }),
   ]);
   return {
-    seq: Math.max(cardsRow?.seq ?? 0, movesRow?.seq ?? 0),
-    comments: commentsRow?.at ?? 0,
+    seq: cardsRow?.seq ?? 0,
+    comments: Math.max(commentsRow?.at ?? 0, commentsSince),
   };
 }
 
 const encoder = new TextEncoder();
 const sse = (event: string, data: unknown) => encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
-export function liveRoutes(app: Hono<AppEnv>) {
+export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
   app.get('/sync/events', async (c) => {
     const userId = c.get('user').id;
     const since = Number(c.req.query('since') ?? 0);
@@ -172,25 +192,22 @@ export function liveRoutes(app: Hono<AppEnv>) {
           });
 
         try {
-          const first = await latestWatermark(db, userId);
+          const [first, mark] = await Promise.all([latestWatermark(db, userId, commentsSince, now()), liveMark(db, userId)]);
           if (closed) return;
           controller.enqueue(sse('hello', first));
-          const hasChange = (w: Watermark) => w.seq > since || (commentsSince > 0 && w.comments > commentsSince);
-          if (hasChange(first)) {
+          if (first.seq > since || (commentsSince > 0 && first.comments > commentsSince)) {
             controller.enqueue(sse('sync', first));
             return close();
           }
-          const baselineComments = commentsSince > 0 ? commentsSince : first.comments;
           const deadline = Date.now() + timeoutMs;
           while (!closed && !signal.aborted) {
             const left = deadline - Date.now();
             if (left <= 0) break;
             const woke = await waitStep(Math.min(CHECK_INTERVAL_MS, left));
             if (closed || signal.aborted) break;
-            const current = await latestWatermark(db, userId);
-            if (closed || signal.aborted) break;
-            if (current.seq > since || current.comments > baselineComments || woke) {
-              controller.enqueue(sse('sync', current));
+            if (woke || (await liveMark(db, userId)) !== mark) {
+              if (closed || signal.aborted) break;
+              controller.enqueue(sse('sync', await latestWatermark(db, userId, first.comments, now())));
               return close();
             }
           }

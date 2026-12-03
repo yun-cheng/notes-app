@@ -202,7 +202,7 @@ export function createApp({
 
   vaultRoutes(app, now);
   syncRoutes(app, now, sendPush);
-  liveRoutes(app);
+  liveRoutes(app, now);
   versionRoutes(app);
   aiSessionRoutes(app, now);
   photoRoutes(app, googleFetch, now);

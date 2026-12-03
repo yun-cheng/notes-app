@@ -79,4 +79,31 @@ describe('live sync events (SSE)', () => {
     expect(body).not.toContain('event: sync');
     expect(body).toContain(': keepalive');
   });
+
+  it('wakes within a second for a write seen by another server instance, by its change mark', async () => {
+    const { ann, call, db } = await people();
+    const res = await call('/api/sync/events?since=0&timeout=4000', {}, ann.cookie);
+    const reading = readStreamText(res);
+    await new Promise((r) => setTimeout(r, 30));
+    // Another isolate's write bumps the mark, without waking this one's listeners.
+    await db.prepare(`UPDATE users SET live_mark = live_mark + 1 WHERE id = ?`).bind(ann.user.id).run();
+    const started = Date.now();
+    const body = await reading;
+    expect(body).toContain('event: sync');
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('says a comment came while the stream was away, from the last one it saw', async () => {
+    const { ann, ben, send, push, call, json, advance } = await people();
+    const shared = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'editor' });
+    await push(ann.cookie, [rec(shared.id, 'card-1')]);
+    const hello = await readStreamText(await call('/api/sync/events?since=1&timeout=50', {}, ben.cookie));
+    const seen = (JSON.parse(hello.split('data: ')[1].split('\n')[0]) as { comments: number }).comments;
+    advance(1000);
+    await send(ann.cookie, 'POST', '/api/cards/card-1/comments', { body: 'Looks great!' });
+    const body = await readStreamText(await call(`/api/sync/events?since=1&commentsSince=${seen}&timeout=50`, {}, ben.cookie));
+    expect(body).toContain('event: sync');
+  });
 });
+

@@ -18,7 +18,7 @@ import { VaultNotifyButton } from '../VaultNotifyPanel';
 import { Icon } from '../Icon';
 import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
-import { LockPanel } from '../LockPanel';
+import { LockedVault } from '../LockedVault';
 import { SetOwnPin } from './vaults';
 import { cardPath, entryPath, journalPath, sheetState } from '../paths';
 import { JournalBox } from '../JournalBox';
@@ -203,9 +203,7 @@ function JournalStream() {
         }
       >
         {vault && vaultLocked ? (
-          <div className="stream">
-            <LockPanel vaultId={vault.id} />
-          </div>
+          <LockedVault key={vault.id} vault={vault} />
         ) : vault?.withheld ? (
           <div className="stream">
             <SetOwnPin vault={vault} />

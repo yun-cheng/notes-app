@@ -518,6 +518,11 @@ body:has(.composer:focus-within) .tabbar { display: none; }
 .pin-box > .pin-input::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .pin-box__dots { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 13px; overflow: hidden; white-space: pre; color: var(--text); pointer-events: none; }
 .lock-panel__error { color: var(--alert); font-size: 14px; margin-top: 8px; }
+/* A locked vault's PIN, typed in the writing box as anything else is (`LockedVault`): no box of its own inside it. */
+.composer .pin-box.composer__pin { align-self: stretch; }
+.composer__pin > .pin-input { min-height: 36px; padding: 0 2px; border: 0; background: none; border-radius: 0; }
+.composer__pin > .pin-box__dots { padding: 0 3px; }
+.composer__field { flex: 1; min-width: 0; min-height: 36px; align-self: stretch; padding: 0 2px; border: 0; background: none; outline: none; color: var(--text); font: inherit; }
 .lock-panel .btn--quiet { margin-top: 8px; padding: 0; }
 
 .vault-form { display: flex; flex-direction: column; gap: 8px; max-width: 340px; }

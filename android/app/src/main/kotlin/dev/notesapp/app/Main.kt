@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
@@ -279,7 +280,13 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             // A hidden vault stays out of the app until its PIN is entered; a lone vault isn't listed.
             val vaultsShown = model.vaults.filter { !it.hidden || it.id in model.openVaults }
             if (vaultsShown.size > 1) items(vaultsShown.filter { !Settings.isFolded("vaults") || filter?.vaultId == it.id }, key = { "v:${it.id}" }) { vault ->
-                SideRow(vault.name, if (vault.id in model.lockedVaults) Icons.Outlined.Lock else null, filter?.vaultId == vault.id) { go(Page.Journal(StreamFilter(vaultId = vault.id))) }
+                val shared = (vault.members ?: 1) > 1
+                val icon = when {
+                    vault.id in model.lockedVaults -> Icons.Outlined.Lock
+                    shared -> Icons.Outlined.ChatBubbleOutline
+                    else -> null
+                }
+                SideRow(vault.name, icon, filter?.vaultId == vault.id, badge = model.unreadCount(vault)) { go(Page.Journal(StreamFilter(vaultId = vault.id))) }
             }
             if (!Settings.isFolded("vaults") || model.page == Page.Vaults) item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
         }
@@ -351,7 +358,7 @@ fun SideHeader(text: String, fold: String? = null) {
 }
 
 @Composable
-fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = null, quiet: Boolean = false, tint: Color? = null, onClick: () -> Unit) {
+fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = null, badge: Int? = null, quiet: Boolean = false, tint: Color? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (selected) Theme.accentSoft else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -359,7 +366,15 @@ fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = 
         // No icon lines the name up with those above it; a quiet link, All tags or Manage vaults, is fainter.
         if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = tint ?: if (selected) Theme.accent else Theme.muted) else Spacer(Modifier.width(20.dp))
         Text(title, Modifier.weight(1f), color = if (quiet) Theme.muted else Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (count != null && count > 0) Text("$count", color = Theme.muted, fontSize = 13.sp)
+        if (badge != null && badge > 0) {
+            Text(
+                "$badge",
+                Modifier.clip(RoundedCornerShape(50)).background(Theme.accent).padding(horizontal = 7.dp, vertical = 1.dp),
+                color = Theme.onAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            )
+        } else if (count != null && count > 0) {
+            Text("$count", color = Theme.muted, fontSize = 13.sp)
+        }
     }
 }
 

@@ -29,6 +29,7 @@ import { Board, BoardSetup, lastBoard, useBoardKind } from './board';
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import type { ShowState } from '../showInJournal';
 import { EntryBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
+import { markVaultSeen } from '../vaultSeen';
 
 
 /**
@@ -45,7 +46,7 @@ export function JournalPage() {
 
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
-  const { index, vaults, locked, accountId, sharedInto } = useCards();
+  const { index, vaults, locked, accountId, sharedInto, engine } = useCards();
   const viewOnly = useViewOnly();
   const today = useToday();
   const filter = useJournalFilter();
@@ -75,6 +76,27 @@ function JournalStream() {
   const [replyingTo, setReplyingTo] = useState<NoteCard | TodoCard | null>(null);
   useEffect(() => setReplyingTo(null), [filterKey]);
   const chatRoom = !!vault && (vault.members ?? 1) > 1 && (filter.sort ?? 'written') === 'written' && !filter.board;
+  const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
+  // Poll sync every 4 seconds while viewing a shared vault so group chat feels live.
+  useEffect(() => {
+    if (!liveSharedVaultId) return;
+    const poll = () => {
+      if (document.visibilityState === 'visible') void engine.sync();
+    };
+    const timer = window.setInterval(poll, 4000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [liveSharedVaultId, engine]);
+  // Mark a shared vault read up to its newest visible entry while it is open.
+  useEffect(() => {
+    if (!liveSharedVaultId) return;
+    let latestAt = 0;
+    for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
+    if (latestAt > 0) markVaultSeen(accountId, liveSharedVaultId, latestAt);
+  }, [liveSharedVaultId, listed, accountId]);
   const jumpToEntry = useCallback(
     (id: string) => {
       const el = document.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(id)}"], [data-entry-id="${CSS.escape(id)}"]`);
@@ -142,6 +164,11 @@ function JournalStream() {
           <>
             {selecting ? `${selection.ids.length} selected` : filter.archived ? 'Archive' : filter.template ? 'Templates' : 'Journal'}
             {count}
+            {!selecting && vault && (vault.members ?? 1) > 1 && (
+              <Link className="page__members" to="/vaults" title="Shared vault · Manage people">
+                {vault.members} members
+              </Link>
+            )}
           </>
         }
         actions={selecting ? pickingActions : actions}

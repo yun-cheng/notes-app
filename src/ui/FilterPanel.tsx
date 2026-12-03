@@ -20,7 +20,8 @@ import {
   type StreamSort,
   type TodoStatus,
 } from '../domain/stream';
-import { useCards, useCardsSelect, useToday } from '../state/CardsContext';
+import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
+import { unreadInVault, useVaultSeen } from './vaultSeen';
 import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
@@ -354,7 +355,9 @@ export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilte
 export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () => void }) {
   const filter = useJournalFilter();
   const filterTagId = filter.tagId;
-  const { archivedCount, trashCount, vaults, locked, tagGroups, tags, counts } = useCardsSelect(
+  const { accountId } = useServices();
+  const seen = useVaultSeen(accountId);
+  const { archivedCount, trashCount, vaults, locked, tagGroups, tags, counts, unread } = useCardsSelect(
     (v) => {
       const { groupOf } = v.index.tagGroups;
       const pinned = v.index.pinnedTags.filter((t) => !groupOf.has(t.id));
@@ -369,6 +372,13 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       const counts = new Map<string, number>();
       for (const g of v.index.tagGroups.groups) for (const t of g.members) counts.set(t.id, tagCount(t.id));
       for (const t of shownTags) if (!counts.has(t.id)) counts.set(t.id, tagCount(t.id));
+      const unread = new Map<string, number>();
+      for (const vault of v.vaults) {
+        if ((vault.members ?? 1) > 1 && !v.locked.has(vault.id) && !vault.withheld) {
+          const n = unreadInVault(v.index, v.sharedInto, vault.id, v.accountId, seen[vault.id] ?? 0);
+          if (n > 0) unread.set(vault.id, n);
+        }
+      }
       return {
         archivedCount: v.index.archivedCount,
         trashCount: v.index.trash.length,
@@ -377,6 +387,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
         tagGroups: v.index.tagGroups,
         tags: shownTags,
         counts,
+        unread,
       };
     },
     (a, b) => {
@@ -387,12 +398,14 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
         a.locked !== b.locked ||
         a.tagGroups !== b.tagGroups ||
         a.tags.length !== b.tags.length ||
-        a.counts.size !== b.counts.size
+        a.counts.size !== b.counts.size ||
+        a.unread.size !== b.unread.size
       ) {
         return false;
       }
       for (let i = 0; i < a.tags.length; i++) if (a.tags[i] !== b.tags[i]) return false;
       for (const [id, n] of a.counts) if (b.counts.get(id) !== n) return false;
+      for (const [id, n] of a.unread) if (b.unread.get(id) !== n) return false;
       return true;
     },
   );
@@ -412,7 +425,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
   const datedLink = (page: DatedPage) => (page === pathname ? datedPath(page, {}, params) : datedPath(page, datedFilter(filter) ?? {}));
   const datedActive = (page: DatedPage) => pathname === page && !filter.tagId && !filter.vaultId;
 
-  const link = (key: string, label: ReactNode, to: string, active: boolean, icon?: IconName, count?: number, tint = '') => (
+  const link = (key: string, label: ReactNode, to: string, active: boolean, icon?: IconName, count?: number, tint = '', badge?: number) => (
     <Link key={key} to={to} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={onPick}>
       {icon ? (
         <i className={`nav-item__icon${tint}`}>
@@ -422,11 +435,11 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
         <span className="nav-item__pad" />
       )}
       <span>{label}</span>
-      {count !== undefined && <span className="nav-item__count">{count}</span>}
+      {badge !== undefined && badge > 0 ? <span className="nav-item__badge">{badge}</span> : count !== undefined && <span className="nav-item__count">{count}</span>}
     </Link>
   );
-  const item = (key: string, label: ReactNode, next: StreamFilter, active: boolean, icon?: IconName, count?: number, tint?: string) =>
-    link(key, label, path(next), active, icon, count, tint);
+  const item = (key: string, label: ReactNode, next: StreamFilter, active: boolean, icon?: IconName, count?: number, tint?: string, badge?: number) =>
+    link(key, label, path(next), active, icon, count, tint, badge);
   const toggle = <K extends keyof StreamFilter>(key: K, value: StreamFilter[K]): StreamFilter => ({
     ...filter,
     [key]: filter[key] === value ? undefined : value,
@@ -471,7 +484,11 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
 
       <FilterSection id="vaults" title="Vaults">
         {shownVaults.length > 1 &&
-          shownVaults.map((v) => item(v.id, v.name, toggle('vaultId', v.id), filter.vaultId === v.id, locked.has(v.id) ? 'lock' : undefined))}
+          shownVaults.map((v) => {
+            const shared = (v.members ?? 1) > 1;
+            const icon: IconName | undefined = locked.has(v.id) ? 'lock' : shared ? 'comment' : undefined;
+            return item(v.id, v.name, toggle('vaultId', v.id), filter.vaultId === v.id, icon, undefined, undefined, unread.get(v.id));
+          })}
         <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
           <span className="nav-item__pad" />
           <span>Manage vaults</span>

@@ -332,8 +332,8 @@ struct Sidebar: View {
         .accessibilityLabel("\(title), \(folded(id) ? "folded" : "open")")
     }
 
-    /// One row: a name with its icon and a count, tinted while it's the page shown.
-    private func row(_ title: String, _ icon: String, tint: Color? = nil, quiet: Bool = false, selected: Bool, count: Int = 0, go action: @escaping () -> Void) -> some View {
+    /// One row: a name with its icon and a count or accent unread badge, tinted while it's the page shown.
+    private func row(_ title: String, _ icon: String, tint: Color? = nil, quiet: Bool = false, selected: Bool, count: Int = 0, badge: Int = 0, go action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 if icon.isEmpty {
@@ -343,7 +343,17 @@ struct Sidebar: View {
                     Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(tint ?? Theme.muted) }
                 }
                 Spacer()
-                if count > 0 { Text("\(count)").foregroundStyle(Theme.muted).monospacedDigit() }
+                if badge > 0 {
+                    Text("\(badge)")
+                        .font(.system(size: 11, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.onAccent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Theme.accent))
+                } else if count > 0 {
+                    Text("\(count)").foregroundStyle(Theme.muted).monospacedDigit()
+                }
             }
             .contentShape(Rectangle())
         }
@@ -404,7 +414,9 @@ struct Sidebar: View {
             Section {
                 if model.shownVaults.count > 1 {
                     ForEach(model.shownVaults.filter { !folded("vaults") || model.page.filter?.vaultId == $0.id }) { vault in
-                        row(vault.name, model.lockedVaults.contains(vault.id) ? "lock" : "", selected: model.page.filter?.vaultId == vault.id) { go(.journal(StreamFilter(vaultId: vault.id))) }
+                        let shared = (vault.members ?? 1) > 1
+                        let icon = model.lockedVaults.contains(vault.id) ? "lock" : (shared ? "bubble.left.and.bubble.right" : "")
+                        row(vault.name, icon, selected: model.page.filter?.vaultId == vault.id, badge: model.unreadCount(for: vault)) { go(.journal(StreamFilter(vaultId: vault.id))) }
                     }
                 }
                 if !folded("vaults") || model.page == .vaults { row(Page.destination("vaults"), quiet: true) }

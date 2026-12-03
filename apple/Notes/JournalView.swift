@@ -5,6 +5,7 @@ import SwiftUI
 /// as the web app's `journal.tsx`. A filter row narrows it; the sidebar narrows it to a tag or a vault.
 struct JournalView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.phoneHeader) private var phoneHeader
@@ -94,6 +95,27 @@ struct JournalView: View {
         return (vault.members ?? 1) > 1
     }
 
+    /// The open shared vault currently shown, for fast chat sync and read tracking.
+    private var liveSharedVault: Vault? {
+        guard let vaultId = filter.vaultId, !model.lockedVaults.contains(vaultId), let vault = model.vault(vaultId), (vault.members ?? 1) > 1, vault.withheld != true else { return nil }
+        return vault
+    }
+
+    private func isGrouped(_ item: StreamItem, after prev: StreamItem?) -> Bool {
+        guard let prev, let author = item.card.author, prev.card.author?.id == author.id else { return false }
+        return abs(item.at - prev.at) <= 5 * 60_000
+    }
+
+    private func subtitleText(count: Int) -> String {
+        #if os(macOS)
+        if let members = liveSharedVault?.members { return "\(members) members · \(count)" }
+        return "\(count)"
+        #else
+        if let members = liveSharedVault?.members { return "\(members) members" }
+        return ""
+        #endif
+    }
+
     var body: some View {
         let all = items
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
@@ -120,9 +142,7 @@ struct JournalView: View {
                                     ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
                                         let prev = idx > 0 ? group.items[idx - 1] : nil
                                         let mine = chatRoom && item.card.author?.id == model.accountId
-                                        let grouped = item.card.author != nil
-                                            && prev?.card.author?.id == item.card.author?.id
-                                            && abs(item.at - (prev?.at ?? 0)) <= 5 * 60_000
+                                        let grouped = isGrouped(item, after: prev)
                                         PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? visible.map(\.card.id) : nil) }) {
                                             VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
                                                 BubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
@@ -329,9 +349,22 @@ struct JournalView: View {
             shown = Self.pageSize
             if isPage { model.page = .journal(f) }
         }
-        #if os(macOS)
-        .navigationSubtitle("\(all.count)")
-        #endif
+        // Poll every 4 seconds while viewing an open shared vault so group chat feels live.
+        .task(id: "\(liveSharedVault?.id ?? "")|\(scenePhase == .active)") {
+            guard liveSharedVault != nil, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { break }
+                await model.sync?.sync()
+            }
+        }
+        // Mark the open shared vault read up to its newest entry.
+        .task(id: "\(liveSharedVault?.id ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
+            guard let vault = liveSharedVault else { return }
+            let latestAt = all.map(\.card.createdAt).max() ?? 0
+            if latestAt > 0 { model.markVaultSeen(vault.id, at: latestAt) }
+        }
+        .navigationSubtitle(subtitleText(count: all.count))
     }
 
     /// The vault the journal is narrowed to, while it's locked on this device.

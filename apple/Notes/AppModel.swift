@@ -13,7 +13,37 @@ final class AppModel {
 
     private(set) var phase: Phase = .loading
     private(set) var account: Account? {
-        didSet { cachedAPI = nil }
+        didSet {
+            cachedAPI = nil
+            loadVaultSeen()
+        }
+    }
+    /// Last-seen entry timestamp per shared vault on this device, for unread badges.
+    private(set) var vaultSeen: [String: Int64] = [:]
+
+    private func loadVaultSeen() {
+        guard let id = account?.id else { vaultSeen = [:]; return }
+        let raw = UserDefaults.standard.dictionary(forKey: "vaultSeen:\(id)") as? [String: NSNumber] ?? [:]
+        vaultSeen = raw.mapValues(\.int64Value)
+    }
+
+    func markVaultSeen(_ vaultId: String, at: Int64) {
+        guard let id = account?.id, at > (vaultSeen[vaultId] ?? 0) else { return }
+        vaultSeen[vaultId] = at
+        UserDefaults.standard.set(vaultSeen.mapValues { NSNumber(value: $0) }, forKey: "vaultSeen:\(id)")
+    }
+
+    func unreadCount(for vault: Vault) -> Int {
+        guard (vault.members ?? 1) > 1, !lockedVaults.contains(vault.id), vault.withheld != true else { return 0 }
+        let seen = vaultSeen[vault.id] ?? 0
+        var count = 0
+        for card in index.live {
+            guard card.isEntry, !card.archived, !card.template else { continue }
+            guard card.vaultId == vault.id || (sharedInto[card.id]?.contains(vault.id) == true) else { continue }
+            guard let author = card.author, author.id != accountId else { continue }
+            if card.createdAt > seen { count += 1 }
+        }
+        return count
     }
     private(set) var vaults: [Vault] = []
     private(set) var shared: [SharedCard] = []

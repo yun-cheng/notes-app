@@ -135,14 +135,37 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     // Whether the stream reads like a chat, newest at the bottom.
     val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
     val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && (filter.vaultId?.let { model.vault(it)?.members ?: 1 } ?: 1) > 1
+    val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(filter) { model.replyingTo = null }
+    // Poll every 4 seconds while viewing an open shared vault so group chat feels live.
+    LaunchedEffect(liveSharedVault?.id) {
+        val vault = liveSharedVault ?: return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(4_000)
+            if (model.vault(vault.id) != null) model.sync?.sync()
+        }
+    }
+    // Mark the open shared vault read up to its newest entry.
+    LaunchedEffect(liveSharedVault?.id, all.size, all.lastOrNull()?.card?.createdAt) {
+        val vault = liveSharedVault ?: return@LaunchedEffect
+        val latestAt = all.maxOfOrNull { it.card.createdAt } ?: 0L
+        if (latestAt > 0L) model.markVaultSeen(vault.id, latestAt)
+    }
     val visible = if (chat) all.takeLast(shown) else all.take(shown)
     val locked = filter.vaultId?.takeIf { it in model.lockedVaults }?.let { model.vault(it) }
 
+    val memberLabel = liveSharedVault?.members?.let { "$it members" }
+    val subtitle = when {
+        picked.isNotEmpty() -> if (openDrawer == null && !partial) "of ${all.size}" else null
+        memberLabel != null -> if (openDrawer == null && !partial) "$memberLabel · ${all.size}" else memberLabel
+        openDrawer == null && !partial -> "${all.size}"
+        else -> null
+    }
+
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        // The count sits beside the title on a wide screen, as on the web; a phone's bar has no room for it.
-        TopBar(title, openDrawer, status = false, subtitle = if (openDrawer == null && !partial) (if (picked.isEmpty()) "${all.size}" else "of ${all.size}") else null) {
+        // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member count for shared vaults.
+        TopBar(title, openDrawer, status = false, subtitle = subtitle) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
                 TextButton(onClick = { picked = all.map { it.card.id }.toSet() }) { Text("Select all") }

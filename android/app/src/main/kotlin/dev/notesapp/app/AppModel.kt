@@ -82,6 +82,34 @@ class AppModel(private val context: Context, val site: String) {
 
     var phase by mutableStateOf(Phase.loading); private set
     var account by mutableStateOf<Account?>(null); private set
+    /** Last-seen entry timestamp per shared vault on this device, for unread badges. */
+    var vaultSeen by mutableStateOf<Map<String, Long>>(emptyMap()); private set
+
+    private fun loadVaultSeen(accountId: String) {
+        val prefs = context.getSharedPreferences("vault_seen_$accountId", Context.MODE_PRIVATE)
+        vaultSeen = prefs.all.mapNotNull { (k, v) -> (v as? Number)?.toLong()?.let { k to it } }.toMap()
+    }
+
+    fun markVaultSeen(vaultId: String, at: Long) {
+        val accId = account?.id ?: return
+        if (at <= (vaultSeen[vaultId] ?: 0L)) return
+        vaultSeen = vaultSeen + (vaultId to at)
+        context.getSharedPreferences("vault_seen_$accId", Context.MODE_PRIVATE).edit().putLong(vaultId, at).apply()
+    }
+
+    fun unreadCount(vault: Vault): Int {
+        if ((vault.members ?: 1) <= 1 || vault.id in lockedVaults || vault.withheld == true) return 0
+        val seen = vaultSeen[vault.id] ?: 0L
+        var count = 0
+        for (card in index.live) {
+            if (!card.isEntry || card.archived || card.template) continue
+            if (card.vaultId != vault.id && vault.id !in (sharedInto[card.id] ?: emptyList())) continue
+            val author = card.author ?: continue
+            if (author.id == accountId) continue
+            if (card.createdAt > seen) count++
+        }
+        return count
+    }
     var accounts by mutableStateOf<List<Account>>(emptyList()); private set
     var vaults by mutableStateOf<List<Vault>>(emptyList()); private set
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
@@ -247,6 +275,7 @@ class AppModel(private val context: Context, val site: String) {
 
     private suspend fun begin(account: Account, token: String) {
         this.account = account
+        loadVaultSeen(account.id)
         repo.setMainVault("vault-${account.id}")
         device = repo.deviceId() to deviceName
         val engine = SyncEngine(repo, ServerApi(site, token, device))
@@ -293,6 +322,7 @@ class AppModel(private val context: Context, val site: String) {
         // Its photos and files on this device: what its cards hold, read before they go.
         val held = cards.flatMap { c -> (listOf(c.content) + c.morePages).flatMap { p -> Doc.photoIds(p) + Doc.files(p).flatMap { f -> listOfNotNull(f.id, f.poster) } } }.toSet()
         account = null
+        vaultSeen = emptyMap()
         sync = null
         cards = emptyList()
         indexed = null

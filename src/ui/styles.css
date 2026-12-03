@@ -1730,3 +1730,14 @@ body:has(.viewer) .context-menu { z-index: 70; }
   background: none; color: var(--muted); cursor: pointer;
 }
 .composer__reply-close:hover { background: var(--sunken); color: var(--text); }
+.nav-item__badge {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  display: inline-grid; place-items: center; background: var(--accent); color: var(--on-accent);
+  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.page__members {
+  display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600;
+  text-decoration: none; vertical-align: middle;
+}
+.page__members:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }

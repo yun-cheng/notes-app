@@ -166,6 +166,14 @@ struct DocEditor: View {
         let endIdx = new.characters.index(startIdx, offsetBy: insertedCount)
         let slice = AttributedString(new[startIdx..<endIdx])
         let clip = PastedClip(inserted: slice, fontContext: fontContext)
+        // Autocorrect, QuickType, dictation and Undo put in more than one character too, but in the formatting of the
+        // text around it, as typing does: only a stretch formatted unlike its neighbour, or reading as Markdown, is
+        // taken for a paste.
+        if !clip.hasMarkdown, let at = p > 0 ? p - 1 : (p + insertedCount < n.count ? p + insertedCount : nil) {
+            let i = new.characters.index(new.startIndex, offsetBy: at)
+            let around = new[i..<new.characters.index(after: i)].runs.first?.attributes
+            if slice.runs.allSatisfy({ $0.attributes == around }) { return false }
+        }
         let style = PasteStyle.chosen
         let styles = clip.distinct(from: style)
         guard styles.count > 1 else { return false }

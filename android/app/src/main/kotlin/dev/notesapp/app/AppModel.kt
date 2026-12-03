@@ -334,6 +334,7 @@ class AppModel(private val context: Context, val site: String) {
     private suspend fun open(account: Account, token: String) {
         sync = null
         knownCardIds.clear()
+        knownCardsSeeded = false
         lastChatNotifiedAt.clear()
         openVaults = emptySet()
         openStacks = emptySet()
@@ -418,6 +419,7 @@ class AppModel(private val context: Context, val site: String) {
         account = null
         vaultSeen = emptyMap()
         knownCardIds.clear()
+        knownCardsSeeded = false
         lastChatNotifiedAt.clear()
         sync = null
         cards = emptyList()
@@ -539,7 +541,6 @@ class AppModel(private val context: Context, val site: String) {
         }
         if (run != refreshes) return
         indexed = marks to locked
-        val wasLoaded = loaded
         cards = all
         cardsVersion++
         index = next
@@ -548,8 +549,9 @@ class AppModel(private val context: Context, val site: String) {
         }
         loaded = true
         preview = null
-        if (!wasLoaded) {
+        if (!knownCardsSeeded) {
             knownCardIds = all.map { it.id }.toMutableSet()
+            knownCardsSeeded = true
         } else {
             val arrived = all.filter { it.id !in knownCardIds }
             for (c in all) knownCardIds.add(c.id)
@@ -565,6 +567,11 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private var knownCardIds = mutableSetOf<String>()
+    /**
+     * Whether `knownCardIds` holds the open account's cards yet: its first refresh fills it without notifying, so
+     * opening an account, or switching to one, never notifies of what was already there.
+     */
+    private var knownCardsSeeded = false
     private val lastChatNotifiedAt = mutableMapOf<String, Long>()
 
     private fun notifyNewMessages(arrived: List<Card>, currentVaults: List<Vault>, nextIndex: CardIndex, unsyncedIds: Set<String>) {

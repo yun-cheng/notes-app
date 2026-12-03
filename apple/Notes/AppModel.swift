@@ -176,6 +176,9 @@ final class AppModel {
     @ObservationIgnored private var live: LiveSync?
     @ObservationIgnored private var liveActive = true
     @ObservationIgnored private var knownCardIds: Set<String> = []
+    /// Whether `knownCardIds` holds the open account's cards yet: its first refresh fills it without notifying, so
+    /// opening an account, or switching to one, never notifies of what was already there.
+    @ObservationIgnored private var knownCardsSeeded = false
     @ObservationIgnored private var lastChatNotifiedAt: [String: Int64] = [:]
 
     func setLiveActive(_ active: Bool) {
@@ -325,6 +328,7 @@ final class AppModel {
         if let old = live { await old.stop(); live = nil }
         sync = nil
         knownCardIds = []
+        knownCardsSeeded = false
         lastChatNotifiedAt = [:]
         openVaults = []
         openStacks = []
@@ -407,6 +411,7 @@ final class AppModel {
         account = nil
         sync = nil
         knownCardIds = []
+        knownCardsSeeded = false
         lastChatNotifiedAt = [:]
         cards = []
         index = CardIndex()
@@ -517,12 +522,12 @@ final class AppModel {
         }.value
         guard run == refreshes else { return }
         indexed = (marks, locked)
-        let wasLoaded = loaded
         cards = all
         self.index = index
         loaded = true
-        if !wasLoaded {
+        if !knownCardsSeeded {
             knownCardIds = Set(all.map(\.id))
+            knownCardsSeeded = true
         } else {
             let arrived = all.filter { !knownCardIds.contains($0.id) }
             knownCardIds.formUnion(all.map(\.id))

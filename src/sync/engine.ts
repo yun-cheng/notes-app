@@ -94,8 +94,8 @@ export class SyncEngine {
     let state: SyncState = 'idle';
     try {
       // Flush offline vault creates/updates first so cards written into a new vault push cleanly right after.
-      await this.flushVaultOps();
-      const failed = await this.push();
+      const refusedOps = await this.flushVaultOps();
+      const failed = (await this.push()) + refusedOps;
       // Vaults first, so a card in a newly private vault is never shown before its lock is known.
       const [vaults, shared] = await Promise.all([this.transport.vaults(), this.transport.shared()]);
       // Newly shared cards can be older than the cursor, so pull everything again when access grows.
@@ -117,9 +117,13 @@ export class SyncEngine {
     this.publish({ state, pending: pushable.length + vaultOps.length });
   }
 
-  /** Replays queued offline vault creates, updates, and AI default changes before pushing cards. */
-  private async flushVaultOps(): Promise<void> {
+  /**
+   * Replays queued offline vault creates, updates, and AI default changes before pushing cards. Returns how many the
+   * server refused, so the sync shows it failed rather than looking done.
+   */
+  private async flushVaultOps(): Promise<number> {
     const ops = await this.repo.pendingVaultOps();
+    let refused = 0;
     for (const op of ops) {
       try {
         if (op.op === 'create') {
@@ -144,8 +148,12 @@ export class SyncEngine {
         }
       } catch (err) {
         if (err instanceof SyncOffline || err instanceof SyncAuthExpired) throw err;
-        // Drop permanent 4xx rejections so a stale op (e.g. a vault no longer owned) never blocks later syncs.
         if (err instanceof SyncHttpError && err.status >= 400 && err.status < 500) {
+          refused++;
+          // A refused create stays queued: dropping it would take the space off this device, and every card written in
+          // it with it. Any other change refused for good is dropped, so it never blocks later syncs, and the next
+          // sync puts the server's version back.
+          if (op.op === 'create') continue;
           console.error('Dropping rejected vault op', op, err);
           await this.repo.finishVaultOp(op);
           continue;
@@ -153,6 +161,7 @@ export class SyncEngine {
         throw err;
       }
     }
+    return refused;
   }
 
   /** Pushes until nothing is left that can be pushed. Returns how many records the server refused. */

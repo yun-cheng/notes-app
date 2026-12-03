@@ -67,8 +67,8 @@ public final class SyncEngine {
         var next: State = .idle
         do {
             // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
-            try await flushVaultOps()
-            let refused = try await push()
+            let refusedOps = try await flushVaultOps()
+            let refused = try await push() + refusedOps
             // Vaults first, so a card in a newly private vault is never shown before its lock is known.
             async let vaults = api.vaults()
             async let shared = api.shared()
@@ -92,9 +92,11 @@ public final class SyncEngine {
         state = next
     }
 
-    /// Replays queued offline vault creates, updates, and AI default changes before pushing cards.
-    private func flushVaultOps() async throws {
+    /// Replays queued offline vault creates, updates, and AI default changes before pushing cards. Returns how many the
+    /// server refused, so the sync shows it failed rather than looking done.
+    private func flushVaultOps() async throws -> Int {
         let ops = try await repo.pendingVaultOps()
+        var refused = 0
         for op in ops {
             do {
                 switch op.op {
@@ -128,9 +130,14 @@ public final class SyncEngine {
             } catch APIError.signedOut {
                 throw APIError.signedOut
             } catch APIError.status(let code) where (400..<500).contains(code) {
-                try await repo.finishVaultOp(op)
+                refused += 1
+                // A refused create stays queued: dropping it would take the space off this device, and every card
+                // written in it with it. Any other change refused for good is dropped, and the next sync puts the
+                // server's version back.
+                if op.op != .create { try await repo.finishVaultOp(op) }
             }
         }
+        return refused
     }
 
     /// Pushes until nothing is left that can be pushed. Returns how many records the server refused.

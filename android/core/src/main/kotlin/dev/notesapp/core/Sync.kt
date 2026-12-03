@@ -74,8 +74,8 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         var problem: String? = null
         try {
             // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
-            flushVaultOps()
-            val refused = push()
+            val refusedOps = flushVaultOps()
+            val refused = push() + refusedOps
             // Vaults first, so a card in a newly private vault is never shown before its lock is known.
             coroutineScope {
                 val vaults = async { api.vaults() }
@@ -101,8 +101,12 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         _status.value = Status(next, pending, synced, problem)
     }
 
-    /** Replays queued offline vault creates, updates, and AI default changes before pushing cards. */
-    private suspend fun flushVaultOps() {
+    /**
+     * Replays queued offline vault creates, updates, and AI default changes before pushing cards. Returns how many the
+     * server refused, so the sync shows it failed rather than looking done.
+     */
+    private suspend fun flushVaultOps(): Int {
+        var refused = 0
         for (op in repo.pendingVaultOps()) {
             try {
                 when (op.op) {
@@ -137,9 +141,15 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
             } catch (e: ApiError.SignedOut) {
                 throw e
             } catch (e: ApiError.Status) {
-                if (e.code in 400..499) repo.finishVaultOp(op) else throw e
+                if (e.code !in 400..499) throw e
+                refused++
+                // A refused create stays queued: dropping it would take the space off this device, and every card
+                // written in it with it. Any other change refused for good is dropped, and the next sync puts the
+                // server's version back.
+                if (op.op != "create") repo.finishVaultOp(op)
             }
         }
+        return refused
     }
 
     /** Pushes until nothing is left that can be pushed. Returns how many records the server refused. */

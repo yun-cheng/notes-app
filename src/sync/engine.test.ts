@@ -5,7 +5,7 @@ import type { JSONNode, TodoCard, Vault } from '../domain/types';
 import { MemoryStore } from '../storage/memoryStore';
 import { CardRepository } from '../storage/repository';
 import { jsonCodec } from '../storage/types';
-import { describeSync, syncSummary, SyncAuthExpired, SyncEngine, SyncOffline, type SyncTransport } from './engine';
+import { describeSync, syncSummary, SyncAuthExpired, SyncEngine, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
 import { PUSH_LIMIT, type PullResponse, type PushResult, type SessionInfo, type SharedResponse } from './protocol';
 
 const doc = (t: string): JSONNode => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: t }] }] });
@@ -54,12 +54,14 @@ function createServer() {
         if (!t.online) throw new SyncOffline();
         const res = await app.request('/api/vaults', { method: 'POST', headers: { cookie }, body: JSON.stringify(input) }, env);
         if (res.status === 401) throw new SyncAuthExpired();
+        if (!res.ok) throw new SyncHttpError(res.status, await res.text());
         return (await res.json()) as Vault;
       },
       async updateVault(id: string, changes: Record<string, unknown>) {
         if (!t.online) throw new SyncOffline();
         const res = await app.request(`/api/vaults/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { cookie }, body: JSON.stringify(changes) }, env);
         if (res.status === 401) throw new SyncAuthExpired();
+        if (!res.ok) throw new SyncHttpError(res.status, await res.text());
         return (await res.json()) as Vault;
       },
       async updateAiDefaultAccess(default_access: 'off' | 'read' | 'write') {
@@ -433,6 +435,50 @@ describe('vaults across devices', () => {
     await mac.engine.sync();
     expect((await mac.store.listVaults()).find((v) => v.id === vault.id)?.name).toBe('Kyoto Trip');
     expect((await mac.cards()).map((c) => ({ title: c.title, vaultId: c.vaultId }))).toEqual([{ title: 'Book Shinkansen', vaultId: vault.id }]);
+  });
+});
+
+describe('vaults the server refuses', () => {
+  it('keeps a space made offline, and what was written in it, when the server refuses to make it', async () => {
+    const server = createServer();
+    const ann = await server.signIn('ann');
+    const ben = await server.signIn('ben');
+    // Ben already has a space with the ID Ann's phone picks, so the server refuses hers.
+    await server.app.request('/api/vaults', { method: 'POST', headers: { cookie: ben.cookie }, body: JSON.stringify({ id: 'taken-space-id', name: 'Ben' }) }, server.env);
+    const phone = await createDevice(ann.info.vaults, server.transport(ann.cookie));
+    const vault = await phone.repo.createVaultLocal(ann.info.user.id, { id: 'taken-space-id', name: 'Trip' });
+    await phone.repo.createNote({ title: 'Book Shinkansen', vaultId: vault.id });
+    await phone.engine.sync();
+    expect(phone.engine.getStatus().state).toBe('error');
+    await phone.engine.sync();
+    expect((await phone.store.listVaults()).map((v) => v.name)).toContain('Trip');
+    expect(await phone.titles()).toEqual(['Book Shinkansen']);
+  });
+
+  it('says the sync failed when a change to a space is refused, and takes the server\'s version back', async () => {
+    const { phone, info } = await twoDevices();
+    await phone.engine.sync();
+    const main = info.vaults.find((v) => v.id === `vault-${info.user.id}`)!;
+    // The main space can't take a PIN.
+    await phone.repo.updateVaultLocal(main.id, { pin: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 100_000 } });
+    await phone.engine.sync();
+    expect(phone.engine.getStatus().state).toBe('error');
+    await phone.engine.sync();
+    expect(phone.engine.getStatus().state).toBe('idle');
+    expect((await phone.store.listVaults()).find((v) => v.id === main.id)?.lock).toBe('none');
+  });
+
+  it('keeps a space pinned before it reached the server', async () => {
+    const { phone, mac, info } = await twoDevices();
+    phone.transport.online = false;
+    const vault = await phone.repo.createVaultLocal(info.user.id, { id: 'offline-vault-trip', name: 'Trip' });
+    await phone.repo.updateVaultLocal(vault.id, { pinned_at: 1234, notify: { mode: 'replies' } });
+    phone.transport.online = true;
+    await phone.engine.sync();
+    await phone.engine.sync();
+    expect((await phone.store.listVaults()).find((v) => v.id === vault.id)?.pinned_at).toBe(1234);
+    await mac.engine.sync();
+    expect((await mac.store.listVaults()).find((v) => v.id === vault.id)?.pinned_at).toBe(1234);
   });
 });
 

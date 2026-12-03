@@ -138,6 +138,10 @@ export interface VaultInput {
   encryption?: AnyEncryption | null;
   ai_access?: AiAccessSetting;
   members_need_pin?: boolean;
+  /** What a device set on a vault it made offline, before the vault reached the server. */
+  notify?: VaultNotify | null;
+  chat?: VaultChatSettings | null;
+  pinned_at?: number | null;
 }
 
 const CLIENT_VAULT_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -161,10 +165,28 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
   await db.batch([
     db
       .prepare(
-        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, encryption, members_need_pin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, encryption, members_need_pin, chat_settings, only_admins_post) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(id, userId, name, pin ? 'pin' : 'none', aiAccess, override, now, pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, pin && input.hidden ? 1 : 0, encryption, membersNeedPin),
-    db.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(id, userId),
+      .bind(
+        id,
+        userId,
+        name,
+        pin ? 'pin' : 'none',
+        aiAccess,
+        override,
+        now,
+        pin?.salt ?? null,
+        pin?.hash ?? null,
+        pin?.iterations ?? null,
+        pin && input.hidden ? 1 : 0,
+        encryption,
+        membersNeedPin,
+        input.chat ? JSON.stringify(input.chat) : null,
+        input.chat?.onlyAdminsPost ? 1 : 0,
+      ),
+    db
+      .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at) VALUES (?, ?, 'owner', ?, ?)`)
+      .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null),
   ]);
   return (await listVaults(db, userId)).find((v) => v.id === id)!;
 }
@@ -383,6 +405,9 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
         encryption: input.encryption ?? null,
         ai_access: input.ai_access,
         members_need_pin: input.members_need_pin,
+        notify: input.notify,
+        chat: input.chat,
+        pinned_at: input.pinned_at,
       },
       now(),
     );

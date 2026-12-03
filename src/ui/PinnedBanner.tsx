@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useUndo } from './useUndo';
+import { usePermissions } from './viewOnly';
 
 type Entry = NoteCard | TodoCard;
 
@@ -18,7 +19,8 @@ function pinPreview(entry: Entry): string {
 /**
  * Telegram-style pinned message bar shown at the top of a vault when one or more entries are pinned.
  * Clicking jumps smoothly to the shown pinned entry (and cycles when there are multiple); an "All"
- * button lists every pinned message so any of them can be jumped to or unpinned.
+ * button lists every pinned message so any of them can be jumped to or unpinned. Each is unpinned only where its own
+ * space lets this account pin: one shared in from another space goes by that space's role, as its entry menu does.
  */
 export function PinnedBanner({
   pinned,
@@ -30,6 +32,8 @@ export function PinnedBanner({
   canUnpin: boolean;
 }) {
   const { repo } = useCards();
+  const may = usePermissions();
+  const mayUnpin = (entry: Entry) => canUnpin && may(entry).pin;
   const toast = useToast();
   const { undoButton } = useUndo();
   const [index, setIndex] = useState(0);
@@ -88,7 +92,7 @@ export function PinnedBanner({
             <Icon name="list" size={15} />
           </button>
         )}
-        {canUnpin && (
+        {mayUnpin(current) && (
           <button
             type="button"
             className="pinned-banner__btn"
@@ -124,7 +128,7 @@ export function PinnedBanner({
                     >
                       <span className="pinned-list__text">{pinPreview(entry)}</span>
                     </button>
-                    {canUnpin && (
+                    {mayUnpin(entry) && (
                       <button
                         type="button"
                         className="btn btn--quiet"

@@ -1,7 +1,7 @@
 import { isGroupName, isTagGroup, settleTags, withTag } from '../src/domain/tagGroups';
 import { tagsForStatus } from '../src/domain/board';
 import { offeredIn, tagNamedIn } from '../src/domain/tagScope';
-import { buildIndex, type CardIndex } from '../src/domain/cardIndex';
+import { buildIndex, updateIndex, type CardIndex } from '../src/domain/cardIndex';
 import { cardPages, displayTitle, linkedCardIds, plainText, walk } from '../src/domain/content';
 import { isStack, stackEntries, stackPlan, stacksOf } from '../src/domain/stacks';
 import { isDateKey, isTimeKey, toDateKey } from '../src/domain/dates';
@@ -150,8 +150,17 @@ async function loadOpenShares(
   return { sharedInto, sharedCardIds };
 }
 
+/** The most cards the AI cache keeps across accounts: about 20,000 parsed cards is tens of MB of a Worker's 128. */
+const MAX_CACHED_CARDS = 20_000;
+
+/** How often a warm cache counts the account's cards again, even with no write marked. */
+const FULL_CHECK_MS = 60_000;
+
 interface CachedScope {
   vaultsKey: string;
+  /** `users.live_mark` when the cards were last checked, and when that was. */
+  liveMark: number;
+  checkedAt: number;
   maxSeq: number;
   rowCount: number;
   /**
@@ -161,9 +170,30 @@ interface CachedScope {
   uncounted: number;
   closedSet: Set<string>;
   cardsById: Map<string, Card>;
+  /** The same cards sorted by ID, which `updateIndex` compares to work out the index from the last one. */
+  sorted: Card[];
   records: Map<string, CardRecord>;
   sharedInto: Map<string, string[]>;
   index: CardIndex;
+}
+
+const byId = (a: Card, b: Card) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** `cards` (sorted by ID) with `changed` put in their places, as a new array. */
+function withChanged(cards: readonly Card[], changed: readonly Card[]): Card[] {
+  const out = cards.slice();
+  for (const card of changed) {
+    let lo = 0;
+    let hi = out.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (out[mid].id < card.id) lo = mid + 1;
+      else hi = mid;
+    }
+    if (out[lo]?.id === card.id) out[lo] = card;
+    else out.splice(lo, 0, card);
+  }
+  return out;
 }
 
 /** Each account's cards as last read for its AI apps, in this Worker's memory, incrementally updated by `seq`. */
@@ -181,19 +211,9 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
   if (!withCards) return { vaults, all, index: buildIndex([], new Set()), records: new Map(), sharedInto: new Map() };
 
   const ids = all.map((v) => v.id);
-  const [latest, sharesMeta] = await Promise.all([
-    ids.length
-      ? open.length
-        ? db
-            .prepare(
-              `SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards
-               WHERE vault_id IN (${marks(ids)})
-                  OR id IN (SELECT card_id FROM card_shares WHERE target_type = 'vault' AND target_id IN (${marks(open)}))`,
-            )
-            .bind(...ids, ...open)
-            .first<{ seq: number | null; n: number }>()
-        : db.prepare(`SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards WHERE vault_id IN (${marks(ids)})`).bind(...ids).first<{ seq: number | null; n: number }>()
-      : Promise.resolve(null),
+  const [mark, sharesMeta] = await Promise.all([
+    // Bumped by every write this account can see (`notifyVaultMembers`): while it holds, the cards kept are current.
+    db.prepare(`SELECT live_mark FROM users WHERE id = ?`).bind(userId).first<{ live_mark: number }>(),
     // How many of the shares into an open vault the AI may read now (as `loadOpenShares` picks them): their home
     // vault being locked, encrypted or opened to AI, or the card moving to another, changes it, and reloads.
     open.length
@@ -210,10 +230,31 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
       : Promise.resolve(null),
   ]);
   const vaultsKey = JSON.stringify([all, sharesMeta?.n ?? 0, sharesMeta?.at ?? 0, sharesMeta?.readable ?? 0, sharesMeta?.homes ?? '']);
+  const liveMark = mark?.live_mark ?? 0;
+  const kept = scopes.get(userId);
+  const checkedAt = Date.now();
+  // A cache hit reads one row, not every card. The cards are counted again at least once a minute all the same, in
+  // case a write was ever missed.
+  if (kept && kept.vaultsKey === vaultsKey && kept.liveMark === liveMark && checkedAt - kept.checkedAt < FULL_CHECK_MS) {
+    return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
+  }
+  const latest = ids.length
+    ? open.length
+      ? await db
+          .prepare(
+            `SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards
+             WHERE vault_id IN (${marks(ids)})
+                OR id IN (SELECT card_id FROM card_shares WHERE target_type = 'vault' AND target_id IN (${marks(open)}))`,
+          )
+          .bind(...ids, ...open)
+          .first<{ seq: number | null; n: number }>()
+      : await db.prepare(`SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards WHERE vault_id IN (${marks(ids)})`).bind(...ids).first<{ seq: number | null; n: number }>()
+    : null;
   const latestSeq = latest?.seq ?? 0;
   const latestCount = latest?.n ?? 0;
-  const kept = scopes.get(userId);
   if (kept && kept.vaultsKey === vaultsKey && kept.maxSeq === latestSeq && kept.rowCount === latestCount) {
+    kept.liveMark = liveMark;
+    kept.checkedAt = checkedAt;
     return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
   }
 
@@ -237,21 +278,28 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
           .all<RawCardRow>()
       : { results: [] as RawCardRow[] };
     const openSet = new Set(open);
+    const changed: Card[] = [];
     for (const row of delta) {
       if (closedSet.has(row.vault_id)) {
         kept.records.delete(row.id);
-        kept.cardsById.set(row.id, lockedPlaceholder(row.id, row.vault_id));
+        changed.push(lockedPlaceholder(row.id, row.vault_id));
       } else if ((openSet.has(row.vault_id) || kept.sharedInto.has(row.id)) && !row.payload.startsWith('e1:')) {
         const { record, card } = rowToCard(row);
         kept.records.set(row.id, record);
-        kept.cardsById.set(row.id, card);
+        changed.push(card);
       }
     }
+    for (const card of changed) kept.cardsById.set(card.id, card);
     // Otherwise a card went out of reach unseen: read everything again, below.
     if (latestCount - kept.cardsById.size === kept.uncounted) {
       kept.maxSeq = latestSeq;
       kept.rowCount = latestCount;
-      kept.index = buildIndex([...kept.cardsById.values()], closedSet);
+      kept.liveMark = liveMark;
+      kept.checkedAt = checkedAt;
+      // Only what changed is worked into the index, rather than building it again from every card.
+      const sorted = withChanged(kept.sorted, changed);
+      kept.index = updateIndex(kept.index, kept.sorted, sorted, closedSet);
+      kept.sorted = sorted;
       scopes.delete(userId);
       scopes.set(userId, kept);
       return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
@@ -289,11 +337,19 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
     if (records.has(id)) continue;
     cardsById.set(id, lockedPlaceholder(id, vault_id));
   }
-  const index = buildIndex([...cardsById.values()], closedSet);
+  const sorted = [...cardsById.values()].sort(byId);
+  const index = buildIndex(sorted, closedSet);
   scopes.delete(userId);
-  scopes.set(userId, { vaultsKey, maxSeq: latestSeq, rowCount: latestCount, uncounted: latestCount - cardsById.size, closedSet, cardsById, records, sharedInto, index });
-  // A few accounts' at most, the least recently used let go.
-  while (scopes.size > 20) scopes.delete(scopes.keys().next().value!);
+  scopes.set(userId, { vaultsKey, liveMark, checkedAt, maxSeq: latestSeq, rowCount: latestCount, uncounted: latestCount - cardsById.size, closedSet, cardsById, sorted, records, sharedInto, index });
+  // A few accounts' at most, and not more cards in all than a Worker's memory holds comfortably (each kept as its
+  // stored text and parsed), the least recently used let go first.
+  let held = 0;
+  for (const scope of scopes.values()) held += scope.cardsById.size;
+  while (scopes.size > 1 && (scopes.size > 20 || held > MAX_CACHED_CARDS)) {
+    const oldest = scopes.keys().next().value!;
+    held -= scopes.get(oldest)!.cardsById.size;
+    scopes.delete(oldest);
+  }
   return { vaults, all, index, records, sharedInto };
 }
 

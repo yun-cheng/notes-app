@@ -92,11 +92,11 @@ export function ConnectPage() {
                 Currently open to AI: {vaultSummary(reachable)}.
               </p>
             ) : (
-              <p className="connect__warn">No vault is open to AI yet, so {client.name} will see nothing until you turn it on.</p>
+              <p className="connect__warn">No space is open to AI yet, so {client.name} will see nothing until you turn it on.</p>
             )}
             <p className="prose-note">
-              You can set a default for all open vaults or change individual vaults any time in{' '}
-              <Link to="/settings">Backup &amp; settings</Link>. Private vaults default to off, and end-to-end encrypted vaults are never visible to AI. Every
+              You can set a default for all open spaces or change individual spaces any time in{' '}
+              <Link to="/settings">Backup &amp; settings</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
               change it makes is kept in history, marked as made by {client.name}, and can be undone.
             </p>
 
@@ -193,7 +193,7 @@ export function AiAppsSection() {
   return (
     <Section title="AI apps">
       <p className="prose-note">
-        Claude and other AI apps can read and edit vaults you open to them. In the app, add a custom connector (in Claude: Settings, Connectors) with this address:
+        Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector (in Claude: Settings, Connectors) with this address:
       </p>
       <div className="lock-panel__row vault-gap">
         <input className="text-input" readOnly value={mcpUrl()} aria-label="Connector address" onFocus={(e) => e.target.select()} />
@@ -204,11 +204,11 @@ export function AiAppsSection() {
 
       <div className="ai-field vault-gap">
         <label className="field-row">
-          Default for open vaults
+          Default for open spaces
           <select
             value={shownDefault}
             disabled={savingDefault}
-            aria-label="Default AI access for open vaults"
+            aria-label="Default AI access for open spaces"
             onChange={(e) => void changeDefault(e.target.value as AiAccess)}
           >
             <option value="off">Off</option>
@@ -217,7 +217,7 @@ export function AiAppsSection() {
           </select>
         </label>
         <p className="prose-note">
-          Applies to every unlocked vault you own, including new ones, unless you choose otherwise below. Private vaults default to off; end-to-end encrypted vaults are always off.
+          Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.
         </p>
       </div>
 
@@ -227,8 +227,8 @@ export function AiAppsSection() {
             <input
               className="text-input ai-vaults__filter"
               value={filter}
-              placeholder="Filter vaults…"
-              aria-label="Filter vaults"
+              placeholder="Filter spaces…"
+              aria-label="Filter spaces"
               onChange={(e) => setFilter(e.target.value)}
             />
           )}
@@ -237,23 +237,23 @@ export function AiAppsSection() {
               <AiAccessField key={v.id} vault={v} defaultAccess={shownDefault} compact />
             ))}
           </div>
-          {query && !shownVaults.length && <p className="prose-note">No vault matches "{filter}".</p>}
+          {query && !shownVaults.length && <p className="prose-note">No space matches "{filter}".</p>}
         </div>
       )}
 
       {lockedPrivateCount > 0 && (
         <p className="prose-note vault-gap">
-          {plural(lockedPrivateCount, 'locked private vault')} — unlock {lockedPrivateCount === 1 ? 'it' : 'them'} first to change AI access (off by default).
+          {plural(lockedPrivateCount, 'locked private space')} — unlock {lockedPrivateCount === 1 ? 'it' : 'them'} first to change AI access (off by default).
         </p>
       )}
       {encryptedCount > 0 && (
         <p className="prose-note vault-gap">
-          {plural(encryptedCount, 'encrypted vault')} {encryptedCount === 1 ? 'is' : 'are'} always off.
+          {plural(encryptedCount, 'encrypted space')} {encryptedCount === 1 ? 'is' : 'are'} always off.
         </p>
       )}
       {sharedOpen.length > 0 && (
         <p className="prose-note vault-gap">
-          Shared vaults open to AI (read only): {sharedOpen.map((v) => v.name).join(', ')}.
+          Shared spaces open to AI (read only): {sharedOpen.map((v) => v.name).join(', ')}.
         </p>
       )}
 

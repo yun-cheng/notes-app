@@ -93,7 +93,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       { id: 'go-templates', group: 'Go to', label: 'Templates', icon: 'template', keywords: 'template copy reuse checklist', run: go(journalPath({ template: true })) },
       { id: 'go-search', group: 'Go to', label: 'Search', icon: 'search', keywords: 'find', run: go('/search') },
       { id: 'go-tags', group: 'Go to', label: 'All tags', icon: 'tag', keywords: 'labels folders', run: go('/tags') },
-      { id: 'go-vaults', group: 'Go to', label: 'Vaults', icon: 'lock', keywords: 'private pin members', run: go('/vaults') },
+      { id: 'go-vaults', group: 'Go to', label: 'Spaces', icon: 'lock', keywords: 'private pin members', run: go('/vaults') },
       { id: 'go-settings', group: 'Go to', label: 'Backup & settings', icon: 'settings', keywords: 'export import ai photos account sign out', run: go('/settings') },
       { id: 'undo', group: 'Edit', label: 'Undo', hint: `${MOD}Z`, icon: 'undo', keywords: 'take back revert last change', run: () => void undo() },
       { id: 'redo', group: 'Edit', label: 'Redo', hint: REDO_KEYS, icon: 'redo', keywords: 'put back again', run: () => void redo() },
@@ -121,7 +121,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: `tag-${tag.id}`, group: 'Filter', label: g ? `${g.title}: ${tag.title}` : `#${tag.title}`, icon: 'tag', keywords: `tag folder #${tag.title}`, run: narrow({ tagId: tag.id }) });
     }
     for (const vault of sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)))) {
-      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Vault: ${vault.name}`, icon: locked.has(vault.id) ? 'lock' : undefined, keywords: 'vault private unlock', run: narrow({ vaultId: vault.id }) });
+      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Vault: ${vault.name}`, icon: locked.has(vault.id) ? 'lock' : undefined, keywords: 'space vault private unlock', run: narrow({ vaultId: vault.id }) });
     }
     for (const links of Object.keys(LINK_STYLES) as LinkStyle[]) {
       all.push({ id: `links-${links}`, group: 'Display', label: `Link previews: ${LINK_STYLES[links].toLowerCase()}`, icon: 'link', keywords: 'url web card preview style', run: () => setDisplayPrefs({ links }) });
@@ -146,7 +146,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     }
     const unlocked = vaults.filter((v) => v.lock === 'pin' && !locked.has(v.id));
     if (unlocked.length) {
-      all.push({ id: 'lock-all', group: 'Vaults', label: 'Lock private vaults', icon: 'lock', keywords: 'close hide pin', run: () => locks.lockAll() });
+      all.push({ id: 'lock-all', group: 'Spaces', label: 'Lock private spaces', icon: 'lock', keywords: 'close hide pin', run: () => locks.lockAll() });
     }
     return all;
   })();
@@ -171,7 +171,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       void saveText(text, { todo }).then((result) => {
         if (result.saved) toast(result.saved === 1 ? 'Saved to the journal' : `Saved ${result.saved} entries to the journal`, { action: { label: 'Show', run: () => void navigate('/journal') } });
         else if (result.unlock) {
-          toast('Unlock the vault first, then save it again.', { action: { label: 'Unlock', run: () => void navigate(journalPath({ vaultId: result.unlock })) } });
+          toast('Unlock the space first, then save it again.', { action: { label: 'Unlock', run: () => void navigate(journalPath({ vaultId: result.unlock })) } });
         }
       }, (err: unknown) => {
         console.error('Saving failed', err);

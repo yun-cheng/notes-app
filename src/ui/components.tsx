@@ -469,7 +469,7 @@ export function VaultField({ card, compact = false }: { card: Card; compact?: bo
   if (!vaultMove) return null;
   const { options, move } = vaultMove;
   const select = (
-    <select className={compact ? 'vault-select' : undefined} value={card.vaultId} aria-label={compact ? 'Vault' : undefined} title={compact ? 'Move to another vault' : undefined} onChange={(e) => move(e.target.value)}>
+    <select className={compact ? 'vault-select' : undefined} value={card.vaultId} aria-label={compact ? 'Space' : undefined} title={compact ? 'Move to another space' : undefined} onChange={(e) => move(e.target.value)}>
       {options.map((v) => (
         <option key={v.id} value={v.id}>
           {v.name}
@@ -481,7 +481,7 @@ export function VaultField({ card, compact = false }: { card: Card; compact?: bo
   return (
     <div className="field-row">
       <label>
-        Vault
+        Space
         <select value={card.vaultId} onChange={(e) => move(e.target.value)}>
           {options.map((v) => (
             <option key={v.id} value={v.id}>

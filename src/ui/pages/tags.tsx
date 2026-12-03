@@ -120,7 +120,7 @@ export function TagsPage() {
       </Section>
 
       <Section title={groups.length ? 'Other tags' : 'Tags'}>
-        <p className="prose-note">A tag is kept to the vaults you pick: it's offered only on entries there, and everyone in them has it. One for all vaults is offered everywhere, and only you see it.</p>
+        <p className="prose-note">A tag is kept to the spaces you pick: it's offered only on entries there, and everyone in them has it. One for all spaces is offered everywhere, and only you see it.</p>
         <form className="quick-add" onSubmit={submit}>
           <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New tag" aria-label="New tag" enterKeyHint="done" />
           {homes.length > 0 && <ScopeSelect value={scope} vaults={homes} label="Where the new tag can go" onChange={setScope} />}
@@ -193,7 +193,7 @@ function ScopeSelect({ value, vaults, label, onChange }: { value: string; vaults
           {v.name}
         </option>
       ))}
-      <option value="">All vaults</option>
+      <option value="">All spaces</option>
     </select>
   );
 }
@@ -211,7 +211,7 @@ function useSetTagVaults() {
   const toast = useToast();
   const latest = useRef({ index, sharedInto, vaults });
   latest.current = { index, sharedInto, vaults };
-  const names = (ids: string[] | null) => (ids ? ids.map((id) => latest.current.vaults.find((v) => v.id === id)?.name ?? 'a vault').join(', ') : 'all vaults');
+  const names = (ids: string[] | null) => (ids ? ids.map((id) => latest.current.vaults.find((v) => v.id === id)?.name ?? 'a space').join(', ') : 'all spaces');
 
   const change = async (id: string, next: string[] | null) => {
     const tag = latest.current.index.byId.get(id);
@@ -229,7 +229,7 @@ function useSetTagVaults() {
     await engine.sync();
   };
   const failed = (err: unknown) =>
-    toast(err instanceof SyncOffline ? 'Offering a tag in more than one vault needs a connection.' : "That didn't work. A new tag can go in more vaults once it has synced.");
+    toast(err instanceof SyncOffline ? 'Offering a tag in more than one space needs a connection.' : "That didn't work. A new tag can go in more spaces once it has synced.");
 
   return async (tag: TagCard, next: string[] | null) => {
     const before = tagVaults(tag, latest.current.sharedInto);
@@ -251,7 +251,7 @@ function TagScope({ tag }: { tag: TagCard }) {
   const { open, root, toggle, close } = usePopover();
   const current = tagVaults(tag, sharedInto);
   const vaultOf = (id: string) => vaults.find((v) => v.id === id);
-  const label = current ? current.map((id) => vaultOf(id)?.name ?? 'a vault').join(', ') : 'All vaults';
+  const label = current ? current.map((id) => vaultOf(id)?.name ?? 'a space').join(', ') : 'All spaces';
   if (!can(tag).manage || !homes.length || current?.some((id) => !homes.some((v) => v.id === id))) return <span className="tag-scope tag-scope--fixed">{label}</span>;
 
   const pick = (v: Vault) => {
@@ -263,7 +263,7 @@ function TagScope({ tag }: { tag: TagCard }) {
   };
   return (
     <div ref={root} className="tag-color tag-scope-menu">
-      <button type="button" className="vault-select tag-scope" aria-haspopup="menu" aria-expanded={!!open} aria-label={`Where ${tag.title} is offered: ${label}`} title="Which vaults offer it" onClick={toggle}>
+      <button type="button" className="vault-select tag-scope" aria-haspopup="menu" aria-expanded={!!open} aria-label={`Where ${tag.title} is offered: ${label}`} title="Which spaces offer it" onClick={toggle}>
         {label}
       </button>
       {open && (
@@ -283,7 +283,7 @@ function TagScope({ tag }: { tag: TagCard }) {
           </div>
           <div className="style-menu__group">
             <button type="button" role="menuitemradio" aria-checked={!current} onClick={() => { if (current) void setVaults(tag, null); close(); }}>
-              All vaults
+              All spaces
             </button>
           </div>
         </div>

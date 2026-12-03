@@ -20,7 +20,7 @@ export function RecoveryKeyDialog({ recoveryKey, onClose }: { recoveryKey: strin
           <h2>Your recovery key</h2>
         </div>
         <p className="prose-note">
-          If you forget this vault's PIN, this key is the only way back in. It is shown once and not stored anywhere, not even on the server. Write it down or keep it in
+          If you forget this space's PIN, this key is the only way back in. It is shown once and not stored anywhere, not even on the server. Write it down or keep it in
           a password manager.
         </p>
         <p className="recovery-key" aria-label="Recovery key">

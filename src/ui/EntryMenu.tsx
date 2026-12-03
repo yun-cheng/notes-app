@@ -405,8 +405,8 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
   }
   if (panel === 'vaults') {
     return (
-      <ContextMenu at={at} label="Vaults" onClose={onClose} layout={panel}>
-        <PanelHeader title="Vaults" onBack={() => setPanel(null)} />
+      <ContextMenu at={at} label="Spaces" onClose={onClose} layout={panel}>
+        <PanelHeader title="Spaces" onBack={() => setPanel(null)} />
         <VaultChoices card={card} onMoved={onClose} />
       </ContextMenu>
     );

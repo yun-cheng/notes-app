@@ -374,7 +374,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     <>
       {unlock && locked.has(unlock) && (
         <div className="composer__unlock">
-          <p>{vaults.find((v) => v.id === unlock)?.name ?? 'That vault'} is locked. Unlock it, then save again.</p>
+          <p>{vaults.find((v) => v.id === unlock)?.name ?? 'That space'} is locked. Unlock it, then save again.</p>
           <LockPanel vaultId={unlock} />
         </div>
       )}

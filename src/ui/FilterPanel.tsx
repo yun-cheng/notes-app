@@ -255,9 +255,9 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
         <span className="chip filter-chip is-set">
           <span className="filter-chip__value">
             <Icon name={(vaults.find((v) => v.id === filter.vaultId)?.members ?? 1) > 1 ? 'comment' : 'vault'} size={13} />
-            {vaults.find((v) => v.id === filter.vaultId)?.name ?? 'Vault'}
+            {vaults.find((v) => v.id === filter.vaultId)?.name ?? 'Space'}
           </span>
-          <Link className="filter-chip__clear" to={path(without('vaultId'))} aria-label="Remove the vault filter" title="Remove this filter">
+          <Link className="filter-chip__clear" to={path(without('vaultId'))} aria-label="Remove the space filter" title="Remove this filter">
             ×
           </Link>
         </span>
@@ -629,9 +629,9 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
         )}
 
         {activeTab === 'vaults' && (
-          <nav aria-label="Vaults" className="sidebar__vaults">
+          <nav aria-label="Spaces" className="sidebar__vaults">
             {shownVaults.length > 1 && (
-              <div className="folder-tabs" role="tablist" aria-label="Chat folders">
+              <div className="folder-tabs" role="tablist" aria-label="Folders">
                 {folderTabs.map((tab) => (
                   <button
                     key={tab.id}
@@ -647,8 +647,8 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
                 <button
                   type="button"
                   className="folder-tab folder-tab--add"
-                  aria-label="Manage chat folders"
-                  title="Manage chat folders"
+                  aria-label="Manage folders"
+                  title="Manage folders"
                   onClick={() => setFoldersOpen(true)}
                 >
                   <Icon name="plus" size={12} />
@@ -698,7 +698,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
                     className={`nav-chat__pin${pinned ? ' is-pinned' : ''}`}
                     aria-pressed={pinned}
                     aria-label={pinned ? `Unpin ${v.name}` : `Pin ${v.name}`}
-                    title={pinned ? 'Unpin vault' : 'Pin vault to top'}
+                    title={pinned ? 'Unpin space' : 'Pin space to top'}
                     onClick={togglePin}
                   >
                     <Icon name="pin" size={13} />
@@ -706,10 +706,10 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
                 </div>
               );
             })}
-            {filteredVaults.length === 0 && <div className="nav-chat__empty">No vaults in this folder.</div>}
+            {filteredVaults.length === 0 && <div className="nav-chat__empty">No spaces in this folder.</div>}
             <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
               <span className="nav-item__pad" />
-              <span>Manage vaults</span>
+              <span>Manage spaces</span>
             </Link>
           </nav>
         )}
@@ -750,7 +750,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
 type SidebarTab = 'vaults' | 'views' | 'tags';
 const SIDEBAR_TAB_KEY = 'notes-app:sidebar-tab';
 const SIDEBAR_TABS: readonly { id: SidebarTab; label: string; icon: IconName }[] = [
-  { id: 'vaults', label: 'Vaults', icon: 'vault' },
+  { id: 'vaults', label: 'Spaces', icon: 'vault' },
   { id: 'views', label: 'Views', icon: 'notes' },
   { id: 'tags', label: 'Tags', icon: 'tag' },
 ];
@@ -812,8 +812,8 @@ export function FilterSheetButton({ filter }: { filter: Pick<StreamFilter, 'tagI
       <button
         type="button"
         className={`icon-btn only-mobile${filter.tagId || filter.vaultId ? ' is-active' : ''}`}
-        aria-label="Tags and vaults"
-        title="Tags and vaults"
+        aria-label="Tags and spaces"
+        title="Tags and spaces"
         onClick={() => setOpen(true)}
       >
         <Icon name="filter" />
@@ -828,7 +828,7 @@ export function FilterSheet({ onClose }: { onClose: () => void }) {
   // On the page itself, not in the title bar that opens it, whose own layer kept the tab bar and the rail above it.
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog filter-sheet" role="dialog" aria-label="Tags and vaults">
+      <div className="dialog filter-sheet" role="dialog" aria-label="Tags and spaces">
         <FilterPanel onPick={onClose} />
         <div className="note-sheet__bar">
           <span className="note-sheet__spacer" />

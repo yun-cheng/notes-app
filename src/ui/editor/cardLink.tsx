@@ -24,7 +24,7 @@ function CardLinkView({ node }: ReactNodeViewProps) {
   const label = String(node.attrs.label || 'Untitled');
   if (index.lockedCards.has(id)) {
     return (
-      <NodeViewWrapper as="span" className="card-link card-link--dead" title="This card is in a locked vault">
+      <NodeViewWrapper as="span" className="card-link card-link--dead" title="This card is in a locked space">
         Locked
       </NodeViewWrapper>
     );

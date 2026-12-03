@@ -320,7 +320,7 @@ function DayAgenda({ day, all }: { day: string; all: Span[] }) {
   const add = async () => {
     if (!text.trim()) return;
     const result = await saveText(text, { todo: true, due: day });
-    if (result.unlock) toast('Unlock the vault first.');
+    if (result.unlock) toast('Unlock the space first.');
     else if (result.saved) setText('');
   };
 

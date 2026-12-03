@@ -87,15 +87,15 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
   // Drawn on the page itself, not inside the sidebar that opens it, whose own layer would keep it under the journal.
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog folder-dialog" role="dialog" aria-modal="true" aria-label="Chat folders">
+      <div className="dialog folder-dialog" role="dialog" aria-modal="true" aria-label="Folders">
         <div className="dialog__head">
-          <h2>Chat folders</h2>
+          <h2>Folders</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
             <Icon name="close" size={18} />
           </button>
         </div>
 
-        <p className="prose-note">Group vaults and shared rooms into custom tabs. Synced across all your devices.</p>
+        <p className="prose-note">Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.</p>
 
         {chatFolders.length > 0 && (
           <div className="folder-list">

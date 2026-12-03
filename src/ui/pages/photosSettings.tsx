@@ -68,7 +68,7 @@ export function PhotosSection() {
   return (
     <Section title="Photos and files">
       <p className="prose-note">
-        Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the vault's owner. The app can
+        Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner. The app can
         only see files it created there.
       </p>
       {offline && <p className="prose-note vault-gap">Connect to the internet to see whether Google Drive is connected.</p>}

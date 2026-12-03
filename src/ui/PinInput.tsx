@@ -44,7 +44,7 @@ export function PinStrength({ pin }: { pin: string }) {
   if (!within) return null;
   return (
     <p className="prose-note pin-strength" role="status">
-      Anyone with a copy of the server’s data could find a PIN like this in {within}, by trying them all. A longer one, or a few words, keeps the vault safe for years.
+      Anyone with a copy of the server’s data could find a PIN like this in {within}, by trying them all. A longer one, or a few words, keeps the space safe for years.
     </p>
   );
 }

@@ -91,7 +91,7 @@ export function LockedVault({ vault }: { vault: Vault }) {
     menu.close();
     setRecoveryKey('');
     if (member) ask('newPin', 'Your PIN held your copy of its key. With a new one, you ask its owner again, and see nothing in it until they let you in once more.', 'Type a new PIN below.');
-    else ask('key', 'Type your recovery key below: the one shown when this vault was encrypted.');
+    else ask('key', 'Type your recovery key below: the one shown when this space was encrypted.');
   };
 
   const options =
@@ -118,7 +118,7 @@ export function LockedVault({ vault }: { vault: Vault }) {
         {said.map((s) => (
           <Said key={s.id} text={s.text} alert />
         ))}
-        {weak && <Said text={`Anyone with a copy of the server’s data could find a PIN like this in ${weak}, by trying them all. A longer one, or a few words, keeps the vault safe for years.`} />}
+        {weak && <Said text={`Anyone with a copy of the server’s data could find a PIN like this in ${weak}, by trying them all. A longer one, or a few words, keeps the space safe for years.`} />}
       </div>
       <div className="journal-dock">
         <form className="composer" onSubmit={(e) => void submit(e)}>

@@ -20,7 +20,7 @@ function useAlsoIn(card: Entry) {
     void engine.sync();
   };
   const failed = (err: unknown) =>
-    toast(err instanceof SyncOffline ? 'Putting an entry in another vault needs a connection.' : "That didn't work. An entry can go in another vault once it has synced.");
+    toast(err instanceof SyncOffline ? 'Putting an entry in another space needs a connection.' : "That didn't work. An entry can go in another space once it has synced.");
   return async (vault: Vault, on: boolean) => {
     try {
       await change(vault, on);

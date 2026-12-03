@@ -189,7 +189,7 @@ function useDeleteForever() {
           : result === 'in_use'
             ? `It's in an entry again, so the ${what} was kept`
             : result === 'needs_drive'
-              ? "Google Drive isn't connected for its vault's owner, so it can't be deleted yet"
+              ? "Google Drive isn't connected for its space's owner, so it can't be deleted yet"
               : `Couldn't delete the ${what}. Try again later.`,
       );
     } catch (err) {

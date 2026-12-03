@@ -112,7 +112,7 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
     const cardId = card.id;
     const text = draft.trim();
     const key = keyring.key(card.vaultId);
-    if (sealed && !key) return toast('Unlock the vault to comment in it.');
+    if (sealed && !key) return toast('Unlock the space to comment in it.');
     if (text && (await run(async () => addComment(cardId, key && sealed ? await encryptComment(key, text, cardId, card.vaultId) : text)))) {
       // The entry shown may have changed while it was sending: drop the sent one's draft, not the one now shown.
       drafts.set('comment', cardId, null);

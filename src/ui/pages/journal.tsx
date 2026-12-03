@@ -184,7 +184,7 @@ function JournalStream() {
                       : 'Journal'}
             {count}
             {!selecting && vault && (vault.members ?? 1) > 1 && (
-              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared vault · Manage people & notifications">
+              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared space · Manage people & notifications">
                 {vault.members} members
               </Link>
             )}
@@ -251,7 +251,7 @@ function JournalStream() {
                 {viewOnly && !selecting && <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />}
                 {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
                   <div className="readonly-bar" role="status">
-                    {vault.chat?.onlyAdminsPost && vault.role !== 'viewer' ? 'Only admins can post in this vault.' : 'You have view-only access to this vault.'}
+                    {vault.chat?.onlyAdminsPost && vault.role !== 'viewer' ? 'Only admins can post in this space.' : 'You have view-only access to this space.'}
                   </div>
                 )}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}

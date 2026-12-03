@@ -147,7 +147,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
           ))}
         </div>
         {encrypted && (
-          <p className="prose-note">End-to-end encrypted vaults notify as “New encrypted message”, so replies-only isn’t available on the server.</p>
+          <p className="prose-note">End-to-end encrypted spaces notify as “New encrypted message”, so replies-only isn’t available on the server.</p>
         )}
       </div>
 

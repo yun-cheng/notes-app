@@ -129,7 +129,7 @@ export function useEntryActions() {
     const skipped = cards.length - allowed.length;
     const action = repo.action();
     await Promise.all(moving.map((c) => repo.moveToVault(c.id, vaultId)));
-    const name = latest().vaults.find((v) => v.id === vaultId)?.name ?? 'another vault';
+    const name = latest().vaults.find((v) => v.id === vaultId)?.name ?? 'another space';
     said(`Moved ${ids.length === 1 ? '' : `${entries(moving.length)} `}to ${name}${skipped ? `; ${entries(skipped)} couldn't be moved` : ''}`, action);
   };
 
@@ -178,7 +178,7 @@ export function useEntryActions() {
       return null;
     });
     if (!result) return toast("Couldn't paste all of it. Check the journal before pasting again.");
-    if (result.unlock) return toast(`Unlock ${latest().vaults.find((v) => v.id === result.unlock)?.name ?? 'the vault'} to paste into it.`);
+    if (result.unlock) return toast(`Unlock ${latest().vaults.find((v) => v.id === result.unlock)?.name ?? 'the space'} to paste into it.`);
     if (!result.saved) return;
     const { action } = result;
     toast(`Pasted ${entries(result.saved)}`, { action: action ? undoButton(action) : undefined });

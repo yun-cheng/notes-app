@@ -129,7 +129,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
         {targets.length > 1 && manageable.length > 0 && (
           <select
             className="batch__vault"
-            aria-label="Move to vault"
+            aria-label="Move to space"
             value=""
             onChange={(e) => {
               if (e.target.value) void move(e.target.value);
@@ -160,7 +160,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
             className={`icon-btn${allPinned ? ' is-active' : ''}`}
             aria-pressed={allPinned}
             aria-label={allPinned ? 'Unpin' : 'Pin'}
-            title={allPinned ? 'Unpin from the top of the vault' : 'Pin to the top of the vault'}
+            title={allPinned ? 'Unpin from the top of the space' : 'Pin to the top of the space'}
             onClick={() =>
               void apply(
                 { kind: 'pin', pinnedAt: allPinned ? null : Date.now() },

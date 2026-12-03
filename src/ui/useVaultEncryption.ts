@@ -57,7 +57,7 @@ export function useVaultEncryption() {
    */
   const decrypt = async (vault: Vault, { keepPin = false } = {}) => {
     // Its cards can only be stored readable again with its key open here; without it they'd stay sealed for good.
-    if (!keyring.key(vault.id)) throw new NeedsPin('Lock the vault and open it with its PIN first.');
+    if (!keyring.key(vault.id)) throw new NeedsPin('Lock the space and open it with its PIN first.');
     await engine.sync();
     // Its photos and files are opened first, while the key is here: once it's gone, a sealed one can't be.
     const { failed, unknown } = await reseal([{ vaultId: vault.id, seal: false }]);
@@ -83,7 +83,7 @@ export function useVaultEncryption() {
    */
   const rewrap = async (vault: Vault, newPin: string) => {
     const key = keyring.key(vault.id);
-    if (!key?.extractable || !vault.encryption) throw new NeedsPin('Lock the vault and open it with its PIN first.');
+    if (!key?.extractable || !vault.encryption) throw new NeedsPin('Lock the space and open it with its PIN first.');
     const encryption = isMemberCopy(vault.encryption)
       ? { version: 1 as const, member: await changeMemberPin(key, newPin, vault.id) }
       : await changePin(vault.encryption, key, newPin);
@@ -128,7 +128,7 @@ export function useVaultEncryption() {
     if (!vault.encryption) return;
     if (!on) return repo.setMeta(deviceKeyName(vault.id), null);
     const key = keyring.key(vault.id);
-    if (!key) throw new NeedsPin('Open the vault first.');
+    if (!key) throw new NeedsPin('Open the space first.');
     const stored = key.extractable
       ? await crypto.subtle.importKey('raw', await crypto.subtle.exportKey('raw', key), 'AES-GCM', false, ['encrypt', 'decrypt'])
       : key;

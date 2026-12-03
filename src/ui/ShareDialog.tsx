@@ -114,7 +114,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
         {problem && <p className="lock-panel__error">{problem}</p>}
         {isPrivate && !confirmed && (
           <div className="dialog__warn">
-            <p>This card is in a private vault. Whoever you share it with can read it without your PIN.</p>
+            <p>This card is in a private space. Whoever you share it with can read it without your PIN.</p>
             <button type="button" className="btn" onClick={() => setConfirmed(true)}>
               I understand, continue
             </button>
@@ -158,10 +158,10 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
 
             {others.length > 0 && (
               <>
-                <h3>A vault's members</h3>
+                <h3>A space's members</h3>
                 <div className="share-form">
-                  <select value={target} aria-label="Vault to share with" onChange={(e) => setTarget(e.target.value)}>
-                    <option value="">Choose a vault</option>
+                  <select value={target} aria-label="Space to share with" onChange={(e) => setTarget(e.target.value)}>
+                    <option value="">Choose a space</option>
                     {others.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.name}
@@ -169,7 +169,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                       </option>
                     ))}
                   </select>
-                  <RoleSelect value={vaultRole} onChange={setVaultRole} label="Access for the vault's members" />
+                  <RoleSelect value={vaultRole} onChange={setVaultRole} label="Access for the space's members" />
                 </div>
                 {chosen && (
                   <div className="dialog__warn">

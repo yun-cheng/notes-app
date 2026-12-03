@@ -52,7 +52,7 @@ export function SettingsPage() {
   const exportBackup = async () => {
     const { vaults, cards } = await repo.exportAll(locked);
     download(JSON.stringify(makeBackup(vaults, cards), null, 1), `notes-backup-${today}.json`, 'application/json');
-    toast(`Backed up ${count(cards.length, 'card')}${locked.size ? '. Locked vaults were left out' : ''}`);
+    toast(`Backed up ${count(cards.length, 'card')}${locked.size ? '. Locked spaces were left out' : ''}`);
   };
 
   const restore = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -124,7 +124,7 @@ export function SettingsPage() {
         </p>
       </Section>
       <Section title="Backup">
-        <p className="prose-note">Your notes sync to your account. A backup is an extra copy you control. Unlock a private vault first to include it.</p>
+        <p className="prose-note">Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.</p>
         <div className="button-row">
           <button type="button" className="btn btn--primary" onClick={() => void exportBackup()}>
             Download backup

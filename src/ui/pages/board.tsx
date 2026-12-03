@@ -509,7 +509,7 @@ function AddCard({ into, title, filter }: { into: AddInto; title: string; filter
     if (!text.trim()) return;
     const defaults = journalDefaults(filter, today);
     const result = await saveText(text, { ...defaults, tags: into.tags, todo: into.todo, waiting: into.waiting || defaults.waiting });
-    if (result.unlock) toast('Unlock the vault first.');
+    if (result.unlock) toast('Unlock the space first.');
     else if (result.saved) setText('');
   };
 

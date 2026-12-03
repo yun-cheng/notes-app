@@ -42,7 +42,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       void engine.sync();
       return true;
     } catch (err) {
-      toast(err instanceof SyncOffline ? 'Connect to the internet to change who can see this vault.' : "That didn't work. Check the address and try again.");
+      toast(err instanceof SyncOffline ? 'Connect to the internet to change who can see this space.' : "That didn't work. Check the address and try again.");
       return false;
     }
   };
@@ -66,7 +66,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
 
   return (
     <Section title="People">
-      {offline && <Empty>Connect to the internet to see who can see this vault.</Empty>}
+      {offline && <Empty>Connect to the internet to see who can see this space.</Empty>}
       {people && (
         <div className="list">
           {people.members.map((m) => {
@@ -142,7 +142,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
             Its key’s code here is <VaultKeyCode vaultKey={vaultKey} vaultId={vault.id} />
           </p>
           <p className="prose-note">
-            Everyone let in sees the same code on this page. Compare it once with {owner ? 'each of them' : 'its owner'}: someone who sees another got a key that isn’t this vault’s, and what they write in it isn’t safe.
+            Everyone let in sees the same code on this page. Compare it once with {owner ? 'each of them' : 'its owner'}: someone who sees another got a key that isn’t this space’s, and what they write in it isn’t safe.
             {owner ? ' Remove them and let them ask again.' : ' Ask for its key again with Forgot PIN? on the lock.'}
           </p>
         </div>
@@ -150,13 +150,13 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       {owner && (
         <p className="prose-note vault-gap">
           {encrypted
-            ? 'Everyone here sees every card in this vault once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone. The server never sees it.'
-            : `Everyone here sees every card in this vault${vault.members_need_pin ? ', once they’ve locked it with a PIN of their own' : ''}. To share just one card, use Share on that card.`}
+            ? 'Everyone here sees every card in this space once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone. The server never sees it.'
+            : `Everyone here sees every card in this space${vault.members_need_pin ? ', once they’ve locked it with a PIN of their own' : ''}. To share just one card, use Share on that card.`}
         </p>
       )}
       {!owner && (
         <button type="button" className="btn vault-gap" onClick={() => void leave()}>
-          Leave this vault
+          Leave this space
         </button>
       )}
     </Section>

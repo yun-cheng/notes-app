@@ -143,8 +143,8 @@ export function RemindersSection() {
   return (
     <Section title="Reminders & notifications">
       <p className="prose-note">
-        Push notifications in this browser, even with the app closed: due-date reminders for open todos, plus new messages and replies in your shared vaults (configurable per vault with mute, throttle, and quiet hours). Waiting todos don't remind.
-        Todos in an encrypted vault remind once the vault has been open on one of your devices since their date was set, and encrypted vault messages notify without revealing their text. This is set for each browser.
+        Push notifications in this browser, even with the app closed: due-date reminders for open todos, plus new messages and replies in your shared spaces (configurable per space with mute, throttle, and quiet hours). Waiting todos don't remind.
+        Todos in an encrypted space remind once the space has been open on one of your devices since their date was set, and encrypted space messages notify without revealing their text. This is set for each browser.
       </p>
       {blocked === 'checking' ? null : blocked ? (
         <p className="prose-note reminders__note">{note[blocked]}</p>

@@ -295,7 +295,7 @@ function VaultLabel({ card }: { card: NoteCard | TodoCard }) {
   const inVaults = home ? [home, ...also] : also;
   if (!inVaults.length) {
     return sharedHere ? (
-      <span className="bubble__vault" title="Shared with you from someone else's vault">
+      <span className="bubble__vault" title="Shared with you from someone else's space">
         <Icon name="share" size={11} />
         Shared with you
       </span>
@@ -899,7 +899,7 @@ export function AddToStack({ stack }: { stack: NoteCard }) {
   const save = async () => {
     if (!text.trim()) return;
     const result = await saveText(text, { vaultId: stack.vaultId, stackId: stack.id, template: stack.template });
-    if (result.unlock) toast('Unlock the vault first.');
+    if (result.unlock) toast('Unlock the space first.');
     else if (result.saved) setText('');
   };
 

@@ -41,8 +41,8 @@ function useVaultSaver() {
 }
 
 const ENCRYPTED_NOTE =
-  "Only devices where the PIN is entered can read it, its photos and files too, and you'll get a recovery key in case you forget the PIN. As the server can't read it, its voice messages aren't transcribed, its links get no previews and its entries can't be shared one by one, though the whole vault can be. Its todos still remind you, once it's been open on one of your devices.";
-const LOCKED_NOTE = 'The PIN keeps it out of sight in the app, but the server can read it, as it can your other vaults, so everything works in it.';
+  "Only devices where the PIN is entered can read it, its photos and files too, and you'll get a recovery key in case you forget the PIN. As the server can't read it, its voice messages aren't transcribed, its links get no previews and its entries can't be shared one by one, though the whole space can be. Its todos still remind you, once it's been open on one of your devices.";
+const LOCKED_NOTE = 'The PIN keeps it out of sight in the app, but the server can read it, as it can your other spaces, so everything works in it.';
 
 /** Whether a vault with a PIN is end-to-end encrypted too, and what each way gives up. */
 function EncryptChoice({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
@@ -86,18 +86,18 @@ function CreateVaultForm() {
       setPin('');
       if (sealed) setRecoveryKey(sealed.recoveryKey);
     } catch {
-      toast("That vault couldn't be created.");
+      toast("That space couldn't be created.");
     }
   };
 
   return (
     <form className="vault-form" onSubmit={(e) => void submit(e)}>
-      <input className="text-input" value={name} placeholder="Vault name" aria-label="Vault name" maxLength={80} onChange={(e) => setName(e.target.value)} />
+      <input className="text-input" value={name} placeholder="Space name" aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
       <PinInput value={pin} placeholder="PIN (optional, makes it private)" aria-label="PIN" onChange={(e) => setPin(e.target.value)} />
       {pin && encrypt && <PinStrength pin={pin} />}
       {pin && <EncryptChoice on={encrypt} onChange={setEncrypt} />}
       <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
-        Create vault
+        Create space
       </button>
       {error && <p className="lock-panel__error">{error}</p>}
       {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={() => setRecoveryKey(null)} />}
@@ -122,7 +122,7 @@ function UnlockHiddenForm() {
 
   return (
     <form className="lock-panel__row" onSubmit={(e) => void submit(e)}>
-      <PinInput value={pin} placeholder="PIN" aria-label="PIN for a hidden vault" onChange={(e) => setPin(e.target.value)} />
+      <PinInput value={pin} placeholder="PIN" aria-label="PIN for a hidden space" onChange={(e) => setPin(e.target.value)} />
       <button type="submit" className="btn" disabled={!pin}>
         Unlock
       </button>
@@ -135,8 +135,8 @@ export function VaultsPage() {
   const { index, vaults, locked } = useCards();
   const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)));
   return (
-    <Page title="Vaults" viewOnly={false}>
-      <p className="prose-note">A vault decides who can see a note. Use tags for topics.</p>
+    <Page title="Spaces" viewOnly={false}>
+      <p className="prose-note">A space decides who can see a note. Use tags for topics.</p>
       <div className="list">
         {shown.map((v) => {
           const count = index.live.filter((c) => c.vaultId === v.id).length;
@@ -159,10 +159,10 @@ export function VaultsPage() {
           );
         })}
       </div>
-      <Section title="New vault">
+      <Section title="New space">
         <CreateVaultForm />
       </Section>
-      <Section title="Hidden vaults">
+      <Section title="Hidden spaces">
         <UnlockHiddenForm />
       </Section>
     </Page>
@@ -172,8 +172,8 @@ export function VaultsPage() {
 export const AI_ACCESS_LABEL: Record<AiAccess, string> = { off: 'Off', read: 'Read', write: 'Read and write' };
 
 const AI_HINT: Record<AiAccess, string> = {
-  off: 'AI apps see nothing in this vault.',
-  read: 'Connected AI apps can search and read this vault.',
+  off: 'AI apps see nothing in this space.',
+  read: 'Connected AI apps can search and read this space.',
   write: 'Connected AI apps can also add and edit cards here. Every change is kept in history and can be undone.',
 };
 
@@ -234,7 +234,7 @@ export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault;
       </label>
       <p className="prose-note">
         {isPrivate
-          ? `Private vaults default to off and don't follow your account default. ${AI_HINT[vault.ai_access]}`
+          ? `Private spaces default to off and don't follow your account default. ${AI_HINT[vault.ai_access]}`
           : value === 'default'
             ? `Following your account default in Backup & settings. ${AI_HINT[vault.ai_access]}`
             : AI_HINT[vault.ai_access]}
@@ -272,7 +272,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
     try {
       await work();
     } catch (err) {
-      toast(err instanceof NeedsPin || err instanceof SealedOutOfReach ? err.message : err instanceof SyncOffline ? 'Connect to the internet to change a vault.' : "That didn't work. Try again.");
+      toast(err instanceof NeedsPin || err instanceof SealedOutOfReach ? err.message : err instanceof SyncOffline ? 'Connect to the internet to change a space.' : "That didn't work. Try again.");
     } finally {
       setBusy(null);
     }
@@ -292,7 +292,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
     if (encrypted) return step('Changing the PIN…', async () => (await crypt.rewrap(vault, next), toast('PIN changed')));
     // Making a vault private encrypts it, unless that's turned off.
     if (!isPrivate && owner && encryptNew) return step('Encrypting…', async () => setRecoveryKey(await crypt.encrypt(vault, next)));
-    await change({ pin: await hashPin(next) }, isPrivate ? 'PIN changed' : owner ? 'Vault is private' : 'Locked with your PIN');
+    await change({ pin: await hashPin(next) }, isPrivate ? 'PIN changed' : owner ? 'Space is private' : 'Locked with your PIN');
   };
 
   const encryptNow = async (e: FormEvent) => {
@@ -309,13 +309,13 @@ function VaultSettings({ vault }: { vault: Vault }) {
     step('Decrypting…', async () => {
       await crypt.decrypt(vault, { keepPin: true });
       setStopping(false);
-      toast('Vault is no longer encrypted');
+      toast('Space is no longer encrypted');
     });
 
   const removePin = async () => {
     if (encrypted && !confirm(`Remove the PIN from ${vault.name}? Its cards, photos and files will be decrypted and stored readable again.`)) return;
-    if (encrypted) await step('Decrypting…', async () => (await crypt.decrypt(vault), toast('Vault is no longer private')));
-    else await change({ pin: null }, owner ? 'Vault is no longer private' : 'Your PIN is removed');
+    if (encrypted) await step('Decrypting…', async () => (await crypt.decrypt(vault), toast('Space is no longer private')));
+    else await change({ pin: null }, owner ? 'Space is no longer private' : 'Your PIN is removed');
   };
 
   const toggleFingerprint = async (on: boolean) => {
@@ -335,10 +335,10 @@ function VaultSettings({ vault }: { vault: Vault }) {
           className="lock-panel__row"
           onSubmit={(e) => {
             e.preventDefault();
-            if (name.trim() && name.trim() !== vault.name) void change({ name: name.trim() }, 'Vault renamed');
+            if (name.trim() && name.trim() !== vault.name) void change({ name: name.trim() }, 'Space renamed');
           }}
         >
-          <input className="text-input" value={name} aria-label="Vault name" maxLength={80} onChange={(e) => setName(e.target.value)} />
+          <input className="text-input" value={name} aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
           <button type="submit" className="btn" disabled={!name.trim() || name.trim() === vault.name}>
             Rename
           </button>
@@ -347,7 +347,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
 
       {!owner && (
         <p className="prose-note">
-          {isPrivate ? 'You lock this vault with a PIN of your own, on your devices. No one else in it needs it.' : 'Lock this vault with a PIN of your own, on your devices. No one else in it needs it, and theirs don’t lock it for you.'}
+          {isPrivate ? 'You lock this space with a PIN of your own, on your devices. No one else in it needs it.' : 'Lock this space with a PIN of your own, on your devices. No one else in it needs it, and theirs don’t lock it for you.'}
         </p>
       )}
       {!(owner && isDefaultVault(vault)) && (
@@ -368,19 +368,19 @@ function VaultSettings({ vault }: { vault: Vault }) {
           {!isPrivate && owner && !alone && (
             <p className="prose-note vault-gap">
               {encryptNew
-                ? 'The PIN is yours. Encrypted, the others in this vault see nothing in it until each sets a PIN of their own, which asks you for its key, and you let them in here.'
-                : 'The PIN is yours: the others in this vault see it without it, unless you then ask each of them for a PIN of their own.'}
+                ? 'The PIN is yours. Encrypted, the others in this space see nothing in it until each sets a PIN of their own, which asks you for its key, and you let them in here.'
+                : 'The PIN is yours: the others in this space see it without it, unless you then ask each of them for a PIN of their own.'}
             </p>
           )}
         </>
       )}
 
       {isPrivate && encrypted && !owner && (
-        <p className="access-note vault-gap">End-to-end encrypted. Only devices where the PIN of someone let in is entered can read this vault. Your PIN holds your copy of its key.</p>
+        <p className="access-note vault-gap">End-to-end encrypted. Only devices where the PIN of someone let in is entered can read this space. Your PIN holds your copy of its key.</p>
       )}
       {isPrivate && encrypted && owner && (
         <div className="encrypt-box vault-gap">
-          <p className="access-note">End-to-end encrypted. Only devices where the PIN is entered{alone ? '' : ', yours or that of someone you let in,'} can read this vault.</p>
+          <p className="access-note">End-to-end encrypted. Only devices where the PIN is entered{alone ? '' : ', yours or that of someone you let in,'} can read this space.</p>
           {stopping ? (
             <>
               <p className="prose-note">
@@ -411,7 +411,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
           <div className="lock-panel__row">
             <PinInput value={currentPin} placeholder="Current PIN" aria-label="Current PIN to encrypt with" onChange={(e) => setCurrentPin(e.target.value)} />
             <button type="submit" className="btn btn--primary" disabled={!currentPin || !!busy}>
-              Encrypt this vault
+              Encrypt this space
             </button>
           </div>
           <PinStrength pin={currentPin} />
@@ -429,7 +429,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
           </label>
           <p className="prose-note">
             {vault.members_need_pin
-              ? 'Until someone sets one, the server sends them nothing in this vault.'
+              ? 'Until someone sets one, the server sends them nothing in this space.'
               : 'Your PIN locks it only for you. With this on, anyone you share it with sees nothing in it until they lock it with a PIN of their own.'}
           </p>
         </div>
@@ -446,17 +446,17 @@ function VaultSettings({ vault }: { vault: Vault }) {
       {isPrivate && (
         <div className="vault-options">
           <label className="check-row">
-            <input type="checkbox" checked={vault.hidden} onChange={(e) => void change({ hidden: e.target.checked }, e.target.checked ? 'Vault hidden until unlocked' : 'Vault shown in the list')} />
-            <span>Hide this vault until it is unlocked</span>
+            <input type="checkbox" checked={vault.hidden} onChange={(e) => void change({ hidden: e.target.checked }, e.target.checked ? 'Space hidden until unlocked' : 'Space shown in the list')} />
+            <span>Hide this space until it is unlocked</span>
           </label>
           {canUseFingerprint && (
             <label className="check-row">
               <input type="checkbox" checked={fingerprintOn} onChange={(e) => void toggleFingerprint(e.target.checked)} />
-              <span>Unlock with fingerprint on this device. Anyone with a fingerprint enrolled on it can then open this vault, and family members often have theirs enrolled.</span>
+              <span>Unlock with fingerprint on this device. Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled.</span>
             </label>
           )}
           {!owner && encrypted ? (
-            <p className="prose-note">Your PIN holds your copy of its key, so it can be changed but not removed. To give the vault up, leave it.</p>
+            <p className="prose-note">Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.</p>
           ) : owner || !vault.members_need_pin ? (
             <button type="button" className="btn vault-gap" disabled={!!busy} onClick={() => void removePin()}>
               Remove PIN
@@ -499,7 +499,7 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
         toast('Asked for its key');
         setAgain(false);
       } catch (err) {
-        toast(err instanceof SyncOffline ? 'Connect to the internet to change a vault.' : "That change couldn't be saved.");
+        toast(err instanceof SyncOffline ? 'Connect to the internet to change a space.' : "That change couldn't be saved.");
       }
       return;
     }
@@ -517,7 +517,7 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
           <Icon name="lock" size={16} /> Waiting to be let in to {vault.name}
         </div>
         <p className="prose-note">
-          You asked for its key. Its owner lets you in from the vault’s page, on a device where it’s open. Before they do, check together that they see this code beside your name:
+          You asked for its key. Its owner lets you in from the space’s page, on a device where it’s open. Before they do, check together that they see this code beside your name:
         </p>
         <p>
           <KeyCode publicKey={asked.public} />
@@ -538,7 +538,7 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
       <p className="prose-note">
         {sealed
           ? 'It’s end-to-end encrypted, so its key comes to you sealed for your PIN alone. Setting one asks its owner for it, and once they let you in, your PIN opens it on your devices. No one else needs yours.'
-          : 'Its owner asks everyone in it to lock it with a PIN of their own. Yours is only yours: no one else in the vault needs it, and it locks the vault on your devices.'}
+          : 'Its owner asks everyone in it to lock it with a PIN of their own. Yours is only yours: no one else in the space needs it, and it locks the space on your devices.'}
       </p>
       <form className="lock-panel__row" onSubmit={(e) => void submit(e)}>
         <PinInput value={pin} placeholder="New PIN" aria-label={`New PIN for ${vault.name}`} onChange={(e) => setPin(e.target.value)} />
@@ -585,7 +585,7 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
     if (chat.slowModeSeconds) rules.push(`Slow mode: ${formatSlowMode(chat.slowModeSeconds)}`);
     if (!chat.description && !rules.length) return null;
     return (
-      <Section title="Room info">
+      <Section title="About this space">
         {chat.description && <p className="prose-note">{chat.description}</p>}
         {rules.length > 0 && <p className="prose-note">{rules.join(' · ')}</p>}
       </Section>
@@ -593,19 +593,19 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
   }
 
   return (
-    <Section title="Room controls">
+    <Section title="Admin settings">
       <form
         className="lock-panel__row"
         onSubmit={(e) => {
           e.preventDefault();
-          updateChat({ description: description.trim() || null }, 'Room description updated');
+          updateChat({ description: description.trim() || null }, 'Description updated');
         }}
       >
         <input
           className="text-input"
           value={description}
-          placeholder="Room description or topic…"
-          aria-label="Room description"
+          placeholder="What this space is for…"
+          aria-label="Description"
           maxLength={280}
           onChange={(e) => setDescription(e.target.value)}
         />
@@ -620,7 +620,7 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
             checked={!!chat.onlyAdminsPost}
             onChange={(e) => updateChat({ onlyAdminsPost: e.target.checked }, e.target.checked ? 'Broadcast mode on (only admins can post)' : 'Everyone who can edit can post again')}
           />
-          <span>Only admins can post (broadcast channel mode)</span>
+          <span>Only admins can post</span>
         </label>
         <label className="check-row">
           <input
@@ -661,7 +661,7 @@ export function VaultPage() {
   if (!vault) {
     return (
       <Page title="Not found" viewOnly={false}>
-        <NotHere thing="vault" away={{ to: '/vaults', label: 'See your vaults' }} />
+        <NotHere thing="vault" away={{ to: '/vaults', label: 'See your spaces' }} />
       </Page>
     );
   }
@@ -700,7 +700,7 @@ export function VaultPage() {
           ))}
         </div>
       ) : (
-        <Empty>Nothing in this vault yet.</Empty>
+        <Empty>Nothing in this space yet.</Empty>
       )}
       {/* A member's own lock; admins also rename and manage room controls. */}
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}

@@ -109,12 +109,14 @@ data class VaultChanges(
     val encryption: JsonElement? = null, val clearEncryption: Boolean = false, val members_need_pin: Boolean? = null,
     val notify: VaultNotify? = null, val clearNotify: Boolean = false,
     val chat: VaultChatSettings? = null, val clearChat: Boolean = false,
+    val pinned_at: Long? = null, val clearPinnedAt: Boolean = false,
 ) {
     val json: JsonObject get() = jobj(
         "id" to id?.let(::j), "name" to name?.let(::j), "pin" to (if (clearPin) JsonNull else pin), "hidden" to hidden?.let(::j), "ai_access" to ai_access?.let(::j),
         "encryption" to (if (clearEncryption) JsonNull else encryption), "members_need_pin" to members_need_pin?.let(::j),
         "notify" to (if (clearNotify) JsonNull else notify?.let { dev.notesapp.core.json.encodeToJsonElement(VaultNotify.serializer(), it) }),
         "chat" to (if (clearChat) JsonNull else chat?.let { dev.notesapp.core.json.encodeToJsonElement(VaultChatSettings.serializer(), it) }),
+        "pinned_at" to (if (clearPinnedAt) JsonNull else pinned_at?.let(::j)),
     )
 
     fun merging(other: VaultChanges): VaultChanges = VaultChanges(
@@ -147,6 +149,12 @@ data class VaultChanges(
             else -> chat
         },
         clearChat = if (other.chat != null) false else (other.clearChat || clearChat),
+        pinned_at = when {
+            other.clearPinnedAt -> null
+            other.pinned_at != null -> other.pinned_at
+            else -> pinned_at
+        },
+        clearPinnedAt = if (other.pinned_at != null) false else (other.clearPinnedAt || clearPinnedAt),
     )
 }
 

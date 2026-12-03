@@ -12,10 +12,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.WbSunny
@@ -257,7 +260,11 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
     var showFolders by remember { mutableStateOf(false) }
     val rawVaults = model.vaults.filter { !it.hidden || it.id in model.openVaults }
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
-    val sortedVaults = rawVaults.sortedByDescending { previews[it.id]?.lastAt ?: 0L }
+    val sortedVaults = rawVaults.sortedWith(
+        compareByDescending<dev.notesapp.core.Vault> { (it.pinned_at ?: 0L) > 0L }
+            .thenByDescending { it.pinned_at ?: 0L }
+            .thenByDescending { previews[it.id]?.lastAt ?: 0L }
+    )
     val hasShared = sortedVaults.any { (it.members ?: 1) > 1 }
     val validFolder = when {
         selectedFolder == "all" -> "all"
@@ -365,7 +372,25 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
                     }
                     items(filteredVaults, key = { "v:${it.id}" }) { vault ->
                         val selected = filter?.vaultId == vault.id
-                        ChatVaultRow(vault, previews[vault.id], selected, model.unreadCount(vault), vault.id in model.lockedVaults) {
+                        ChatVaultRow(
+                            vault,
+                            previews[vault.id],
+                            selected,
+                            model.unreadCount(vault),
+                            vault.id in model.lockedVaults,
+                            onPinToggle = {
+                                val pinned = (vault.pinned_at ?: 0L) > 0L
+                                model.scope.launch {
+                                    runCatching {
+                                        VaultEncryption(model).save(
+                                            vault,
+                                            if (pinned) dev.notesapp.core.VaultChanges(clearPinnedAt = true)
+                                            else dev.notesapp.core.VaultChanges(pinned_at = System.currentTimeMillis()),
+                                        )
+                                    }
+                                }
+                            },
+                        ) {
                             go(Page.Journal(if (selected) StreamFilter() else StreamFilter(vaultId = vault.id)))
                         }
                     }
@@ -513,6 +538,7 @@ fun AccountButton() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatVaultRow(
     vault: dev.notesapp.core.Vault,
@@ -520,6 +546,7 @@ private fun ChatVaultRow(
     selected: Boolean,
     badge: Int,
     locked: Boolean,
+    onPinToggle: () -> Unit,
     onClick: () -> Unit,
 ) {
     val shared = (vault.members ?: 1) > 1
@@ -529,53 +556,65 @@ private fun ChatVaultRow(
         else -> Icons.Outlined.Inbox
     }
     val muted = shared && (vault.notify?.isMuted() ?: false)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(icon, null, Modifier.padding(top = 2.dp).size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    vault.name,
-                    Modifier.weight(1f),
-                    fontSize = 14.sp,
-                    fontWeight = if (badge > 0 || selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = Theme.text,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                if (muted) Icon(Icons.Outlined.NotificationsOff, "Muted", Modifier.size(12.dp), tint = Theme.muted)
-                val t = preview?.timeLabel.orEmpty()
-                if (t.isNotEmpty()) Text(t, fontSize = 11.sp, color = Theme.muted)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    preview?.preview.orEmpty(),
-                    Modifier.weight(1f),
-                    fontSize = 12.sp,
-                    color = Theme.muted,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                if (badge > 0) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Theme.accent)
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("$badge", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
+    val pinned = (vault.pinned_at ?: 0L) > 0L
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selected) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(icon, null, Modifier.padding(top = 2.dp).size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        vault.name,
+                        Modifier.weight(1f),
+                        fontSize = 14.sp,
+                        fontWeight = if (badge > 0 || selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = Theme.text,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (muted) Icon(Icons.Outlined.NotificationsOff, "Muted", Modifier.size(12.dp), tint = Theme.muted)
+                    val t = preview?.timeLabel.orEmpty()
+                    if (t.isNotEmpty()) Text(t, fontSize = 11.sp, color = Theme.muted)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        preview?.preview.orEmpty(),
+                        Modifier.weight(1f),
+                        fontSize = 12.sp,
+                        color = Theme.muted,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (pinned) Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
+                    if (badge > 0) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Theme.accent)
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("$badge", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
+                        }
                     }
                 }
             }
+        }
+        DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
+            DropdownMenuItem(
+                text = { Text(if (pinned) "Unpin vault" else "Pin vault") },
+                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                onClick = { menuOpen = false; onPinToggle() },
+            )
         }
     }
 }

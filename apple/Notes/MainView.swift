@@ -429,6 +429,10 @@ struct Sidebar: View {
                 Section {
                     let previews = model.vaultPreviews()
                     let sortedVaults = model.shownVaults.sorted { a, b in
+                        let pa = a.pinned_at ?? 0
+                        let pb = b.pinned_at ?? 0
+                        if (pa > 0) != (pb > 0) { return pa > 0 }
+                        if pa > 0 && pb > 0 && pa != pb { return pa > pb }
                         let ta = previews[a.id]?.lastAt ?? 0
                         let tb = previews[b.id]?.lastAt ?? 0
                         if ta != tb { return ta > tb }
@@ -589,6 +593,13 @@ struct Sidebar: View {
         let icon = model.lockedVaults.contains(vault.id) ? "lock" : (shared ? "bubble.left.and.bubble.right" : "tray")
         let badge = model.unreadCount(for: vault)
         let muted = shared && (vault.notify?.isMuted() ?? false)
+        let pinned = (vault.pinned_at ?? 0) > 0
+        let togglePin = {
+            let next: Int64? = pinned ? nil : Int64(Date().timeIntervalSince1970 * 1000)
+            Task {
+                _ = try? await VaultEncryption(model: model).save(vault, VaultChanges(pinned_at: .some(next)))
+            }
+        }
         return Button(action: action) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: icon)
@@ -621,6 +632,11 @@ struct Sidebar: View {
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        if pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.accent)
+                        }
                         if badge > 0 {
                             Text("\(badge)")
                                 .font(.system(size: 10.5, weight: .bold))
@@ -636,6 +652,17 @@ struct Sidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(action: togglePin) {
+                Label(pinned ? "Unpin vault" : "Pin vault", systemImage: pinned ? "pin.slash" : "pin")
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(action: togglePin) {
+                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+            }
+            .tint(Theme.accent)
+        }
         .listRowBackground(selected ? Theme.accentSoft.clipShape(RoundedRectangle(cornerRadius: 8)) : nil)
     }
 

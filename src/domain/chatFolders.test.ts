@@ -68,6 +68,10 @@ describe('chatFolders', () => {
     const sorted = sortVaultsByActivity([vPersonal, vFamily, vWork], activity);
     expect(sorted.map((v) => v.id)).toEqual(['v-work', 'v-family', 'v-personal']);
 
+    // Pinned vaults sort above unpinned vaults, newest-pinned first.
+    const pinnedSorted = sortVaultsByActivity([{ ...vPersonal, pinned_at: 200 }, { ...vFamily, pinned_at: 100 }, vWork], activity);
+    expect(pinnedSorted.map((v) => v.id)).toEqual(['v-personal', 'v-family', 'v-work']);
+
     const folders = [{ id: 'custom-1', name: 'Favorites', vaultIds: ['v-family'] }];
     expect(filterVaultsByFolder(sorted, BUILTIN_ALL, folders).length).toBe(3);
     expect(filterVaultsByFolder(sorted, BUILTIN_SHARED, folders).map((v) => v.id)).toEqual(['v-work', 'v-family']);

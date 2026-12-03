@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Vault } from '../src/domain/types';
 import { rec, setup } from './testHarness';
 
 function notePayload(text: string, extra: Record<string, unknown> = {}) {
@@ -102,5 +103,15 @@ describe('vault admin controls', () => {
     expect(savedFolders.folders).toEqual([{ id: 'work', name: 'Work', vaultIds: [room.id] }]);
     const shared = await json<{ folders: { id: string; name: string; vaultIds: string[] }[] }>(send(ann.cookie, 'GET', '/api/shared'));
     expect(shared.folders).toEqual([{ id: 'work', name: 'Work', vaultIds: [room.id] }]);
+
+    // Any member (owner or non-owner) can pin/unpin a vault independently for themselves.
+    const annPinned = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${room.id}`, { pinned_at: 123456 }));
+    expect(annPinned.pinned_at).toBe(123456);
+    const benPinned = await json<Vault>(send(ben.cookie, 'PATCH', `/api/vaults/${room.id}`, { pinned_at: 654321 }));
+    expect(benPinned.pinned_at).toBe(654321);
+    const annUnpinned = await json<Vault>(send(ann.cookie, 'PATCH', `/api/vaults/${room.id}`, { pinned_at: null }));
+    expect(annUnpinned.pinned_at).toBeUndefined();
+    const benAfter = (await json<{ vaults: Vault[] }>(send(ben.cookie, 'GET', '/api/me'))).vaults.find((v) => v.id === room.id)!;
+    expect(benAfter.pinned_at).toBe(654321);
   });
 });

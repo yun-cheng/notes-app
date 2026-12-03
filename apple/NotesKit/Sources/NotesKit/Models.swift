@@ -95,6 +95,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var notify: VaultNotify? = nil
     /// Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode).
     public var chat: ChatSettings? = nil
+    /// Epoch ms when this account pinned this vault to the top of its vault list, or nil if unpinned.
+    public var pinned_at: Int64? = nil
 
     public var aiAccessSetting: AIAccessSetting {
         switch ai_access_override {

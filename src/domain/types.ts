@@ -221,4 +221,6 @@ export interface Vault {
   notify?: VaultNotify | null;
   /** Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode). */
   chat?: VaultChatSettings | null;
+  /** Epoch ms when this account pinned this vault to the top of its vault list, or null/undefined if unpinned. */
+  pinned_at?: number | null;
 }

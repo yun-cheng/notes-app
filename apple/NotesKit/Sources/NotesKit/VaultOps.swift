@@ -69,6 +69,7 @@ public enum VaultOps {
         out.pin = hasPin ? pin : nil
         out.hidden = hidden
         if let notify = changes.notify { out.notify = notify }
+        if let pinned = changes.pinned_at { out.pinned_at = pinned }
         if vault.isAdmin {
             if let name = changes.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { out.name = name }
             if let chat = changes.chat { out.chat = chat }

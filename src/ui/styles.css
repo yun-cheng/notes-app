@@ -1840,6 +1840,10 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .folder-tab:hover { color: var(--text); background: var(--sunken); }
 .folder-tab.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .folder-tab--add { display: inline-grid; place-items: center; padding: 3px 6px; }
+.nav-chat__row { display: flex; align-items: center; gap: 2px; border-radius: 8px; }
+.nav-chat__row:hover { background: var(--sunken); }
+.nav-chat__row.is-active { background: var(--accent-soft); }
+.nav-chat__row .nav-chat { flex: 1; min-width: 0; background: none !important; }
 .nav-chat { align-items: flex-start; padding-top: 7px; padding-bottom: 7px; }
 .nav-chat .nav-item__icon { margin-top: 2px; }
 .nav-chat__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1851,6 +1855,19 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .nav-chat__bottom { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .nav-chat__preview { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nav-chat__empty { font-size: 12px; color: var(--muted); padding: 6px 12px; }
+.nav-chat__pin {
+  flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; margin-right: 4px;
+  border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer;
+  opacity: 0; transition: opacity 0.12s, color 0.12s, background-color 0.12s;
+}
+.nav-chat__pin.is-pinned { opacity: 0.9; color: var(--accent); }
+.nav-chat__row:hover .nav-chat__pin,
+.nav-chat__row:focus-within .nav-chat__pin { opacity: 1; }
+.nav-chat__pin:hover { background: var(--surface); color: var(--text); }
+.nav-chat__pin.is-pinned:hover { color: var(--accent); }
+@media (hover: none) { .nav-chat__pin { opacity: 0.45; } .nav-chat__pin.is-pinned { opacity: 1; } }
 .folder-dialog { max-width: 440px; width: calc(100vw - 32px); display: flex; flex-direction: column; gap: 12px; }
 .folder-list { display: flex; flex-direction: column; gap: 6px; }
 .folder-list__row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: var(--sunken); }

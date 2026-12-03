@@ -121,10 +121,14 @@ export function computeVaultActivity(
   return out;
 }
 
-/** Sorts vaults with most recently active rooms first, falling back to the standard vault order. */
+/** Sorts vaults with pinned vaults first (most recently pinned first), then most recently active rooms, falling back to the standard vault order. */
 export function sortVaultsByActivity(vaults: readonly Vault[], activity: ReadonlyMap<string, VaultActivity>): Vault[] {
   const baseOrder = new Map(sortVaults([...vaults]).map((v, i) => [v.id, i]));
   return [...vaults].sort((a, b) => {
+    const pa = a.pinned_at ?? 0;
+    const pb = b.pinned_at ?? 0;
+    if ((pa > 0) !== (pb > 0)) return pb > 0 ? 1 : -1;
+    if (pa > 0 && pb > 0 && pa !== pb) return pb - pa;
     const ta = activity.get(a.id)?.lastAt ?? 0;
     const tb = activity.get(b.id)?.lastAt ?? 0;
     if (ta !== tb) return tb - ta;

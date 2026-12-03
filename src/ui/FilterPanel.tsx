@@ -366,7 +366,7 @@ export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilte
 export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () => void }) {
   const filter = useJournalFilter();
   const filterTagId = filter.tagId;
-  const { accountId } = useServices();
+  const { accountId, repo, engine } = useServices();
   const seen = useVaultSeen(accountId);
   const { archivedCount, trashCount, vaults, chatFolders, activity, locked, tagGroups, tags, counts, unread } = useCardsSelect(
     (v) => {
@@ -602,34 +602,49 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
               const active = filter.vaultId === v.id;
               const badge = unread.get(v.id) ?? 0;
               const muted = shared && isMutedNow(v.notify, now, tz);
+              const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
+              const togglePin = () => {
+                void repo.updateVaultLocal(v.id, { pinned_at: pinned ? null : Date.now() }).then(() => void engine.sync());
+              };
               return (
-                <Link
-                  key={v.id}
-                  to={path(toggle('vaultId', v.id))}
-                  className={`nav-item nav-chat${active ? ' active' : ''}`}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={onPick}
-                >
-                  <i className="nav-item__icon">
-                    <Icon name={icon} />
-                  </i>
-                  <span className="nav-chat__body">
-                    <span className="nav-chat__top">
-                      <span className={`nav-chat__name${badge > 0 ? ' has-unread' : ''}`}>{v.name}</span>
-                      {muted && (
-                        <span className="nav-chat__muted" title="Muted">
-                          <Icon name="bellOff" size={12} />
-                        </span>
-                      )}
-                      {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
+                <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
+                  <Link
+                    to={path(toggle('vaultId', v.id))}
+                    className={`nav-item nav-chat${active ? ' active' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={onPick}
+                  >
+                    <i className="nav-item__icon">
+                      <Icon name={icon} />
+                    </i>
+                    <span className="nav-chat__body">
+                      <span className="nav-chat__top">
+                        <span className={`nav-chat__name${badge > 0 ? ' has-unread' : ''}`}>{v.name}</span>
+                        {muted && (
+                          <span className="nav-chat__muted" title="Muted">
+                            <Icon name="bellOff" size={12} />
+                          </span>
+                        )}
+                        {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
+                      </span>
+                      <span className="nav-chat__bottom">
+                        <span className="nav-chat__preview">{act?.preview || '\u00a0'}</span>
+                        {badge > 0 && <span className="nav-item__badge">{badge}</span>}
+                      </span>
                     </span>
-                    <span className="nav-chat__bottom">
-                      <span className="nav-chat__preview">{act?.preview || '\u00a0'}</span>
-                      {badge > 0 && <span className="nav-item__badge">{badge}</span>}
-                    </span>
-                  </span>
-                </Link>
+                  </Link>
+                  <button
+                    type="button"
+                    className={`nav-chat__pin${pinned ? ' is-pinned' : ''}`}
+                    aria-pressed={pinned}
+                    aria-label={pinned ? `Unpin ${v.name}` : `Pin ${v.name}`}
+                    title={pinned ? 'Unpin vault' : 'Pin vault to top'}
+                    onClick={togglePin}
+                  >
+                    <Icon name="pin" size={13} />
+                  </button>
+                </div>
               );
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No vaults in this folder.</div>}

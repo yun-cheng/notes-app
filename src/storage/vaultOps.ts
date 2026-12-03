@@ -14,6 +14,7 @@ export interface VaultChanges {
   members_need_pin?: boolean;
   notify?: VaultNotify | null;
   chat?: VaultChatSettings | null;
+  pinned_at?: number | null;
 }
 
 export type PendingVaultOp =
@@ -58,10 +59,11 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
   const notify = changes.notify === undefined ? vault.notify : changes.notify;
   const chat = isAdmin && changes.chat !== undefined ? changes.chat : vault.chat;
+  const pinned_at = changes.pinned_at === undefined ? vault.pinned_at : changes.pinned_at;
   const name = isAdmin && changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
   if (!isOwner) {
     const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
-    return { ...vault, name, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify, chat };
+    return { ...vault, name, lock: pin ? 'pin' : 'none', pin, hidden, encryption, notify, chat, pinned_at };
   }
   const encryption = changes.encryption === undefined ? (pin ? vault.encryption : null) : changes.encryption;
   const membersNeedPin =
@@ -87,6 +89,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     ai_access_override: override,
     notify,
     chat,
+    pinned_at,
   };
 }
 

@@ -10,13 +10,14 @@ import type { Hono } from 'hono';
 import type { AppEnv, Database } from './db';
 import { unshare } from './shares';
 
-interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat'> {
+interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at'> {
   ai_access_override: AiAccess | null;
   encryption: string | null;
   member_key: string | null;
   key_grant: string | null;
   notify: string | null;
   chat_settings: string | null;
+  pinned_at: number | null;
   waiting: number;
   role: VaultRole;
   members: number;
@@ -47,7 +48,7 @@ const COLUMNS = `v.id, v.name, v.owner_id,
   CASE WHEN v.encryption IS NOT NULL THEN NULL ELSE v.ai_access_override END AS ai_access_override,
   v.created_at, v.encryption, v.members_need_pin, v.chat_settings,
   CASE WHEN m.role = 'editor' AND m.is_admin = 1 THEN 'admin' ELSE m.role END AS role,
-  m.encryption AS member_key, m.key_grant, m.notify,
+  m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at,
   CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
   ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden'].map(mine).join(', ')},
   ${WITHHELD} AS withheld,
@@ -64,7 +65,7 @@ function encryptionFor(row: VaultRow): AnyEncryption | null {
 }
 
 function toVault(row: VaultRow): Vault {
-  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, members_need_pin, withheld, waiting, ...rest } = row;
+  const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, members_need_pin, withheld, waiting, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
   const pin = pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
   let notify: VaultNotify | null = null;
@@ -93,6 +94,7 @@ function toVault(row: VaultRow): Vault {
     ...(waiting ? { waiting } : {}),
     ...(notify ? { notify } : {}),
     ...(chat ? { chat } : {}),
+    ...(pinned_at ? { pinned_at } : {}),
   };
 }
 
@@ -165,7 +167,7 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
   return (await listVaults(db, userId)).find((v) => v.id === id)!;
 }
 
-export type VaultUpdate = Partial<VaultInput> & { ai_access?: AiAccessSetting; members_need_pin?: boolean; notify?: VaultNotify | null; chat?: VaultChatSettings | null };
+export type VaultUpdate = Partial<VaultInput> & { ai_access?: AiAccessSetting; members_need_pin?: boolean; notify?: VaultNotify | null; chat?: VaultChatSettings | null; pinned_at?: number | null };
 
 export type UpdateResult = { vault: Vault } | { error: 'not_found' | 'default_vault' | 'private_ai' | 'needs_key' | 'encrypted_open' | 'not_owner' };
 
@@ -184,7 +186,7 @@ function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null,
  */
 async function updateOwnLock(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
   const isAdmin = current.role === 'admin';
-  const { pin: newPin, hidden: newHidden, encryption: newCopy, notify: newNotify, name: newName, chat: newChat, ...rest } = update;
+  const { pin: newPin, hidden: newHidden, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, name: newName, chat: newChat, ...rest } = update;
   if (Object.values(rest).some((v) => v !== undefined)) return { error: 'not_owner' };
   if (!isAdmin && (newName !== undefined || newChat !== undefined)) return { error: 'not_owner' };
   const sealedVault = !!current.encryption;
@@ -199,10 +201,11 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   const grant = grantKept(had, kept, offered);
   const copy = kept ? JSON.stringify({ kdf: kept.kdf, wrapped: kept.wrapped, public: kept.public }) : null;
   const notifyJson = newNotify === undefined ? (current.notify ? JSON.stringify(current.notify) : null) : newNotify ? JSON.stringify(newNotify) : null;
+  const pinnedAt = newPinnedAt === undefined ? (current.pinned_at ?? null) : newPinnedAt;
   const stmts = [
     db
-      .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, key_grant = ?, notify = ? WHERE vault_id = ? AND user_id = ?`)
-      .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, copy, grant, notifyJson, current.id, userId),
+      .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, key_grant = ?, notify = ?, pinned_at = ? WHERE vault_id = ? AND user_id = ?`)
+      .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, copy, grant, notifyJson, pinnedAt, current.id, userId),
   ];
   if (isAdmin && (newName !== undefined || newChat !== undefined)) {
     const chat = newChat === undefined ? (current.chat ?? null) : newChat;
@@ -273,11 +276,15 @@ export async function updateVault(db: Database, userId: string, id: string, upda
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
   // Members' copies of a key that's gone are no use: readable again, they see it as before, by their own PIN if any.
   const copies = !encryption && current.encryption ? [db.prepare(`UPDATE vault_members SET encryption = NULL, key_grant = NULL WHERE vault_id = ?`).bind(id)] : [];
-  const notifyUpdate =
-    update.notify !== undefined
+  const memberUpdates = [
+    ...(update.notify !== undefined
       ? [db.prepare(`UPDATE vault_members SET notify = ? WHERE vault_id = ? AND user_id = ?`).bind(update.notify ? JSON.stringify(update.notify) : null, id, userId)]
-      : [];
-  await db.batch([save, ...ending, ...copies, ...notifyUpdate]);
+      : []),
+    ...(update.pinned_at !== undefined
+      ? [db.prepare(`UPDATE vault_members SET pinned_at = ? WHERE vault_id = ? AND user_id = ?`).bind(update.pinned_at, id, userId)]
+      : []),
+  ];
+  await db.batch([save, ...ending, ...copies, ...memberUpdates]);
   return { vault: (await listVaults(db, userId)).find((v) => v.id === id)! };
 }
 
@@ -350,6 +357,10 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
     const parsed = parseVaultChatSettings(body.chat);
     if (parsed === undefined) return null;
     out.chat = parsed;
+  }
+  if (body.pinned_at !== undefined) {
+    if (body.pinned_at !== null && (typeof body.pinned_at !== 'number' || !Number.isFinite(body.pinned_at) || body.pinned_at <= 0)) return null;
+    out.pinned_at = body.pinned_at === null ? null : Math.floor(body.pinned_at);
   }
   return out;
 }

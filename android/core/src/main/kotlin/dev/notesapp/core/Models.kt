@@ -71,6 +71,8 @@ data class Vault(
     val notify: VaultNotify? = null,
     /** Admin-controlled room settings (description, broadcast mode, pin restriction, slow mode). */
     val chat: VaultChatSettings? = null,
+    /** Epoch ms when this account pinned this vault to the top of its vault list, or null if unpinned. */
+    val pinned_at: Long? = null,
 ) {
     val isPrivate get() = lock == "pin"
     val isEncrypted get() = !encryption.isNull

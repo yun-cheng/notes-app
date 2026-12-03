@@ -91,7 +91,7 @@ _Last updated 2026-12-03._
 | Multi-account switching | ✅ | Stay signed in to multiple accounts and switch seamlessly on web, Mac, iPhone, and Android. |
 | Offline-first composing & browsing | ✅ | Full offline support for reading, writing, replying, reacting, editing, and creating/updating vaults. |
 | Chat folders (custom tabs of chats) | ✅ | Built-in `All`, `Shared`, and `Personal` tabs plus custom user-created folders grouping any vaults/rooms (create, edit, delete from `+`, synced offline-first across all devices). |
-| Archive / pin chats in the chat list | ❌ | Individual entries can be archived; whole vaults cannot be pinned or archived yet. |
+| Archive / pin chats in the chat list | 🟡 | Any vault/chat can be pinned to the top of the vault list per member (synced offline-first across all devices); archiving whole vaults isn't supported yet (individual entries can be archived). |
 
 ---
 

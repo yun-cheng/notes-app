@@ -32,3 +32,13 @@ export interface Bindings {
 
 /** Hono's environment for every route: D1 and settings, plus the signed-in user once known. */
 export type AppEnv = { Bindings: Bindings; Variables: { user: Account } };
+
+/** A JSON column read back through its parser: null when empty, not JSON, or not what the parser takes. */
+export function jsonColumn<T>(raw: string | null | undefined, parse: (value: unknown) => T | null | undefined): T | null {
+  if (!raw) return null;
+  try {
+    return parse(JSON.parse(raw)) ?? null;
+  } catch {
+    return null;
+  }
+}

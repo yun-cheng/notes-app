@@ -1,10 +1,10 @@
-import { parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
+import { isVaultAdmin, parseVaultChatSettings, type VaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
 import { DAY } from '../src/domain/dates';
 import type { CardRecord } from '../src/domain/types';
 import { MAX_PAYLOAD_BYTES, PULL_LIMIT, PUSH_LIMIT, type PullResponse, type PushResult } from '../src/sync/protocol';
-import { EDITABLE_SHARE, EDITABLE_VAULTS, SHARED_WITH } from './access';
+import { EDITABLE_SHARE, EDITABLE_VAULTS, ROLE_SQL, SHARED_WITH } from './access';
 import type { Hono } from 'hono';
-import type { AppEnv, Database, Statement } from './db';
+import { jsonColumn, type AppEnv, type Database, type Statement } from './db';
 import { unshare } from './shares';
 import { deviceOf, recordVersions, type Device, type Written } from './versions';
 import { syncReminders } from './reminders';
@@ -87,24 +87,17 @@ export async function pushRecords(
   const targets = [...new Set(records.map((r) => r.vault_id))];
   const { results: vaultRows } = await db
     .prepare(
-      `SELECT v.id, v.encryption, v.chat_settings, m.role, m.is_admin, m.last_posted_at
+      `SELECT v.id, v.encryption, v.chat_settings, ${ROLE_SQL('m')} AS role, m.last_posted_at
        FROM vaults v LEFT JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?
        WHERE v.id IN (${targets.map(() => '?').join(',')})`,
     )
     .bind(userId, ...targets)
-    .all<{ id: string; encryption: string | null; chat_settings: string | null; role: string | null; is_admin: number | null; last_posted_at: number | null }>();
+    .all<{ id: string; encryption: string | null; chat_settings: string | null; role: VaultRole | null; last_posted_at: number | null }>();
   const encrypted = new Set(vaultRows.filter((v) => !!v.encryption).map((v) => v.id));
   const vaultMeta = new Map<string, { isAdmin: boolean; chat: VaultChatSettings | null; lastPostedAt: number | null }>();
   for (const v of vaultRows) {
-    let chat: VaultChatSettings | null = null;
-    if (v.chat_settings) {
-      try {
-        chat = parseVaultChatSettings(JSON.parse(v.chat_settings)) ?? null;
-      } catch {
-        chat = null;
-      }
-    }
-    vaultMeta.set(v.id, { isAdmin: v.role === 'owner' || (v.role === 'editor' && !!v.is_admin), chat, lastPostedAt: v.last_posted_at });
+    // Not a member (a card shared in) is no admin of it.
+    vaultMeta.set(v.id, { isAdmin: !!v.role && isVaultAdmin(v.role), chat: jsonColumn(v.chat_settings, parseVaultChatSettings), lastPostedAt: v.last_posted_at });
   }
   const editable = await editableShares(db, userId, records.map((r) => r.id));
   const { results: rows } = await db

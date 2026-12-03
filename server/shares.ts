@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono';
 import { openCommentCounts } from './comments';
-import { parseChatFolders, type ChatFolder } from '../src/domain/chatFolders';
+import { parseChatFolders } from '../src/domain/chatFolders';
 import { cardPages, fileAttachments, photoIds, walk } from '../src/domain/content';
 import { DAY, isTimeKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
@@ -8,7 +8,7 @@ import type { CardPayload } from '../src/domain/types';
 import { allows, cardAccess, inEncryptedVault, sharedIntoVaults, sharedWith } from './access';
 import type { SharedResponse } from '../src/sync/protocol';
 import { randomToken } from './auth';
-import type { AppEnv, Database, Statement } from './db';
+import { jsonColumn, type AppEnv, type Database, type Statement } from './db';
 import { isEmail } from './members';
 import { downloadFile, DriveFailed, DriveNotConnected, type GoogleFetch } from './drive';
 import { sendAttachment } from './photos';
@@ -152,14 +152,7 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
       openCommentCounts(c.env.DB, me),
       c.env.DB.prepare(`SELECT chat_folders FROM users WHERE id = ?`).bind(me).first<{ chat_folders: string | null }>(),
     ]);
-    let folders: ChatFolder[] = [];
-    if (folderRow?.chat_folders) {
-      try {
-        folders = parseChatFolders(JSON.parse(folderRow.chat_folders)) ?? [];
-      } catch {
-        folders = [];
-      }
-    }
+    const folders = jsonColumn(folderRow?.chat_folders, parseChatFolders) ?? [];
     return c.json({ cards, vaults, comments, folders } satisfies SharedResponse);
   });
 

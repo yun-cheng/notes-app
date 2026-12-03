@@ -1,8 +1,8 @@
 import { displayTitle } from '../src/domain/content';
-import { parseVaultNotify, shouldNotifyVault, type VaultNotify } from '../src/domain/notifications';
+import { parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
 import type { Account } from '../src/sync/protocol';
-import type { Bindings, Database } from './db';
+import { jsonColumn, type Bindings, type Database } from './db';
 import { pushSubject, vapidKeys } from './reminders';
 import type { Written } from './versions';
 import { webPushSender, type PushTarget, type SendPush } from './webpush';
@@ -24,13 +24,17 @@ interface RecipientRow extends PushTarget {
   last_notified_at: number | null;
 }
 
-function parseNotifyColumn(raw: string | null): VaultNotify | null {
-  if (!raw) return null;
-  try {
-    return parseVaultNotify(JSON.parse(raw)) ?? null;
-  } catch {
-    return null;
-  }
+/** What the server says of a vault to tell whether, and how, its members are told of something new in it. */
+const VAULT_INFO = `v.id, v.name, v.encryption, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members`;
+type VaultInfoRow = { id: string; name: string; encryption: string | null; members: number };
+
+type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>;
+
+/** How pushes are sent: the one given (tests), else Web Push with the server's keys, or none without them. */
+function pushSender(env: PushEnv, now: number, override?: SendPush): SendPush | null {
+  if (override) return override;
+  const keys = vapidKeys(env);
+  return keys ? webPushSender(keys, pushSubject(env), () => now) : null;
 }
 
 /** Resolves who authored `cardId`, for evaluating `mode: 'replies'` on shared vaults. */
@@ -52,7 +56,7 @@ async function authorOfCard(db: Database, cardId: string): Promise<string | null
 }
 
 interface DispatchMessage {
-  vault: SharedVaultInfo;
+  vault: Pick<SharedVaultInfo, 'id' | 'name'>;
   senderId: string;
   senderName: string;
   snippet: string;
@@ -93,7 +97,7 @@ async function dispatchVaultPush(
   const notifiedUsers: string[] = [];
 
   for (const [userId, subs] of byUser) {
-    const notify = parseNotifyColumn(subs[0].notify);
+    const notify = jsonColumn(subs[0].notify, parseVaultNotify);
     const lastNotifiedAt = subs[0].last_notified_at ?? null;
     const isReplyToMe = msg.repliedToUserIds.has(userId);
     const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;
@@ -137,7 +141,7 @@ async function dispatchVaultPush(
  */
 export async function notifyNewMessages(
   db: Database,
-  env: Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>,
+  env: PushEnv,
   sender: Pick<Account, 'id' | 'name'>,
   written: Written[],
   now: number,
@@ -146,21 +150,16 @@ export async function notifyNewMessages(
   const fresh = written.filter((w) => !w.previous && !w.record.deleted && now - w.record.updated_at <= MAX_MESSAGE_AGE_MS);
   if (!fresh.length) return 0;
 
-  let send = sendOverride;
-  if (!send) {
-    const keys = vapidKeys(env);
-    if (!keys) return 0;
-    send = webPushSender(keys, pushSubject(env), () => now);
-  }
+  const send = pushSender(env, now, sendOverride);
+  if (!send) return 0;
 
   const vaultIds = [...new Set(fresh.map((w) => w.record.vault_id))];
   const { results: vaultRows } = await db
     .prepare(
-      `SELECT v.id, v.name, v.encryption, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members
-       FROM vaults v WHERE v.id IN (${vaultIds.map(() => '?').join(',')})`,
+      `SELECT ${VAULT_INFO} FROM vaults v WHERE v.id IN (${vaultIds.map(() => '?').join(',')})`,
     )
     .bind(...vaultIds)
-    .all<{ id: string; name: string; encryption: string | null; members: number }>();
+    .all<VaultInfoRow>();
 
   const sharedVaults = new Map<string, SharedVaultInfo>();
   for (const v of vaultRows) {
@@ -226,27 +225,20 @@ export async function notifyNewMessages(
 /** Sends Web Push notifications to other members of a shared vault when a comment is posted on a card. */
 export async function notifyNewComment(
   db: Database,
-  env: Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>,
+  env: PushEnv,
   sender: Pick<Account, 'id' | 'name'>,
   cardId: string,
   body: string,
   now: number,
   sendOverride?: SendPush,
 ): Promise<number> {
-  let send = sendOverride;
-  if (!send) {
-    const keys = vapidKeys(env);
-    if (!keys) return 0;
-    send = webPushSender(keys, pushSubject(env), () => now);
-  }
+  const send = pushSender(env, now, sendOverride);
+  if (!send) return 0;
 
   const row = await db
-    .prepare(
-      `SELECT v.id, v.name, v.encryption, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members
-       FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0`,
-    )
+    .prepare(`SELECT ${VAULT_INFO} FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0`)
     .bind(cardId)
-    .first<{ id: string; name: string; encryption: string | null; members: number }>();
+    .first<VaultInfoRow>();
   if (!row || row.members <= 1) return 0;
 
   const encrypted = !!row.encryption || body.startsWith('e1:');
@@ -258,7 +250,7 @@ export async function notifyNewComment(
   return dispatchVaultPush(
     db,
     {
-      vault: { id: row.id, name: row.name, encrypted },
+      vault: row,
       senderId: sender.id,
       senderName: sender.name,
       snippet,

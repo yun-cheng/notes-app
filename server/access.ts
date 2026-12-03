@@ -15,7 +15,6 @@ import type { Database } from './db';
 export type AccessLevel = 'read' | 'comment' | 'write';
 
 const RANK: Record<AccessLevel, number> = { read: 1, comment: 2, write: 3 };
-const VAULT_LEVEL: Record<string, AccessLevel> = { owner: 'write', admin: 'write', editor: 'write', viewer: 'comment' };
 const SHARE_LEVEL: Record<string, AccessLevel> = { edit: 'write', comment: 'comment', view: 'read' };
 
 export interface CardAccess {
@@ -24,8 +23,17 @@ export interface CardAccess {
   member: boolean;
 }
 
+/**
+ * A member's role as the app names it, from `vault_members` row `alias`: an editor made admin is `admin` (the
+ * `vault_access` view has it already).
+ */
+export const ROLE_SQL = (alias = '') => {
+  const p = alias ? `${alias}.` : '';
+  return `CASE WHEN ${p}role = 'editor' AND ${p}is_admin = 1 THEN 'admin' ELSE ${p}role END`;
+};
+
 /** SQL condition on `vault_access` row `alias` for whether the user may write in that vault. */
-const CAN_WRITE_ACCESS = (alias = '') => {
+export const CAN_WRITE_ACCESS = (alias = '') => {
   const p = alias ? `${alias}.` : '';
   return `(${p}role IN ('owner', 'admin') OR (${p}role = 'editor' AND ${p}only_admins_post = 0))`;
 };
@@ -42,15 +50,16 @@ const REACHING_ROLE = `CASE WHEN s.role = 'edit' AND s.target_type = 'vault' AND
 export async function cardAccess(db: Database, userId: string, cardId: string): Promise<CardAccess | null> {
   const [member, shares] = await Promise.all([
     db
-      .prepare(`SELECT m.role, m.only_admins_post FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id AND m.user_id = ? WHERE c.id = ?`)
+      .prepare(`SELECT ${CAN_WRITE_ACCESS('m')} AS can_write FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id AND m.user_id = ? WHERE c.id = ?`)
       .bind(userId, cardId)
-      .first<{ role: string; only_admins_post: number }>(),
+      .first<{ can_write: number }>(),
     db
       .prepare(`SELECT ${REACHING_ROLE} AS role FROM card_shares s WHERE s.card_id = ? AND ${SHARED_WITH}`)
       .bind(userId, cardId, userId, userId)
       .all<{ role: string }>(),
   ]);
-  let best: AccessLevel | null = member ? (member.role === 'editor' && member.only_admins_post ? 'comment' : VAULT_LEVEL[member.role]) : null;
+  // Every member may comment; those who may post may write too.
+  let best: AccessLevel | null = member ? (member.can_write ? 'write' : 'comment') : null;
   for (const { role } of shares.results) {
     const level = SHARE_LEVEL[role];
     if (!best || RANK[level] > RANK[best]) best = level;

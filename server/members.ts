@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { VaultRole } from '../src/domain/chatSettings';
+import { ROLE_SQL } from './access';
 import type { AppEnv, Database } from './db';
 
 export type MemberRole = 'admin' | 'editor' | 'viewer';
@@ -32,10 +33,16 @@ export const isEmail = (text: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)
 
 async function roleIn(db: Database, vaultId: string, userId: string): Promise<VaultRole | null> {
   const row = await db
-    .prepare(`SELECT CASE WHEN role = 'editor' AND is_admin = 1 THEN 'admin' ELSE role END AS role FROM vault_members WHERE vault_id = ? AND user_id = ?`)
+    .prepare(`SELECT ${ROLE_SQL()} AS role FROM vault_members WHERE vault_id = ? AND user_id = ?`)
     .bind(vaultId, userId)
     .first<{ role: VaultRole }>();
   return row?.role ?? null;
+}
+
+/** Whether `email` is invited into the vault as an admin, which only its owner may change. */
+async function invitedAsAdmin(db: Database, vaultId: string, email: string): Promise<boolean> {
+  const row = await db.prepare(`SELECT is_admin FROM vault_invites WHERE vault_id = ? AND email = ?`).bind(vaultId, email).first<{ is_admin: number }>();
+  return !!row?.is_admin;
 }
 
 export async function vaultPeople(db: Database, vaultId: string): Promise<VaultPeople> {
@@ -43,7 +50,7 @@ export async function vaultPeople(db: Database, vaultId: string): Promise<VaultP
     db
       .prepare(
         `SELECT u.id AS user_id, u.name, u.email,
-           CASE WHEN m.role = 'editor' AND m.is_admin = 1 THEN 'admin' ELSE m.role END AS role,
+           ${ROLE_SQL('m')} AS role,
            (CASE WHEN m.role = 'owner' THEN v.lock = 'pin' ELSE m.pin_hash IS NOT NULL END) AS locked,
            v.encryption IS NOT NULL AS sealed, m.encryption AS copy, m.key_grant IS NOT NULL AS given
          FROM vault_members m JOIN users u ON u.id = m.user_id JOIN vaults v ON v.id = m.vault_id
@@ -52,7 +59,7 @@ export async function vaultPeople(db: Database, vaultId: string): Promise<VaultP
       .bind(vaultId)
       .all<Omit<Member, 'locked' | 'key'> & { locked: number; sealed: number; copy: string | null; given: number }>(),
     db
-      .prepare(`SELECT email, CASE WHEN role = 'editor' AND is_admin = 1 THEN 'admin' ELSE role END AS role FROM vault_invites WHERE vault_id = ? ORDER BY email`)
+      .prepare(`SELECT email, ${ROLE_SQL()} AS role FROM vault_invites WHERE vault_id = ? ORDER BY email`)
       .bind(vaultId)
       .all<{ email: string; role: MemberRole }>(),
   ]);
@@ -104,10 +111,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
         .bind(vaultId, user.id, dbRole, isAdmin)
         .run();
     } else {
-      const existingInvite = await c.env.DB.prepare(`SELECT is_admin FROM vault_invites WHERE vault_id = ? AND email = ?`)
-        .bind(vaultId, email)
-        .first<{ is_admin: number }>();
-      if (myRole === 'admin' && existingInvite?.is_admin) return c.json({ error: 'Only the owner can change an admin invite' }, 403);
+      if (myRole === 'admin' && (await invitedAsAdmin(c.env.DB, vaultId, email))) return c.json({ error: 'Only the owner can change an admin invite' }, 403);
       await c.env.DB.prepare(
         `INSERT INTO vault_invites (vault_id, email, role, is_admin, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(vault_id, email) DO UPDATE SET role = excluded.role, is_admin = excluded.is_admin`,
@@ -157,12 +161,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     const mine = await roleIn(c.env.DB, vaultId, c.get('user').id);
     if (mine !== 'owner' && mine !== 'admin') return c.json({ error: 'Space not found' }, 404);
     const targetEmail = c.req.param('email').toLowerCase();
-    if (mine === 'admin') {
-      const inv = await c.env.DB.prepare(`SELECT is_admin FROM vault_invites WHERE vault_id = ? AND email = ?`)
-        .bind(vaultId, targetEmail)
-        .first<{ is_admin: number }>();
-      if (inv?.is_admin) return c.json({ error: 'Only the owner can cancel an admin invite' }, 403);
-    }
+    if (mine === 'admin' && (await invitedAsAdmin(c.env.DB, vaultId, targetEmail))) return c.json({ error: 'Only the owner can cancel an admin invite' }, 403);
     await c.env.DB.prepare(`DELETE FROM vault_invites WHERE vault_id = ? AND email = ?`).bind(vaultId, targetEmail).run();
     return c.json(await vaultPeople(c.env.DB, vaultId));
   });

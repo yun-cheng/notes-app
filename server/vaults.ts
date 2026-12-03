@@ -7,7 +7,8 @@ import type { VaultPin } from '../src/domain/pin';
 import type { AnyEncryption, MemberKey, VaultEncryption } from '../src/crypto/vaultKeys';
 import type { AiAccess, AiAccessSetting, Vault } from '../src/domain/types';
 import type { Hono } from 'hono';
-import type { AppEnv, Database } from './db';
+import { ROLE_SQL } from './access';
+import { jsonColumn, type AppEnv, type Database } from './db';
 import { unshare } from './shares';
 
 interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at'> {
@@ -47,7 +48,7 @@ const COLUMNS = `v.id, v.name, v.owner_id,
   END AS ai_access,
   CASE WHEN v.encryption IS NOT NULL THEN NULL ELSE v.ai_access_override END AS ai_access_override,
   v.created_at, v.encryption, v.members_need_pin, v.chat_settings,
-  CASE WHEN m.role = 'editor' AND m.is_admin = 1 THEN 'admin' ELSE m.role END AS role,
+  ${ROLE_SQL('m')} AS role,
   m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at,
   CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
   ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden'].map(mine).join(', ')},
@@ -68,22 +69,8 @@ function toVault(row: VaultRow): Vault {
   const { pin_salt, pin_hash, pin_iterations, hidden, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, members_need_pin, withheld, waiting, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
   const pin = pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
-  let notify: VaultNotify | null = null;
-  if (rawNotify) {
-    try {
-      notify = parseVaultNotify(JSON.parse(rawNotify)) ?? null;
-    } catch {
-      notify = null;
-    }
-  }
-  let chat: VaultChatSettings | null = null;
-  if (rawChat) {
-    try {
-      chat = parseVaultChatSettings(JSON.parse(rawChat)) ?? null;
-    } catch {
-      chat = null;
-    }
-  }
+  const notify = jsonColumn(rawNotify, parseVaultNotify);
+  const chat = jsonColumn(rawChat, parseVaultChatSettings);
   return {
     ...rest,
     pin,

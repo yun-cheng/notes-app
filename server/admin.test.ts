@@ -114,4 +114,39 @@ describe('vault admin controls', () => {
     const benAfter = (await json<{ vaults: Vault[] }>(send(ben.cookie, 'GET', '/api/me'))).vaults.find((v) => v.id === room.id)!;
     expect(benAfter.pinned_at).toBe(654321);
   });
+
+  it("counts only messages in slow mode, and keeps a member's edit made while an admin pinned it", async () => {
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({ startAt });
+    const ann = await t.signIn('ann');
+    const cara = await t.signIn('cara');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+    const room = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Team' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cara.user.email, role: 'editor' });
+    await send(ann.cookie, 'PATCH', `/api/vaults/${room.id}`, { chat: { onlyAdminsPin: true, slowModeSeconds: 60 } });
+
+    // A message with a new tag, and a paste made into two entries, go in one save.
+    const tag = JSON.stringify({ type: 'tag', title: 'plans', tags: [], createdAt: startAt, pinned: false, scope: 'vault', content: { type: 'doc', content: [] } });
+    const first = await t.push(cara.cookie, [
+      rec(room.id, 't1', { updated_at: startAt, payload: tag }),
+      rec(room.id, 'c1', { updated_at: startAt, payload: notePayload('hello #plans') }),
+      rec(room.id, 'c2', { updated_at: startAt + 1, payload: notePayload('and this') }),
+    ]);
+    expect(first.map((r) => r.status)).toEqual(['ok', 'ok', 'ok']);
+    // Another message a little later is still too soon.
+    t.advance(5_000);
+    expect((await t.push(cara.cookie, [rec(room.id, 'c3', { updated_at: startAt + 5_000, payload: notePayload('again') })]))[0].status).toBe('forbidden');
+
+    // Ann pins Cara's message while Cara edits the copy she had.
+    const c1Seq = first[1].status === 'ok' ? first[1].seq : 0;
+    const pinned = await t.push(ann.cookie, [rec(room.id, 'c1', { seq: c1Seq, updated_at: startAt + 6_000, payload: notePayload('hello #plans', { pinnedAt: startAt + 6_000 }) })]);
+    expect(pinned[0].status).toBe('ok');
+    const edit = await t.push(cara.cookie, [rec(room.id, 'c1', { seq: c1Seq, updated_at: startAt + 7_000, payload: notePayload('hello #plans, edited') })]);
+    expect(edit[0].status).toBe('conflict_client_won');
+    const pull = (await (await t.call('/api/sync/pull?since=0', {}, ann.cookie)).json()) as { records: { id: string; payload: string }[] };
+    const saved = JSON.parse(pull.records.find((r) => r.id === 'c1')!.payload) as { pinnedAt?: number; content: unknown };
+    expect(saved.pinnedAt).toBe(startAt + 6_000);
+    expect(JSON.stringify(saved.content)).toContain('edited');
+  });
 });

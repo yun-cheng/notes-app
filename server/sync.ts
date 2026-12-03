@@ -53,6 +53,20 @@ interface Write {
 
 /** How far ahead of the server's clock a device's may be: a day covers time zones set wrong and clocks drifting. */
 const MAX_CLOCK_AHEAD = DAY;
+/** Entries written this close together in one push were saved at once, so slow mode lets them through together. */
+const SAME_SAVE_MS = 2_000;
+
+/** A plaintext card's payload with its pin set to `pinnedAt` (taken off for null). */
+function withPin(payload: string, pinnedAt: number | null): string {
+  try {
+    const p = JSON.parse(payload) as Record<string, unknown>;
+    if (pinnedAt === null) delete p.pinnedAt;
+    else p.pinnedAt = pinnedAt;
+    return JSON.stringify(p);
+  } catch {
+    return payload;
+  }
+}
 
 /**
  * Applies a batch of records. Decisions are made from a read, and each write only lands
@@ -109,24 +123,42 @@ export async function pushRecords(
     }
   };
 
+  // A message, as slow mode counts them: an entry or todo, not a tag, a stack, a template or a conflict copy. An
+  // encrypted card can't be told apart, so it counts.
+  const isPost = (payload: string): boolean => {
+    if (payload.startsWith('e1:')) return true;
+    try {
+      const p = JSON.parse(payload) as { type?: unknown; stack?: unknown; template?: unknown; title?: unknown };
+      return (p.type === 'note' || p.type === 'todo') && !Array.isArray(p.stack) && !p.template && !(typeof p.title === 'string' && p.title.endsWith(' (conflict copy)'));
+    } catch {
+      return false;
+    }
+  };
+
   const results = new Map<string, PushResult>();
   const writes: Write[] = [];
-  const slowPostedVaults = new Set<string>();
+  // When this push's first message in each slow-mode vault was written: entries saved with it at once (a paste made
+  // into several) go too, as one save.
+  const slowPosted = new Map<string, number>();
+  const posts = new Set<string>();
   for (const record of records) {
     const { id } = record;
     const current = existing.get(id);
     const meta = vaultMeta.get(record.vault_id);
     const slowSec = !meta?.isAdmin ? (meta?.chat?.slowModeSeconds ?? 0) : 0;
+    const post = !current && !record.deleted && isPost(record.payload);
+    const sameSave = slowPosted.has(record.vault_id) && Math.abs(record.updated_at - slowPosted.get(record.vault_id)!) <= SAME_SAVE_MS;
     const slowBlocked =
-      !current &&
-      !record.deleted &&
+      post &&
       slowSec > 0 &&
-      (slowPostedVaults.has(record.vault_id) || (meta?.lastPostedAt != null && now - meta.lastPostedAt < slowSec * 1000));
-    const pinBlocked =
-      !meta?.isAdmin &&
-      !!meta?.chat?.onlyAdminsPin &&
-      !encrypted.has(record.vault_id) &&
-      pinnedOf(record.payload) !== (current ? pinnedOf(current.payload) : null);
+      !sameSave &&
+      (slowPosted.has(record.vault_id) || (meta?.lastPostedAt != null && now - meta.lastPostedAt < slowSec * 1000));
+    // Only admins may pin: a member's edit that pins or unpins is refused. One made from an older copy than the
+    // server's may differ only because an admin pinned it meanwhile, so it keeps the server's pin instead.
+    const pinLocked = !meta?.isAdmin && !!meta?.chat?.onlyAdminsPin && !encrypted.has(record.vault_id);
+    const serverPin = current ? pinnedOf(current.payload) : null;
+    if (pinLocked && current && current.seq !== record.seq && pinnedOf(record.payload) !== serverPin) record.payload = withPin(record.payload, serverPin);
+    const pinBlocked = pinLocked && pinnedOf(record.payload) !== serverPin;
 
     if (new TextEncoder().encode(record.payload).length > MAX_PAYLOAD_BYTES) {
       results.set(id, { id, status: 'too_large' });
@@ -140,7 +172,10 @@ export async function pushRecords(
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!current) {
-      if (!record.deleted && slowSec > 0) slowPostedVaults.add(record.vault_id);
+      if (post) {
+        posts.add(id);
+        if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
+      }
       writes.push({ record, expected: null, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (current.seq === record.seq) {
       writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'ok', seq }) });
@@ -208,7 +243,7 @@ export async function pushRecords(
     await syncReminders(db, written.map((w) => w.record)).catch((err) => console.error('Could not note reminders', err));
     // Wake any connected live sync streams for the touched vaults (including the previous vault on moves).
     if (written.length) {
-      const createdVaults = [...new Set(written.filter((w) => !w.previous && !w.record.deleted).map((w) => w.record.vault_id))];
+      const createdVaults = [...new Set(written.filter((w) => !w.previous && posts.has(w.record.id)).map((w) => w.record.vault_id))];
       if (createdVaults.length) {
         await db
           .batch(

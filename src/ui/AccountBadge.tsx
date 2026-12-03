@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { Link } from 'react-router';
+import { Link, NavLink } from 'react-router';
 import { isDemoAccount } from '../auth/account';
 import { useAccount } from '../auth/AuthContext';
 import { Avatar } from './Avatar';
@@ -68,23 +68,33 @@ export function SidebarAccount() {
   const demo = isDemoAccount(account);
   return (
     <div className="sidebar__account-wrap" ref={menu.root}>
-      <button
-        type="button"
-        className="nav-item sidebar__account"
-        aria-expanded={!!menu.open}
-        aria-label={`${account.name} (${account.email}): switch account or sign out`}
-        title={demo ? DEMO_WORDS : 'Switch account or sign out'}
-        onClick={menu.toggle}
-      >
-        <Avatar account={account} />
-        <span className="sidebar__who">
-          <span className="sidebar__name">
-            {account.name}
-            {demo && <span className="demo-tag">Demo</span>}
+      <div className="sidebar__account-row">
+        <button
+          type="button"
+          className="nav-item sidebar__account"
+          aria-expanded={!!menu.open}
+          aria-label={`${account.name} (${account.email}): switch account or sign out`}
+          title={demo ? DEMO_WORDS : 'Switch account or sign out'}
+          onClick={menu.toggle}
+        >
+          <Avatar account={account} />
+          <span className="sidebar__who">
+            <span className="sidebar__name">
+              {account.name}
+              {demo && <span className="demo-tag">Demo</span>}
+            </span>
+            <span className="sidebar__email">{account.email}</span>
           </span>
-          <span className="sidebar__email">{account.email}</span>
-        </span>
-      </button>
+        </button>
+        <NavLink
+          to="/settings"
+          className="icon-btn sidebar__settings-btn"
+          aria-label="Backup & settings"
+          title="Backup & settings"
+        >
+          <Icon name="settings" size={18} />
+        </NavLink>
+      </div>
       {menu.open && <AccountMenu close={menu.close} style={menu.fixedStyle(MENU_WIDTH)} />}
     </div>
   );

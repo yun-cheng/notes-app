@@ -277,6 +277,11 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             } else sortedVaults
         }
     }
+    val activeTab = when (Settings.sidebarTab) {
+        "vaults", "views", "tags" -> Settings.sidebarTab
+        else -> if (rawVaults.size > 1) "vaults" else "views"
+    }
+    val totalUnread = rawVaults.sumOf { model.unreadCount(it) }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
             // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
@@ -285,89 +290,116 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
                 Text("Notes", Modifier.padding(start = 10.dp, bottom = 10.dp), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
                 Button(onClick = { go(Page.Journal()); model.focusBox++ }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
             }
-            items(destinations.filter { it.listed }, key = { "p:${it.key}" }) { d ->
-                when (d.key) {
-                    // The Archive is the journal narrowed to archived entries, whatever else it's narrowed by.
-                    "archive" -> SideRow(d.title, d.icon, filter?.archived == true, archived) { go(d.page) }
-                    "trash" -> SideRow(d.title, d.icon, model.page == d.page, index.trash.size) { go(d.page) }
-                    else -> SideRow(d.title, d.icon, model.page == d.page) { go(d.page) }
-                }
-            }
-            for (group in index.tagGroups.groups) {
-                val id = "group:${group.id}"
-                item { SideHeader(group.title, id) }
-                items(group.members.filter { !Settings.isFolded(id) || filter?.tagId == it.id }, key = { "g${group.id}:${it.id}" }) { tag -> TagRow(tag, filter?.tagId == tag.id) { go(Page.Journal(StreamFilter(tagId = tag.id))) } }
-            }
-            // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
-            item { SideHeader("Tags", "tags") }
-            val pinned = index.pinnedTags.filter { index.tagGroups.groupOf[it.id] == null }
-            val narrowedTo = filter?.tagId
-            val tagsShown = if (narrowedTo == null || pinned.any { it.id == narrowedTo } || index.tagGroups.groupOf[narrowedTo] != null) pinned else pinned + index.tags.filter { it.id == narrowedTo }
-            items(tagsShown.filter { !Settings.isFolded("tags") || it.id == narrowedTo }, key = { "t:${it.id}" }) { tag -> TagRow(tag, filter?.tagId == tag.id) { go(Page.Journal(StreamFilter(tagId = tag.id))) } }
-            if (!Settings.isFolded("tags") || model.page == Page.Tags) item { destination("tags").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
-            item { SideHeader("Vaults", "vaults") }
-            // A hidden vault stays out of the app until its PIN is entered; a lone vault isn't listed.
-            if (sortedVaults.size > 1 && !Settings.isFolded("vaults")) item(key = "folder-tabs") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val tabs = buildList {
-                        add("all" to "All")
-                        if (hasShared) {
-                            add("shared" to "Shared")
-                            add("personal" to "Personal")
+            when (activeTab) {
+                "views" -> {
+                    items(destinations.filter { it.listed }, key = { "p:${it.key}" }) { d ->
+                        when (d.key) {
+                            // The Archive is the journal narrowed to archived entries, whatever else it's narrowed by.
+                            "archive" -> SideRow(d.title, d.icon, filter?.archived == true, archived) { go(d.page) }
+                            "trash" -> SideRow(d.title, d.icon, model.page == d.page, index.trash.size) { go(d.page) }
+                            else -> SideRow(d.title, d.icon, model.page == d.page) { go(d.page) }
                         }
-                        for (f in model.chatFolders) add(f.id to f.name)
                     }
-                    for ((tid, label) in tabs) {
-                        val active = validFolder == tid
-                        Box(
+                }
+                "tags" -> {
+                    for (group in index.tagGroups.groups) {
+                        val id = "group:${group.id}"
+                        item { SideHeader(group.title, id) }
+                        items(group.members.filter { !Settings.isFolded(id) || filter?.tagId == it.id }, key = { "g${group.id}:${it.id}" }) { tag -> TagRow(tag, filter?.tagId == tag.id) { go(Page.Journal(StreamFilter(tagId = tag.id))) } }
+                    }
+                    // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
+                    item { SideHeader("Tags", "tags") }
+                    val pinned = index.pinnedTags.filter { index.tagGroups.groupOf[it.id] == null }
+                    val narrowedTo = filter?.tagId
+                    val tagsShown = if (narrowedTo == null || pinned.any { it.id == narrowedTo } || index.tagGroups.groupOf[narrowedTo] != null) pinned else pinned + index.tags.filter { it.id == narrowedTo }
+                    items(tagsShown.filter { !Settings.isFolded("tags") || it.id == narrowedTo }, key = { "t:${it.id}" }) { tag -> TagRow(tag, filter?.tagId == tag.id) { go(Page.Journal(StreamFilter(tagId = tag.id))) } }
+                    if (!Settings.isFolded("tags") || model.page == Page.Tags) item { destination("tags").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
+                }
+                else -> {
+                    // Vaults tab: folder filter tabs + activity-sorted chat-style vaults + Manage vaults.
+                    if (sortedVaults.size > 1) item(key = "folder-tabs") {
+                        Row(
                             Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) Theme.accent else Theme.surface)
-                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                .clickable { selectedFolder = tid }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                label,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) Theme.onAccent else Theme.muted,
-                            )
+                            val tabs = buildList {
+                                add("all" to "All")
+                                if (hasShared) {
+                                    add("shared" to "Shared")
+                                    add("personal" to "Personal")
+                                }
+                                for (f in model.chatFolders) add(f.id to f.name)
+                            }
+                            for ((tid, label) in tabs) {
+                                val active = validFolder == tid
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) Theme.accent else Theme.surface)
+                                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                        .clickable { selectedFolder = tid }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) Theme.onAccent else Theme.muted,
+                                    )
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                                    .clickable { showFolders = true }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                            ) {
+                                Icon(Icons.Outlined.Add, "Manage chat folders", Modifier.size(14.dp), tint = Theme.muted)
+                            }
                         }
                     }
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
-                            .clickable { showFolders = true }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                    ) {
-                        Icon(Icons.Outlined.Add, "Manage chat folders", Modifier.size(14.dp), tint = Theme.muted)
+                    items(filteredVaults, key = { "v:${it.id}" }) { vault ->
+                        val selected = filter?.vaultId == vault.id
+                        ChatVaultRow(vault, previews[vault.id], selected, model.unreadCount(vault), vault.id in model.lockedVaults) {
+                            go(Page.Journal(if (selected) StreamFilter() else StreamFilter(vaultId = vault.id)))
+                        }
                     }
+                    if (filteredVaults.isEmpty()) {
+                        item(key = "folder-empty") {
+                            Text("No vaults in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
+                        }
+                    }
+                    item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
                 }
             }
-            if (sortedVaults.size > 1) {
-                items(filteredVaults.filter { !Settings.isFolded("vaults") || filter?.vaultId == it.id }, key = { "v:${it.id}" }) { vault ->
-                    ChatVaultRow(vault, previews[vault.id], filter?.vaultId == vault.id, model.unreadCount(vault), vault.id in model.lockedVaults) {
-                        go(Page.Journal(StreamFilter(vaultId = vault.id)))
-                    }
-                }
-                if (!Settings.isFolded("vaults") && filteredVaults.isEmpty()) {
-                    item(key = "folder-empty") {
-                        Text("No vaults in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
-                    }
-                }
-            }
-            if (!Settings.isFolded("vaults") || model.page == Page.Vaults) item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
         }
         if (showFolders) ChatFoldersDialog(rawVaults) { showFolders = false }
+        HorizontalDivider(color = Theme.line)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SidebarTabButton(
+                "Vaults", Icons.Outlined.Layers, activeTab == "vaults",
+                badge = totalUnread, dot = activeTab != "vaults" && totalUnread == 0 && filter?.vaultId != null,
+                modifier = Modifier.weight(1f),
+            ) { Settings.sidebarTabAs("vaults") }
+            SidebarTabButton(
+                "Views", Icons.AutoMirrored.Outlined.Article, activeTab == "views",
+                badge = 0, dot = false,
+                modifier = Modifier.weight(1f),
+            ) { Settings.sidebarTabAs("views") }
+            SidebarTabButton(
+                "Tags", Icons.Outlined.Label, activeTab == "tags",
+                badge = 0, dot = activeTab != "tags" && filter?.tagId != null,
+                modifier = Modifier.weight(1f),
+            ) { Settings.sidebarTabAs("tags") }
+        }
         if (phone) {
             HorizontalDivider(color = Theme.line)
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).navigationBarsPadding()) {
@@ -376,10 +408,76 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             }
         } else {
             HorizontalDivider(color = Theme.line)
-            destination("settings").let { d -> Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) { SideRow(d.title, d.icon, model.page == d.page) { go(d.page) } } }
-            HorizontalDivider(color = Theme.line)
-            AccountBadge(onPick)
+            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { AccountBadge(onPick) }
+                val onSettings = model.page == Page.Settings
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (onSettings) Theme.accentSoft else Color.Transparent)
+                        .clickable { go(Page.Settings) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Tune, "Backup & settings", Modifier.size(19.dp), tint = if (onSettings) Theme.accent else Theme.muted)
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SidebarTabButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    badge: Int,
+    dot: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) Theme.accentSoft else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 5.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Box(Modifier.width(38.dp).height(22.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            if (badge > 0) {
+                Text(
+                    if (badge > 99) "99+" else "$badge",
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Theme.accent)
+                        .padding(horizontal = 4.dp),
+                    color = Theme.onAccent,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 13.sp,
+                )
+            } else if (dot) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp, top = 1.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Theme.accent),
+                )
+            }
+        }
+        Text(
+            label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) Theme.accent else Theme.muted,
+            maxLines = 1,
+        )
     }
 }
 

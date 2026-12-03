@@ -19,7 +19,14 @@ object Settings {
         voiceVolume = prefs?.getFloat("voiceVolume", 1f) ?: 1f
         voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
         folded = prefs?.getStringSet("sidebarFolded", null)?.toSet() ?: emptySet()
+        sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
     }
+
+    /** Active bottom tab in the sidebar (`vaults`, `views`, `tags`, or empty for default). */
+    var sidebarTab by mutableStateOf("")
+        private set
+
+    fun sidebarTabAs(v: String) { sidebarTab = v; save("sidebarTab", v) }
 
     /** Sidebar sections folded on this device, by ID, as the web keeps them. */
     var folded by mutableStateOf(setOf<String>())

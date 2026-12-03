@@ -313,8 +313,14 @@ struct Sidebar: View {
 
     /// Sections folded on this device, by ID, as the web keeps them.
     @AppStorage("sidebarFolded") private var foldedIds = ""
+    @AppStorage("sidebarTab") private var savedTab = ""
     @AppStorage("chatFolderTab") private var selectedFolder = "all"
     @State private var showFolders = false
+
+    private var activeTab: String {
+        if savedTab == "vaults" || savedTab == "views" || savedTab == "tags" { return savedTab }
+        return model.shownVaults.count > 1 ? "vaults" : "views"
+    }
 
     private func folded(_ id: String) -> Bool { foldedIds.split(separator: ",").contains(Substring(id)) }
 
@@ -370,51 +376,57 @@ struct Sidebar: View {
     var body: some View {
         let index = model.index
         let archived = index.live.filter { $0.isEntry && $0.archived }.count
+        let tab = activeTab
+        let totalUnread = model.shownVaults.reduce(0) { $0 + model.unreadCount(for: $1) }
         List {
-            Section {
-                if !phone {
-                Button {
-                    go(.journal(StreamFilter()))
-                    model.focusBox += 1
-                } label: {
-                    Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
+            if !phone {
+                Section {
+                    Button {
+                        go(.journal(StreamFilter()))
+                        model.focusBox += 1
+                    } label: {
+                        Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .listRowSeparator(.hidden)
+                    Button {
+                        model.showPalette = true
+                        onPick()
+                    } label: {
+                        HStack {
+                            Label("Search", systemImage: "magnifyingglass")
+                            Spacer()
+                            #if os(macOS)
+                            Text("⌘K").font(.caption).foregroundStyle(Theme.muted)
+                            #endif
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.borderedProminent)
-                .listRowSeparator(.hidden)
-                Button {
-                    model.showPalette = true
-                    onPick()
-                } label: {
-                    HStack {
-                        Label("Search", systemImage: "magnifyingglass")
-                        Spacer()
-                        #if os(macOS)
-                        Text("⌘K").font(.caption).foregroundStyle(Theme.muted)
-                        #endif
+            }
+            if tab == "views" {
+                Section {
+                    ForEach(Page.destinations.filter(\.listed), id: \.key) { d in
+                        row(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
                     }
                 }
-                .buttonStyle(.plain)
+            } else if tab == "tags" {
+                ForEach(index.tagGroups.groups) { group in
+                    let id = "group:\(group.id)"
+                    Section {
+                        ForEach(group.members.filter { !folded(id) || model.page.filter?.tagId == $0.id }) { tag in tagRow(tag) }
+                    } header: { foldHeader(id, group.title) }
                 }
-                ForEach(Page.destinations.filter(\.listed), id: \.key) { d in
-                    row(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
-                }
-            }
-            ForEach(index.tagGroups.groups) { group in
-                let id = "group:\(group.id)"
+                // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
                 Section {
-                    ForEach(group.members.filter { !folded(id) || model.page.filter?.tagId == $0.id }) { tag in tagRow(tag) }
-                } header: { foldHeader(id, group.title) }
-            }
-            // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
-            Section {
-                let filtered = model.page.filter?.tagId
-                let pinned = index.pinnedTags.filter { index.tagGroups.groupOf[$0.id] == nil }
-                let shown = pinned.contains { $0.id == filtered } || filtered.map { index.tagGroups.groupOf[$0] != nil } == true ? pinned : pinned + index.tags.filter { $0.id == filtered }
-                ForEach(shown.filter { !folded("tags") || $0.id == filtered }) { tag in tagRow(tag) }
-                if !folded("tags") || model.page == .tags { row(Page.destination("tags"), quiet: true) }
-            } header: { foldHeader("tags", "Tags") }
-            Section {
-                if model.shownVaults.count > 1 {
+                    let filtered = model.page.filter?.tagId
+                    let pinned = index.pinnedTags.filter { index.tagGroups.groupOf[$0.id] == nil }
+                    let shown = pinned.contains { $0.id == filtered } || filtered.map { index.tagGroups.groupOf[$0] != nil } == true ? pinned : pinned + index.tags.filter { $0.id == filtered }
+                    ForEach(shown.filter { !folded("tags") || $0.id == filtered }) { tag in tagRow(tag) }
+                    if !folded("tags") || model.page == .tags { row(Page.destination("tags"), quiet: true) }
+                } header: { foldHeader("tags", "Tags") }
+            } else {
+                Section {
                     let previews = model.vaultPreviews()
                     let sortedVaults = model.shownVaults.sorted { a, b in
                         let ta = previews[a.id]?.lastAt ?? 0
@@ -429,7 +441,7 @@ struct Sidebar: View {
                         if model.chatFolders.contains(where: { $0.id == selectedFolder }) { return selectedFolder }
                         return "all"
                     }()
-                    if !folded("vaults") {
+                    if sortedVaults.count > 1 {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 5) {
                                 folderPill("all", "All", active: validFolder == "all")
@@ -468,17 +480,18 @@ struct Sidebar: View {
                             return sortedVaults
                         }
                     }()
-                    ForEach(filteredVaults.filter { !folded("vaults") || model.page.filter?.vaultId == $0.id }) { vault in
-                        chatVaultRow(vault, preview: previews[vault.id], selected: model.page.filter?.vaultId == vault.id) {
-                            go(.journal(StreamFilter(vaultId: vault.id)))
+                    ForEach(filteredVaults) { vault in
+                        let selected = model.page.filter?.vaultId == vault.id
+                        chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
+                            go(.journal(selected ? StreamFilter() : StreamFilter(vaultId: vault.id)))
                         }
                     }
-                    if !folded("vaults") && filteredVaults.isEmpty {
+                    if filteredVaults.isEmpty {
                         Text("No vaults in this folder.").font(.caption).foregroundStyle(Theme.muted)
                     }
+                    row(Page.destination("vaults"), quiet: true)
                 }
-                if !folded("vaults") || model.page == .vaults { row(Page.destination("vaults"), quiet: true) }
-            } header: { foldHeader("vaults", "Vaults") }
+            }
         }
         .sheet(isPresented: $showFolders) { ChatFoldersSheet() }
         .listStyle(.sidebar)
@@ -490,14 +503,72 @@ struct Sidebar: View {
             if phone { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onPick) } }
         }
         .safeAreaInset(edge: .bottom) {
-            if !phone {
-                VStack(spacing: 0) {
-                    row(Page.destination("settings")).padding(.horizontal, 10).padding(.vertical, 6)
-                    AccountBadge(onPick: onPick)
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 4) {
+                    sidebarTabButton("vaults", "Vaults", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
+                    sidebarTabButton("views", "Views", "doc.text", selected: tab == "views", badge: 0, dot: false)
+                    sidebarTabButton("tags", "Tags", "tag", selected: tab == "tags", badge: 0, dot: tab != "tags" && model.page.filter?.tagId != nil)
                 }
-                .background(.bar)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                if !phone {
+                    Divider()
+                    HStack(spacing: 4) {
+                        AccountBadge(onPick: onPick)
+                        Button {
+                            go(.settings)
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 15))
+                                .foregroundStyle(model.page == .settings ? Theme.accent : Theme.muted)
+                                .frame(width: 32, height: 32)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(model.page == .settings ? Theme.accentSoft : .clear))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Backup & settings")
+                        .accessibilityLabel("Backup & settings")
+                        .padding(.trailing, 8)
+                    }
+                }
             }
+            .background(.bar)
         }
+    }
+
+    private func sidebarTabButton(_ id: String, _ label: String, _ icon: String, selected: Bool, badge: Int, dot: Bool) -> some View {
+        Button { savedTab = id } label: {
+            VStack(spacing: 2) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 15))
+                        .frame(width: 22, height: 20)
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.onAccent)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.accent))
+                            .offset(x: 9, y: -4)
+                    } else if dot {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 4, y: -2)
+                    }
+                }
+                Text(label)
+                    .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? Theme.accent : Theme.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Theme.accentSoft : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func folderPill(_ id: String, _ label: String, active: Bool) -> some View {

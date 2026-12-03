@@ -478,6 +478,25 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       return BUILTIN_ALL;
     }
   });
+  const [savedTab, setSavedTab] = useState<SidebarTab | null>(() => {
+    try {
+      const raw = localStorage.getItem(SIDEBAR_TAB_KEY);
+      return raw === 'vaults' || raw === 'views' || raw === 'tags' ? raw : null;
+    } catch {
+      return null;
+    }
+  });
+  const activeTab: SidebarTab = savedTab ?? (shownVaults.length > 1 ? 'vaults' : 'views');
+  const pickTab = (next: SidebarTab) => {
+    setSavedTab(next);
+    try {
+      localStorage.setItem(SIDEBAR_TAB_KEY, next);
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+  let totalUnread = 0;
+  for (const n of unread.values()) totalUnread += n;
   const [foldersOpen, setFoldersOpen] = useState(false);
   const hasShared = shownVaults.some((v) => (v.members ?? 1) > 1);
   const validFolder =
@@ -512,63 +531,71 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
 
   return (
     <div className="filters">
-      <nav aria-label="Journal">
-        {/* Journal is the one in use unless a tag or vault here is: the title bar shows the other filters, Templates too. */}
-        {link('all', 'Journal', journalPath(onHistory || onDated || onLibrary ? { ...filter, archived: undefined } : { sort: filter.sort, board: filter.board }), onJournal && !filter.tagId && !filter.vaultId, 'notes')}
-        {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
-        {link('calendar', 'Calendar', datedLink('/calendar'), datedActive('/calendar'), 'calendar')}
-        {link('timeline', 'Timeline', datedLink('/timeline'), datedActive('/timeline'), 'timeline')}
-        {/* From the journal, the history or the calendar, it keeps the filter; on it, its link takes the filter off. */}
-        {link('photos', 'Photos', libraryLink(PHOTOS_PATH), libraryActive(PHOTOS_PATH), 'image')}
-        {link('links', 'Links', libraryLink(LINKS_PATH), libraryActive(LINKS_PATH), 'link')}
-        {link('files', 'Files', libraryLink(FILES_PATH), libraryActive(FILES_PATH), 'file')}
-        {/* Put away, and thrown away: each a page of its own, out of the journal. */}
-        {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true }), onArchive && !filter.tagId && !filter.vaultId, 'archive', archivedCount || undefined)}
-        {link('trash', 'Trash', TRASH_PATH, pathname === TRASH_PATH && !filter.tagId && !filter.vaultId, 'trash', trashCount || undefined)}
-      </nav>
+      <div className="filters__body">
+        {activeTab === 'views' && (
+          <nav aria-label="Views">
+            {/* Journal is the one in use unless a tag or vault here is: the title bar shows the other filters, Templates too. */}
+            {link('all', 'Journal', journalPath(onHistory || onDated || onLibrary ? { ...filter, archived: undefined } : { sort: filter.sort, board: filter.board }), onJournal && !filter.tagId && !filter.vaultId, 'notes')}
+            {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
+            {link('calendar', 'Calendar', datedLink('/calendar'), datedActive('/calendar'), 'calendar')}
+            {link('timeline', 'Timeline', datedLink('/timeline'), datedActive('/timeline'), 'timeline')}
+            {/* From the journal, the history or the calendar, it keeps the filter; on it, its link takes the filter off. */}
+            {link('photos', 'Photos', libraryLink(PHOTOS_PATH), libraryActive(PHOTOS_PATH), 'image')}
+            {link('links', 'Links', libraryLink(LINKS_PATH), libraryActive(LINKS_PATH), 'link')}
+            {link('files', 'Files', libraryLink(FILES_PATH), libraryActive(FILES_PATH), 'file')}
+            {/* Put away, and thrown away: each a page of its own, out of the journal. */}
+            {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true }), onArchive && !filter.tagId && !filter.vaultId, 'archive', archivedCount || undefined)}
+            {link('trash', 'Trash', TRASH_PATH, pathname === TRASH_PATH && !filter.tagId && !filter.vaultId, 'trash', trashCount || undefined)}
+          </nav>
+        )}
 
-      {tagGroups.groups
-        .filter((g) => g.members.length)
-        .map((g) => (
-          <FilterSection key={g.id} id={`group:${g.id}`} title={g.title}>
-            {g.members.map((t) => item(t.id, t.title, toggle('tagId', t.id), filter.tagId === t.id, 'tag', tagCount(t.id), colorClass(t)))}
-          </FilterSection>
-        ))}
-
-      <FilterSection id="tags" title="Tags">
-        {tags.map((t) => item(t.id, t.title, toggle('tagId', t.id), filter.tagId === t.id, 'tag', tagCount(t.id), colorClass(t)))}
-        <Link to="/tags" className={`nav-item nav-item--quiet${pathname === '/tags' ? ' active' : ''}`} onClick={onPick}>
-          <span className="nav-item__pad" />
-          <span>All tags</span>
-        </Link>
-      </FilterSection>
-
-      <FilterSection id="vaults" title="Vaults">
-        {shownVaults.length > 1 && (
+        {activeTab === 'tags' && (
           <>
-            <div className="folder-tabs" role="tablist" aria-label="Chat folders">
-              {folderTabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={validFolder === tab.id}
-                  className={`folder-tab${validFolder === tab.id ? ' is-active' : ''}`}
-                  onClick={() => pickFolder(tab.id)}
-                >
-                  {tab.label}
-                </button>
+            {tagGroups.groups
+              .filter((g) => g.members.length)
+              .map((g) => (
+                <FilterSection key={g.id} id={`group:${g.id}`} title={g.title}>
+                  {g.members.map((t) => item(t.id, t.title, toggle('tagId', t.id), filter.tagId === t.id, 'tag', tagCount(t.id), colorClass(t)))}
+                </FilterSection>
               ))}
-              <button
-                type="button"
-                className="folder-tab folder-tab--add"
-                aria-label="Manage chat folders"
-                title="Manage chat folders"
-                onClick={() => setFoldersOpen(true)}
-              >
-                <Icon name="plus" size={12} />
-              </button>
-            </div>
+
+            <FilterSection id="tags" title="Tags">
+              {tags.map((t) => item(t.id, t.title, toggle('tagId', t.id), filter.tagId === t.id, 'tag', tagCount(t.id), colorClass(t)))}
+              <Link to="/tags" className={`nav-item nav-item--quiet${pathname === '/tags' ? ' active' : ''}`} onClick={onPick}>
+                <span className="nav-item__pad" />
+                <span>All tags</span>
+              </Link>
+            </FilterSection>
+          </>
+        )}
+
+        {activeTab === 'vaults' && (
+          <nav aria-label="Vaults" className="sidebar__vaults">
+            {shownVaults.length > 1 && (
+              <div className="folder-tabs" role="tablist" aria-label="Chat folders">
+                {folderTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={validFolder === tab.id}
+                    className={`folder-tab${validFolder === tab.id ? ' is-active' : ''}`}
+                    onClick={() => pickFolder(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="folder-tab folder-tab--add"
+                  aria-label="Manage chat folders"
+                  title="Manage chat folders"
+                  onClick={() => setFoldersOpen(true)}
+                >
+                  <Icon name="plus" size={12} />
+                </button>
+              </div>
+            )}
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
               const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : 'vault';
@@ -606,17 +633,53 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
               );
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No vaults in this folder.</div>}
-          </>
+            <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
+              <span className="nav-item__pad" />
+              <span>Manage vaults</span>
+            </Link>
+          </nav>
         )}
-        <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
-          <span className="nav-item__pad" />
-          <span>Manage vaults</span>
-        </Link>
-      </FilterSection>
+      </div>
+
+      <div className="sidebar-tabs" role="tablist" aria-label="Sidebar sections">
+        {SIDEBAR_TABS.map((t) => {
+          const selected = activeTab === t.id;
+          const badge = t.id === 'vaults' ? totalUnread : 0;
+          const dot =
+            !selected &&
+            badge === 0 &&
+            ((t.id === 'vaults' && !!filter.vaultId) || (t.id === 'tags' && !!filter.tagId));
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              className={`sidebar-tab${selected ? ' is-active' : ''}`}
+              onClick={() => pickTab(t.id)}
+            >
+              <span className="sidebar-tab__icon">
+                <Icon name={t.icon} size={18} />
+                {badge > 0 && <span className="sidebar-tab__badge">{badge > 99 ? '99+' : badge}</span>}
+                {dot && <span className="sidebar-tab__dot" aria-hidden="true" />}
+              </span>
+              <span className="sidebar-tab__label">{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
       {foldersOpen && <ChatFoldersDialog onClose={() => setFoldersOpen(false)} />}
     </div>
   );
 });
+
+type SidebarTab = 'vaults' | 'views' | 'tags';
+const SIDEBAR_TAB_KEY = 'notes-app:sidebar-tab';
+const SIDEBAR_TABS: readonly { id: SidebarTab; label: string; icon: IconName }[] = [
+  { id: 'vaults', label: 'Vaults', icon: 'vault' },
+  { id: 'views', label: 'Views', icon: 'notes' },
+  { id: 'tags', label: 'Tags', icon: 'tag' },
+];
 
 /** Sidebar sections folded on this device, by ID. Storage can be off; then nothing stays folded after a reload. */
 const FOLDED_KEY = 'notes-app:sidebar-folded';

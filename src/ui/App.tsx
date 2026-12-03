@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
-import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router';
+import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
 import { registerSW } from 'virtual:pwa-register';
 import { AuthGate, useAccount } from '../auth/AuthContext';
 import { PairPage } from '../auth/PairPage';
@@ -76,10 +76,6 @@ function Sidebar({ onCommands }: { onCommands: () => void }) {
         <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
       </button>
       <FilterPanel />
-      <NavLink to="/settings" className="nav-item sidebar__settings">
-        <Icon name="settings" />
-        <span>Backup & settings</span>
-      </NavLink>
       <SidebarAccount />
     </aside>
   );

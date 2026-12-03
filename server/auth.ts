@@ -3,7 +3,7 @@ import { toBase64 } from '../src/domain/base64';
 import { DAY } from '../src/domain/dates';
 import type { Account } from '../src/sync/protocol';
 import type { Database } from './db';
-import { defaultVaultId, diaryVaultId } from './vaults';
+import { defaultVaultId, diaryVaultId, quickNotesVaultId } from './vaults';
 
 export interface GoogleIdentity {
   sub: string;
@@ -71,6 +71,7 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
   // Derived from the user ID, so repeating a first sign-in can't create a second vault or a second diary.
   const vaultId = defaultVaultId(user.id);
   const diaryId = diaryVaultId(user.id);
+  const quickId = quickNotesVaultId(user.id);
   await db.batch([
     db
       .prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Personal', ?)`)
@@ -79,6 +80,9 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
     // The diary, a moment younger so the default vault stays first. An account from before it existed gets it here.
     db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Diary', ?)`).bind(diaryId, user.id, now + 1),
     db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(diaryId, user.id),
+    // Quick notes, for what's written outside any vault; an account from before it gets it here too.
+    db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Quick notes', ?)`).bind(quickId, user.id, now + 2),
+    db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(quickId, user.id),
     // Whatever was shared with this email before the account existed now belongs to it.
     db
       .prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role, is_admin) SELECT vault_id, ?, role, is_admin FROM vault_invites WHERE email = lower(?)`)

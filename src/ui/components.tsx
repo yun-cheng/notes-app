@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { canWriteIn } from '../domain/access';
-import { Link, useLocation, useNavigate } from 'react-router';
+import { canWriteIn, quickNotesVault } from '../domain/access';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { cardText, resolveTags, type Backlink } from '../domain/cardIndex';
 import { displayTitle } from '../domain/content';
 import { clashingTags, orderTags, pickInGroup, withTag, type TagGroup } from '../domain/tagGroups';
@@ -30,6 +30,8 @@ import { tagsFor } from '../domain/tagScope';
  */
 export function Page({
   title,
+  back,
+  className,
   actions,
   below,
   viewOnly = true,
@@ -37,6 +39,10 @@ export function Page({
   children,
 }: {
   title: ReactNode;
+  /** A way back before the title, as a space's back to the list of spaces on a phone. */
+  back?: ReactNode;
+  /** Added to the page's own, for what it is (a space). */
+  className?: string;
   actions?: ReactNode;
   below?: ReactNode;
   viewOnly?: boolean;
@@ -55,8 +61,9 @@ export function Page({
     return () => watch.disconnect();
   }, []);
   return (
-    <div className="page page--headed" ref={page}>
+    <div className={`page page--headed${className ? ` ${className}` : ''}`} ref={page}>
       <header className={`page__head${below ? ' page__head--below' : ''}`} ref={head}>
+        {back}
         <h1>{title}</h1>
         <DemoTag />
         <SyncBadge />
@@ -543,14 +550,18 @@ export function useDeleteCard() {
 
 /** Makes an empty note and opens it in a sheet over the current page, ready to type. */
 export function useNewNote() {
-  const { repo } = useCards();
+  const { repo, vaults, accountId } = useCards();
   const navigate = useNavigate();
   const location = useLocation();
   const viewOnly = useViewOnly();
   const toast = useToast();
+  // In the space being looked at, else in Quick notes.
+  const [params] = useSearchParams();
+  const here = vaults.find((v) => v.id === params.get('vault'))?.id;
+  const quick = quickNotesVault(vaults, accountId)?.id;
   return async (tags: string[] = [], vaultId?: string) => {
     if (viewOnly) return toast(VIEW_ONLY_NOTE);
-    const card = await repo.createNote({ tags, vaultId });
+    const card = await repo.createNote({ tags, vaultId: vaultId ?? here ?? quick });
     void navigate(entryPath(card.id), { state: sheetState(location, card, { fresh: true }) });
   };
 }

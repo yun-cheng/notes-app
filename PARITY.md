@@ -82,11 +82,13 @@ _Last checked 2026-12-03._
 |---|---|---|---|---|
 | Title bar on a computer: count, Demo, sync state, eye, search, order, board switch | ⚠️ the count is a subtitle; no Demo tag by the title | ➖ | ✅ on a tablet | T |
 | Every page shows the sync state, and the eye where something can be changed (not Settings, Vaults, Photos, Links, Files) | ✅ | ✅ | ✅ | T |
-| Title bar on a phone: sync, eye, search, order, Tags and vaults, the account's picture; no sidebar | ➖ | ✅ | ✅ | T |
+| Title bar on a phone: sync, eye, search, order, Tags and spaces, the account's picture; no sidebar. In a space: a back arrow to the list of spaces before its name, and no account picture or Tags and spaces (since 2026-12-04) | ➖ | ⚠️ no back arrow; the picture and Tags and vaults stay | ⚠️ the same | T |
 | Tags and vaults on a phone: bottom tabs switch Vaults, Views and Tags in a sheet, with Done | ➖ | ✅ | ✅ | C |
 | Sidebar bottom tabs switch between Vaults (with unread badge / active dot), Views, and Tags (with active dot; groups and Tags still fold from their names, keeping the one in use in sight); desktop keeps New note and Search at top, and Account + Settings button at the foot | ✅ | ✅ | ✅ | C |
 | The account's picture on a phone: the account, others to switch to, Add another account, Backup & settings, Sign out | ➖ | ✅ | ✅ | T |
-| Phone tabs are links: Journal goes to the whole journal; a page picked elsewhere shows | ➖ | ✅ | ✅ | T |
+| Phone tabs: Spaces (the list of spaces, the first page), Today, Calendar, Search; a space opens over the whole screen, without the tabs, as a chat does (since 2026-12-04; before, Journal, the whole journal) | ➖ | ❌ Journal, the whole journal | ❌ the same | T |
+| No stream mixes every space: the journal is a space's, or a view across them (Today and the other todo statuses, a tag, a day, Templates, the Archive); the bare journal opens the list of spaces on a phone and, on a computer, the space last open on the device, or Quick notes; an entry opened by its address opens over its own space; Journal is gone from Views; a space's own journal has no chip to take the space off (since 2026-12-04) | ❌ the whole journal | ❌ the same | ❌ the same | T |
+| Quick notes: a space every account has (made at sign-in, or by the app for an account from before it), with a notes icon in the list, where New note and anything written outside a space (Today, a tag) go; New note in a space goes to that space (since 2026-12-04) | ❌ | ❌ | ❌ | T |
 | The order menu also picks a board; on a board it names the columns | ✅ | ✅ | ✅ | T |
 | Eye: view only for the whole app, the box replaced by "View only… Turn off" | ✅ | ✅ | ✅ | T |
 | Picking: Select all and Done in the title bar; a bar of N selected, Tags, Done, Not done, Waiting, Due date, Make todos/notes, Move to…, Stack, Pin/Unpin, Copy, Archive, Trash, × | ✅ | ✅ | ✅ | C |

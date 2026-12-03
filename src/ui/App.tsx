@@ -7,6 +7,7 @@ import { AuthGate, useAccount } from '../auth/AuthContext';
 import { PairPage } from '../auth/PairPage';
 import { missingFromFilter } from '../domain/stream';
 import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
+import { useQuickNotes } from './quickNotes';
 import { Page, useNewNote } from './components';
 import { Icon, type IconName } from './Icon';
 import { ConnectPage } from './pages/ai';
@@ -37,9 +38,9 @@ import { useUndo } from './useUndo';
 /** How often an open app looks for a new version of itself. */
 const UPDATE_EVERY_MS = 30 * 60 * 1000;
 
-/** The phone's tab bar. Today is a journal filter: open todos due by today. */
+/** The phone's tab bar: the list of spaces first, as a chat app's chats. Today is a journal filter: open todos due by today. */
 const TABS: { to: string; label: string; icon: IconName }[] = [
-  { to: '/journal', label: 'Journal', icon: 'notes' },
+  { to: '/journal', label: 'Spaces', icon: 'vault' },
   { to: journalPath({ status: 'today' }), label: 'Today', icon: 'today' },
   { to: '/calendar', label: 'Calendar', icon: 'calendar' },
   { to: '/search', label: 'Search', icon: 'search' },
@@ -48,7 +49,7 @@ const TABS: { to: string; label: string; icon: IconName }[] = [
 function TabBar() {
   const { pathname, search } = useLocation();
   const here = pathname + search;
-  // The journal tab stays lit for any filter except the one that has its own tab.
+  // Spaces stays lit in a space and for any filter except the one that has its own tab.
   const active = (to: string) => (to === '/journal' ? pathname === '/journal' && !TABS.some((t) => t.to === here && t.to !== to) : here === to || pathname === to);
   return (
     <nav className="tabbar" aria-label="Main">
@@ -96,6 +97,7 @@ function SessionBanner() {
 }
 
 function Layout() {
+  useQuickNotes();
   const toast = useToast();
   const [commands, setCommands] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);

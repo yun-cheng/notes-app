@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
-import { diaryVault } from '../../domain/access';
+import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { STATE_BOARD } from '../../domain/board';
@@ -12,7 +12,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page } from '../components';
-import { FilterBar, FilterSheetButton, SortMenu, useJournalFilter } from '../FilterPanel';
+import { FilterBar, FilterPanel, FilterSheetButton, SortMenu, useJournalFilter } from '../FilterPanel';
 import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
 import { Icon } from '../Icon';
@@ -44,7 +44,65 @@ export function JournalPage() {
   // An older link to archived entries, from when they were a filter here, opens the Archive, their own page now.
   const params = new URLSearchParams(search);
   if (pathname === '/journal' && params.get('archived') === '1') return <Navigate to={journalPath(parseFilter(params))} replace />;
-  return <JournalStream />;
+  return <SpaceOrSpaces />;
+}
+
+/** Where the space last opened on this device is kept, by account. */
+const lastSpaceKey = (accountId: string) => `notes-app:last-space:${accountId}`;
+
+/**
+ * The journal is a space's (or a view across them: Today and the other todo statuses, a tag, a day, the templates);
+ * no stream mixes every space. Asked for that, as the bare `/journal` does, a phone shows the list of spaces, as a
+ * chat app opens on its chats, and a computer, whose sidebar lists them already, opens the one last open here, or
+ * Quick notes. An entry opened by its address there opens over its own space.
+ */
+function SpaceOrSpaces() {
+  const filter = useJournalFilter();
+  const { pathname } = useLocation();
+  const { vaults, locked, accountId, index } = useCards();
+  const wide = useWide();
+  const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.when;
+  if (!mixed) return <JournalStream />;
+  const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)))?.id;
+  const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
+  if (entryId) {
+    const card = index.byId.get(entryId);
+    const space = (card && card.type !== 'tag' && open(card.vaultId)) || quickNotesVault(vaults, accountId)?.id;
+    const background = { pathname: '/journal', search: `?${new URLSearchParams(space ? { vault: space } : {})}`, hash: '', state: null, key: 'space' };
+    return <Navigate to={entryPath(entryId)} state={{ background }} replace />;
+  }
+  if (!wide) return <SpacesHome />;
+  let last: string | null = null;
+  try {
+    last = localStorage.getItem(lastSpaceKey(accountId));
+  } catch {
+    // None kept: Quick notes.
+  }
+  const space = open(last) ?? quickNotesVault(vaults, accountId)?.id;
+  return <Navigate to={journalPath({ ...filter, vaultId: space })} replace />;
+}
+
+/** A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them. */
+function SpacesHome() {
+  return (
+    <Page title="Spaces" viewOnly={false} className="page--spaces">
+      <FilterPanel />
+    </Page>
+  );
+}
+
+/** Whether the screen is wide enough for the sidebar. */
+const WIDE = '(min-width: 860px)';
+function useWide() {
+  return useSyncExternalStore(
+    (on) => {
+      const media = window.matchMedia(WIDE);
+      media.addEventListener('change', on);
+      return () => media.removeEventListener('change', on);
+    },
+    () => window.matchMedia(WIDE).matches,
+    () => true,
+  );
 }
 
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
@@ -96,6 +154,16 @@ function JournalStream() {
     for (const item of listed) if (item.card.createdAt > latestAt) latestAt = item.card.createdAt;
     if (latestAt > 0) markVaultSeen(accountId, liveSharedVaultId, latestAt);
   }, [liveSharedVaultId, listed, accountId]);
+  // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
+  const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
+  useEffect(() => {
+    if (!openSpace) return;
+    try {
+      localStorage.setItem(lastSpaceKey(accountId), openSpace);
+    } catch {
+      // Not kept: the journal opens at Quick notes.
+    }
+  }, [openSpace, accountId]);
   const [pendingJump, setPendingJump] = useState<{ id: string; n: number } | null>(null);
   useEffect(() => setPendingJump(null), [filterKey]);
   const jumpToEntry = useCallback(
@@ -161,7 +229,8 @@ function JournalStream() {
         </Link>
       )}
       {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && <VaultNotifyButton vault={vault} />}
-      <FilterSheetButton filter={filter} />
+      {/* In a space, its back arrow leads to the spaces, views and tags this sheet would show. */}
+      {!vault && <FilterSheetButton filter={filter} />}
     </>
   );
 
@@ -169,6 +238,15 @@ function JournalStream() {
     <SelectionProvider value={selection}>
       <Page
         ownPlace={streamShown}
+        className={vault ? 'page--space' : undefined}
+        // On a phone a space is the whole screen, as a chat is, and this goes back to the list of them.
+        back={
+          vault && (
+            <Link className="icon-btn only-mobile page__back" to="/journal" aria-label="All spaces" title="All spaces">
+              <Icon name="left" />
+            </Link>
+          )
+        }
         title={
           <>
             {selecting

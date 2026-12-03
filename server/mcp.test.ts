@@ -72,7 +72,7 @@ describe('MCP server', () => {
       expect(text).not.toMatch(/crush|Secret diary/i);
     }
     expect((await tool('get_card', { id: 'private-1' })).error).toBe(true);
-    expect((await tool('list_vaults')).text).toBe(`- Personal (id: ${ann.vault}, read and write)\n2 other vaults are closed to AI.`);
+    expect((await tool('list_vaults')).text).toBe(`- Personal (id: ${ann.vault}, read and write)\n3 other vaults are closed to AI.`);
   });
   it('sees nothing when AI access is off', async () => {
     const { tool, patch, ann } = await world();

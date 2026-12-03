@@ -74,3 +74,12 @@ export const mainVault = (vaults: Vault[], accountId: string) => vaults.find((v)
 
 /** The account's diary: the vault made for it at sign-in, whatever it has been renamed to. `#diary` files an entry there. */
 export const diaryVault = (vaults: Vault[], accountId: string) => vaults.find((v) => v.id === `diary-${accountId}`);
+
+/** The ID of an account's Quick notes, made for it at sign-in (or by the app, for an account from before it). */
+export const quickNotesId = (accountId: string) => `notes-${accountId}`;
+
+/**
+ * The account's Quick notes, whatever it has been renamed to: a space of its own for what's written outside any space
+ * (from Today, a tag, New note), as a chat app has a chat with yourself. The main space stands in until it exists.
+ */
+export const quickNotesVault = (vaults: Vault[], accountId: string) => vaults.find((v) => v.id === quickNotesId(accountId)) ?? mainVault(vaults, accountId);

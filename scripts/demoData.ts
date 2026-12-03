@@ -61,6 +61,7 @@ async function prepareAccounts(people: Person[]) {
   for (const u of people) {
     const vault = `vault-${u.id}`;
     const diary = `diary-${u.id}`;
+    const quick = `notes-${u.id}`;
     statements.push(
       `INSERT OR IGNORE INTO users (id, google_sub, email, name, created_at) VALUES (${sql(u.id)}, ${sql(u.sub)}, ${sql(u.email)}, ${sql(u.name)}, ${now})`,
       `INSERT OR REPLACE INTO sessions (token_hash, user_id, expires_at) VALUES (${sql(await sha256(u.token))}, ${sql(u.id)}, ${now + 30 * 86_400_000})`,
@@ -69,6 +70,8 @@ async function prepareAccounts(people: Person[]) {
       // Made at sign-in for a real account, like the default vault.
       `INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (${sql(diary)}, ${sql(u.id)}, 'Diary', ${now + 1})`,
       `INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (${sql(diary)}, ${sql(u.id)}, 'owner')`,
+      `INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (${sql(quick)}, ${sql(u.id)}, 'Quick notes', ${now + 2})`,
+      `INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (${sql(quick)}, ${sql(u.id)}, 'owner')`,
     );
   }
   runSql(statements);
@@ -695,6 +698,14 @@ export async function seed() {
   todo('demo-todo-migration', 'Plan the API migration', addDays(today, 10), { tags: [work, medium], when: at(2, 9, 30), start: addDays(today, 4) });
   todo('demo-todo-slides', 'Send the conference slides', addDays(today, -3), { done: at(3, 17, 0), tags: [work] });
   todo('demo-todo-passport', 'Renew passport', addDays(today, -20), { done: at(8, 12, 0), tags: [travel], archived: true });
+
+  // Quick notes, the space made for what's written outside any other (from Today, a tag, New note): a few quick ones,
+  // a todo among them, as such a space fills up.
+  const quickNotes = `notes-${DEMO.id}`;
+  note('demo-quick-1', at(2, 8, 40), lines('Book title Sam mentioned: The Overstory'), [], '', quickNotes);
+  note('demo-quick-2', at(1, 9, 15), lines('Wifi password at the café is on the receipt'), [], '', quickNotes);
+  todo('demo-quick-todo', 'Call the bank back', addDays(today, 1), { when: at(1, 9, 20), vaultId: quickNotes });
+  note('demo-quick-3', at(1, 10, 5), lines('Idea: a shared grocery list for the family space'), [], '', quickNotes);
 
   // Diary entries are notes in the Diary vault, which needs the PIN.
   // A voice message in the private Diary: it plays, but its sound never goes to the server to be transcribed.

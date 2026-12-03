@@ -10,6 +10,7 @@ import {
   sortVaultsByActivity,
   type VaultActivity,
 } from '../domain/chatFolders';
+import { quickNotesId } from '../domain/access';
 import { sortVaults } from '../domain/locks';
 import { isMutedNow } from '../domain/notifications';
 import { ChatFoldersDialog } from './ChatFoldersDialog';
@@ -251,7 +252,8 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           </Link>
         </span>
       )}
-      {filter.vaultId && (
+      {/* A space's own journal is that space, named in the title: only elsewhere (Photos, the calendar) is it a filter to take off. */}
+      {filter.vaultId && pathname !== '/journal' && (
         <span className="chip filter-chip is-set">
           <span className="filter-chip__value">
             <Icon name={(vaults.find((v) => v.id === filter.vaultId)?.members ?? 1) > 1 ? 'comment' : 'vault'} size={13} />
@@ -593,8 +595,6 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       <div className="filters__body">
         {activeTab === 'views' && (
           <nav aria-label="Views">
-            {/* Journal is the one in use unless a tag or vault here is: the title bar shows the other filters, Templates too. */}
-            {link('all', 'Journal', journalPath(onHistory || onDated || onLibrary ? { ...filter, archived: undefined } : { sort: filter.sort, board: filter.board }), onJournal && !filter.tagId && !filter.vaultId, 'notes')}
             {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
             {link('calendar', 'Calendar', datedLink('/calendar'), datedActive('/calendar'), 'calendar')}
             {link('timeline', 'Timeline', datedLink('/timeline'), datedActive('/timeline'), 'timeline')}
@@ -657,7 +657,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
             )}
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
-              const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : 'vault';
+              const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault';
               const active = filter.vaultId === v.id;
               const badge = unread.get(v.id) ?? 0;
               const muted = shared && isMutedNow(v.notify, now, tz);
@@ -668,8 +668,9 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
               };
               return (
                 <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
+                  {/* On the journal it opens the space as it is; elsewhere (Photos, the calendar) it narrows the page to it. */}
                   <Link
-                    to={path(toggle('vaultId', v.id))}
+                    to={onJournal ? journalPath({ vaultId: v.id, sort: filter.sort }) : path({ ...filter, vaultId: v.id })}
                     className={`nav-item nav-chat${active ? ' active' : ''}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={onPick}

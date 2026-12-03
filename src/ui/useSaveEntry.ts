@@ -1,5 +1,5 @@
 import { parseEntries, type Entry } from '../domain/entry';
-import { diaryVault, mainVault } from '../domain/access';
+import { diaryVault, mainVault, quickNotesVault } from '../domain/access';
 import { isDateKey, parseDateKey } from '../domain/dates';
 import type { StreamFilter } from '../domain/stream';
 import { isGroupName, settleTags } from '../domain/tagGroups';
@@ -73,7 +73,9 @@ export function useSaveEntries() {
     const { index, vaults, locked, sharedInto } = latest();
     const diary = diaryVault(vaults, accountId)?.id;
     const main = mainVault(vaults, accountId)?.id;
-    const vaultOf = (entry: Entry) => (entry.diary && diary ? diary : opts.vaultId);
+    // Written outside any space (Today, a tag), it goes to Quick notes.
+    const quick = quickNotesVault(vaults, accountId)?.id;
+    const vaultOf = (entry: Entry) => (entry.diary && diary ? diary : opts.vaultId ?? quick);
 
     // Nothing is saved if part of it can't be, so the whole text stays in the box.
     const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));

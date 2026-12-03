@@ -26,6 +26,7 @@ describe('deleting an account', () => {
       vaults: [
         { id: ann.vault, name: 'Personal', cards: 2, others: 1 },
         { id: `diary-${ann.user.id}`, name: 'Diary', cards: 0, others: 0 },
+        { id: `notes-${ann.user.id}`, name: 'Quick notes', cards: 0, others: 0 },
       ],
       joined: 1,
     });
@@ -70,7 +71,7 @@ describe('deleting an account', () => {
 
     const again = await signIn('ann');
     expect(again.user.id).not.toBe(ann.user.id);
-    expect((await me(again.cookie)).vaults.map((v) => v.name)).toEqual(['Personal', 'Diary']);
+    expect((await me(again.cookie)).vaults.map((v) => v.name)).toEqual(['Personal', 'Diary', 'Quick notes']);
     expect(await ids(again.cookie)).toEqual([]);
     expect((await send(again.cookie, 'GET', '/api/account/summary')).status).toBe(200);
   });

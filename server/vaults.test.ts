@@ -27,7 +27,7 @@ describe('vaults', () => {
     expect(status).toBe(201);
     expect(vault).toMatchObject({ name: 'Secrets', lock: 'pin', pin, hidden: true, ai_access: 'off' });
     const me = (await (await call('/api/me', {}, cookie)).json()) as { vaults: Vault[] };
-    expect(me.vaults.map((v) => v.name)).toEqual(['Personal', 'Diary', 'Secrets']);
+    expect(me.vaults.map((v) => v.name)).toEqual(['Personal', 'Diary', 'Quick notes', 'Secrets']);
   });
   it('accepts writes to a new vault', async () => {
     const { signIn, create, push } = vaultApi();

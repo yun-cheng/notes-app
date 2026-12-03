@@ -991,6 +991,21 @@ button.tag-scope { max-width: 12em; overflow: hidden; text-overflow: ellipsis; w
   background: var(--bg);
 }
 .filter-sheet .sidebar-tabs { margin: 0 -16px; padding: 6px 12px; background: var(--surface); }
+/*
+ * A phone's first page, the list of spaces (`SpacesHome`): the sidebar's panel as a page, its switch between Spaces,
+ * Views and Tags at the top, and rows the size of a finger.
+ */
+.page--spaces .filters__body { overflow: visible; }
+.page--spaces .sidebar-tabs { order: -1; margin: 0 0 10px; padding: 0 0 8px; border-top: 0; border-bottom: 1px solid var(--line); }
+.page--spaces .filters .nav-item { padding: 8px 10px; font-size: 15px; }
+/* On a phone a space is the whole screen, as a chat is: no tab bar; its title bar's arrow goes back to the list. */
+@media (max-width: 859px) {
+  :root:has(.page--space) { --tabbar: 0px; }
+  :root:has(.page--space) .tabbar { display: none; }
+  /* Its title bar has room for its name: whose account it is shows on the list of spaces. */
+  .page--space .page__head > .account-button { display: none !important; }
+}
+.page__back { flex: none; margin-left: -8px; }
 .sidebar-tab {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   padding: 5px 4px; border: 0; border-radius: 8px;

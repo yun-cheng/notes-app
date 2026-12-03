@@ -7,7 +7,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { useEffect, useRef, useState } from 'react';
-import { diaryVault, mainVault } from '../domain/access';
+import { diaryVault, quickNotesVault } from '../domain/access';
 import { formatSlowMode, isVaultAdmin } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
@@ -147,7 +147,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
 
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
-  const photoVault = filter.vaultId ?? mainVault(vaults, accountId)?.id;
+  const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
   const latest = useRef({ index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, slowSeconds, slowRemaining });
   latest.current = { index, today, photoVault, filter, saving, vaults, sharedInto, location, replyTo, onClearReply, slowSeconds, slowRemaining };
   // What's written is kept as it's typed, one draft for each view of the journal, as the box is new in each, and
@@ -159,7 +159,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     if (!entries.length) return drafts.set('journal', draftKey, null);
     // One bound for an encrypted vault stays out of storage: the device keeps those entries only encrypted.
     const diaryOf = diaryVault(vs, accountId)?.id;
-    const home = f.vaultId ?? mainVault(vs, accountId)?.id;
+    const home = f.vaultId ?? quickNotesVault(vs, accountId)?.id;
     const encrypted = entries.some((e) => vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home))?.encryption);
     drafts.set('journal', draftKey, doc, encrypted);
   };

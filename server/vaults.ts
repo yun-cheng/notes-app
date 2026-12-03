@@ -101,6 +101,8 @@ function toVault(row: VaultRow): Vault {
 export const defaultVaultId = (userId: string) => `vault-${userId}`;
 /** Every account's diary: a vault like any other, made at the first sign-in. Unlike the default vault it can take a PIN. */
 export const diaryVaultId = (userId: string) => `diary-${userId}`;
+/** Every account's Quick notes: a vault like any other, made at sign-in, for what's written outside any one (the web's `quickNotesId`). */
+export const quickNotesVaultId = (userId: string) => `notes-${userId}`;
 
 export async function listVaults(db: Database, userId: string): Promise<Vault[]> {
   const { results } = await db

@@ -1,4 +1,5 @@
 import { Children, isValidElement, memo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   BUILTIN_ALL,
@@ -824,7 +825,8 @@ export function FilterSheetButton({ filter }: { filter: Pick<StreamFilter, 'tagI
 
 export function FilterSheet({ onClose }: { onClose: () => void }) {
   const backdrop = useBackdropClose(onClose);
-  return (
+  // On the page itself, not in the title bar that opens it, whose own layer kept the tab bar and the rail above it.
+  return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
       <div className="dialog filter-sheet" role="dialog" aria-label="Tags and vaults">
         <FilterPanel onPick={onClose} />
@@ -835,6 +837,7 @@ export function FilterSheet({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

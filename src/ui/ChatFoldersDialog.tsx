@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { ChatFolder } from '../domain/chatFolders';
 import { sortVaults } from '../domain/locks';
 import { useCards } from '../state/CardsContext';
@@ -83,7 +84,8 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
     if (editingId === folder.id) resetForm();
   };
 
-  return (
+  // Drawn on the page itself, not inside the sidebar that opens it, whose own layer would keep it under the journal.
+  return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
       <div className="dialog folder-dialog" role="dialog" aria-modal="true" aria-label="Chat folders">
         <div className="dialog__head">
@@ -149,6 +151,7 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

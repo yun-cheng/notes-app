@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { displayTitle } from '../domain/content';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -99,46 +100,49 @@ export function PinnedBanner({
           </button>
         )}
       </div>
-      {listOpen && (
-        <div className="dialog-backdrop" {...backdrop}>
-          <div className="dialog pinned-dialog" role="dialog" aria-modal="true" aria-label="Pinned messages">
-            <div className="dialog__head">
-              <h2>Pinned messages ({pinned.length})</h2>
-              <button type="button" className="icon-btn" aria-label="Close" onClick={() => setListOpen(false)}>
-                <Icon name="close" size={18} />
-              </button>
-            </div>
-            <div className="pinned-list">
-              {pinned.map((entry) => (
-                <div key={entry.id} className="pinned-list__row">
-                  <button
-                    type="button"
-                    className="pinned-list__jump"
-                    onClick={() => {
-                      setListOpen(false);
-                      onJump(entry.id);
-                    }}
-                  >
-                    <span className="pinned-list__text">{pinPreview(entry)}</span>
-                  </button>
-                  {canUnpin && (
+      {/* On the page itself, not in the title bar that opens it, whose own layer kept the sidebar and the rail above it. */}
+      {listOpen &&
+        createPortal(
+          <div className="dialog-backdrop" {...backdrop}>
+            <div className="dialog pinned-dialog" role="dialog" aria-modal="true" aria-label="Pinned messages">
+              <div className="dialog__head">
+                <h2>Pinned messages ({pinned.length})</h2>
+                <button type="button" className="icon-btn" aria-label="Close" onClick={() => setListOpen(false)}>
+                  <Icon name="close" size={18} />
+                </button>
+              </div>
+              <div className="pinned-list">
+                {pinned.map((entry) => (
+                  <div key={entry.id} className="pinned-list__row">
                     <button
                       type="button"
-                      className="btn btn--quiet"
+                      className="pinned-list__jump"
                       onClick={() => {
-                        unpin(entry);
-                        if (pinned.length <= 1) setListOpen(false);
+                        setListOpen(false);
+                        onJump(entry.id);
                       }}
                     >
-                      Unpin
+                      <span className="pinned-list__text">{pinPreview(entry)}</span>
                     </button>
-                  )}
-                </div>
-              ))}
+                    {canUnpin && (
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        onClick={() => {
+                          unpin(entry);
+                          if (pinned.length <= 1) setListOpen(false);
+                        }}
+                      >
+                        Unpin
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

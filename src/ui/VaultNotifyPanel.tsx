@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import {
   describeNotify,
@@ -280,19 +281,22 @@ export function VaultNotifyButton({ vault }: { vault: Vault }) {
       >
         <Icon name={silenced ? 'bellOff' : 'bell'} />
       </button>
-      {open && (
-        <div className="dialog-backdrop" {...backdrop}>
-          <div className="dialog notify-dialog" role="dialog" aria-modal="true" aria-label={`Notifications for ${vault.name}`}>
-            <div className="dialog__head">
-              <h2>Notifications · {vault.name}</h2>
-              <button type="button" className="icon-btn" aria-label="Close" onClick={() => setOpen(false)}>
-                <Icon name="close" size={18} />
-              </button>
+      {/* On the page itself, not in the title bar that opens it, whose own layer kept the sidebar and the rail above it. */}
+      {open &&
+        createPortal(
+          <div className="dialog-backdrop" {...backdrop}>
+            <div className="dialog notify-dialog" role="dialog" aria-modal="true" aria-label={`Notifications for ${vault.name}`}>
+              <div className="dialog__head">
+                <h2>Notifications · {vault.name}</h2>
+                <button type="button" className="icon-btn" aria-label="Close" onClick={() => setOpen(false)}>
+                  <Icon name="close" size={18} />
+                </button>
+              </div>
+              <VaultNotifyEditor vault={vault} />
             </div>
-            <VaultNotifyEditor vault={vault} />
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

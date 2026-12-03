@@ -12,7 +12,8 @@ self.addEventListener('push', (event) => {
   const isChat = typeof data.tag === 'string' && data.tag.startsWith('chat:');
   event.waitUntil(
     (async () => {
-      // Avoid popping a duplicate OS banner if the user already has this exact shared vault focused on screen.
+      // No banner for a space already open and focused on screen. A push must still show a notification, or Chrome
+      // shows its own "updated in the background" one instead: a silent one is shown and closed at once.
       if (isChat) {
         const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
         const wanted = new URL(targetUrl, self.location.origin);
@@ -21,7 +22,12 @@ self.addEventListener('push', (event) => {
           const u = new URL(w.url);
           return u.origin === wanted.origin && u.pathname === wanted.pathname && u.searchParams.get('vault') === wanted.searchParams.get('vault');
         });
-        if (focusedHere) return;
+        if (focusedHere) {
+          const quiet = `${data.tag}:seen`;
+          await self.registration.showNotification(data.title || 'Notes', { body: data.body || '', tag: quiet, silent: true, data: { url: targetUrl } });
+          for (const n of await self.registration.getNotifications({ tag: quiet })) n.close();
+          return;
+        }
       }
       await self.registration.showNotification(data.title || 'Notes', {
         body: data.body || '',

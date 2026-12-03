@@ -397,6 +397,27 @@ class Repository(
         store.listVaults()
     }
 
+    suspend fun chatFolders(): List<ChatFolder> = locked {
+        meta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer())) ?: emptyList()
+    }
+
+    suspend fun setChatFoldersLocal(folders: List<ChatFolder>): List<ChatFolder> = locked {
+        setMeta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer()), folders)
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("folders", folders = folders)))
+        onChange?.invoke()
+        folders
+    }
+
+    suspend fun putChatFolders(folders: List<ChatFolder>) = locked {
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        if (ops.any { it.op == "folders" }) return@locked
+        if ((meta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer())) ?: emptyList()) != folders) {
+            setMeta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer()), folders)
+            onChange?.invoke()
+        }
+    }
+
     /** Removes a flushed vault op, preserving any newer edits merged while it was in flight. */
     suspend fun finishVaultOp(sent: PendingVaultOp) = locked {
         val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
@@ -404,6 +425,8 @@ class Repository(
         for (item in ops) {
             if (sent.op == "ai_default" && item.op == "ai_default") {
                 if (item.ai_access != sent.ai_access) next.add(item)
+            } else if (sent.op == "folders" && item.op == "folders") {
+                if (item.folders != sent.folders) next.add(item)
             } else if ((sent.op == "create" || sent.op == "update") && item.op == sent.op && item.id == sent.id) {
                 val c = item.changes
                 val s = sent.changes

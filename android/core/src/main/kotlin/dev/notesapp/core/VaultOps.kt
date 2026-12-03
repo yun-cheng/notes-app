@@ -13,11 +13,13 @@ data class PendingVaultOp(
     val id: String? = null,
     val changes: VaultChanges? = null,
     val ai_access: String? = null,
+    val folders: List<ChatFolder>? = null,
 )
 
 object VaultOps {
     const val PENDING_KEY = "pendingVaultOps"
     const val DEFAULT_AI_KEY = "aiDefaultAccess"
+    const val CHAT_FOLDERS_KEY = "chatFolders"
 
     /** Builds a local `Vault` for an offline creation, matching the server's defaults. */
     fun newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Long, defaultAi: String = "off"): Vault {
@@ -125,6 +127,7 @@ object VaultOps {
     /** Coalesces a new vault op into the queue. */
     fun enqueue(ops: List<PendingVaultOp>, next: PendingVaultOp): List<PendingVaultOp> {
         if (next.op == "ai_default") return ops.filter { it.op != "ai_default" } + next
+        if (next.op == "folders") return ops.filter { it.op != "folders" } + next
         if (next.op == "update" && next.id != null && next.changes != null) {
             val idx = ops.indexOfFirst { (it.op == "create" || it.op == "update") && it.id == next.id }
             if (idx >= 0) {

@@ -163,16 +163,31 @@ public struct CommentCount: Codable, Sendable, Hashable {
     public var open: Int
 }
 
-/// What `/shared` answers. Servers from before vault shares and comment counts leave them out.
+/// A user-defined tab grouping specific vaults / chat rooms.
+public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var vaultIds: [String]
+
+    public init(id: String, name: String, vaultIds: [String]) {
+        self.id = id
+        self.name = name
+        self.vaultIds = vaultIds
+    }
+}
+
+/// What `/shared` answers. Servers from before vault shares, comment counts, and chat folders leave them out.
 public struct SharedResponse: Codable, Sendable {
     public var cards: [SharedCard]
     public var vaults: [VaultShare]?
     public var comments: [CommentCount]?
+    public var folders: [ChatFolder]?
 
-    public init(cards: [SharedCard], vaults: [VaultShare]? = nil, comments: [CommentCount]? = nil) {
+    public init(cards: [SharedCard], vaults: [VaultShare]? = nil, comments: [CommentCount]? = nil, folders: [ChatFolder]? = nil) {
         self.cards = cards
         self.vaults = vaults
         self.comments = comments
+        self.folders = folders
     }
 }
 

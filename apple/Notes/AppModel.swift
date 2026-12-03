@@ -88,6 +88,82 @@ final class AppModel {
     private(set) var sharedInto: SharedInto = [:]
     /// Open comments on each card.
     private(set) var commentCounts: [String: Int] = [:]
+    /// Custom chat folders grouping vaults, synced offline-first.
+    private(set) var chatFolders: [ChatFolder] = []
+
+    func saveChatFolders(_ folders: [ChatFolder]) {
+        Task {
+            do {
+                _ = try await repo.setChatFoldersLocal(folders)
+                sync?.schedule(after: 0)
+            } catch {
+                say("Couldn't save folders.")
+            }
+        }
+    }
+
+    struct VaultPreview {
+        let lastAt: Int64
+        let preview: String
+        let timeLabel: String
+    }
+
+    func vaultPreviews() -> [String: VaultPreview] {
+        var latestByVault: [String: Card] = [:]
+        for card in index.live where card.isEntry && !card.archived && !card.template {
+            if let prev = latestByVault[card.vaultId] {
+                if card.createdAt > prev.createdAt { latestByVault[card.vaultId] = card }
+            } else {
+                latestByVault[card.vaultId] = card
+            }
+            if let extra = sharedInto[card.id] {
+                for vid in extra {
+                    if let prev = latestByVault[vid] {
+                        if card.createdAt > prev.createdAt { latestByVault[vid] = card }
+                    } else {
+                        latestByVault[vid] = card
+                    }
+                }
+            }
+        }
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        var out: [String: VaultPreview] = [:]
+        for v in vaults {
+            if v.isWithheld {
+                out[v.id] = VaultPreview(lastAt: 0, preview: v.isEncrypted ? "Waiting to be let in" : "Set a PIN to view", timeLabel: "")
+            } else if lockedVaults.contains(v.id) {
+                out[v.id] = VaultPreview(lastAt: 0, preview: "Locked", timeLabel: "")
+            } else if let last = latestByVault[v.id] {
+                let text = last.displayTitle
+                let shared = (v.members ?? 1) > 1
+                let preview: String
+                if shared, let author = last.author {
+                    let prefix = author.id == accountId ? "You" : author.name
+                    preview = "\(prefix): \(text)"
+                } else {
+                    preview = text
+                }
+                out[v.id] = VaultPreview(lastAt: last.createdAt, preview: preview, timeLabel: Self.formatChatTime(last.createdAt, now: now, nowMs: nowMs))
+            } else {
+                out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description ?? "No messages yet", timeLabel: "")
+            }
+        }
+        return out
+    }
+
+    private static func formatChatTime(_ ms: Int64, now: Date, nowMs: Int64) -> String {
+        guard ms > 0 else { return "" }
+        let diff = nowMs - ms
+        if diff >= 0 && diff < 60_000 { return "now" }
+        if diff >= 0 && diff < 60 * 60_000 { return "\(diff / 60_000)m" }
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        let cal = Calendar.current
+        if cal.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+        if cal.isDateInYesterday(date) { return "Yesterday" }
+        if diff >= 0 && diff < 6 * 24 * 60 * 60_000 { return date.formatted(.dateTime.weekday(.abbreviated)) }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
     /// Entries changed here that the server doesn't have yet, as the web marks them.
     private(set) var unsynced: Set<String> = []
     /// Private vaults opened with their PIN on this device, until the app locks them again.
@@ -409,6 +485,7 @@ final class AppModel {
         var into: SharedInto = [:]
         for share in (try? await repo.vaultShares()) ?? [] { into[share.card_id, default: []].append(share.vault_id) }
         let counts = (try? await repo.commentCounts()) ?? [:]
+        let folders = (try? await repo.chatFolders()) ?? []
         let waiting = (try? await repo.unsyncedIds()) ?? []
         let sorted = vaults.sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
         // A newer refresh has begun: it sets everything.
@@ -418,6 +495,7 @@ final class AppModel {
         setIfChanged(\.shared, shared)
         setIfChanged(\.sharedInto, into)
         setIfChanged(\.commentCounts, counts)
+        setIfChanged(\.chatFolders, folders)
         setIfChanged(\.unsynced, waiting)
         let marks = all.map(CardMark.init)
         let locked = lockedVaults

@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BUILTIN_ALL,
+  BUILTIN_PERSONAL,
+  BUILTIN_SHARED,
+  computeVaultActivity,
+  filterVaultsByFolder,
+  formatChatTime,
+  parseChatFolders,
+  sortVaultsByActivity,
+} from './chatFolders';
+import type { NoteCard, Vault } from './types';
+
+const vault = (id: string, name: string, members = 1): Vault => ({
+  id,
+  name,
+  owner_id: 'u1',
+  lock: 'none',
+  ai_access: 'off',
+  created_at: 1,
+  pin: null,
+  hidden: false,
+  role: 'owner',
+  members,
+});
+
+const note = (id: string, vaultId: string, createdAt: number, title: string, author?: { id: string; name: string }): NoteCard => ({
+  id,
+  vaultId,
+  type: 'note',
+  title,
+  content: { type: 'doc', content: [{ type: 'paragraph' }] },
+  tags: [],
+  createdAt,
+  updatedAt: createdAt,
+  deleted: false,
+  seq: 1,
+  ...(author ? { author } : {}),
+});
+
+describe('chatFolders', () => {
+  it('validates and deduplicates chat folders', () => {
+    expect(parseChatFolders([{ id: 'f1', name: '  Work  ', vaultIds: ['v1', 'v1', 'v2'] }])).toEqual([
+      { id: 'f1', name: 'Work', vaultIds: ['v1', 'v2'] },
+    ]);
+    expect(parseChatFolders([{ id: 'all', name: 'All', vaultIds: [] }])).toBeUndefined();
+    expect(parseChatFolders([{ id: 'f1', name: '', vaultIds: [] }])).toBeUndefined();
+    expect(parseChatFolders('nope')).toBeUndefined();
+  });
+
+  it('computes last message preview, relative time, sorting, and folder filtering', () => {
+    const now = new Date('2026-12-03T15:00:00Z').getTime();
+    const vPersonal = vault('v-personal', 'Personal', 1);
+    const vFamily = vault('v-family', 'Family', 2);
+    const vWork = vault('v-work', 'Work', 3);
+    const cards = [
+      note('n1', 'v-personal', now - 2 * 60 * 60_000, 'Groceries'),
+      note('n2', 'v-family', now - 3 * 60_000, 'Dinner at 6?', { id: 'u2', name: 'Sam' }),
+      note('n3', 'v-work', now - 20_000, 'Shipped the build', { id: 'u1', name: 'Alex' }),
+    ];
+    const activity = computeVaultActivity([vPersonal, vFamily, vWork], cards, new Map(), new Set(), 'u1', now);
+    expect(activity.get('v-work')?.preview).toBe('You: Shipped the build');
+    expect(activity.get('v-work')?.timeLabel).toBe('now');
+    expect(activity.get('v-family')?.preview).toBe('Sam: Dinner at 6?');
+    expect(activity.get('v-family')?.timeLabel).toBe('3m');
+    expect(activity.get('v-personal')?.preview).toBe('Groceries');
+
+    const sorted = sortVaultsByActivity([vPersonal, vFamily, vWork], activity);
+    expect(sorted.map((v) => v.id)).toEqual(['v-work', 'v-family', 'v-personal']);
+
+    const folders = [{ id: 'custom-1', name: 'Favorites', vaultIds: ['v-family'] }];
+    expect(filterVaultsByFolder(sorted, BUILTIN_ALL, folders).length).toBe(3);
+    expect(filterVaultsByFolder(sorted, BUILTIN_SHARED, folders).map((v) => v.id)).toEqual(['v-work', 'v-family']);
+    expect(filterVaultsByFolder(sorted, BUILTIN_PERSONAL, folders).map((v) => v.id)).toEqual(['v-personal']);
+    expect(filterVaultsByFolder(sorted, 'custom-1', folders).map((v) => v.id)).toEqual(['v-family']);
+    expect(formatChatTime(now - 24 * 60 * 60_000, now)).toBe('Yesterday');
+  });
+});

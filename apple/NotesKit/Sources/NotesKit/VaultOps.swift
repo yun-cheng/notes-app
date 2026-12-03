@@ -3,23 +3,26 @@ import Foundation
 /// A queued offline vault creation, vault update, or account default AI access change, flushed by `SyncEngine`
 /// before cards are pushed so entries written into an offline-created vault sync cleanly.
 public struct PendingVaultOp: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable { case create, update, ai_default }
+    public enum Kind: String, Codable, Sendable { case create, update, ai_default, folders }
     public var op: Kind
     public var id: String?
     public var changes: VaultChanges?
     public var ai_access: Vault.AIAccess?
+    public var folders: [ChatFolder]?
 
-    public init(op: Kind, id: String? = nil, changes: VaultChanges? = nil, ai_access: Vault.AIAccess? = nil) {
+    public init(op: Kind, id: String? = nil, changes: VaultChanges? = nil, ai_access: Vault.AIAccess? = nil, folders: [ChatFolder]? = nil) {
         self.op = op
         self.id = id
         self.changes = changes
         self.ai_access = ai_access
+        self.folders = folders
     }
 }
 
 public enum VaultOps {
     public static let pendingKey = "pendingVaultOps"
     public static let defaultAiKey = "aiDefaultAccess"
+    public static let chatFoldersKey = "chatFolders"
 
     /// Builds a local `Vault` for an offline creation, matching the server's defaults.
     public static func newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Int64, defaultAi: Vault.AIAccess = .off) -> Vault {
@@ -105,6 +108,8 @@ public enum VaultOps {
         switch next.op {
         case .ai_default:
             return ops.filter { $0.op != .ai_default } + [next]
+        case .folders:
+            return ops.filter { $0.op != .folders } + [next]
         case .update:
             if let id = next.id, let patch = next.changes,
                let idx = ops.firstIndex(where: { ($0.op == .create || $0.op == .update) && $0.id == id }) {
@@ -145,6 +150,8 @@ public enum VaultOps {
                 if let id = op.id, let patch = op.changes {
                     out = out.map { $0.id == id ? apply(patch, to: $0, defaultAi: effectiveDefault) : $0 }
                 }
+            case .folders:
+                break
             }
         }
         return out

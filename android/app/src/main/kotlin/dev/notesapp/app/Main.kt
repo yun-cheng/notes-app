@@ -14,7 +14,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +56,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Timeline
@@ -248,6 +253,30 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
     fun go(p: Page) { model.page = p; onPick() }
     val filter = (model.page as? Page.Journal)?.filter
     val archived = index.live.count { it.isEntry && it.archived }
+    var selectedFolder by remember { mutableStateOf("all") }
+    var showFolders by remember { mutableStateOf(false) }
+    val rawVaults = model.vaults.filter { !it.hidden || it.id in model.openVaults }
+    val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
+    val sortedVaults = rawVaults.sortedByDescending { previews[it.id]?.lastAt ?: 0L }
+    val hasShared = sortedVaults.any { (it.members ?: 1) > 1 }
+    val validFolder = when {
+        selectedFolder == "all" -> "all"
+        hasShared && (selectedFolder == "shared" || selectedFolder == "personal") -> selectedFolder
+        model.chatFolders.any { it.id == selectedFolder } -> selectedFolder
+        else -> "all"
+    }
+    val filteredVaults = when (validFolder) {
+        "all" -> sortedVaults
+        "shared" -> sortedVaults.filter { (it.members ?: 1) > 1 }
+        "personal" -> sortedVaults.filter { (it.members ?: 1) <= 1 }
+        else -> {
+            val custom = model.chatFolders.firstOrNull { it.id == validFolder }
+            if (custom != null) {
+                val ids = custom.vaultIds.toSet()
+                sortedVaults.filter { it.id in ids }
+            } else sortedVaults
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
             // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
@@ -278,18 +307,67 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             if (!Settings.isFolded("tags") || model.page == Page.Tags) item { destination("tags").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
             item { SideHeader("Vaults", "vaults") }
             // A hidden vault stays out of the app until its PIN is entered; a lone vault isn't listed.
-            val vaultsShown = model.vaults.filter { !it.hidden || it.id in model.openVaults }
-            if (vaultsShown.size > 1) items(vaultsShown.filter { !Settings.isFolded("vaults") || filter?.vaultId == it.id }, key = { "v:${it.id}" }) { vault ->
-                val shared = (vault.members ?: 1) > 1
-                val icon = when {
-                    vault.id in model.lockedVaults -> Icons.Outlined.Lock
-                    shared -> Icons.Outlined.ChatBubbleOutline
-                    else -> null
+            if (sortedVaults.size > 1 && !Settings.isFolded("vaults")) item(key = "folder-tabs") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val tabs = buildList {
+                        add("all" to "All")
+                        if (hasShared) {
+                            add("shared" to "Shared")
+                            add("personal" to "Personal")
+                        }
+                        for (f in model.chatFolders) add(f.id to f.name)
+                    }
+                    for ((tid, label) in tabs) {
+                        val active = validFolder == tid
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) Theme.accent else Theme.surface)
+                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                .clickable { selectedFolder = tid }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) Theme.onAccent else Theme.muted,
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                            .clickable { showFolders = true }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, "Manage chat folders", Modifier.size(14.dp), tint = Theme.muted)
+                    }
                 }
-                SideRow(vault.name, icon, filter?.vaultId == vault.id, badge = model.unreadCount(vault)) { go(Page.Journal(StreamFilter(vaultId = vault.id))) }
+            }
+            if (sortedVaults.size > 1) {
+                items(filteredVaults.filter { !Settings.isFolded("vaults") || filter?.vaultId == it.id }, key = { "v:${it.id}" }) { vault ->
+                    ChatVaultRow(vault, previews[vault.id], filter?.vaultId == vault.id, model.unreadCount(vault), vault.id in model.lockedVaults) {
+                        go(Page.Journal(StreamFilter(vaultId = vault.id)))
+                    }
+                }
+                if (!Settings.isFolded("vaults") && filteredVaults.isEmpty()) {
+                    item(key = "folder-empty") {
+                        Text("No vaults in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
+                    }
+                }
             }
             if (!Settings.isFolded("vaults") || model.page == Page.Vaults) item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
         }
+        if (showFolders) ChatFoldersDialog(rawVaults) { showFolders = false }
         if (phone) {
             HorizontalDivider(color = Theme.line)
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).navigationBarsPadding()) {
@@ -335,6 +413,159 @@ fun AccountButton() {
             DropdownMenuItem(text = { Text("Sign out") }, onClick = { open = false; model.signOut() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, null) })
         }
     }
+}
+
+@Composable
+private fun ChatVaultRow(
+    vault: dev.notesapp.core.Vault,
+    preview: AppModel.VaultPreview?,
+    selected: Boolean,
+    badge: Int,
+    locked: Boolean,
+    onClick: () -> Unit,
+) {
+    val shared = (vault.members ?: 1) > 1
+    val icon = when {
+        locked -> Icons.Outlined.Lock
+        shared -> Icons.Outlined.ChatBubbleOutline
+        else -> Icons.Outlined.Inbox
+    }
+    val muted = shared && (vault.notify?.isMuted() ?: false)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(icon, null, Modifier.padding(top = 2.dp).size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    vault.name,
+                    Modifier.weight(1f),
+                    fontSize = 14.sp,
+                    fontWeight = if (badge > 0 || selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = Theme.text,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                if (muted) Icon(Icons.Outlined.NotificationsOff, "Muted", Modifier.size(12.dp), tint = Theme.muted)
+                val t = preview?.timeLabel.orEmpty()
+                if (t.isNotEmpty()) Text(t, fontSize = 11.sp, color = Theme.muted)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    preview?.preview.orEmpty(),
+                    Modifier.weight(1f),
+                    fontSize = 12.sp,
+                    color = Theme.muted,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                if (badge > 0) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Theme.accent)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("$badge", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatFoldersDialog(visibleVaults: List<dev.notesapp.core.Vault>, onDismiss: () -> Unit) {
+    val model = LocalModel.current
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun reset() {
+        editingId = null; name = ""; picked = emptySet()
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Chat folders") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Group vaults and shared rooms into custom tabs. Synced across all your devices.", fontSize = 12.sp, color = Theme.muted)
+                for (f in model.chatFolders) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Theme.sunken)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(f.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                            Text("${f.vaultIds.size} ${if (f.vaultIds.size == 1) "vault" else "vaults"}", fontSize = 12.sp, color = Theme.muted)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { editingId = f.id; name = f.name; picked = f.vaultIds.toSet() }) { Text("Edit") }
+                        androidx.compose.material3.TextButton(onClick = {
+                            model.saveChatFolders(model.chatFolders.filter { it.id != f.id })
+                            if (editingId == f.id) reset()
+                        }) { Text("Delete", color = Theme.alert) }
+                    }
+                }
+                HorizontalDivider(color = Theme.line)
+                Text(if (editingId == null) "New folder" else "Edit folder", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                androidx.compose.material3.OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    placeholder = { Text("Folder name (e.g. Work, Family)…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                for (v in visibleVaults) {
+                    val checked = v.id in picked
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { picked = if (checked) picked - v.id else picked + v.id }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { picked = if (it) picked + v.id else picked - v.id })
+                        Text(v.name + if ((v.members ?: 1) > 1) " (${v.members} members)" else "", color = Theme.text, fontSize = 14.sp)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = name.trim().isNotEmpty() && picked.isNotEmpty(),
+                        onClick = {
+                            val clean = name.trim()
+                            val ids = picked.toList()
+                            if (editingId != null) {
+                                model.saveChatFolders(model.chatFolders.map { if (it.id == editingId) dev.notesapp.core.ChatFolder(it.id, clean, ids) else it })
+                                model.say("Updated “$clean”")
+                            } else {
+                                val fid = "f-${java.util.UUID.randomUUID().toString().take(8)}"
+                                model.saveChatFolders(model.chatFolders + dev.notesapp.core.ChatFolder(fid, clean, ids))
+                                model.say("Created folder “$clean”")
+                            }
+                            reset()
+                        },
+                    ) { Text(if (editingId == null) "Add folder" else "Save folder") }
+                    if (editingId != null) androidx.compose.material3.OutlinedButton(onClick = ::reset) { Text("Cancel") }
+                }
+            }
+        },
+        containerColor = Theme.raised,
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }
 
 @Composable

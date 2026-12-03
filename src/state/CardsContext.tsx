@@ -2,6 +2,7 @@ import Dexie from 'dexie';
 import { canWriteIn } from '../domain/access';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { buildIndex, updateIndex, type CardIndex } from '../domain/cardIndex';
+import type { ChatFolder } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
 import { lockedVaultIds, sortVaults, unreadVaultIds, VaultLocks, type VaultKeyHooks } from '../domain/locks';
 import type { Card, CardRecord, Vault } from '../domain/types';
@@ -152,6 +153,8 @@ interface CardsValue {
   sharedInto: ReadonlyMap<string, readonly string[]>;
   /** How many comments on each card are still open, by card ID, as of the last sync. Cards with none are missing. */
   commentCounts: ReadonlyMap<string, number>;
+  /** User's custom chat folders grouping vaults, synced offline-first. */
+  chatFolders: readonly ChatFolder[];
   /** Vaults with a PIN that aren't open on this device. */
   locked: ReadonlySet<string>;
 }
@@ -230,10 +233,11 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   const [shared, setShared] = useState<ReadonlyMap<string, SharedCard>>(new Map());
   const [sharedInto, setSharedInto] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
   const [commentCounts, setCommentCounts] = useState<ReadonlyMap<string, number>>(new Map());
+  const [chatFolders, setChatFolders] = useState<readonly ChatFolder[]>([]);
   // The same object until something in it changes, since every entry on screen reads it.
   const value = useMemo<CardsValue | null>(
-    () => (index && vaults ? { index, repo, engine, vaults, locks, locked, photos, attachments, reseal, keyring, unsynced, drafts, accountId, shared, sharedInto, commentCounts } : null),
-    [index, repo, engine, vaults, locks, locked, photos, attachments, reseal, keyring, unsynced, drafts, accountId, shared, sharedInto, commentCounts],
+    () => (index && vaults ? { index, repo, engine, vaults, locks, locked, photos, attachments, reseal, keyring, unsynced, drafts, accountId, shared, sharedInto, commentCounts, chatFolders } : null),
+    [index, repo, engine, vaults, locks, locked, photos, attachments, reseal, keyring, unsynced, drafts, accountId, shared, sharedInto, commentCounts, chatFolders],
   );
 
   // After a sync that left nothing to send, photos and files no entry holds go to the Trash, and those 30 days
@@ -396,9 +400,9 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     let live = true;
     let last = '';
     const read = () =>
-      void Promise.all([repo.getMeta('shared'), repo.getMeta('vaultShares'), repo.getMeta('commentCounts')]).then(([list, into, counts]) => {
+      void Promise.all([repo.getMeta('shared'), repo.getMeta('vaultShares'), repo.getMeta('commentCounts'), repo.getMeta('chatFolders')]).then(([list, into, counts, folders]) => {
         // Every sync ends here; lists the same as before must not redraw everything that reads them.
-        const json = JSON.stringify([list ?? [], into ?? [], counts ?? []]);
+        const json = JSON.stringify([list ?? [], into ?? [], counts ?? [], folders ?? []]);
         if (!live || json === last) return;
         last = json;
         setShared(new Map(((list as SharedCard[] | undefined) ?? []).map((s) => [s.card_id, s])));
@@ -406,12 +410,15 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         for (const s of (into as VaultShare[] | undefined) ?? []) byCard.set(s.card_id, [...(byCard.get(s.card_id) ?? []), s.vault_id]);
         setSharedInto(byCard);
         setCommentCounts(new Map(((counts as CommentCount[] | undefined) ?? []).map((k) => [k.card_id, k.open])));
+        setChatFolders((folders as ChatFolder[] | undefined) ?? []);
       });
     read();
     const stop = engine.subscribe(() => engine.getStatus().state !== 'syncing' && read());
+    const stopRepo = repo.subscribeMeta(read);
     return () => {
       live = false;
       stop();
+      stopRepo();
     };
   }, [repo, engine]);
 

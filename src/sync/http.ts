@@ -1,5 +1,6 @@
 import type { ReminderBrowser } from '../reminders/sealed';
 import { deviceName } from '../domain/device';
+import type { ChatFolder } from '../domain/chatFolders';
 import type { StoredAttachment } from '../domain/attachments';
 import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
@@ -54,6 +55,7 @@ export const httpTransport = (deviceId: () => Promise<string>): SyncTransport =>
   createVault: (input) => createVault(input),
   updateVault: (id, changes) => updateVault(id, changes),
   updateAiDefaultAccess: (access) => updateAiDefaultAccess(access),
+  saveChatFolders: (folders) => saveChatFolders(folders),
 });
 
 export const fetchConfig = () => request<ConfigResponse>('/config');
@@ -138,6 +140,9 @@ export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; def
 
 export const updateAiDefaultAccess = (default_access: AiAccess) =>
   request<{ default_access: AiAccess; vaults: Vault[] }>('/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access }) });
+
+export const saveChatFolders = (folders: ChatFolder[]) =>
+  request<{ folders: ChatFolder[] }>('/chat-folders', { method: 'PUT', body: JSON.stringify({ folders }) });
 
 export const disconnectAiApp = (id: string) => request<unknown>(`/ai/apps/${encodeURIComponent(id)}`, { method: 'DELETE' });
 

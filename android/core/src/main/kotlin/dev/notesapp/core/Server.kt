@@ -31,6 +31,7 @@ interface SyncApi {
     suspend fun syncCreateVault(changes: VaultChanges): Vault? = null
     suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault? = null
     suspend fun syncSetAiDefaultAccess(access: String): List<Vault>? = null
+    suspend fun syncSaveChatFolders(folders: List<ChatFolder>): List<ChatFolder>? = null
 }
 
 /** One request and its answer, so tests and the app can carry them their own way. */
@@ -280,6 +281,14 @@ class ServerApi(
     override suspend fun syncCreateVault(changes: VaultChanges): Vault = createVault(changes)
     override suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault = updateVault(id, changes)
     override suspend fun syncSetAiDefaultAccess(access: String): List<Vault> = setAiDefaultAccess(access).vaults
+    suspend fun saveChatFolders(folders: List<ChatFolder>): List<ChatFolder> =
+        json(
+            ChatFoldersResponse.serializer(),
+            "/chat-folders",
+            "PUT",
+            jobj("folders" to dev.notesapp.core.json.encodeToJsonElement(ListSerializer(ChatFolder.serializer()), folders)),
+        ).folders
+    override suspend fun syncSaveChatFolders(folders: List<ChatFolder>): List<ChatFolder> = saveChatFolders(folders)
     suspend fun vaultPeople(id: String) = json(VaultPeople.serializer(), vault(id) + "/members")
     suspend fun addMember(vaultId: String, email: String, role: String) = json(VaultPeople.serializer(), vault(vaultId) + "/members", "POST", jobj("email" to j(email), "role" to j(role)))
     suspend fun removeMember(vaultId: String, userId: String) { ok(send(vault(vaultId) + "/members/" + part(userId), "DELETE")) }

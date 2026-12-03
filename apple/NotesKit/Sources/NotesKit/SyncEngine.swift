@@ -78,6 +78,7 @@ public final class SyncEngine {
                 try await repo.setCursor(0)
             }
             try await repo.putCommentCounts(access.comments ?? [])
+            if let folders = access.folders { try await repo.putChatFolders(folders) }
             try await pull()
             if refused > 0 { next = .error } else { lastSyncedAt = Date() }
         } catch APIError.offline {
@@ -114,6 +115,11 @@ public final class SyncEngine {
                     guard let access = op.ai_access else { continue }
                     if let vaults = try await api.syncSetAiDefaultAccess(access) {
                         try await repo.putVaults(vaults)
+                        try await repo.finishVaultOp(op)
+                    }
+                case .folders:
+                    guard let folders = op.folders else { continue }
+                    if try await api.syncSaveChatFolders(folders) != nil {
                         try await repo.finishVaultOp(op)
                     }
                 }

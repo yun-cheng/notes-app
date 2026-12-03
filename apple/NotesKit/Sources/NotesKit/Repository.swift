@@ -485,6 +485,30 @@ public actor Repository {
         return try store.listVaults()
     }
 
+    /// Returns this account's custom chat folders.
+    public func chatFolders() throws -> [ChatFolder] {
+        try store.getMeta(VaultOps.chatFoldersKey, as: [ChatFolder].self) ?? []
+    }
+
+    /// Saves custom chat folders locally and queues them for sync.
+    @discardableResult
+    public func setChatFoldersLocal(_ folders: [ChatFolder]) throws -> [ChatFolder] {
+        try store.setMeta(VaultOps.chatFoldersKey, folders)
+        let ops = try pendingVaultOps()
+        try store.setMeta(VaultOps.pendingKey, VaultOps.enqueue(ops, PendingVaultOp(op: .folders, folders: folders)))
+        changeHandler?()
+        return folders
+    }
+
+    /// Stores synced chat folders from the server unless a local folder edit is still pending.
+    public func putChatFolders(_ folders: [ChatFolder]) throws {
+        if try pendingVaultOps().contains(where: { $0.op == .folders }) { return }
+        if (try store.getMeta(VaultOps.chatFoldersKey, as: [ChatFolder].self) ?? []) != folders {
+            try store.setMeta(VaultOps.chatFoldersKey, folders)
+            changeHandler?()
+        }
+    }
+
     /// Removes a flushed vault op, keeping any newer edits made while it was in flight.
     public func finishVaultOp(_ sent: PendingVaultOp) throws {
         let ops = try pendingVaultOps()
@@ -492,6 +516,8 @@ public actor Repository {
         for item in ops {
             if sent.op == .ai_default && item.op == .ai_default {
                 if item.ai_access != sent.ai_access { next.append(item) }
+            } else if sent.op == .folders && item.op == .folders {
+                if item.folders != sent.folders { next.append(item) }
             } else if (sent.op == .create || sent.op == .update) && item.op == sent.op && item.id == sent.id {
                 if item.changes != sent.changes, let c = item.changes, let s = sent.changes {
                     var rem = VaultChanges()

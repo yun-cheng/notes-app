@@ -1793,3 +1793,36 @@ body:has(.viewer) .context-menu { z-index: 70; }
   color: var(--muted); font-size: 13px; text-align: center;
 }
 .composer__slow { font-size: 12px; color: var(--muted); padding: 0 4px 4px; }
+.folder-tabs {
+  display: flex; align-items: center; gap: 4px; padding: 2px 6px 6px;
+  overflow-x: auto; scrollbar-width: none;
+}
+.folder-tabs::-webkit-scrollbar { display: none; }
+.folder-tab {
+  flex-shrink: 0; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 500; cursor: pointer;
+}
+.folder-tab:hover { color: var(--text); background: var(--sunken); }
+.folder-tab.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.folder-tab--add { display: inline-grid; place-items: center; padding: 3px 6px; }
+.nav-chat { align-items: flex-start; padding-top: 7px; padding-bottom: 7px; }
+.nav-chat .nav-item__icon { margin-top: 2px; }
+.nav-chat__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.nav-chat__top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.nav-chat__name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-chat__name.has-unread { font-weight: 700; }
+.nav-chat__muted { color: var(--muted); display: inline-flex; flex-shrink: 0; opacity: 0.75; }
+.nav-chat__time { font-size: 11px; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.nav-chat__bottom { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.nav-chat__preview { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-chat__empty { font-size: 12px; color: var(--muted); padding: 6px 12px; }
+.folder-dialog { max-width: 440px; width: calc(100vw - 32px); display: flex; flex-direction: column; gap: 12px; }
+.folder-list { display: flex; flex-direction: column; gap: 6px; }
+.folder-list__row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: var(--sunken); }
+.folder-list__row.is-editing { outline: 1.5px solid var(--accent); }
+.folder-list__info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.folder-list__name { font-size: 14px; font-weight: 600; }
+.folder-list__count { font-size: 12px; color: var(--muted); }
+.folder-form { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
+.folder-vaults { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+.folder-form__actions { display: flex; gap: 8px; }

@@ -83,6 +83,7 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                 // Newly shared cards can be older than the cursor, so pull everything again when access grows.
                 if (repo.applyAccess(vaults.await(), access.cards, access.vaults ?: emptyList())) repo.setCursor(0)
                 repo.putCommentCounts(access.comments ?: emptyList())
+                access.folders?.let { repo.putChatFolders(it) }
             }
             pull()
             if (refused > 0) next = State.error else synced = System.currentTimeMillis()
@@ -123,6 +124,11 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                         val access = op.ai_access ?: continue
                         val vaults = api.syncSetAiDefaultAccess(access) ?: continue
                         repo.putVaults(vaults)
+                        repo.finishVaultOp(op)
+                    }
+                    "folders" -> {
+                        val folders = op.folders ?: continue
+                        api.syncSaveChatFolders(folders) ?: continue
                         repo.finishVaultOp(op)
                     }
                 }

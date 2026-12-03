@@ -1,5 +1,6 @@
+import type { ChatFolder } from '../domain/chatFolders';
 import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
-import { AI_DEFAULT_ACCESS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, type PendingVaultOp, type VaultChanges } from './vaultOps';
+import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
@@ -81,6 +82,14 @@ export class CardRepository {
   private encryptedIds = new Set<string>();
   /** Called after any local change, so sync can be scheduled. */
   onChange: (() => void) | null = null;
+  private metaListeners = new Set<() => void>();
+  subscribeMeta(listener: () => void): () => void {
+    this.metaListeners.add(listener);
+    return () => this.metaListeners.delete(listener);
+  }
+  private notifyMeta() {
+    this.metaListeners.forEach((l) => l());
+  }
   private pending: Action | null = null;
   private logged = 0;
 
@@ -776,6 +785,30 @@ export class CardRepository {
     });
   }
 
+  /** Updates custom chat folders locally and queues them for sync. */
+  setChatFoldersLocal(folders: ChatFolder[]): Promise<ChatFolder[]> {
+    return this.enqueue(async () => {
+      await this.store.setMeta(CHAT_FOLDERS_KEY, folders);
+      const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
+      await this.store.setMeta(PENDING_VAULT_OPS_KEY, enqueueVaultOp(ops, { op: 'folders', folders }));
+      this.notifyMeta();
+      this.onChange?.();
+      return folders;
+    });
+  }
+
+  /** Stores synced chat folders from the server unless a local folder edit is still pending. */
+  putChatFolders(folders: ChatFolder[]): Promise<void> {
+    return this.enqueue(async () => {
+      const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];
+      if (ops.some((o) => o.op === 'folders')) return;
+      const current = (await this.store.getMeta(CHAT_FOLDERS_KEY)) as ChatFolder[] | undefined;
+      if (JSON.stringify(current ?? []) === JSON.stringify(folders)) return;
+      await this.store.setMeta(CHAT_FOLDERS_KEY, folders);
+      this.notifyMeta();
+    });
+  }
+
   /** Marks a pending vault op as synced, preserving any newer edits merged while it was in flight. */
   finishVaultOp(sent: PendingVaultOp): Promise<void> {
     return this.enqueue(async () => {
@@ -784,6 +817,8 @@ export class CardRepository {
       for (const item of ops) {
         if (sent.op === 'ai_default' && item.op === 'ai_default') {
           if (item.ai_access !== sent.ai_access) next.push(item);
+        } else if (sent.op === 'folders' && item.op === 'folders') {
+          if (JSON.stringify(item.folders) !== JSON.stringify(sent.folders)) next.push(item);
         } else if ((sent.op === 'create' || sent.op === 'update') && item.op === sent.op && item.id === sent.id) {
           // If the user edited the vault again while this request was in flight, keep the newer delta as an update.
           if (JSON.stringify(item.changes) !== JSON.stringify(sent.changes)) {

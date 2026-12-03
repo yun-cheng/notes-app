@@ -94,5 +94,13 @@ describe('vault admin controls', () => {
     // Admin (Ben) can remove Cara, but cannot remove Ann (owner).
     expect((await send(ben.cookie, 'DELETE', `/api/vaults/${room.id}/members/${cara.user.id}`)).status).toBe(200);
     expect((await send(ben.cookie, 'DELETE', `/api/vaults/${room.id}/members/${ann.user.id}`)).status).toBe(404);
+
+    // Custom chat folders save via PUT /api/chat-folders and return in GET /api/shared.
+    const savedFolders = await json<{ folders: { id: string; name: string; vaultIds: string[] }[] }>(
+      send(ann.cookie, 'PUT', '/api/chat-folders', { folders: [{ id: 'work', name: 'Work', vaultIds: [room.id] }] }),
+    );
+    expect(savedFolders.folders).toEqual([{ id: 'work', name: 'Work', vaultIds: [room.id] }]);
+    const shared = await json<{ folders: { id: string; name: string; vaultIds: string[] }[] }>(send(ann.cookie, 'GET', '/api/shared'));
+    expect(shared.folders).toEqual([{ id: 'work', name: 'Work', vaultIds: [room.id] }]);
   });
 });

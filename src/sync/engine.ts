@@ -1,3 +1,4 @@
+import type { ChatFolder } from '../domain/chatFolders';
 import type { AiAccess, CardRecord, Vault } from '../domain/types';
 import { count } from '../domain/plural';
 import type { CardRepository } from '../storage/repository';
@@ -23,6 +24,7 @@ export interface SyncTransport {
   createVault?(input: VaultChanges & { id?: string }): Promise<Vault>;
   updateVault?(id: string, changes: VaultChanges): Promise<Vault>;
   updateAiDefaultAccess?(access: AiAccess): Promise<{ default_access: AiAccess; vaults: Vault[] }>;
+  saveChatFolders?(folders: ChatFolder[]): Promise<{ folders: ChatFolder[] }>;
 }
 
 export type SyncState = 'idle' | 'syncing' | 'offline' | 'expired' | 'error';
@@ -99,6 +101,7 @@ export class SyncEngine {
       // Newly shared cards can be older than the cursor, so pull everything again when access grows.
       if (await this.repo.applyAccess(vaults, shared.cards, shared.vaults ?? [])) await this.repo.setCursor(0);
       await this.repo.putCommentCounts(shared.comments ?? []);
+      if (shared.folders) await this.repo.putChatFolders(shared.folders);
       await this.pull();
       if (failed) state = 'error';
       else this.publish({ lastSyncedAt: this.now() });
@@ -133,6 +136,10 @@ export class SyncEngine {
           if (!this.transport.updateAiDefaultAccess) continue;
           const res = await this.transport.updateAiDefaultAccess(op.ai_access);
           await this.repo.putVaults(res.vaults);
+          await this.repo.finishVaultOp(op);
+        } else if (op.op === 'folders') {
+          if (!this.transport.saveChatFolders) continue;
+          await this.transport.saveChatFolders(op.folders);
           await this.repo.finishVaultOp(op);
         }
       } catch (err) {

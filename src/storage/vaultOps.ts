@@ -1,3 +1,4 @@
+import type { ChatFolder } from '../domain/chatFolders';
 import type { VaultChatSettings } from '../domain/chatSettings';
 import type { VaultNotify } from '../domain/notifications';
 import type { VaultPin } from '../domain/pin';
@@ -18,10 +19,12 @@ export interface VaultChanges {
 export type PendingVaultOp =
   | { op: 'create'; id: string; changes: VaultChanges }
   | { op: 'update'; id: string; changes: VaultChanges }
-  | { op: 'ai_default'; ai_access: AiAccess };
+  | { op: 'ai_default'; ai_access: AiAccess }
+  | { op: 'folders'; folders: ChatFolder[] };
 
 export const PENDING_VAULT_OPS_KEY = 'pendingVaultOps';
 export const AI_DEFAULT_ACCESS_KEY = 'aiDefaultAccess';
+export const CHAT_FOLDERS_KEY = 'chatFolders';
 
 /** Builds the local Vault record for a vault created offline, matching the server's defaults. */
 export function newLocalVault(id: string, ownerId: string, changes: VaultChanges, now: number, defaultAi: AiAccess = 'off'): Vault {
@@ -91,6 +94,9 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
 export function enqueueVaultOp(ops: readonly PendingVaultOp[], next: PendingVaultOp): PendingVaultOp[] {
   if (next.op === 'ai_default') {
     return [...ops.filter((o) => o.op !== 'ai_default'), next];
+  }
+  if (next.op === 'folders') {
+    return [...ops.filter((o) => o.op !== 'folders'), next];
   }
   if (next.op === 'update') {
     const idx = ops.findIndex((o) => (o.op === 'create' || o.op === 'update') && o.id === next.id);

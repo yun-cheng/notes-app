@@ -1,3 +1,4 @@
+import { parseChatFolders } from '../src/domain/chatFolders';
 import type { VaultChatSettings, VaultRole } from '../src/domain/chatSettings';
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
 import type { VaultNotify } from '../src/domain/notifications';
@@ -402,5 +403,16 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
       .bind(vault.id)
       .run();
     return c.json({ ok: true });
+  });
+
+  /** Saves this account's custom chat folders grouping vaults. */
+  app.put('/chat-folders', async (c) => {
+    const body = await c.req.json<{ folders?: unknown }>().catch(() => null);
+    const folders = parseChatFolders(body?.folders);
+    if (!folders) return c.json({ error: 'Invalid chat folders' }, 400);
+    await c.env.DB.prepare(`UPDATE users SET chat_folders = ? WHERE id = ?`)
+      .bind(folders.length ? JSON.stringify(folders) : null, c.get('user').id)
+      .run();
+    return c.json({ folders });
   });
 }

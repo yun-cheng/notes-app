@@ -112,7 +112,79 @@ class AppModel(private val context: Context, val site: String) {
     }
     var accounts by mutableStateOf<List<Account>>(emptyList()); private set
     var vaults by mutableStateOf<List<Vault>>(emptyList()); private set
+    var chatFolders by mutableStateOf<List<dev.notesapp.core.ChatFolder>>(emptyList()); private set
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
+
+    fun saveChatFolders(folders: List<dev.notesapp.core.ChatFolder>) {
+        scope.launch {
+            try {
+                repo.setChatFoldersLocal(folders)
+                sync?.schedule(scope, 0)
+            } catch (_: Exception) {
+                say("Couldn't save folders.")
+            }
+        }
+    }
+
+    data class VaultPreview(val lastAt: Long, val preview: String, val timeLabel: String)
+
+    fun vaultPreviews(): Map<String, VaultPreview> {
+        val latestByVault = mutableMapOf<String, Card>()
+        for (card in index.live) {
+            if (!card.isEntry || card.archived || card.template) continue
+            val prev = latestByVault[card.vaultId]
+            if (prev == null || card.createdAt > prev.createdAt) latestByVault[card.vaultId] = card
+            for (vid in sharedInto[card.id] ?: emptyList()) {
+                val p2 = latestByVault[vid]
+                if (p2 == null || card.createdAt > p2.createdAt) latestByVault[vid] = card
+            }
+        }
+        val nowMs = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val nowZdt = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+        val todayDate = nowZdt.toLocalDate()
+        val yesterdayDate = todayDate.minusDays(1)
+        val timeFmt = java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.getDefault())
+        val dayFmt = java.time.format.DateTimeFormatter.ofPattern("EEE", java.util.Locale.getDefault())
+        val dateFmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.getDefault())
+
+        fun formatTime(ms: Long): String {
+            if (ms <= 0L) return ""
+            val diff = nowMs - ms
+            if (diff in 0 until 60_000L) return "now"
+            if (diff in 0 until 60 * 60_000L) return "${diff / 60_000L}m"
+            val zdt = java.time.Instant.ofEpochMilli(ms).atZone(zone)
+            val d = zdt.toLocalDate()
+            return when {
+                d == todayDate -> zdt.format(timeFmt)
+                d == yesterdayDate -> "Yesterday"
+                diff in 0 until 6 * 24 * 60 * 60_000L -> zdt.format(dayFmt)
+                else -> zdt.format(dateFmt)
+            }
+        }
+
+        val out = mutableMapOf<String, VaultPreview>()
+        for (v in vaults) {
+            out[v.id] = when {
+                v.isWithheld -> VaultPreview(0L, if (v.isEncrypted) "Waiting to be let in" else "Set a PIN to view", "")
+                v.id in lockedVaults -> VaultPreview(0L, "Locked", "")
+                else -> {
+                    val last = latestByVault[v.id]
+                    if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
+                    else {
+                        val text = last.displayTitle
+                        val shared = (v.members ?: 1) > 1
+                        val preview = if (shared && last.author != null) {
+                            val prefix = if (last.author!!.id == accountId) "You" else last.author!!.name
+                            "$prefix: $text"
+                        } else text
+                        VaultPreview(last.createdAt, preview, formatTime(last.createdAt))
+                    }
+                }
+            }
+        }
+        return out
+    }
     /** Every card on the device, sealed ones too: `index` keeps locked ones out of every list. */
     // Set only when a card changed (see refresh), so a plain reference check is enough, not comparing every card.
     var cards by mutableStateOf<List<Card>>(emptyList(), referentialEqualityPolicy()); private set
@@ -438,10 +510,12 @@ class AppModel(private val context: Context, val site: String) {
         val into = mutableMapOf<String, MutableList<String>>()
         for (s in repo.vaultShares()) into.getOrPut(s.card_id) { mutableListOf() }.add(s.vault_id)
         val counts = repo.commentCounts()
+        val folders = repo.chatFolders()
         val waiting = repo.unsyncedIds()
         if (run != refreshes) return
         today = DateKey.today()
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
+        chatFolders = folders
         shared = sharedNow
         sharedInto = into
         commentCounts = counts

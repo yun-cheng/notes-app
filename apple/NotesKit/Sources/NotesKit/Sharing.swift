@@ -179,6 +179,12 @@ extension ServerAPI {
     public func syncCreateVault(_ changes: VaultChanges) async throws -> Vault? { try await createVault(changes) }
     public func syncUpdateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault? { try await updateVault(id, changes) }
     public func syncSetAiDefaultAccess(_ access: Vault.AIAccess) async throws -> [Vault]? { try await setAiDefaultAccess(access).vaults }
+    public func saveChatFolders(_ folders: [ChatFolder]) async throws -> [ChatFolder] {
+        struct Body: Encodable { let folders: [ChatFolder] }
+        struct Res: Decodable { let folders: [ChatFolder] }
+        return try await json(Res.self, "/chat-folders", method: "PUT", body: Body(folders: folders)).folders
+    }
+    public func syncSaveChatFolders(_ folders: [ChatFolder]) async throws -> [ChatFolder]? { try await saveChatFolders(folders) }
     public func vaultPeople(_ id: String) async throws -> VaultPeople { try await json(VaultPeople.self, Self.vault(id) + "/members") }
 
     public func addMember(_ vaultId: String, email: String, role: Vault.Role) async throws -> VaultPeople {

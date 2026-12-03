@@ -1,6 +1,17 @@
 import { Children, isValidElement, memo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
+import {
+  BUILTIN_ALL,
+  BUILTIN_PERSONAL,
+  BUILTIN_SHARED,
+  computeVaultActivity,
+  filterVaultsByFolder,
+  sortVaultsByActivity,
+  type VaultActivity,
+} from '../domain/chatFolders';
 import { sortVaults } from '../domain/locks';
+import { isMutedNow } from '../domain/notifications';
+import { ChatFoldersDialog } from './ChatFoldersDialog';
 import {
   CONTAINS_LABEL,
   datedFilter,
@@ -357,7 +368,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
   const filterTagId = filter.tagId;
   const { accountId } = useServices();
   const seen = useVaultSeen(accountId);
-  const { archivedCount, trashCount, vaults, locked, tagGroups, tags, counts, unread } = useCardsSelect(
+  const { archivedCount, trashCount, vaults, chatFolders, activity, locked, tagGroups, tags, counts, unread } = useCardsSelect(
     (v) => {
       const { groupOf } = v.index.tagGroups;
       const pinned = v.index.pinnedTags.filter((t) => !groupOf.has(t.id));
@@ -379,10 +390,14 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
           if (n > 0) unread.set(vault.id, n);
         }
       }
+      const shownVaults = sortVaults(v.vaults).filter((vault) => !(vault.hidden && v.locked.has(vault.id)));
+      const activity = computeVaultActivity(shownVaults, v.index.live, v.sharedInto, v.locked, v.accountId);
       return {
         archivedCount: v.index.archivedCount,
         trashCount: v.index.trash.length,
         vaults: v.vaults,
+        chatFolders: v.chatFolders,
+        activity,
         locked: v.locked,
         tagGroups: v.index.tagGroups,
         tags: shownTags,
@@ -395,17 +410,23 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
         a.archivedCount !== b.archivedCount ||
         a.trashCount !== b.trashCount ||
         a.vaults !== b.vaults ||
+        a.chatFolders !== b.chatFolders ||
         a.locked !== b.locked ||
         a.tagGroups !== b.tagGroups ||
         a.tags.length !== b.tags.length ||
         a.counts.size !== b.counts.size ||
-        a.unread.size !== b.unread.size
+        a.unread.size !== b.unread.size ||
+        a.activity.size !== b.activity.size
       ) {
         return false;
       }
       for (let i = 0; i < a.tags.length; i++) if (a.tags[i] !== b.tags[i]) return false;
       for (const [id, n] of a.counts) if (b.counts.get(id) !== n) return false;
       for (const [id, n] of a.unread) if (b.unread.get(id) !== n) return false;
+      for (const [id, act] of a.activity) {
+        const other = b.activity.get(id);
+        if (!other || act.lastAt !== other.lastAt || act.preview !== other.preview || act.timeLabel !== other.timeLabel) return false;
+      }
       return true;
     },
   );
@@ -446,7 +467,47 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
   });
 
   // A hidden vault stays out of sight until it's unlocked from Vaults.
-  const shownVaults = sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)));
+  const shownVaults = sortVaultsByActivity(
+    vaults.filter((v) => !(v.hidden && locked.has(v.id))),
+    activity,
+  );
+  const [folderId, setFolderId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('notes-app:chat-folder') || BUILTIN_ALL;
+    } catch {
+      return BUILTIN_ALL;
+    }
+  });
+  const [foldersOpen, setFoldersOpen] = useState(false);
+  const hasShared = shownVaults.some((v) => (v.members ?? 1) > 1);
+  const validFolder =
+    folderId === BUILTIN_ALL ||
+    (hasShared && (folderId === BUILTIN_SHARED || folderId === BUILTIN_PERSONAL)) ||
+    chatFolders.some((f) => f.id === folderId)
+      ? folderId
+      : BUILTIN_ALL;
+  const pickFolder = (id: string) => {
+    setFolderId(id);
+    try {
+      localStorage.setItem('notes-app:chat-folder', id);
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+  const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
+  const folderTabs: { id: string; label: string }[] = [
+    { id: BUILTIN_ALL, label: 'All' },
+    ...(hasShared ? [{ id: BUILTIN_SHARED, label: 'Shared' }, { id: BUILTIN_PERSONAL, label: 'Personal' }] : []),
+    ...chatFolders.map((f) => ({ id: f.id, label: f.name })),
+  ];
+  const now = Date.now();
+  const tz = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  })();
   const tagCount = (id: string) => counts.get(id) ?? 0;
 
   return (
@@ -483,17 +544,76 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       </FilterSection>
 
       <FilterSection id="vaults" title="Vaults">
-        {shownVaults.length > 1 &&
-          shownVaults.map((v) => {
-            const shared = (v.members ?? 1) > 1;
-            const icon: IconName | undefined = locked.has(v.id) ? 'lock' : shared ? 'comment' : undefined;
-            return item(v.id, v.name, toggle('vaultId', v.id), filter.vaultId === v.id, icon, undefined, undefined, unread.get(v.id));
-          })}
+        {shownVaults.length > 1 && (
+          <>
+            <div className="folder-tabs" role="tablist" aria-label="Chat folders">
+              {folderTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={validFolder === tab.id}
+                  className={`folder-tab${validFolder === tab.id ? ' is-active' : ''}`}
+                  onClick={() => pickFolder(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="folder-tab folder-tab--add"
+                aria-label="Manage chat folders"
+                title="Manage chat folders"
+                onClick={() => setFoldersOpen(true)}
+              >
+                <Icon name="plus" size={12} />
+              </button>
+            </div>
+            {filteredVaults.map((v) => {
+              const shared = (v.members ?? 1) > 1;
+              const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : 'vault';
+              const active = filter.vaultId === v.id;
+              const badge = unread.get(v.id) ?? 0;
+              const muted = shared && isMutedNow(v.notify, now, tz);
+              const act: VaultActivity | undefined = activity.get(v.id);
+              return (
+                <Link
+                  key={v.id}
+                  to={path(toggle('vaultId', v.id))}
+                  className={`nav-item nav-chat${active ? ' active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={onPick}
+                >
+                  <i className="nav-item__icon">
+                    <Icon name={icon} />
+                  </i>
+                  <span className="nav-chat__body">
+                    <span className="nav-chat__top">
+                      <span className={`nav-chat__name${badge > 0 ? ' has-unread' : ''}`}>{v.name}</span>
+                      {muted && (
+                        <span className="nav-chat__muted" title="Muted">
+                          <Icon name="bellOff" size={12} />
+                        </span>
+                      )}
+                      {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
+                    </span>
+                    <span className="nav-chat__bottom">
+                      <span className="nav-chat__preview">{act?.preview || '\u00a0'}</span>
+                      {badge > 0 && <span className="nav-item__badge">{badge}</span>}
+                    </span>
+                  </span>
+                </Link>
+              );
+            })}
+            {filteredVaults.length === 0 && <div className="nav-chat__empty">No vaults in this folder.</div>}
+          </>
+        )}
         <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
           <span className="nav-item__pad" />
           <span>Manage vaults</span>
         </Link>
       </FilterSection>
+      {foldersOpen && <ChatFoldersDialog onClose={() => setFoldersOpen(false)} />}
     </div>
   );
 });

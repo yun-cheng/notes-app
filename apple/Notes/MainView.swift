@@ -313,6 +313,8 @@ struct Sidebar: View {
 
     /// Sections folded on this device, by ID, as the web keeps them.
     @AppStorage("sidebarFolded") private var foldedIds = ""
+    @AppStorage("chatFolderTab") private var selectedFolder = "all"
+    @State private var showFolders = false
 
     private func folded(_ id: String) -> Bool { foldedIds.split(separator: ",").contains(Substring(id)) }
 
@@ -413,15 +415,72 @@ struct Sidebar: View {
             } header: { foldHeader("tags", "Tags") }
             Section {
                 if model.shownVaults.count > 1 {
-                    ForEach(model.shownVaults.filter { !folded("vaults") || model.page.filter?.vaultId == $0.id }) { vault in
-                        let shared = (vault.members ?? 1) > 1
-                        let icon = model.lockedVaults.contains(vault.id) ? "lock" : (shared ? "bubble.left.and.bubble.right" : "")
-                        row(vault.name, icon, selected: model.page.filter?.vaultId == vault.id, badge: model.unreadCount(for: vault)) { go(.journal(StreamFilter(vaultId: vault.id))) }
+                    let previews = model.vaultPreviews()
+                    let sortedVaults = model.shownVaults.sorted { a, b in
+                        let ta = previews[a.id]?.lastAt ?? 0
+                        let tb = previews[b.id]?.lastAt ?? 0
+                        if ta != tb { return ta > tb }
+                        return false
+                    }
+                    let hasShared = sortedVaults.contains { ($0.members ?? 1) > 1 }
+                    let validFolder: String = {
+                        if selectedFolder == "all" { return "all" }
+                        if hasShared && (selectedFolder == "shared" || selectedFolder == "personal") { return selectedFolder }
+                        if model.chatFolders.contains(where: { $0.id == selectedFolder }) { return selectedFolder }
+                        return "all"
+                    }()
+                    if !folded("vaults") {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                folderPill("all", "All", active: validFolder == "all")
+                                if hasShared {
+                                    folderPill("shared", "Shared", active: validFolder == "shared")
+                                    folderPill("personal", "Personal", active: validFolder == "personal")
+                                }
+                                ForEach(model.chatFolders) { f in
+                                    folderPill(f.id, f.name, active: validFolder == f.id)
+                                }
+                                Button { showFolders = true } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Theme.muted)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 4)
+                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Manage chat folders")
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 4, trailing: 6))
+                    }
+                    let filteredVaults: [Vault] = {
+                        switch validFolder {
+                        case "all": return sortedVaults
+                        case "shared": return sortedVaults.filter { ($0.members ?? 1) > 1 }
+                        case "personal": return sortedVaults.filter { ($0.members ?? 1) <= 1 }
+                        default:
+                            if let custom = model.chatFolders.first(where: { $0.id == validFolder }) {
+                                let ids = Set(custom.vaultIds)
+                                return sortedVaults.filter { ids.contains($0.id) }
+                            }
+                            return sortedVaults
+                        }
+                    }()
+                    ForEach(filteredVaults.filter { !folded("vaults") || model.page.filter?.vaultId == $0.id }) { vault in
+                        chatVaultRow(vault, preview: previews[vault.id], selected: model.page.filter?.vaultId == vault.id) {
+                            go(.journal(StreamFilter(vaultId: vault.id)))
+                        }
+                    }
+                    if !folded("vaults") && filteredVaults.isEmpty {
+                        Text("No vaults in this folder.").font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
                 if !folded("vaults") || model.page == .vaults { row(Page.destination("vaults"), quiet: true) }
             } header: { foldHeader("vaults", "Vaults") }
         }
+        .sheet(isPresented: $showFolders) { ChatFoldersSheet() }
         .listStyle(.sidebar)
         .navigationTitle(phone ? "Tags and vaults" : "Notes")
         #if os(iOS)
@@ -441,10 +500,170 @@ struct Sidebar: View {
         }
     }
 
+    private func folderPill(_ id: String, _ label: String, active: Bool) -> some View {
+        Button { selectedFolder = id } label: {
+            Text(label)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Theme.onAccent : Theme.muted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(active ? Theme.accent : Theme.surface))
+                .overlay(Capsule().stroke(active ? Color.clear : Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func chatVaultRow(_ vault: Vault, preview: AppModel.VaultPreview?, selected: Bool, go action: @escaping () -> Void) -> some View {
+        let shared = (vault.members ?? 1) > 1
+        let icon = model.lockedVaults.contains(vault.id) ? "lock" : (shared ? "bubble.left.and.bubble.right" : "tray")
+        let badge = model.unreadCount(for: vault)
+        let muted = shared && (vault.notify?.isMuted() ?? false)
+        return Button(action: action) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 18)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(vault.name)
+                            .font(.system(size: 13.5, weight: badge > 0 ? .semibold : .regular))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        if muted {
+                            Image(systemName: "bell.slash")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        Spacer(minLength: 4)
+                        if let t = preview?.timeLabel, !t.isEmpty {
+                            Text(t)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.muted)
+                                .monospacedDigit()
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text(preview?.preview ?? "")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if badge > 0 {
+                            Text("\(badge)")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.onAccent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Theme.accent))
+                        }
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(selected ? Theme.accentSoft.clipShape(RoundedRectangle(cornerRadius: 8)) : nil)
+    }
+
     private func tagRow(_ tag: Card) -> some View {
         // Every entry it's on, archived and templates too, as the web counts.
         let count = model.index.backlinks[tag.id]?.filter { $0.kind == .tag }.count ?? 0
         return row(tag.displayTitle, "tag", tint: tag.color.map(Theme.tint), selected: model.page.filter?.tagId == tag.id, count: count) { go(.journal(StreamFilter(tagId: tag.id))) }
+    }
+}
+
+/// Sheet for creating, editing, and deleting custom chat folders (synced across all devices).
+struct ChatFoldersSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
+    @State private var editingId: String?
+    @State private var name = ""
+    @State private var picked: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !model.chatFolders.isEmpty {
+                    Section("Your folders") {
+                        ForEach(model.chatFolders) { f in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(f.name)
+                                    Text("\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "vault" : "vaults")")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                Spacer()
+                                Button("Edit") {
+                                    editingId = f.id
+                                    name = f.name
+                                    picked = Set(f.vaultIds)
+                                }
+                                .buttonStyle(.borderless)
+                                Button("Delete", role: .destructive) {
+                                    let next = model.chatFolders.filter { $0.id != f.id }
+                                    model.saveChatFolders(next)
+                                    if editingId == f.id { resetForm() }
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+                Section(editingId == nil ? "New folder" : "Edit folder") {
+                    TextField("Folder name (e.g. Work, Family)…", text: $name)
+                    ForEach(model.shownVaults) { v in
+                        Toggle(isOn: Binding(
+                            get: { picked.contains(v.id) },
+                            set: { on in if on { picked.insert(v.id) } else { picked.remove(v.id) } }
+                        )) {
+                            Text(v.name + ((v.members ?? 1) > 1 ? " (\(v.members!) members)" : ""))
+                        }
+                    }
+                    HStack {
+                        Button(editingId == nil ? "Add folder" : "Save folder") { submit() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty)
+                        if editingId != nil {
+                            Button("Cancel") { resetForm() }.buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Chat folders")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 400)
+        #endif
+    }
+
+    private func resetForm() {
+        editingId = nil
+        name = ""
+        picked = []
+    }
+
+    private func submit() {
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        guard !clean.isEmpty, !picked.isEmpty else { return }
+        let ids = Array(picked)
+        if let editingId {
+            let next = model.chatFolders.map { $0.id == editingId ? ChatFolder(id: $0.id, name: clean, vaultIds: ids) : $0 }
+            model.saveChatFolders(next)
+            model.say("Updated “\(clean)”")
+        } else {
+            let id = "f-\(UUID().uuidString.prefix(8).lowercased())"
+            model.saveChatFolders(model.chatFolders + [ChatFolder(id: id, name: clean, vaultIds: ids)])
+            model.say("Created folder “\(clean)”")
+        }
+        resetForm()
     }
 }
 

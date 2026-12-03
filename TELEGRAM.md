@@ -84,13 +84,13 @@ _Last updated 2026-12-03._
 | Telegram feature | Status | How `notes-app` handles it today |
 |---|---|---|
 | Unread count badges per room | ✅ | Shared vaults show a chat icon and an accent unread badge in the sidebar/drawer for new messages from other members. (Currently tracked per device, not synced across your own devices.) |
-| Chat list sorted by latest activity with last-message preview | ❌ | Vaults live in the sidebar's `Vaults` section in a fixed order without last-message snippet or timestamp. |
+| Chat list sorted by latest activity with last-message preview | ✅ | Vaults in the sidebar/drawer sort by recent activity and render a 2-line chat-style row with last-message preview (including sender prefix in shared rooms), compact relative timestamp, muted indicator, and unread count badge. |
 | Cross-device synced drafts | ✅ | Unsent composer drafts (per view) and comment drafts sync across devices automatically (kept local-only for encrypted vaults). |
 | In-chat & global search | ✅ | Live in-place search (`/`), date/range picker, media filters (`Photos`, `Links`, `Files`), and global `Cmd+K` search. |
 | Translate messages in place | ✅ | In-bubble translation (Workers AI / on-device / Google) with "Show original" and "Save as a page". |
 | Multi-account switching | ✅ | Stay signed in to multiple accounts and switch seamlessly on web, Mac, iPhone, and Android. |
 | Offline-first composing & browsing | ✅ | Full offline support for reading, writing, replying, reacting, editing, and creating/updating vaults. |
-| Chat folders (custom tabs of chats) | ❌ | Sidebar organizes by Vaults, Tag groups, and Pinned tags, not custom vault folders. |
+| Chat folders (custom tabs of chats) | ✅ | Built-in `All`, `Shared`, and `Personal` tabs plus custom user-created folders grouping any vaults/rooms (create, edit, delete from `+`, synced offline-first across all devices). |
 | Archive / pin chats in the chat list | ❌ | Individual entries can be archived; whole vaults cannot be pinned or archived yet. |
 
 ---
@@ -128,7 +128,7 @@ Keeping the hybrid identity clear — things a pure messenger doesn't have:
 Grouped by impact and effort if we want to push the chat side closer to Telegram:
 
 ### High-impact, lightweight (fits current architecture cleanly)
-1. **Chat-style vault list** — show last message preview, sender, and relative timestamp on shared vaults in the sidebar/drawer, and sort active rooms (or add a dedicated **Chats** view/section).
+1. ~~**Chat-style vault list**~~ — **Done:** Vaults in the sidebar/drawer show last message preview, sender, compact relative timestamp, muted indicator, and unread badge, sorted by recent activity, with built-in (`All` / `Shared` / `Personal`) and synced custom **Chat folders**.
 2. ~~**Pinned messages in a vault**~~ — **Done:** Pin/unpin any entry from its menu, with a slim top banner that jumps to and highlights the pin, cycles through multiple pins, and lists all pinned messages.
 3. **Unread divider & "Mark as unread"** — show an "Unread messages" separator in the stream on open, plus a manual "Mark as unread" action on a vault.
 4. **Member `@mentions`** — autocomplete vault members in the composer (e.g. `@Sam`), highlight mentions in bubbles, and badge unread mentions.

@@ -103,8 +103,20 @@ data class VaultShare(val card_id: String, val vault_id: String)
 @Serializable
 data class CommentCount(val card_id: String, val open: Int)
 
+/** A user-defined tab grouping specific vaults / chat rooms. */
 @Serializable
-data class SharedResponse(val cards: List<SharedCard>, val vaults: List<VaultShare>? = null, val comments: List<CommentCount>? = null)
+data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>)
+
+@Serializable
+data class ChatFoldersResponse(val folders: List<ChatFolder>)
+
+@Serializable
+data class SharedResponse(
+    val cards: List<SharedCard>,
+    val vaults: List<VaultShare>? = null,
+    val comments: List<CommentCount>? = null,
+    val folders: List<ChatFolder>? = null,
+)
 
 @Serializable
 data class PullResponse(val records: List<CardRecord>, val gone: List<String>? = null, val next: Long, val more: Boolean)

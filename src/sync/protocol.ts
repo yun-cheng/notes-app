@@ -1,3 +1,4 @@
+import type { ChatFolder } from '../domain/chatFolders';
 import type { AiAccess, CardRecord, Vault } from '../domain/types';
 
 export const PUSH_LIMIT = 40;
@@ -65,6 +66,8 @@ export interface SharedResponse {
   vaults?: VaultShare[];
   /** Cards this account can see that have comments not yet resolved, and how many. Missing from older servers. */
   comments?: CommentCount[];
+  /** User's custom chat folders grouping vaults. Missing from older servers. */
+  folders?: ChatFolder[];
 }
 
 /** How many comments on a card are still open (not resolved). */

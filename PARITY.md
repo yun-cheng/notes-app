@@ -212,6 +212,7 @@ _Last checked 2026-12-03._
 | Push / OS notifications for new messages and replies in shared vaults, with per-vault notification controls (All messages / Replies to me / Off, temporary silence for 15m–1w + Unmute, throttle cooldown, and scheduled quiet hours with weekdays & time zone; synced offline-first). Web delivers background Web Push via VAPID; Mac, iPhone and Android deliver local OS notifications on live/background sync and open the vault on tap | ✅ | ✅ | ✅ | C |
 | Pinned messages in a vault: Pin / Unpin any entry from its menu; a slim banner at the top of the vault jumps to and highlights the pinned entry, cycles through multiple pins, and opens a list of all pinned entries (works offline and in encrypted vaults) | ✅ | ✅ | ✅ | C |
 | Vault / room admin controls: Admin role (`owner`, `admin`, `editor`, `viewer`) with inline role switcher in People; admins can manage editors/viewers, rename the room, set a room description, toggle broadcast mode (only admins can post), restrict pinning to admins, and set slow mode (server-enforced for non-admins); quick Room info access from shared vault headers | ✅ | ✅ | ✅ | C |
+| Chat-style vault list & Chat folders: vaults in the sidebar/drawer sort by recent activity and show last-message preview (with sender prefix for shared rooms), compact relative timestamp, muted indicator, and unread count badge; scrollable folder tabs (`All`, `Shared`, `Personal`, plus custom user folders synced offline-first across all devices via `+`) | ✅ | ✅ | ✅ | C |
 
 ## History and undo
 

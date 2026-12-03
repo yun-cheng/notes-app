@@ -156,9 +156,9 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     )
       .bind(vaultId, c.get('user').id)
       .first<{ owner_id: string }>();
-    if (!vault) return c.json({ error: 'Vault not found' }, 404);
+    if (!vault) return c.json({ error: 'Space not found' }, 404);
     const existing = await c.env.DB.prepare(`SELECT vault_id FROM attachments WHERE id = ?`).bind(id).first<{ vault_id: string }>();
-    if (existing) return existing.vault_id === vaultId ? c.json({ id }) : c.json({ error: 'Photo exists in another vault' }, 409);
+    if (existing) return existing.vault_id === vaultId ? c.json({ id }) : c.json({ error: 'Photo exists in another space' }, 409);
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);
     const pixels = (key: string) => {

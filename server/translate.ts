@@ -129,7 +129,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     if ((pieces as string[]).join('').length > MAX_CHARS) return c.json({ error: 'Too long to translate here' }, 413);
     if (!allows(await cardAccess(c.env.DB, c.get('user').id, cardId), 'read')) return c.json({ error: 'Card not found' }, 404);
-    if (await inEncryptedVault(c.env.DB, cardId)) return c.json({ error: 'Entries in an encrypted vault aren’t sent to the server' }, 403);
+    if (await inEncryptedVault(c.env.DB, cardId)) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
     if (!(await countTranslation(c.env.DB, c.get('user').id, utcDay(now())))) {
       return c.json({ error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has` }, 429);
     }

@@ -72,7 +72,7 @@ describe('MCP server', () => {
       expect(text).not.toMatch(/crush|Secret diary/i);
     }
     expect((await tool('get_card', { id: 'private-1' })).error).toBe(true);
-    expect((await tool('list_vaults')).text).toBe(`- Personal (id: ${ann.vault}, read and write)\n3 other vaults are closed to AI.`);
+    expect((await tool('list_vaults')).text).toBe(`- Personal (id: ${ann.vault}, read and write)\n3 other spaces are closed to AI.`);
   });
   it('sees nothing when AI access is off', async () => {
     const { tool, patch, ann } = await world();
@@ -126,7 +126,7 @@ describe('MCP server', () => {
     expect((await tool('edit_card', { id: 'note-1' })).text).toBe('Nothing to change.');
     await patch(ann.vault, { ai_access: 'read' });
     const refused = await tool('edit_card', { id: 'note-1', title: 'Hacked' });
-    expect(refused).toEqual({ text: '"Tokyo plan" is in a vault that is read only for AI.', error: true });
+    expect(refused).toEqual({ text: '"Tokyo plan" is in a space that is read only for AI.', error: true });
   });
   it('leaves alone a card set to view only', async () => {
     const { tool, push, ann } = await world();
@@ -146,7 +146,7 @@ describe('MCP server', () => {
     };
     expect(await tool('create_note', { title: 'Morning run', vault: 'Diary' })).toMatch(/^Created "Morning run" \(id: .+\) in Diary\.$/);
     expect(await tool('search_cards', { vault: 'diary' })).toMatch(/^- Morning run \(note, id: .+, vault: Diary,/);
-    expect(await tool('search_cards', { vault: 'Personal' })).toBe('No vault named "Personal" is open to AI. Use list_vaults.');
+    expect(await tool('search_cards', { vault: 'Personal' })).toBe('No space named "Personal" is open to AI. Use list_vaults.');
     const list = await t.call('/api/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }), headers: { authorization: `Bearer ${ai.access_token}` } });
     expect(JSON.stringify(await list.json())).not.toMatch(/get_diary|append_to_diary/);
   });
@@ -173,7 +173,7 @@ describe('MCP server', () => {
     expect(listed).toContain(`Diary (id: diary-${ann.user.id}, read only)`);
     expect(listed).not.toContain('Work');
     expect(listed).not.toContain('Secret diary');
-    expect(listed).toContain('2 other vaults are closed to AI.');
+    expect(listed).toContain('2 other spaces are closed to AI.');
     // Overriding one vault to write allows edits there while the default stays read only.
     await patch(ann.vault, { ai_access: 'write' });
     expect((await tool('create_note', { title: 'Allowed' })).error).toBe(false);

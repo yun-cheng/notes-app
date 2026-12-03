@@ -70,7 +70,7 @@ export async function vaultPeople(db: Database, vaultId: string): Promise<VaultP
 export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/vaults/:id/members', async (c) => {
     const vaultId = c.req.param('id');
-    if (!(await roleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Vault not found' }, 404);
+    if (!(await roleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
     return c.json(await vaultPeople(c.env.DB, vaultId));
   });
 
@@ -79,7 +79,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     const vaultId = c.req.param('id');
     const me = c.get('user');
     const myRole = await roleIn(c.env.DB, vaultId, me.id);
-    if (myRole !== 'owner' && myRole !== 'admin') return c.json({ error: 'Vault not found' }, 404);
+    if (myRole !== 'owner' && myRole !== 'admin') return c.json({ error: 'Space not found' }, 404);
     const body = await c.req.json<{ email?: unknown; role?: unknown }>().catch(() => null);
     const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
     const role = body?.role;
@@ -126,8 +126,8 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     const vaultId = c.req.param('id');
     const target = c.req.param('userId');
     const vault = await c.env.DB.prepare(`SELECT owner_id, encryption FROM vaults WHERE id = ?`).bind(vaultId).first<{ owner_id: string; encryption: string | null }>();
-    if (!vault || vault.owner_id !== c.get('user').id) return c.json({ error: 'Vault not found' }, 404);
-    if (!vault.encryption) return c.json({ error: 'The vault is not encrypted' }, 400);
+    if (!vault || vault.owner_id !== c.get('user').id) return c.json({ error: 'Space not found' }, 404);
+    if (!vault.encryption) return c.json({ error: 'The space is not encrypted' }, 400);
     const body = await c.req.json<{ public?: unknown; grant?: unknown }>().catch(() => null);
     if (typeof body?.public !== 'string' || typeof body.grant !== 'string' || body.grant.length > MAX_GRANT) return c.json({ error: 'Give the key and who it is for' }, 400);
     const row = await c.env.DB.prepare(`SELECT encryption FROM vault_members WHERE vault_id = ? AND user_id = ? AND role != 'owner'`)
@@ -155,7 +155,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
   app.delete('/vaults/:id/invites/:email', async (c) => {
     const vaultId = c.req.param('id');
     const mine = await roleIn(c.env.DB, vaultId, c.get('user').id);
-    if (mine !== 'owner' && mine !== 'admin') return c.json({ error: 'Vault not found' }, 404);
+    if (mine !== 'owner' && mine !== 'admin') return c.json({ error: 'Space not found' }, 404);
     const targetEmail = c.req.param('email').toLowerCase();
     if (mine === 'admin') {
       const inv = await c.env.DB.prepare(`SELECT is_admin FROM vault_invites WHERE vault_id = ? AND email = ?`)

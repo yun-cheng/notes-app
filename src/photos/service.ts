@@ -146,7 +146,7 @@ export class PhotoService {
     await mustRead(record.blob);
     if (!seal) return this.store.putPhoto(record);
     const key = this.keys?.key(record.vaultId);
-    if (!key) throw new VaultClosed('Open the vault first.');
+    if (!key) throw new VaultClosed('Open the space first.');
     const blob = await sealAttachment(key, record.blob, record.id, record.vaultId, facts);
     await this.store.putPhoto({ id: record.id, vaultId: record.vaultId, blob, mime: SEALED_TYPE, width: null, height: null, sealed: 1, uploaded: 0, addedAt: record.addedAt });
   }
@@ -163,7 +163,7 @@ export class PhotoService {
     const opened = await openAttachment(key, blob, id);
     // Locked while it was being opened: it isn't shown, or kept in memory.
     if (!this.keys?.key(vaultId)) return null;
-    if (!opened) throw new SealedUnreadable(`Attachment ${id} doesn't open with its vault's key.`);
+    if (!opened) throw new SealedUnreadable(`Attachment ${id} doesn't open with its space's key.`);
     this.opened.set(id, vaultId);
     return opened;
   }

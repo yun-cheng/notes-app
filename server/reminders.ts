@@ -147,8 +147,8 @@ interface SealedBody {
  */
 async function replaceSealed(db: Database, userId: string, vaultId: string, input: unknown): Promise<{ kept: number } | { error: string; status: 400 | 404 }> {
   const vault = await writableVault(db, vaultId, userId);
-  if (!vault) return { error: 'Vault not found', status: 404 };
-  if (!vault.encrypted) return { error: 'The server reminds of an open vault’s todos itself', status: 400 };
+  if (!vault) return { error: 'Space not found', status: 404 };
+  if (!vault.encrypted) return { error: 'The server reminds of an open space’s todos itself', status: 400 };
   const list = (input as { reminders?: unknown } | null)?.reminders;
   if (!Array.isArray(list) || list.length > MAX_SEALED) return { error: 'Give the reminders as a list', status: 400 };
   const [{ results: subs }, { results: cards }] = await Promise.all([

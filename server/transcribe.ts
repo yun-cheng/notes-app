@@ -78,8 +78,8 @@ export function transcribeRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!ai) return c.json({ error: 'Transcribing isn’t set up on this server' }, 501);
     const user = c.get('user').id;
     const vault = await writableVault(c.env.DB, c.req.query('vault') ?? '', user);
-    if (!vault) return c.json({ error: 'Vault not found' }, 404);
-    if (vault.encrypted) return c.json({ error: 'Voice in an encrypted vault isn’t sent to the server' }, 403);
+    if (!vault) return c.json({ error: 'Space not found' }, 404);
+    if (vault.encrypted) return c.json({ error: 'Voice in an encrypted space isn’t sent to the server' }, 403);
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     if (bytes.length > MAX_BYTES) return c.json({ error: 'Too long to transcribe at once' }, 413);
     if (!isPieceWav(bytes)) return c.json({ error: 'Invalid sound' }, 400);

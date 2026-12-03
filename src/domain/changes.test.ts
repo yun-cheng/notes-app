@@ -47,7 +47,7 @@ describe('describing a change', () => {
     expect(says(open, { ...open, status: 'done', completedAt: 5 })).toBe('Marked done');
     expect(says({ ...open, status: 'done', completedAt: 5 }, open)).toBe('Reopened');
     expect(says(open, note('t', 't'))).toBe('Turned into a note');
-    expect(says(open, { ...open, vaultId: 'w' })).toBe('Moved to another vault');
+    expect(says(open, { ...open, vaultId: 'w' })).toBe('Moved to another space');
     expect(says(open, { ...open, pages: [doc(p(text('Lima')))] })).toBe('Edited a page');
     expect(says(open, { ...open, back: doc(p(text('Lima'))) })).toBe('Edited a page');
     expect(says(open, { ...open, due: '2026-11-14' })).toBe('Changed due date');

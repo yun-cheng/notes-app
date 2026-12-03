@@ -47,27 +47,27 @@
   <h2>Your notes</h2>
   <ul>
     <li>Your notes, todos, comments, reactions, tags and each note's earlier versions are kept on the app's server, run on Cloudflare, so they reach your other devices, and in your browser, so they work offline.</li>
-    <li>A vault you lock with a PIN is encrypted on your device before it's saved. The server only ever holds it encrypted and can't read it.</li>
-    <li>Other vaults are stored as you write them, on Cloudflare's encrypted storage, so the server can read them to sync them and to show them to people you share them with.</li>
+    <li>A space you lock with a PIN is encrypted on your device before it's saved. The server only ever holds it encrypted and can't read it.</li>
+    <li>Other spaces are stored as you write them, on Cloudflare's encrypted storage, so the server can read them to sync them and to show them to people you share them with.</li>
   </ul>
 
   <h2>Photos and Google Drive</h2>
-  <p>If you connect Google Drive, photos you add are shrunk on your device and saved in your own Drive, in a "Notes app photos" folder. The app asks only for access to files it creates itself (<code>drive.file</code>), so it can't see anything else in your Drive. The server keeps the access Google gives it, to save photos and show them to you and to people in a vault you share. Disconnecting Drive in Settings gives that access back to Google; the photos stay in your Drive.</p>
+  <p>If you connect Google Drive, photos you add are shrunk on your device and saved in your own Drive, in a "Notes app photos" folder. The app asks only for access to files it creates itself (<code>drive.file</code>), so it can't see anything else in your Drive. The server keeps the access Google gives it, to save photos and show them to you and to people in a space you share. Disconnecting Drive in Settings gives that access back to Google; the photos stay in your Drive.</p>
   <p>The app's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements: it is used only to provide these features to you.</p>
 
   <h2>What leaves the app, and when</h2>
   <ul>
-    <li><strong>Translation:</strong> when you translate an entry, its text is translated on Cloudflare (Workers AI). An entry in a locked vault never goes there: it's translated on your device, if your browser can. When neither works, the menu offers Google Translate, which sends the text to Google only if you pick it.</li>
-    <li><strong>Link previews and pasted pictures:</strong> the server fetches the web pages you link to and pictures you paste by address, and a preview's image loads from the linked site. Links in a locked vault are never previewed.</li>
+    <li><strong>Translation:</strong> when you translate an entry, its text is translated on Cloudflare (Workers AI). An entry in a locked space never goes there: it's translated on your device, if your browser can. When neither works, the menu offers Google Translate, which sends the text to Google only if you pick it.</li>
+    <li><strong>Link previews and pasted pictures:</strong> the server fetches the web pages you link to and pictures you paste by address, and a preview's image loads from the linked site. Links in a locked space are never previewed.</li>
     <li><strong>Reminders:</strong> if you turn them on, reminders reach you through your browser's push service.</li>
-    <li><strong>AI apps:</strong> an AI app such as Claude can read or change your notes only if you connect it, and only in the vaults you choose. You can disconnect it in Settings.</li>
+    <li><strong>AI apps:</strong> an AI app such as Claude can read or change your notes only if you connect it, and only in the spaces you choose. You can disconnect it in Settings.</li>
   </ul>
 
   <h2>Sharing</h2>
-  <p>A vault or note you share can be seen by the people you share it with, with their name, email and photo shown to each other. A public link can be opened by anyone who has it, until it expires or you turn it off.</p>
+  <p>A space or note you share can be seen by the people you share it with, with their name, email and photo shown to each other. A public link can be opened by anyone who has it, until it expires or you turn it off.</p>
 
   <h2>Taking your notes with you, or away</h2>
-  <p>Settings can export all your notes as Markdown at any time. A note you delete goes to the Trash, where you can restore it; it and its earlier versions stay on the server until your account is deleted. Delete account, at the end of Settings, deletes your account and everything in it from the server at once: your vaults and their entries, history, comments and links (people you shared a vault with lose it too), your comments in other people's vaults, and your sessions and connections. What you wrote in someone else's vault stays theirs, without your name. Your photos stay in your Google Drive for you to keep or delete, and the app's access to it ends. The app's copy on the device you delete from is removed too. Your other devices are signed out, but their copy stays in that browser until you clear its data for this site or uninstall the app there.</p>
+  <p>Settings can export all your notes as Markdown at any time. A note you delete goes to the Trash, where you can restore it; it and its earlier versions stay on the server until your account is deleted. Delete account, at the end of Settings, deletes your account and everything in it from the server at once: your spaces and their entries, history, comments and links (people you shared a space with lose it too), your comments in other people's spaces, and your sessions and connections. What you wrote in someone else's space stays theirs, without your name. Your photos stay in your Google Drive for you to keep or delete, and the app's access to it ends. The app's copy on the device you delete from is removed too. Your other devices are signed out, but their copy stays in that browser until you clear its data for this site or uninstall the app there.</p>
 
   <footer>Questions or requests: <a href="mailto:yuncheng.dev@gmail.com">yuncheng.dev@gmail.com</a> · <a href="/">Open Notes</a></footer>
 </main>

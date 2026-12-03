@@ -60,7 +60,7 @@ export class Keyring implements PayloadCodec {
     const text = JSON.stringify(payload);
     if (!this.encrypted.has(vaultId)) return text;
     const key = this.keys.get(vaultId);
-    if (!key) throw new VaultSealed('Unlock the vault before changing its cards');
+    if (!key) throw new VaultSealed('Unlock the space before changing its cards');
     return encryptPayload(key, text, id, vaultId);
   }
 

@@ -185,7 +185,7 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
         .prepare(`SELECT 1 AS ok FROM vault_access m JOIN cards c ON c.id = ? WHERE m.vault_id = ? AND m.user_id = ? AND c.vault_id != m.vault_id`)
         .bind(cardId, body.vault_id, me.id)
         .first();
-      if (!ok) return c.json({ error: 'Vault not found' }, 404);
+      if (!ok) return c.json({ error: 'Space not found' }, 404);
       await db
         .prepare(
           `INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at) VALUES (?, 'vault', ?, ?, ?, ?)

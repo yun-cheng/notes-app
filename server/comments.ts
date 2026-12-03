@@ -73,7 +73,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     const body = await c.req.json<{ body?: unknown }>().catch(() => null);
     const text = typeof body?.body === 'string' ? body.body.trim() : '';
     const encrypted = await inEncryptedVault(c.env.DB, cardId);
-    if (!fits(text, encrypted)) return c.json({ error: encrypted ? 'A comment in an encrypted vault comes sealed' : `Write 1 to ${MAX_BODY} characters` }, 400);
+    if (!fits(text, encrypted)) return c.json({ error: encrypted ? 'A comment in an encrypted space comes sealed' : `Write 1 to ${MAX_BODY} characters` }, 400);
     const at = now();
     await c.env.DB.prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
       .bind(crypto.randomUUID(), cardId, me, text, at)
@@ -123,7 +123,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
    */
   app.get('/vaults/:id/comments', async (c) => {
     const vaultId = c.req.param('id');
-    if (!(await writableVault(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Vault not found' }, 404);
+    if (!(await writableVault(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
     const { results } = await c.env.DB.prepare(`SELECT k.id, k.card_id, k.body FROM comments k JOIN cards c ON c.id = k.card_id WHERE c.vault_id = ? ORDER BY k.id`)
       .bind(vaultId)
       .all<{ id: string; card_id: string; body: string }>();
@@ -133,11 +133,11 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
   app.put('/vaults/:id/comments', async (c) => {
     const vaultId = c.req.param('id');
     const vault = await writableVault(c.env.DB, vaultId, c.get('user').id);
-    if (!vault) return c.json({ error: 'Vault not found' }, 404);
+    if (!vault) return c.json({ error: 'Space not found' }, 404);
     const body = await c.req.json<{ comments?: unknown }>().catch(() => null);
     const list = Array.isArray(body?.comments) ? (body.comments as { id?: unknown; body?: unknown }[]) : null;
     if (!list || list.length > 2000 || !list.every((k) => typeof k?.id === 'string' && typeof k.body === 'string' && fits(k.body, vault.encrypted)))
-      return c.json({ error: vault.encrypted ? 'Comments in an encrypted vault come sealed' : 'Comments in this vault are written out' }, 400);
+      return c.json({ error: vault.encrypted ? 'Comments in an encrypted space come sealed' : 'Comments in this space are written out' }, 400);
     // Only a comment stored the other way round is stored again: written out in an encrypted vault, sealed in one that
     // isn't. One already as the vault keeps it can't be rewritten here, so this isn't a way to change others' words.
     const update = c.env.DB.prepare(

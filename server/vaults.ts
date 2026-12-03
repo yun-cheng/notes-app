@@ -371,7 +371,7 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
 export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
   app.post('/vaults', async (c) => {
     const input = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null), true);
-    if (!input?.name) return c.json({ error: 'Invalid vault' }, 400);
+    if (!input?.name) return c.json({ error: 'Invalid space' }, 400);
     const created = await createVault(
       c.env.DB,
       c.get('user').id,
@@ -386,20 +386,20 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
       },
       now(),
     );
-    if ('error' in created) return c.json({ error: 'Vault ID already exists' }, 409);
+    if ('error' in created) return c.json({ error: 'Space ID already exists' }, 409);
     return c.json(created, 201);
   });
 
   app.patch('/vaults/:id', async (c) => {
     const update = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null));
-    if (!update) return c.json({ error: 'Invalid vault' }, 400);
+    if (!update) return c.json({ error: 'Invalid space' }, 400);
     const result = await updateVault(c.env.DB, c.get('user').id, c.req.param('id'), update);
     if ('vault' in result) return c.json(result.vault);
-    if (result.error === 'not_found') return c.json({ error: 'Vault not found' }, 404);
+    if (result.error === 'not_found') return c.json({ error: 'Space not found' }, 404);
     const messages = {
-      default_vault: 'The default vault cannot be locked',
-      private_ai: 'An encrypted vault cannot give AI access',
-      needs_key: 'A PIN on an encrypted vault comes with a key of your own',
+      default_vault: 'The default space cannot be locked',
+      private_ai: 'An encrypted space cannot give AI access',
+      needs_key: 'A PIN on an encrypted space comes with a key of your own',
       not_owner: 'Only the owner can change that',
       encrypted_open: 'Remove the encryption along with the PIN',
     };
@@ -409,7 +409,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
   /** After a vault is encrypted, its history's plaintext versions are removed. */
   app.post('/vaults/:id/purge-plaintext', async (c) => {
     const vault = (await listVaults(c.env.DB, c.get('user').id)).find((v) => v.id === c.req.param('id'));
-    if (!vault || vault.owner_id !== c.get('user').id || !vault.encryption) return c.json({ error: 'Vault not found' }, 404);
+    if (!vault || vault.owner_id !== c.get('user').id || !vault.encryption) return c.json({ error: 'Space not found' }, 404);
     await c.env.DB.prepare(
       `DELETE FROM card_versions WHERE payload NOT LIKE 'e1:%' AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`,
     )

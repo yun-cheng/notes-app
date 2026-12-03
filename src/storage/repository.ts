@@ -755,7 +755,7 @@ export class CardRepository {
   updateVaultLocal(id: string, changes: VaultChanges): Promise<Vault> {
     return this.enqueue(async () => {
       const current = (await this.store.listVaults()).find((v) => v.id === id);
-      if (!current) throw new Error('Vault not found');
+      if (!current) throw new Error('Space not found');
       const defaultAi = ((await this.store.getMeta(AI_DEFAULT_ACCESS_KEY)) as AiAccess | undefined) ?? 'off';
       const updated = applyVaultChanges(current, changes, defaultAi);
       const ops = ((await this.store.getMeta(PENDING_VAULT_OPS_KEY)) as PendingVaultOp[] | undefined) ?? [];

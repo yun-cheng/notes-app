@@ -35,7 +35,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
   const aiAccess: AiAccess = encryption ? 'off' : (override ?? (pin ? 'off' : defaultAi));
   return {
     id,
-    name: (changes.name ?? '').trim() || 'Untitled vault',
+    name: (changes.name ?? '').trim() || 'Untitled space',
     owner_id: ownerId,
     lock: pin ? 'pin' : 'none',
     ai_access: aiAccess,

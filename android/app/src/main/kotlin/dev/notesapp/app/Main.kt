@@ -258,7 +258,7 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
     val archived = index.live.count { it.isEntry && it.archived }
     var selectedFolder by remember { mutableStateOf("all") }
     var showFolders by remember { mutableStateOf(false) }
-    val rawVaults = model.vaults.filter { !it.hidden || it.id in model.openVaults }
+    val rawVaults = model.shownVaults
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
     val sortedVaults = rawVaults.sortedWith(
         compareByDescending<dev.notesapp.core.Vault> { (it.pinned_at ?: 0L) > 0L }

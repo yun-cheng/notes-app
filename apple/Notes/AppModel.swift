@@ -139,21 +139,11 @@ final class AppModel {
     }
 
     private func computeVaultPreviews() -> [String: VaultPreview] {
+        // The newest entry in each vault, its own or shared into it.
         var latestByVault: [String: Card] = [:]
         for card in index.live where card.isEntry && !card.archived && !card.template {
-            if let prev = latestByVault[card.vaultId] {
-                if card.createdAt > prev.createdAt { latestByVault[card.vaultId] = card }
-            } else {
-                latestByVault[card.vaultId] = card
-            }
-            if let extra = sharedInto[card.id] {
-                for vid in extra {
-                    if let prev = latestByVault[vid] {
-                        if card.createdAt > prev.createdAt { latestByVault[vid] = card }
-                    } else {
-                        latestByVault[vid] = card
-                    }
-                }
+            for vid in [card.vaultId] + (sharedInto[card.id] ?? []) where card.createdAt > (latestByVault[vid]?.createdAt ?? .min) {
+                latestByVault[vid] = card
             }
         }
         let now = Date()

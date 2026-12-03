@@ -227,7 +227,7 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             FormSection("Vaults") {
                 FormText("A vault decides who can see a note. Use tags for topics.")
-                model.vaults.filter { !it.hidden || it.id in model.openVaults }.forEach { v ->
+                model.shownVaults.forEach { v ->
                     FormDivider()
                     FormRow(v.name, vaultState(model, v), Modifier.clickable { detail = v.id }) { Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted) }
                 }

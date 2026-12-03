@@ -117,12 +117,9 @@ public struct VaultNotify: Codable, Sendable, Hashable {
     }
 
     public func shouldNotify(isReplyToMe: Bool, lastNotifiedAt: Int64?, at now: Date = Date(), timeZone fallback: TimeZone = .current) -> Bool {
-        let effective = mode ?? .all
-        if effective == .off { return false }
-        if effective == .replies && !isReplyToMe { return false }
+        if mode == .replies && !isReplyToMe { return false }
+        if isMuted(at: now, timeZone: fallback) { return false }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
-        if let until = mutedUntil, until > nowMs { return false }
-        if let quiet, quiet.isQuiet(at: now, timeZone: resolvedTimeZone(fallback)) { return false }
         if let throttle = throttleSeconds, throttle > 0, let last = lastNotifiedAt, nowMs - last < Int64(throttle) * 1000 {
             return false
         }

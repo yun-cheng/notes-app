@@ -1280,12 +1280,8 @@ struct SeveralMenu: View {
             Section {
                 if !pinnable.isEmpty {
                     Button {
-                        let targets = pinnable.filter { ($0.pinnedAt != nil) != pinning }
-                        let now = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil
                         stop()
-                        model.performEach(targets.map(\.id), say: pinning ? "Pinned \(targets.count)" : "Unpinned \(targets.count)") { repo, id, group in
-                            try await repo.update(id, group: group) { $0.pinnedAt = now }
-                        }
+                        model.pin(pinnable, pinning)
                     } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
                 }
                 if !manageable.isEmpty {

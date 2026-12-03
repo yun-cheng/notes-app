@@ -215,6 +215,15 @@ extension AppModel {
         }
     }
 
+    /// Pins entries to the top of their vault, or unpins them, as one action to undo: those already so are left.
+    func pin(_ cards: [Card], _ on: Bool) {
+        let targets = cards.filter { ($0.pinnedAt != nil) != on }
+        let now = on ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+        performEach(targets.map(\.id), say: on ? "Pinned \(targets.count)" : "Unpinned \(targets.count)") { repo, id, group in
+            try await repo.update(id, group: group) { $0.pinnedAt = now }
+        }
+    }
+
     func trash(_ ids: [String]) {
         performEach(ids, say: ids.count == 1 ? "Moved to Trash" : "Moved \(ids.count) entries to Trash") { repo, id, group in
             try await repo.setDeleted(id, true, group: group)

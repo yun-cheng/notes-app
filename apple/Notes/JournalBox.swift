@@ -625,12 +625,7 @@ struct BatchBar: View {
                     }
                     if !pinnable.isEmpty {
                         tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the vault" : "Pin to the top of the vault", active: allPinned) {
-                            let pinning = !allPinned
-                            let targets = pinnable.filter { ($0.pinnedAt != nil) != pinning }
-                            let now = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil
-                            model.performEach(targets.map(\.id), say: pinning ? "Pinned \(targets.count)" : "Unpinned \(targets.count)") { repo, id, group in
-                                try await repo.update(id, group: group) { $0.pinnedAt = now }
-                            }
+                            model.pin(pinnable, !allPinned)
                         }
                     }
                     tool("doc.on.doc", "Copy", "Copy") {

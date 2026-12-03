@@ -87,10 +87,8 @@ data class VaultNotify(
     }
 
     fun shouldNotify(isReplyToMe: Boolean, lastNotifiedAt: Long?, nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault()): Boolean {
-        if (effectiveMode == "off") return false
         if (effectiveMode == "replies" && !isReplyToMe) return false
-        if (mutedUntil != null && mutedUntil > nowMs) return false
-        if (quiet != null && quiet.isQuiet(nowMs, resolvedZone(fallbackZone))) return false
+        if (isMuted(nowMs, fallbackZone)) return false
         val throttle = throttleSeconds ?: 0
         if (throttle > 0 && lastNotifiedAt != null && nowMs - lastNotifiedAt < throttle * 1000L) return false
         return true

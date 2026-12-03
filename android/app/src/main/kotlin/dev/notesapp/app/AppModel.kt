@@ -155,14 +155,12 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private fun computeVaultPreviews(): Map<String, VaultPreview> {
+        // The newest entry in each vault, its own or shared into it.
         val latestByVault = mutableMapOf<String, Card>()
         for (card in index.live) {
             if (!card.isEntry || card.archived || card.template) continue
-            val prev = latestByVault[card.vaultId]
-            if (prev == null || card.createdAt > prev.createdAt) latestByVault[card.vaultId] = card
-            for (vid in sharedInto[card.id] ?: emptyList()) {
-                val p2 = latestByVault[vid]
-                if (p2 == null || card.createdAt > p2.createdAt) latestByVault[vid] = card
+            for (vid in listOf(card.vaultId) + (sharedInto[card.id] ?: emptyList())) {
+                if (card.createdAt > (latestByVault[vid]?.createdAt ?: Long.MIN_VALUE)) latestByVault[vid] = card
             }
         }
         val nowMs = System.currentTimeMillis()
@@ -684,6 +682,9 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Vaults with a PIN that this device hasn't opened. Their cards never reach a screen. */
+    /** The vaults the app shows: a hidden one stays out until its PIN is entered. */
+    val shownVaults: List<Vault> get() = vaults.filter { !it.hidden || it.id in openVaults }
+
     val lockedVaults: Set<String> get() = vaults.filter { it.isPrivate && it.id !in openVaults }.map { it.id }.toSet()
 
     // While every card is read, an entry the journal shows from the preview still opens.

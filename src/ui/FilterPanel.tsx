@@ -1,4 +1,5 @@
 import { Children, isValidElement, memo, useRef, useState, useSyncExternalStore, type ReactNode, type TouchEvent } from 'react';
+import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -160,7 +161,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
                 aria-pressed={active}
                 aria-label={label}
                 title={label}
-                onClick={() => void navigate(path(next))}
+                onClick={() => void navigate(path(next), { replace: true })}
               >
                 {t && <Icon name={TYPE_ICON[t]} size={14} />}
                 {(!t || active) && <span>{label}</span>}
@@ -210,12 +211,13 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
               <Icon name="archive" size={14} />
               Archived
             </span>
-            <Link className="filter-chip__clear" to={path(without('archived'))} aria-label="Remove filter: Archived" title="Back to changes to entries not archived">
+            <Link replace className="filter-chip__clear" to={path(without('archived'))} aria-label="Remove filter: Archived" title="Back to changes to entries not archived">
               ×
             </Link>
           </span>
         ) : (
           <Link
+            replace
             className="chip filter-chip filter-chip--toggle filter-chip--icon"
             to={path({ ...filter, archived: true })}
             aria-label="Archived"
@@ -232,12 +234,13 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
               <Icon name="template" size={14} />
               Templates
             </span>
-            <Link className="filter-chip__clear" to={path(without('template'))} aria-label="Remove filter: Templates" title="Back to entries">
+            <Link replace className="filter-chip__clear" to={path(without('template'))} aria-label="Remove filter: Templates" title="Back to entries">
               ×
             </Link>
           </span>
         ) : (
           <Link
+            replace
             className="chip filter-chip filter-chip--toggle filter-chip--icon"
             to={path({ ...filter, template: true })}
             aria-label="Templates"
@@ -252,7 +255,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
             <Icon name="tag" size={13} />
             {tagTitle}
           </span>
-          <Link className="filter-chip__clear" to={path(without('tagId'))} aria-label={`Remove filter: ${tagTitle}`} title="Remove this filter">
+          <Link replace className="filter-chip__clear" to={path(without('tagId'))} aria-label={`Remove filter: ${tagTitle}`} title="Remove this filter">
             ×
           </Link>
         </span>
@@ -276,13 +279,13 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
             <Icon name={(vaults.find((v) => v.id === filter.vaultId)?.members ?? 1) > 1 ? 'comment' : 'vault'} size={13} />
             {vaults.find((v) => v.id === filter.vaultId)?.name ?? 'Space'}
           </span>
-          <Link className="filter-chip__clear" to={path(without('vaultId'))} aria-label="Remove the space filter" title="Remove this filter">
+          <Link replace className="filter-chip__clear" to={path(without('vaultId'))} aria-label="Remove the space filter" title="Remove this filter">
             ×
           </Link>
         </span>
       )}
       {chips.length > 1 && (
-        <Link className="chip filter-chip filter-chip--clear-all" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined })}>
+        <Link replace className="chip filter-chip filter-chip--clear-all" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined })}>
           Clear all
         </Link>
       )}
@@ -292,7 +295,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           onClose={() => setPicking(false)}
           onPick={(when) => {
             setPicking(false);
-            void navigate(path({ ...filter, when }));
+            void navigate(path({ ...filter, when }), { replace: true });
           }}
         />
       )}
@@ -361,7 +364,7 @@ function FilterMenu({
         {value && <Icon name="down" size={11} />}
       </button>
       {clear && (
-        <Link className="filter-chip__clear" to={clear} aria-label={`Remove filter: ${value}`} title="Remove this filter">
+        <Link replace className="filter-chip__clear" to={clear} aria-label={`Remove filter: ${value}`} title="Remove this filter">
           ×
         </Link>
       )}
@@ -376,7 +379,7 @@ function FilterMenu({
                 aria-checked={o.checked}
                 onClick={() => {
                   close();
-                  void navigate(path(o.next));
+                  void navigate(path(o.next), { replace: true });
                 }}
               >
                 {o.icon && <Icon name={o.icon} size={14} />}
@@ -423,8 +426,8 @@ export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilte
         onChange={(e) => {
           const value = e.target.value;
           // The board is picked here too, where a phone has no room for its own button.
-          if (value.startsWith('board:')) void navigate(journalPath({ ...filter, board: value.slice(6) }));
-          else void navigate(journalPath({ ...filter, sort: value as StreamSort }));
+          if (value.startsWith('board:')) void navigate(journalPath({ ...filter, board: value.slice(6) }), { replace: true });
+          else void navigate(journalPath({ ...filter, sort: value as StreamSort }), { replace: true });
         }}
       >
         {(Object.keys(SORT_LABEL) as BaseSort[]).map((s) => (
@@ -544,8 +547,10 @@ export const FilterPanel = memo(function FilterPanel({
   const datedLink = (page: DatedPage) => (page === pathname ? datedPath(page, {}, params) : datedPath(page, datedFilter(filter) ?? {}));
   const datedActive = (page: DatedPage) => pathname === page && !filter.tagId && !filter.vaultId;
 
-  const link = (key: string, label: ReactNode, to: string, active: boolean, icon?: IconName, count?: number, tint = '', badge?: number) => (
-    <Link key={key} to={to} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={onPick}>
+  // In the sheet over a page (`onPick`), a tag narrows the page in its place, so it's no step back of its own; a view
+  // is another page.
+  const link = (key: string, label: ReactNode, to: string, active: boolean, icon?: IconName, count?: number, tint = '', badge?: number, narrows = false) => (
+    <Link key={key} to={to} replace={narrows && !!onPick} className={`nav-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined} onClick={onPick}>
       {icon ? (
         <i className={`nav-item__icon${tint}`}>
           <Icon name={icon} />
@@ -558,7 +563,7 @@ export const FilterPanel = memo(function FilterPanel({
     </Link>
   );
   const item = (key: string, label: ReactNode, next: StreamFilter, active: boolean, icon?: IconName, count?: number, tint?: string, badge?: number) =>
-    link(key, label, path(next), active, icon, count, tint, badge);
+    link(key, label, path(next), active, icon, count, tint, badge, true);
   const toggle = <K extends keyof StreamFilter>(key: K, value: StreamFilter[K]): StreamFilter => ({
     ...filter,
     [key]: filter[key] === value ? undefined : value,
@@ -569,8 +574,12 @@ export const FilterPanel = memo(function FilterPanel({
     vaults.filter((v) => !(v.hidden && locked.has(v.id))),
     activity,
   );
-  const [savedTab, pickTab] = useSidebarTab();
-  const activeTab = shownTab(savedTab, shownVaults.length, !!account);
+  const [savedTab, pickSavedTab] = useSidebarTab();
+  // The sheet over a page (`onPick`) starts on the tab picked last but keeps its own, so the list of spaces under the
+  // page is as it was left, back from it.
+  const [sheetTab, setSheetTab] = useState<SidebarTab | null>(savedTab);
+  const pickTab = onPick ? setSheetTab : pickSavedTab;
+  const activeTab = shownTab(onPick ? sheetTab : savedTab, shownVaults.length, !!account);
   let totalUnread = 0;
   for (const n of unread.values()) totalUnread += n;
   const [foldersOpen, setFoldersOpen] = useState(false);
@@ -670,6 +679,8 @@ export const FilterPanel = memo(function FilterPanel({
                   {/* On the journal it opens the space as it is; elsewhere (Photos, the calendar) it narrows the page to it. */}
                   <Link
                     to={onJournal ? journalPath({ vaultId: v.id, sort: filter.sort }) : path({ ...filter, vaultId: v.id })}
+                    // In the sheet over a page, a space narrows it in its place; on the journal it opens the space.
+                    replace={!!onPick && !onJournal}
                     className={`nav-item nav-chat${active ? ' active' : ''}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={onPick}
@@ -908,6 +919,7 @@ export function FilterSheetButton({ filter }: { filter: Pick<StreamFilter, 'tagI
 
 export function FilterSheet({ onClose }: { onClose: () => void }) {
   const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose);
   // On the page itself, not in the title bar that opens it, whose own layer kept the tab bar and the rail above it.
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>

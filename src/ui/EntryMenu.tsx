@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useBackToClose } from './backStack';
 import { endOf, offerWordStyles, styledWords } from './bubbleWords';
 import type { ChipAnchor } from './clipboardChoice';
 import { clipboardPrefs } from './clipboardPrefs';
@@ -613,6 +614,7 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  useBackToClose(() => close.current());
   const back = useRef<Element | null>(document.activeElement);
   // Escape gives the focus back, showing it only if it showed before: a bubble right-clicked was focused by the mouse.
   const backVisible = useRef(!!document.activeElement?.matches(':focus-visible'));

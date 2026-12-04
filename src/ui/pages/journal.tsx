@@ -16,6 +16,7 @@ import { FilterBar, FilterPanel, FilterSheetButton, shownTab, sidebarTabLabel, S
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
+import { useBackToClose } from '../backStack';
 import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
 import { Icon } from '../Icon';
@@ -93,10 +94,14 @@ function SpaceOrSpaces() {
 function SpacesHome() {
   const newNote = useNewNote();
   const { account } = useAccount();
-  const [picked] = useSidebarTab();
+  const [picked, pickTab] = useSidebarTab();
   // Counted as the panel counts them: a hidden space stays out until it's unlocked.
   const spaces = useCardsSelect((v) => v.vaults.filter((x) => !(x.hidden && v.locked.has(x.id))).length);
   const tab = shownTab(picked, spaces, true);
+  // Back from another tab goes to the first one (Spaces, or Views with a single space) before it leaves the app, as a
+  // phone's apps with tabs do.
+  const first = shownTab(null, spaces, true);
+  useBackToClose(() => pickTab(first), tab !== first);
   const onAccount = tab === 'account';
   return (
     <Page
@@ -275,14 +280,6 @@ function JournalStream() {
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}
-        // On a phone a space is the whole screen, as a chat is, and this goes back to the list of them.
-        back={
-          vault && (
-            <Link className="icon-btn only-mobile page__back" to="/journal" aria-label="All spaces" title="All spaces">
-              <Icon name="left" />
-            </Link>
-          )
-        }
         title={
           <>
             {selecting
@@ -416,6 +413,7 @@ function ViewSwitch({ filter }: { filter: StreamFilter }) {
   const on = !!filter.board;
   return (
     <Link
+      replace
       className={`icon-btn view-switch${on ? ' is-active' : ''}`}
       to={journalPath({ ...filter, board: on ? undefined : lastBoard(index.tagGroups.groups) })}
       aria-label={on ? 'Show as a list' : 'Show as a board'}
@@ -437,7 +435,7 @@ function BoardMenu({ filter }: { filter: StreamFilter }) {
     <label className="sort-menu btn btn--quiet" title={`Columns: ${current.title}`}>
       <Icon name="board" size={16} />
       <span className="sort-menu__label">By {current.title.toLowerCase()}</span>
-      <select aria-label="Columns" value={current.id} onChange={(e) => void navigate(journalPath({ ...filter, board: e.target.value === 'list' ? undefined : e.target.value }))}>
+      <select aria-label="Columns" value={current.id} onChange={(e) => void navigate(journalPath({ ...filter, board: e.target.value === 'list' ? undefined : e.target.value }), { replace: true })}>
         <option value={STATE_BOARD}>By todo state</option>
         {groups.map((g) => (
           <option key={g.id} value={g.id}>
@@ -616,7 +614,7 @@ export function Stream({
           onClose={() => setPickFrom(null)}
           onPick={(when) => {
             setPickFrom(null);
-            void navigate(journalPath({ ...filter, when }));
+            void navigate(journalPath({ ...filter, when }), { replace: true });
           }}
         />
       )}

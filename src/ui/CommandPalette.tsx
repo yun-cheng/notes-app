@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useBackToClose } from './backStack';
 import { displayTitle } from '../domain/content';
 import { useLocation, useNavigate } from 'react-router';
 import { formatTime, relativeDayInSentence } from '../domain/dates';
@@ -51,6 +52,7 @@ function matches(command: Command, words: string[]): boolean {
  */
 export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; onShortcuts: () => void }) {
   const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose);
   const { index, vaults, locked, locks } = useCards();
   const today = useToday();
   const navigate = useNavigate();

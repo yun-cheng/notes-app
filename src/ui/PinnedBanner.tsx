@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { displayTitle } from '../domain/content';
 import type { NoteCard, TodoCard } from '../domain/types';
@@ -39,6 +40,7 @@ export function PinnedBanner({
   const [index, setIndex] = useState(0);
   const [listOpen, setListOpen] = useState(false);
   const backdrop = useBackdropClose(() => setListOpen(false));
+  useBackToClose(() => setListOpen(false), listOpen);
 
   useEffect(() => {
     if (!listOpen) return;

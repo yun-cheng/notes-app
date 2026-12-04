@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media } from '../domain/content';
 import type { Card } from '../domain/types';
@@ -186,6 +187,7 @@ export function PhotoViewer({
   onMenu?: (at: number, point: Point) => void;
 }) {
   const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose);
   const [at, setAt] = useState(start);
   const video = videos?.get(ids[at]);
   // A video isn't fetched whole: it plays a range at a time.

@@ -205,7 +205,7 @@ export function TimelinePage() {
       {rows.length === 0 &&
         (isFiltered(filter) ? (
           <Empty>
-            No todos in these weeks match the filters. <Link to={datedPath('/timeline', {}, params)}>Show all</Link>
+            No todos in these weeks match the filters. <Link replace to={datedPath('/timeline', {}, params)}>Show all</Link>
           </Empty>
         ) : (
           <Empty>No todos with dates in these weeks. Give a todo a due date, and a start date for one that takes days.</Empty>

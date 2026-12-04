@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useBackToClose } from './backStack';
 import { rangeBetween } from '../domain/batch';
 
 /** Entries picked in the journal for a batch change. */
@@ -80,6 +81,8 @@ export function useSelectionState(order: string[]): Selection {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [selecting]);
+  // Back stops picking before it leaves the page.
+  useBackToClose(() => latest.current.clear(), selecting);
 
   return selection;
 }

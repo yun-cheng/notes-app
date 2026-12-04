@@ -265,7 +265,7 @@ export function PhotosPage() {
           lead={
             <span className="segmented filter-switch" role="group" aria-label="Show">
               {SHOWN.map(([value, label]) => (
-                <button key={label} type="button" aria-pressed={show === value} onClick={() => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, value))}>
+                <button key={label} type="button" aria-pressed={show === value} onClick={() => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, value), { replace: true })}>
                   {label}
                 </button>
               ))}

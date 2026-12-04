@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { addDays, addMonths, formatMonth, monthGrid, monthKey, parseDateKey, relativeDay, toDateKey } from '../domain/dates';
 import { daysWhen, spanRange, spanSide, WHEN_LABEL, whenLabel, whenRange, type SpanSide, type SpanUnit, type When } from '../domain/stream';
@@ -44,6 +45,7 @@ function shortDay(day: string, today: string): string {
  * one day (from a day's badge in the journal, or a day already picked), a press picks the range's other end.
  */
 export function DatesDialog({ when, onPick, onClose }: { when?: When; onPick: (when: When) => void; onClose: () => void }) {
+  useBackToClose(onClose);
   const { index } = useCards();
   const today = useToday();
   const picked = when && !WHEN_LABEL[when] ? whenRange(when, today) : null;

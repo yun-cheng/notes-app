@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useBackToClose } from './backStack';
 import { count } from '../domain/plural';
 import { useAccount } from '../auth/AuthContext';
 import { SyncOffline } from '../sync/engine';
@@ -34,6 +35,7 @@ function DeleteAccountDialog({ onExport, onClose }: { onExport: () => void; onCl
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const backdrop = useBackdropClose(() => !busy && onClose());
+  useBackToClose(() => !busy && onClose());
 
   useEffect(() => {
     let live = true;

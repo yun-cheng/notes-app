@@ -1,4 +1,5 @@
 import { Fragment, useEffect } from 'react';
+import { useBackToClose } from './backStack';
 import { useBackdropClose } from './useBackdrop';
 
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -80,6 +81,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
 /** Every keyboard shortcut, opened with `?` or from the command box. */
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' && e.key !== '?') return;

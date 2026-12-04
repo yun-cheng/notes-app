@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useBackToClose } from './backStack';
 import { count } from '../domain/plural';
 import { displayTitle } from '../domain/content';
 import type { Card } from '../domain/types';
@@ -31,6 +32,7 @@ function RoleSelect({ value, onChange, label }: { value: ShareRole; onChange: (r
 
 /** Share one card with people, with another vault's members, or with anyone who has a link. */
 export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void }) {
+  useBackToClose(onClose);
   const { vaults, locked, engine } = useCards();
   const toast = useToast();
   const dialog = useRef<HTMLDivElement>(null);

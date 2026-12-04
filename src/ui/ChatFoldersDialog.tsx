@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import type { ChatFolder } from '../domain/chatFolders';
 import { sortVaults } from '../domain/locks';
@@ -15,6 +16,7 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
   const { vaults, locked, chatFolders, repo, engine } = useCards();
   const toast = useToast();
   const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<Set<string>>(() => new Set());

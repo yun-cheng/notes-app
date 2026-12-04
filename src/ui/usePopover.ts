@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useBackToClose } from './backStack';
 
 /**
  * A small menu that opens from a button: below it, or above it in the lower part of the screen so it clears the
@@ -10,6 +11,8 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>() {
   // Where the button was when it opened, for a menu that has to sit outside a scrolling box (`fixedStyle`).
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const root = useRef<T>(null);
+  // On a phone, back closes it before anything under it.
+  useBackToClose(() => setOpen(null), !!open);
 
   useEffect(() => {
     if (!open) return;

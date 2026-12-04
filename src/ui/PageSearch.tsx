@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { useBackToClose } from './backStack';
 import { buildSearch } from '../domain/search';
 import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
@@ -13,6 +14,8 @@ export function usePageSearch({ placeholder, fromFoot = false, off = false }: { 
   const { index } = useCards();
   // Null while closed.
   const [query, setQuery] = useState<string | null>(null);
+  // Back closes it before leaving the page.
+  useBackToClose(() => setQuery(null), query !== null);
   const words = query?.trim() ?? '';
   const engine = useMemo(() => (words ? buildSearch(index) : null), [index, !!words]);
   const found = useMemo(() => (engine ? new Set(engine.search(words).map((h) => h.card.id)) : null), [engine, words]);

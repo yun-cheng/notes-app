@@ -32,6 +32,7 @@ import { FilterPanel, useFilterPath, useJournalFilter } from './FilterPanel';
 import { NotHere } from './NotHere';
 import { SidebarAccount } from './AccountBadge';
 import { journalPath, type SheetState } from './paths';
+import { BackStack } from './backStack';
 import { isMac, ShortcutsDialog } from './Shortcuts';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
@@ -183,6 +184,8 @@ export function App() {
         <Route path="s/:token" element={<PublicPage />} />
         <Route path="*" element={<SignedInApp />} />
       </Routes>
+      {/* After the routes, so what a page opens registers before it looks. */}
+      <BackStack />
     </ToastProvider>
   );
 }

@@ -323,7 +323,7 @@ export function FilesPage() {
         (kinds.length > 1 || kind) && (
           <span className="segmented filter-switch" role="group" aria-label="Kind of file">
             {[[undefined, 'All'] as const, ...kinds].map(([k, label]) => (
-              <button key={label} type="button" aria-pressed={kind === k} onClick={() => void navigate(libraryPath(FILES_PATH, filter, undefined, k))}>
+              <button key={label} type="button" aria-pressed={kind === k} onClick={() => void navigate(libraryPath(FILES_PATH, filter, undefined, k), { replace: true })}>
                 {label}
               </button>
             ))}

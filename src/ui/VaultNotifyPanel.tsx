@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import {
@@ -233,6 +234,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
 export function VaultNotifyButton({ vault }: { vault: Vault }) {
   const [open, setOpen] = useState(false);
   const backdrop = useBackdropClose(() => setOpen(false));
+  useBackToClose(() => setOpen(false), open);
   const now = Date.now();
   const tz = deviceTimeZone();
   const silenced = isMutedNow(vault.notify, now, tz);

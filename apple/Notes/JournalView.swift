@@ -406,6 +406,11 @@ struct JournalView: View {
                     .onChange(of: filter) { _, _ in
                         model.replyingTo = nil
                     }
+                    #if os(iOS)
+                    // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
+                    // does: back never leaves a page with entries picked.
+                    .navigationBarBackButtonHidden(!picked.isEmpty)
+                    #endif
                 }
                 if !picked.isEmpty {
                     BatchBar(picked: $picked, all: all.map(\.card.id))

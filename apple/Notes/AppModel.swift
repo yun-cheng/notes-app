@@ -240,8 +240,29 @@ final class AppModel {
     var toast: Toast?
     /// The page shown, and the entry open over it.
     var page: Page = .journal(StreamFilter()) {
-        // The space open, for the journal to open at next time (`homeSpace`).
-        didSet { if let id = page.filter?.vaultId, account != nil { UserDefaults.standard.set(id, forKey: "lastSpace:\(accountId)") } }
+        didSet {
+            // The space open, for the journal to open at next time (`homeSpace`).
+            if let id = page.filter?.vaultId, account != nil { UserDefaults.standard.set(id, forKey: "lastSpace:\(accountId)") }
+            if !goingBack { trail = Self.trail(trail, from: oldValue, to: page) }
+        }
+    }
+    /// The pages a phone's page was opened from, under it, as back goes to each in turn before the list of spaces.
+    private(set) var trail: [Page] = []
+    private var goingBack = false
+
+    /// The pages under the one shown, after going from `old` to `new`: going somewhere puts `old` under it; a change
+    /// where it is (a filter, the order, the board) doesn't, as the web's back steps between places only.
+    static func trail(_ trail: [Page], from old: Page, to new: Page) -> [Page] {
+        if new.isList || old.isList { return [] }
+        if old.place == new.place { return trail }
+        return Array((trail + [old]).suffix(20))
+    }
+
+    /// Back on a phone: to the page this one was opened from, or the list of spaces.
+    func back() {
+        goingBack = true
+        defer { goingBack = false }
+        if let under = trail.popLast() { page = under } else { page = .journal(StreamFilter(sort: page.filter?.sort ?? .written)) }
     }
     var openEntry: String?
     /// Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`.
@@ -878,6 +899,21 @@ enum Page: Hashable {
     var filter: StreamFilter? {
         if case .journal(let f) = self { return f }
         return nil
+    }
+
+    /// The list of spaces: no stream mixes every space.
+    var isList: Bool { filter?.mixesSpaces == true }
+
+    /// Where the page is, apart from how it's narrowed or ordered: a space, the Archive, a todo status (Today), a tag,
+    /// a day, or the page itself. Going to another place is a step back; a change in one isn't.
+    var place: String {
+        guard let f = filter else { return "\(self)" }
+        if let id = f.vaultId { return "space:\(id)" }
+        if f.archived { return "archive" }
+        if let status = f.status { return "status:\(status)" }
+        if let id = f.tagId { return "tag:\(id)" }
+        if let when = f.when { return "when:\(when)" }
+        return "journal"
     }
 
     /// A page to go to by name: from the sidebar, the command palette, or `-page` at launch.

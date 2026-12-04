@@ -153,8 +153,9 @@ struct PageStatus: View {
 /// back arrow to it.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
-    /// What shows over the list: the page the app shows, whichever it is.
-    enum Over: Hashable { case page }
+    /// What shows over the list: the pages it was opened through (`AppModel.trail`), then the page the app shows, each
+    /// by its depth.
+    enum Over: Hashable { case page(Int) }
     @State private var query = ""
     @AppStorage("sidebarTab") private var savedTab = ""
 
@@ -163,9 +164,10 @@ struct PhoneFrame: View {
 
     var body: some View {
         // Read here, in the body, so a change shows: a binding's own closures aren't watched.
-        let shownOver: [Over] = Self.onList(model.page) ? [] : [.page]
+        let shownOver: [Over] = Self.onList(model.page) ? [] : (0...model.trail.count).map(Over.page)
+        // Back (the arrow or the swipe from the edge) goes to the page under, as the web's: to where it was opened from.
         let over = Binding<[Over]>(get: { shownOver }, set: { path in
-            if path.isEmpty, !Self.onList(model.page) { model.page = .journal(StreamFilter(sort: model.page.filter?.sort ?? .written)) }
+            for _ in 0..<max(0, shownOver.count - path.count) { model.back() }
         })
         NavigationStack(path: over) {
             Group {
@@ -187,7 +189,9 @@ struct PhoneFrame: View {
                     }
                 }
             }
-            .navigationDestination(for: Over.self) { _ in OverSpaces() }
+            .navigationDestination(for: Over.self) { over in
+                if case .page(let depth) = over { OverSpaces(depth: depth) }
+            }
         }
     }
 }
@@ -196,17 +200,20 @@ struct PhoneFrame: View {
 /// has no Tags and spaces.
 private struct OverSpaces: View {
     @Environment(AppModel.self) private var model
+    /// How deep: the pages it was opened through first, the page shown on top.
+    let depth: Int
 
     var body: some View {
-        let page = model.page
-        let space = page.filter?.vaultId != nil
-        // Going back, the page is the list's while this one slides away: it draws nothing then, as the bare journal
+        let trail = model.trail
+        let shown: Page? = depth == trail.count ? model.page : depth < trail.count ? trail[depth] : nil
+        // Going back, the page is the one under while this one slides away: it draws nothing then, as the bare journal
         // would open the last space again on its way out.
-        if PhoneFrame.onList(page) {
-            Theme.bg.ignoresSafeArea()
-        } else {
+        if let page = shown, !PhoneFrame.onList(page) {
+            let space = page.filter?.vaultId != nil
             PageView(page: page)
                 .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page))
+        } else {
+            Theme.bg.ignoresSafeArea()
         }
     }
 }

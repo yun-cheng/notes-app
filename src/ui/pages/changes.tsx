@@ -12,7 +12,7 @@ import { useCards, useToday } from '../../state/CardsContext';
 import type { ChangeRow } from '../../storage/repository';
 import { Empty, Page } from '../components';
 import { Diff } from '../Diff';
-import { FilterBar, FilterSheetButton, useJournalFilter } from '../FilterPanel';
+import { FilterBar, useJournalFilter } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { cardPath, historyPath, sheetState, versionsPath } from '../paths';
 import { MOD, REDO_KEYS } from '../Shortcuts';
@@ -154,7 +154,6 @@ export function ChangesPage() {
       <button type="button" className="icon-btn" disabled={!redoable} onClick={() => void redo()} aria-label="Redo" title={`Redo what was undone last${among} (${REDO_KEYS})`}>
         <Icon name="redo" />
       </button>
-      <FilterSheetButton filter={filter} />
     </>
   );
 

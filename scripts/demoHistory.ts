@@ -6,7 +6,7 @@
  * (several to an entry), videos, voice messages (some transcribed) and files, other languages, more than one page,
  * stacks, templates, todos done, overdue, waiting, repeating, at a time and over days, tints, preview styles, view
  * only, hidden words, archived, reactions, comments, history from two devices, entries Sam wrote in shared vaults,
- * and a Trash. Tags too: groups for mood (one, ordered), places and people (many), colors, and one kept to a vault.
+ * and a Trash. Tags too: groups for mood (one, ordered), places and people (many), a Books group of 150, colors, and one kept to a vault.
  *
  * It's the same every run (a seeded random), dated back from today: the IDs (`demo-gen-…`) stay, so a rerun puts the
  * same entries back. Photos, videos and files are the demo's own, served by the dev server, each a numbered copy
@@ -341,7 +341,17 @@ const COMMENTS: [string, string][] = [
   ['Is this still on?', 'Yes, same time.'],
 ];
 
-/** The tags this history adds, and its groups: Mood (one, ordered), Places and People (many). */
+/**
+ * A group of many tags, Books, for a filter's menu at scale: 150 made-up titles, each on some of the reading entries.
+ * Picked with their own random numbers, so the rest of the history comes out as it did before they were added.
+ */
+const BOOK_WORDS: [string[], string[]] = [
+  ['Quiet', 'Silver', 'Hidden', 'Last', 'Northern', 'Paper', 'Winter', 'Open', 'Little', 'Burning', 'Second', 'Salt'],
+  ['Garden', 'River', 'Lighthouse', 'Orchard', 'Harbour', 'Atlas', 'Clockmaker', 'Island', 'Station', 'Letters', 'Mountain', 'Archive', 'Kitchen'],
+];
+const BOOKS: string[] = BOOK_WORDS[0].flatMap((a) => BOOK_WORDS[1].map((b) => `The ${a} ${b}`)).slice(0, 150);
+
+/** The tags this history adds, and its groups: Mood (one, ordered), Places and People (many), and Books (many, 150). */
 const NEW_TAGS: [string, string, boolean, CardColor | null][] = [
   ['journal', 'Journal', true, 'gray'],
   ['projects', 'Projects', true, 'purple'],
@@ -413,6 +423,15 @@ export function history(v: HistoryVaults, t: HistoryTags, people: { demo: string
   groupOf('demo-gen-group-mood', 'Mood', moods, 'one', true);
   groupOf('demo-gen-group-places', 'Places', places, 'many', false);
   groupOf('demo-gen-group-people', 'People', persons, 'many', false);
+  const books = BOOKS.map((title, i) => {
+    const id = tag(`book-${i + 1}`);
+    drafts.push({ id, vaultId: v.personal, at: tagAt, phone: false, sam: false, payload: { type: 'tag', title, pinned: false, tags: [], content: doc(p()), createdAt: tagAt } });
+    return id;
+  });
+  groupOf('demo-gen-group-books', 'Books', books, 'many', false);
+  // Their own numbers, so adding them changes nothing else; some books are read far more than others.
+  const bookRand = mulberry32(20261205);
+  const bookOf = () => books[Math.floor(Math.pow(bookRand(), 2.2) * books.length)];
   // Kept to the Work vault: offered only on entries there.
   const sprint = 'demo-gen-tag-sprint';
   drafts.push({ id: sprint, vaultId: v.work, at: tagAt, phone: false, sam: false, payload: { type: 'tag', title: 'Sprint', pinned: false, tags: [], content: doc(p()), createdAt: tagAt, color: 'orange', scope: 'vault' } });
@@ -536,6 +555,7 @@ export function history(v: HistoryVaults, t: HistoryTags, people: { demo: string
           ? doc(p(pick(['Reading list', 'To read later', 'Found this'])), bullets(...links.map(([, href]) => href)))
           : doc(p(pick(['Interesting: ', 'Saved: ', 'Worth a look: ']), web(links[0][0], links[0][1])), ...(links.length > 1 ? [p('Also ', web(links[1][0], links[1][1]))] : []));
         tags.push(t.reading);
+        if (bookRand() < 0.6) tags.push(bookOf());
         break;
       }
       case 'linked': {

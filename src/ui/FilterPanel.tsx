@@ -1,6 +1,7 @@
-import { Children, isValidElement, memo, useRef, useState, useSyncExternalStore, type ReactNode, type PointerEvent } from 'react';
-import { useBackToClose } from './backStack';
+import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackToClose } from './backStack';
+import { useBackdropClose } from './useBackdrop';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   BUILTIN_ALL,
@@ -12,13 +13,15 @@ import {
 import { quickNotesId } from '../domain/access';
 import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
-import type { Vault } from '../domain/types';
+import type { Card, TagCard, Vault } from '../domain/types';
 import { deviceTimeZone, isMutedNow } from '../domain/notifications';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
   CONTAINS_LABEL,
+  contains,
   datedFilter,
   effectiveType,
+  entryMatcher,
   filterParts,
   parseFilter,
   SORT_LABEL,
@@ -41,7 +44,6 @@ import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
 import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage, type LibraryPage } from './paths';
 import { usePopover } from './usePopover';
-import { useBackdropClose } from './useBackdrop';
 
 /**
  * The filter in the address, on the pages it narrows: the journal, the Archive (the journal's archived entries),
@@ -158,7 +160,7 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
  */
 export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: ReactNode }) {
   const scope = useFolderScope();
-  const { index, vaults } = useCards();
+  const { index, vaults, sharedInto, locked } = useCards();
   const today = useToday();
   const path = useFilterPath();
   const { pathname } = useLocation();
@@ -202,7 +204,67 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   const kind = filter.template ? 'Templates' : type ? TYPE_LABEL[type] : undefined;
   const tag = index.tags.find((t) => t.id === filter.tagId);
   const group = index.tagGroups.groupOf.get(filter.tagId ?? '');
-  const tagTitle = group ? `${group.title}: ${tag?.title ?? 'tag'}` : `#${tag?.title ?? 'tag'}`;
+  const tagTitle = group ? `${group.title}: ${tag?.title ?? 'tag'}` : (tag?.title ?? 'Tag');
+  const vault = vaults.find((v) => v.id === filter.vaultId);
+  // The tags on the entries the page would show with the rest of its filters (the space, the kind, Contains, the
+  // dates…), worked out when the menu opens, so none of them leads to an empty page.
+  const tagItems = (): PickItem[] => {
+    const rest = entryMatcher({ ...filter, tagId: undefined }, today, sharedInto);
+    const shownHere = (c: Card) => {
+      if (c.type === 'tag' || !rest(c)) return false;
+      // The history and the Trash have archived entries and templates among the rest.
+      if (onHistory || onTrash) return true;
+      if (!!c.archived !== !!filter.archived || !!c.template !== !!filter.template) return false;
+      // The calendar and the timeline show todos with dates; Photos, Links and Files what entries hold.
+      if (dated) return c.type === 'todo' && !!c.due;
+      if (pathname === PHOTOS_PATH) return contains(c, 'photo') || contains(c, 'video');
+      if (pathname === LINKS_PATH) return contains(c, 'link');
+      if (pathname === FILES_PATH) return contains(c, 'file');
+      return true;
+    };
+    // How many of the entries shown each tag is on: not shown, but it picks the few a section shows at first.
+    const uses = new Map<string, number>();
+    for (const c of onTrash ? index.trash : index.live) if (shownHere(c)) for (const t of c.tags) uses.set(t, (uses.get(t) ?? 0) + 1);
+    const keep = (t: TagCard) => uses.has(t.id) || filter.tagId === t.id;
+    /**
+     * A section's tags, in their order, each with its place among the few shown before the section's opened: the
+     * first few of an ordered group (Priority, in its order), else the most used, and the one picked whatever its use.
+     */
+    const section = (id: string, title: string, tags: TagCard[], ordered = false): PickItem[] => {
+      const ranked = ordered ? tags : [...tags].sort((a, b) => (uses.get(b.id) ?? 0) - (uses.get(a.id) ?? 0) || a.title.localeCompare(b.title));
+      const top = new Map(ranked.slice(0, SECTION_SHOWS).map((t, i) => [t.id, i]));
+      if (filter.tagId && !top.has(filter.tagId) && tags.some((t) => t.id === filter.tagId)) top.set(filter.tagId, SECTION_SHOWS);
+      // In the same order whether the section is opened or not: the few shown first stay at its top.
+      return ranked.map((t) => ({
+        key: t.id,
+        label: t.title,
+        icon: 'tag',
+        tint: colorClass(t),
+        heading: { id, title },
+        top: top.get(t.id),
+        checked: filter.tagId === t.id,
+        next: { ...filter, tagId: filter.tagId === t.id ? undefined : t.id },
+      }));
+    };
+    const { groups, groupOf } = index.tagGroups;
+    // Pinned tags first, then each group's in its order, then the rest by name.
+    return [
+      ...section('pinned', 'Pinned', index.pinnedTags.filter((t) => !groupOf.has(t.id) && keep(t))),
+      ...groups.flatMap((g) => section(`group:${g.id}`, g.title, g.members.filter(keep), g.ordered)),
+      ...section('tags', 'Tags', index.tags.filter((t) => !t.pinned && !groupOf.has(t.id) && keep(t))),
+    ];
+  };
+  // The spaces to narrow a view across spaces to: those in the folder picked, as the list of spaces shows them.
+  const spaceItems = (): PickItem[] =>
+    sortVaults(vaults)
+      .filter((v) => !(v.hidden && locked.has(v.id)) && (!scope || scope.ids.includes(v.id) || v.id === filter.vaultId))
+      .map((v) => ({
+        key: v.id,
+        label: v.name,
+        icon: locked.has(v.id) ? 'lock' : (v.members ?? 1) > 1 ? 'comment' : 'vault',
+        checked: filter.vaultId === v.id,
+        next: { ...filter, vaultId: filter.vaultId === v.id ? undefined : v.id },
+      }));
   // A todo's status narrows Todos, so it's offered once Todos is picked (on the calendar, where everything is a todo, always).
   const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template));
 
@@ -262,17 +324,18 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
             Archived
           </Link>
         ))}
-      {filter.tagId && (
-        <span className={`chip filter-chip is-set${tag ? colorClass(tag) : ''}`}>
-          <span className="filter-chip__value">
-            <Icon name="tag" size={13} />
-            {tagTitle}
-          </span>
-          <Link replace className="filter-chip__clear" to={path(without('tagId'))} aria-label={`Remove filter: ${tagTitle}`} title="Remove this filter">
-            ×
-          </Link>
-        </span>
-      )}
+      <PickMenu
+        name="Tags"
+        label="Tag"
+        noun="tags"
+        icon="tag"
+        tint={tag ? colorClass(tag) : ''}
+        value={filter.tagId ? tagTitle : undefined}
+        clear={filter.tagId ? path(without('tagId')) : undefined}
+        items={tagItems}
+        empty="No entries shown here have tags."
+        more={{ label: 'Manage tags', to: '/tags' }}
+      />
       {/* A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing. */}
       {filter.vaultIds && scope && (
         <span className="chip filter-chip is-set">
@@ -285,17 +348,18 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           </button>
         </span>
       )}
-      {/* A space's own journal is that space, named in the title: only elsewhere (Photos, the calendar) is it a filter to take off. */}
-      {filter.vaultId && pathname !== '/journal' && (
-        <span className="chip filter-chip is-set">
-          <span className="filter-chip__value">
-            <Icon name={(vaults.find((v) => v.id === filter.vaultId)?.members ?? 1) > 1 ? 'comment' : 'vault'} size={13} />
-            {vaults.find((v) => v.id === filter.vaultId)?.name ?? 'Space'}
-          </span>
-          <Link replace className="filter-chip__clear" to={path(without('vaultId'))} aria-label="Remove the space filter" title="Remove this filter">
-            ×
-          </Link>
-        </span>
+      {/* A space's own journal is that space, named in the title: only on the views across spaces is it a filter. */}
+      {pathname !== '/journal' && (
+        <PickMenu
+          name="All spaces"
+          label="Space"
+          noun="spaces"
+          icon={vault && (vault.members ?? 1) > 1 ? 'comment' : 'vault'}
+          value={filter.vaultId ? (vault?.name ?? 'Space') : undefined}
+          clear={filter.vaultId ? path(without('vaultId')) : undefined}
+          items={spaceItems}
+          empty="No spaces."
+        />
       )}
       {chips.length > 1 && (
         <Link replace className="chip filter-chip filter-chip--clear-all" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined })}>
@@ -394,6 +458,259 @@ function FilterMenu({
   );
 }
 
+/** One choice in a menu with a search (`PickMenu`): a tag or a space. */
+interface PickItem {
+  key: string;
+  label: string;
+  icon: IconName;
+  tint?: string;
+  /** The section it's listed under, when the choices come in groups: its ID and the title over it. */
+  heading?: { id: string; title: string };
+  /**
+   * Its place among the few its section shows before it's opened (`SECTION_SHOWS`), most used first; unset for the
+   * rest, which show once the section is opened or searched.
+   */
+  top?: number;
+  checked: boolean;
+  next: StreamFilter;
+}
+
+/** From this many choices, the menu has a search at its top. */
+const SEARCH_FROM = 8;
+/** How many of a section's choices the menu shows before the section is opened. */
+const SECTION_SHOWS = 5;
+
+/** Choices in a row with the same heading, as a section of the menu. */
+function sections(items: PickItem[]): { id: string; title?: string; items: PickItem[] }[] {
+  const out: { id: string; title?: string; items: PickItem[] }[] = [];
+  for (const item of items) {
+    const id = item.heading?.id ?? '';
+    const last = out.at(-1);
+    if (last && last.id === id) last.items.push(item);
+    else out.push({ id, title: item.heading?.title, items: [item] });
+  }
+  return out;
+}
+
+/**
+ * A filter chip over a long list, like the tags or the spaces: a search at the top once there are many, the choices
+ * under their headings, and a link to where they're managed. A section with many choices, like a tag group with
+ * hundreds of tags, shows its few most used, and See all on its heading opens it: the whole section, in the same
+ * order, under the same search (now within it), with a way back. Escape or back leaves the section before the menu.
+ * On a computer it's a menu under the chip; on a phone, a sheet from the foot of the screen, with room for a long
+ * list. The choices are worked out only while it's open (`items`), as it reads every entry.
+ */
+function PickMenu({
+  name,
+  label,
+  noun,
+  icon,
+  tint = '',
+  value,
+  clear,
+  items,
+  empty,
+  more,
+}: {
+  /** What the chip says while it's not in use. */
+  name: string;
+  /** What it narrows by, for its menu and screen readers. */
+  label: string;
+  /** What the search looks for, plural. */
+  noun: string;
+  icon: IconName;
+  tint?: string;
+  value: string | undefined;
+  clear: string | undefined;
+  items: () => PickItem[];
+  empty: string;
+  more?: { label: string; to: string };
+}) {
+  const [query, setQuery] = useState('');
+  // The section opened from its See all, or none for the whole menu.
+  const [opened, setOpened] = useState<{ id: string; title: string } | null>(null);
+  const leaveSection = () => {
+    setOpened(null);
+    setQuery('');
+  };
+  // A computer's menu under the chip, whose Escape leaves an opened section first.
+  const popover = usePopover<HTMLSpanElement>(() => {
+    if (!openedRef.current) return false;
+    leaveSection();
+    return true;
+  });
+  const openedRef = useRef(opened);
+  openedRef.current = opened;
+  // A phone's sheet.
+  const [sheet, setSheet] = useState(false);
+  const shown = !!popover.open || sheet;
+  const close = () => {
+    popover.close();
+    setSheet(false);
+    leaveSection();
+  };
+  // On a phone, back leaves an opened section before it closes the sheet or menu.
+  useBackToClose(leaveSection, shown && !!opened);
+  const navigate = useNavigate();
+  const path = useFilterPath();
+
+  const all = shown ? items() : [];
+  const among = opened ? all.filter((i) => i.heading?.id === opened.id) : all;
+  const words = query.trim().toLowerCase();
+  const found = words ? among.filter((i) => i.label.toLowerCase().includes(words)) : among;
+  // The whole menu shows each section's few most used; a search or an opened section shows them all.
+  const brief = !words && !opened;
+  const groups = sections(found).map((g) => ({
+    ...g,
+    total: g.items.length,
+    items: brief && g.items.some((i) => i.top !== undefined) ? g.items.filter((i) => i.top !== undefined) : g.items,
+  }));
+
+  const pick = (o: PickItem) => (
+    <button
+      key={o.key}
+      type="button"
+      role="menuitemradio"
+      aria-checked={o.checked}
+      className={o.tint || undefined}
+      onClick={() => {
+        close();
+        void navigate(path(o.next), { replace: true });
+      }}
+    >
+      <Icon name={o.icon} size={14} />
+      <span className="pick-menu__name">{o.label}</span>
+    </button>
+  );
+
+  const body = (
+    <>
+      {/* At the top, in the whole menu and in a section opened from it alike. */}
+      {all.length >= SEARCH_FROM && (
+        <input
+          // A fresh field for each section, so the one opened takes the typing.
+          key={opened?.id ?? ''}
+          className="pick-menu__search"
+          type="search"
+          placeholder={opened ? `Search ${opened.title}` : `Search ${noun}`}
+          aria-label={opened ? `Search ${opened.title}` : `Search ${noun}`}
+          value={query}
+          // With a mouse, typing goes straight to it; on a phone the keyboard waits for a tap.
+          autoFocus={window.matchMedia('(pointer: fine)').matches}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
+      {opened && (
+        <button type="button" className="pick-menu__back" onClick={leaveSection}>
+          <Icon name="left" size={14} />
+          <span>{opened.title}</span>
+        </button>
+      )}
+      <span className="style-menu__group pick-menu__list">
+        {groups.map((g) => (
+          <Fragment key={g.id}>
+            {!opened && g.title && (
+              <span className="style-menu__label pick-menu__head">
+                <span>{g.title}</span>
+                {brief && g.total > g.items.length && (
+                  <button
+                    type="button"
+                    className="pick-menu__all"
+                    aria-label={`See all ${g.total} in ${g.title}`}
+                    onClick={() => {
+                      setOpened({ id: g.id, title: g.title! });
+                      setQuery('');
+                    }}
+                  >
+                    See all
+                    <Icon name="right" size={12} />
+                  </button>
+                )}
+              </span>
+            )}
+            {g.items.map(pick)}
+          </Fragment>
+        ))}
+        {!found.length && <span className="style-menu__note">{words ? `No ${noun} match “${query.trim()}”.` : empty}</span>}
+      </span>
+      {more && (
+        <span className="style-menu__group">
+          <Link to={more.to} role="menuitem" className="pick-menu__more" onClick={close}>
+            {more.label}
+          </Link>
+        </span>
+      )}
+    </>
+  );
+
+  return (
+    <span ref={popover.root} className={`chip filter-chip${value ? ` is-set${tint}` : ''}`}>
+      <button
+        type="button"
+        className="filter-chip__open"
+        aria-haspopup="menu"
+        aria-expanded={shown}
+        aria-label={value ? `${label}: ${value}` : label}
+        onClick={(e) => {
+          leaveSection();
+          if (window.matchMedia(PHONE).matches) setSheet(true);
+          else popover.toggle(e);
+        }}
+        title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
+      >
+        {value && <Icon name={icon} size={13} />}
+        <span className="filter-chip__value">{value ?? name}</span>
+        <Icon name="down" size={11} />
+      </button>
+      {clear && (
+        <Link replace className="filter-chip__clear" to={clear} aria-label={`Remove filter: ${value}`} title="Remove this filter">
+          ×
+        </Link>
+      )}
+      {popover.open && (
+        <span className="style-menu filter-chip__menu pick-menu" style={popover.fixedStyle(260)} role="menu" aria-label={label}>
+          {body}
+        </span>
+      )}
+      {sheet && (
+        <PickSheet title={noun[0].toUpperCase() + noun.slice(1)} label={label} onClose={close} onEscape={() => (openedRef.current ? leaveSection() : close())}>
+          {body}
+        </PickSheet>
+      )}
+    </span>
+  );
+}
+
+/** Where a filter's long menu opens as a sheet instead: a phone's width, as the app lays out for one. */
+const PHONE = '(max-width: 859px)';
+
+/** A phone's sheet for `PickMenu`, from the foot of the screen: back, Escape or a press outside closes it. */
+function PickSheet({ title, label, onClose, onEscape, children }: { title: string; label: string; onClose: () => void; onEscape: () => void; children: ReactNode }) {
+  useBackToClose(onClose);
+  const backdrop = useBackdropClose(onClose);
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      escape.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  return createPortal(
+    <div className="dialog-backdrop" {...backdrop}>
+      <div className="dialog filter-chip__menu pick-menu pick-sheet" role="menu" aria-label={label}>
+        <h2 className="pick-sheet__title">{title}</h2>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /**
  * The journal's order, in its top bar: the order in use, named, over a native menu of the others, so a phone
  * shows its own picker. On a narrow screen only the icon shows.
@@ -461,39 +778,18 @@ export const FilterPanel = memo(function FilterPanel({
   account?: { icon: ReactNode; panel: ReactNode };
 }) {
   const filter = useJournalFilter();
-  const filterTagId = filter.tagId;
   const { accountId, repo, engine } = useServices();
   const seen = useVaultSeen(accountId);
-  const { archivedCount, trashCount, vaults, chatFolders, activity, locked, tagGroups, tags, counts, unread } = useCardsSelect(
-    (v) => {
-      const { groupOf } = v.index.tagGroups;
-      const pinned = v.index.pinnedTags.filter((t) => !groupOf.has(t.id));
-      const shownTags = pinned.some((t) => t.id === filterTagId) || groupOf.has(filterTagId ?? '') ? pinned : [...pinned, ...v.index.tags.filter((t) => t.id === filterTagId)];
-      const tagCount = (id: string) => {
-        const list = v.index.backlinks.get(id);
-        if (!list) return 0;
-        let n = 0;
-        for (let i = 0; i < list.length; i++) if (list[i].kind === 'tag') n++;
-        return n;
-      };
-      const counts = new Map<string, number>();
-      for (const g of v.index.tagGroups.groups) for (const t of g.members) counts.set(t.id, tagCount(t.id));
-      for (const t of shownTags) if (!counts.has(t.id)) counts.set(t.id, tagCount(t.id));
-      const unread = unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen });
-      const activity = spaceActivity(v.vaults, v.index, v.sharedInto, v.locked, v.accountId);
-      return {
-        archivedCount: v.index.archivedCount,
-        trashCount: v.index.trash.length,
-        vaults: v.vaults,
-        chatFolders: v.chatFolders,
-        activity,
-        locked: v.locked,
-        tagGroups: v.index.tagGroups,
-        tags: shownTags,
-        counts,
-        unread,
-      };
-    },
+  const { archivedCount, trashCount, vaults, chatFolders, activity, locked, unread } = useCardsSelect(
+    (v) => ({
+      archivedCount: v.index.archivedCount,
+      trashCount: v.index.trash.length,
+      vaults: v.vaults,
+      chatFolders: v.chatFolders,
+      activity: spaceActivity(v.vaults, v.index, v.sharedInto, v.locked, v.accountId),
+      locked: v.locked,
+      unread: unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen }),
+    }),
     (a, b) => {
       if (
         a.archivedCount !== b.archivedCount ||
@@ -501,16 +797,11 @@ export const FilterPanel = memo(function FilterPanel({
         a.vaults !== b.vaults ||
         a.chatFolders !== b.chatFolders ||
         a.locked !== b.locked ||
-        a.tagGroups !== b.tagGroups ||
-        a.tags.length !== b.tags.length ||
-        a.counts.size !== b.counts.size ||
         a.unread.size !== b.unread.size ||
         a.activity.size !== b.activity.size
       ) {
         return false;
       }
-      for (let i = 0; i < a.tags.length; i++) if (a.tags[i] !== b.tags[i]) return false;
-      for (const [id, n] of a.counts) if (b.counts.get(id) !== n) return false;
       for (const [id, n] of a.unread) if (b.unread.get(id) !== n) return false;
       for (const [id, act] of a.activity) {
         const other = b.activity.get(id);
@@ -550,12 +841,6 @@ export const FilterPanel = memo(function FilterPanel({
       {badge !== undefined && badge > 0 ? <span className="nav-item__badge">{badge}</span> : count !== undefined && <span className="nav-item__count">{count}</span>}
     </Link>
   );
-  const item = (key: string, label: ReactNode, next: StreamFilter, active: boolean, icon?: IconName, count?: number, tint?: string, badge?: number) =>
-    link(key, label, path(next), active, icon, count, tint, badge, true);
-  const toggle = <K extends keyof StreamFilter>(key: K, value: StreamFilter[K]): StreamFilter => ({
-    ...filter,
-    [key]: filter[key] === value ? undefined : value,
-  });
 
   // A hidden vault stays out of sight until it's unlocked from Vaults.
   const shownVaults = sortVaultsByActivity(
@@ -577,7 +862,6 @@ export const FilterPanel = memo(function FilterPanel({
   const swipe = useFolderSwipe(tabsOfFolders, validFolder);
   const now = Date.now();
   const tz = deviceTimeZone();
-  const tagCount = (id: string) => counts.get(id) ?? 0;
 
   return (
     <div className="filters">
@@ -597,26 +881,6 @@ export const FilterPanel = memo(function FilterPanel({
             {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true }), onArchive && !filter.tagId && !filter.vaultId, 'archive', archivedCount || undefined)}
             {link('trash', 'Trash', TRASH_PATH, pathname === TRASH_PATH && !filter.tagId && !filter.vaultId, 'trash', trashCount || undefined)}
           </nav>
-        )}
-
-        {activeTab === 'tags' && (
-          <>
-            {tagGroups.groups
-              .filter((g) => g.members.length)
-              .map((g) => (
-                <FilterSection key={g.id} id={`group:${g.id}`} title={g.title}>
-                  {g.members.map((t) => item(t.id, t.title, toggle('tagId', t.id), filter.tagId === t.id, 'tag', tagCount(t.id), colorClass(t)))}
-                </FilterSection>
-              ))}
-
-            <FilterSection id="tags" title="Tags">
-              {tags.map((t) => item(t.id, t.title, toggle('tagId', t.id), filter.tagId === t.id, 'tag', tagCount(t.id), colorClass(t)))}
-              <Link to="/tags" className={`nav-item nav-item--quiet${pathname === '/tags' ? ' active' : ''}`} onClick={onPick}>
-                <span className="nav-item__pad" />
-                <span>All tags</span>
-              </Link>
-            </FilterSection>
-          </>
         )}
 
         {activeTab === 'account' && account?.panel}
@@ -715,7 +979,7 @@ export const FilterPanel = memo(function FilterPanel({
           const dot =
             !selected &&
             badge === 0 &&
-            ((t.id === 'vaults' && !!filter.vaultId) || (t.id === 'tags' && !!filter.tagId));
+            t.id === 'vaults' && !!filter.vaultId;
           return (
             <button
               key={t.id}
@@ -781,12 +1045,11 @@ function useFolderSwipe(tabs: readonly { id: string }[], current: string) {
   };
 }
 
-export type SidebarTab = 'vaults' | 'views' | 'tags' | 'account';
+export type SidebarTab = 'vaults' | 'views' | 'account';
 const SIDEBAR_TAB_KEY = 'notes-app:sidebar-tab';
 const SIDEBAR_TABS: readonly { id: SidebarTab; label: string; icon: IconName }[] = [
   { id: 'vaults', label: 'Spaces', icon: 'vault' },
   { id: 'views', label: 'Views', icon: 'notes' },
-  { id: 'tags', label: 'Tags', icon: 'tag' },
   { id: 'account', label: 'Account', icon: 'settings' },
 ];
 /** A tab's name, as a phone's list of spaces titles itself by the tab shown. */
@@ -831,92 +1094,4 @@ export function useSidebarTab(): [SidebarTab | null, (next: SidebarTab) => void]
 export function shownTab(picked: SidebarTab | null, spaces: number, withAccount: boolean): SidebarTab {
   if (picked && (picked !== 'account' || withAccount)) return picked;
   return spaces > 1 || picked === 'account' ? 'vaults' : 'views';
-}
-
-/** Sidebar sections folded on this device, by ID. Storage can be off; then nothing stays folded after a reload. */
-const FOLDED_KEY = 'notes-app:sidebar-folded';
-let folded: ReadonlySet<string> = (() => {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '[]');
-    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []);
-  } catch {
-    return new Set<string>();
-  }
-})();
-const foldListeners = new Set<() => void>();
-function setFolded(id: string, on: boolean) {
-  const next = new Set(folded);
-  if (on) next.add(id);
-  else next.delete(id);
-  folded = next;
-  try {
-    localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
-  } catch {
-    // Folded for this visit only.
-  }
-  foldListeners.forEach((l) => l());
-}
-const subscribeFolded = (l: () => void) => {
-  foldListeners.add(l);
-  return () => foldListeners.delete(l);
-};
-
-/**
- * A sidebar section whose heading folds it. Folded, it still shows the choice in use (aria-current), so what the
- * journal is narrowed to stays in sight.
- */
-function FilterSection({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  const closed = useSyncExternalStore(subscribeFolded, () => folded.has(id), () => false);
-  const shown = closed ? Children.toArray(children).filter((c) => isValidElement<{ 'aria-current'?: string }>(c) && c.props['aria-current'] === 'page') : children;
-  return (
-    <nav aria-label={title} className={`sidebar__group${closed ? ' is-folded' : ''}`}>
-      <h2>
-        <button type="button" className="sidebar__fold" aria-expanded={!closed} onClick={() => setFolded(id, !closed)}>
-          {title}
-          <Icon name={closed ? 'right' : 'down'} size={12} />
-        </button>
-      </h2>
-      {shown}
-    </nav>
-  );
-}
-
-/** The sidebar's tags and vaults in a sheet, for a phone, where there's no sidebar. Picking one closes it. */
-/** The phone's Tags and vaults button in a page's title bar, lit while a tag or vault narrows it, and the sheet it opens. */
-export function FilterSheetButton({ filter }: { filter: Pick<StreamFilter, 'tagId' | 'vaultId'> }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button
-        type="button"
-        className={`icon-btn only-mobile${filter.tagId || filter.vaultId ? ' is-active' : ''}`}
-        aria-label="Tags and spaces"
-        title="Tags and spaces"
-        onClick={() => setOpen(true)}
-      >
-        <Icon name="filter" />
-      </button>
-      {open && <FilterSheet onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
-export function FilterSheet({ onClose }: { onClose: () => void }) {
-  const backdrop = useBackdropClose(onClose);
-  useBackToClose(onClose);
-  // On the page itself, not in the title bar that opens it, whose own layer kept the tab bar and the rail above it.
-  return createPortal(
-    <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog filter-sheet" role="dialog" aria-label="Tags and spaces">
-        <FilterPanel onPick={onClose} />
-        <div className="note-sheet__bar">
-          <span className="note-sheet__spacer" />
-          <button type="button" className="btn" onClick={onClose}>
-            Done
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
 }

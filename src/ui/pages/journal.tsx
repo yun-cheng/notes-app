@@ -12,7 +12,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { FilterBar, FilterPanel, FilterSheetButton, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { FilterBar, FilterPanel, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -269,8 +269,6 @@ function JournalStream() {
         </Link>
       )}
       {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && <VaultNotifyButton vault={vault} />}
-      {/* In a space, its back arrow leads to the spaces, views and tags this sheet would show. */}
-      {!vault && <FilterSheetButton filter={filter} />}
     </>
   );
 

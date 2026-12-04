@@ -6,7 +6,7 @@ import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { entries, useEntryActions } from '../entryActions';
-import { FilterBar, FilterSheetButton, useJournalFilter } from '../FilterPanel';
+import { FilterBar, useJournalFilter } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { SelectionProvider, useSelectionState, type Selection } from '../selection';
 import { MOD } from '../Shortcuts';
@@ -86,7 +86,6 @@ export function TrashPage() {
                     <span className="restore-all__label">Restore all</span>
                   </button>
                 )}
-                <FilterSheetButton filter={filter} />
               </>
             )
           }

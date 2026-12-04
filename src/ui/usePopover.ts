@@ -6,7 +6,12 @@ import { useBackToClose } from './backStack';
  * writing box. A press outside it or Escape closes it; its Escape comes before the page's own (stop picking,
  * close a sheet), so only the menu closes.
  */
-export function usePopover<T extends HTMLElement = HTMLDivElement>() {
+export function usePopover<T extends HTMLElement = HTMLDivElement>(
+  /** Escape's first say, as for leaving a step inside the menu: true when it's done that, so the menu stays open. */
+  onEscape?: () => boolean,
+) {
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
   const [open, setOpen] = useState<'down' | 'up' | null>(null);
   // Where the button was when it opened, for a menu that has to sit outside a scrolling box (`fixedStyle`).
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
@@ -23,7 +28,7 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>() {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      setOpen(null);
+      if (!escape.current?.()) setOpen(null);
     };
     document.addEventListener('pointerdown', away, true);
     window.addEventListener('keydown', onKey, true);

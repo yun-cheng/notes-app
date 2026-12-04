@@ -10,7 +10,7 @@ import { mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
-import { FilterBar, FilterSheetButton, useDatesPicker } from '../FilterPanel';
+import { FilterBar, useDatesPicker } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { useCopyPhoto } from '../copyPhoto';
 import { canSharePhotos, usePhotoActions } from '../photoActions';
@@ -257,9 +257,7 @@ export function PhotosPage() {
               <Icon name="download" />
             </button>
           </>
-        ) : (
-          <FilterSheetButton filter={filter} />
-        )
+        ) : null
       }
       below={
         <FilterBar

@@ -11,7 +11,7 @@ import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
-import { FilterBar, FilterSheetButton, useJournalFilter } from '../FilterPanel';
+import { FilterBar, useJournalFilter } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { cardPath, datedParams, datedPath, journalPath, sheetState, type DatedPage } from '../paths';
 import { useTickTodo } from '../TodoDue';
@@ -125,7 +125,6 @@ export function DatedActions({ filter, to }: { filter: StreamFilter; to: DatedPa
       >
         <Icon name={toCalendar ? 'calendar' : 'timeline'} />
       </Link>
-      <FilterSheetButton filter={filter} />
     </>
   );
 }

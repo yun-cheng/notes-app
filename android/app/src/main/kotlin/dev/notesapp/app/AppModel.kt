@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -57,6 +58,34 @@ sealed class Page {
     data object Vaults : Page()
     data object Settings : Page()
     data object Search : Page()
+}
+
+/** The list of spaces: no stream mixes every space. */
+val Page.isList get() = (this as? Page.Journal)?.filter?.mixesSpaces == true
+
+/**
+ * Where the page is, apart from how it's narrowed or ordered: a space, the Archive, a todo status (Today), a tag, a day,
+ * or the page itself. Going to another place is a step back; a change in one isn't, as the web's back steps between
+ * places only.
+ */
+val Page.place: String
+    get() {
+        val f = (this as? Page.Journal)?.filter ?: return this::class.simpleName ?: "page"
+        return when {
+            f.vaultId != null -> "space:${f.vaultId}"
+            f.archived -> "archive"
+            f.status != null -> "status:${f.status}"
+            f.tagId != null -> "tag:${f.tagId}"
+            f.`when` != null -> "when:${f.`when`}"
+            else -> "journal"
+        }
+    }
+
+/** The pages under the one shown, after going from `old` to `new`: going somewhere puts `old` under it. */
+fun trailAfter(trail: List<Page>, old: Page, new: Page): List<Page> = when {
+    new.isList || old.isList -> emptyList()
+    old.place == new.place -> trail
+    else -> (trail + old).takeLast(20)
 }
 
 /** A panel an entry's menu opened: its tags, due date, vaults, sharing or history. */
@@ -272,10 +301,25 @@ class AppModel(private val context: Context, val site: String) {
     var page: Page
         get() = shownPage
         set(next) {
+            val old = shownPage
             shownPage = next
             // The space open, for the journal to open at next time (`homeSpace`).
             (next as? Page.Journal)?.filter?.vaultId?.let { id -> account?.let { Settings.lastSpaceAs(it.id, id) } }
+            if (!goingBack) trail = trailAfter(trail, old, next)
         }
+    /** The pages a phone's page was opened from, under it, as back goes to each in turn before the list of spaces. */
+    var trail by mutableStateOf<List<Page>>(emptyList()); private set
+    private var goingBack = false
+
+    /** Back on a phone: to the page this one was opened from, or the list of spaces. */
+    fun back() {
+        goingBack = true
+        try {
+            val under = trail.lastOrNull()
+            if (under != null) { trail = trail.dropLast(1); page = under }
+            else page = Page.Journal(StreamFilter(sort = (page as? Page.Journal)?.filter?.sort ?: StreamFilter.Sort.Written))
+        } finally { goingBack = false }
+    }
     var openEntry by mutableStateOf<String?>(null)
     /** Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`. */
     var openStacks by mutableStateOf<Set<String>>(emptySet())

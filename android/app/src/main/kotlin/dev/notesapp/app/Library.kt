@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -142,6 +143,8 @@ fun <T> HeldList(
             androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
         }
         if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
+        // Back closes the search before it leaves the page.
+        BackHandler(searching) { searching = false; query = "" }
         LibraryFilterRow(filter, setFilter, lead)
         if (all.isEmpty()) {
             Text(if (q.isNotEmpty()) "No ${noun.second} here have “$q” in them or their entries." else if (filtered) emptyFiltered else empty, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)

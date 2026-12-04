@@ -151,7 +151,8 @@ fun PhoneFrame() {
     val filter = (page as? Page.Journal)?.filter
     // The list of spaces shows for the bare journal: no stream mixes every space.
     val onList = filter?.mixesSpaces == true
-    val home = { model.page = Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written)) }
+    // Back (the arrow or the system's) goes to the page this one was opened from, or the list of spaces.
+    val home = { model.back() }
     BackHandler(!onList, home)
     if (filtersOpen) androidx.compose.material3.ModalBottomSheet({ filtersOpen = false }, containerColor = Theme.bg, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Sidebar(onPick = { filtersOpen = false }, phone = true)
@@ -175,6 +176,9 @@ fun SpacesHome() {
     val model = LocalModel.current
     val tab = shownTab(Settings.sidebarTab, model.shownVaults.size, home = true)
     val onAccount = tab == "account"
+    // Back from another tab goes to the first one (Spaces, or Views with a single space) before it leaves the app.
+    val first = shownTab("", model.shownVaults.size, home = true)
+    BackHandler(tab != first) { Settings.sidebarTabAs(first) }
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         Column(Modifier.fillMaxSize()) {
             TopBar(tabLabel(tab), null, filters = false, eye = false) {

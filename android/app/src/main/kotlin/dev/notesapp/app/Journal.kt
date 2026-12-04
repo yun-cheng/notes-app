@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -271,6 +272,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
         VoiceBar()
         if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
+        // Back closes the search, and then stops picking, before it leaves the page.
+        BackHandler(searching) { searching = false; query = "" }
+        BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         when {
             locked != null -> UnlockView(locked, Modifier.weight(1f))
             // A search, a filter or a board needs every card: it waits for them, rather than showing too few.

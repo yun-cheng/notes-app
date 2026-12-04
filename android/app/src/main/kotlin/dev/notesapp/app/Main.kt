@@ -158,15 +158,15 @@ fun PhoneFrame() {
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         if (onList) SpacesHome()
         else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { PageView(page, openDrawer) }
-        ToastView(Modifier.align(Alignment.BottomCenter).padding(bottom = if (onList) 80.dp else 0.dp))
+        ToastView(Modifier.align(Alignment.BottomCenter).padding(bottom = if (onList) 144.dp else 0.dp))
     }
     model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
 }
 
 /**
- * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them;
- * Search in its top bar and New note floating at its foot, into Quick notes.
+ * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them, the
+ * switch between them as its tabs at the foot; Search in its top bar and New note floating over the tabs, into Quick notes.
  */
 @Composable
 fun SpacesHome() {
@@ -180,7 +180,7 @@ fun SpacesHome() {
         }
         androidx.compose.material3.FloatingActionButton(
             onClick = { model.newNote() },
-            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(18.dp),
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 18.dp, bottom = 18.dp + 64.dp),
             containerColor = Theme.accent,
             contentColor = Theme.onAccent,
         ) { Icon(Icons.Outlined.Edit, "New note") }
@@ -270,7 +270,7 @@ fun destination(key: String) = destinations.first { it.key == key }
 @Composable
 fun Sidebar(
     onPick: () -> Unit, phone: Boolean = false,
-    /** The phone's first page, its list of spaces: the switch between Spaces, Views and Tags at the top, and no Done. */
+    /** The phone's first page, its list of spaces: the switch between Spaces, Views and Tags as its tabs, a page for each folder, and no Done. */
     home: Boolean = false,
 ) {
     val model = LocalModel.current
@@ -288,7 +288,6 @@ fun Sidebar(
     )
     // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
     val validFolder = model.pickedFolder.id
-    val filteredVaults = dev.notesapp.core.FolderTab.spaces(validFolder, sortedVaults, model.chatFolders)
     val activeTab = when (Settings.sidebarTab) {
         "vaults", "views", "tags" -> Settings.sidebarTab
         else -> if (rawVaults.size > 1) "vaults" else "views"
@@ -316,12 +315,105 @@ fun Sidebar(
             ) { Settings.sidebarTabAs("tags") }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        if (home) {
-            tabsRow()
-            HorizontalDivider(color = Theme.line)
+    val spacesIn = { folderId: String -> dev.notesapp.core.FolderTab.spaces(folderId, sortedVaults, model.chatFolders) }
+    val folderTabs = model.folderTabs
+    // On the phone's list of spaces, a page for each folder, as a chat app's folders: a swipe across the list goes to
+    // the next folder or the one before, following the finger, as the web's `useFolderSwipe` does.
+    val paged = home && activeTab == "vaults" && sortedVaults.size > 1 && folderTabs.size > 1
+    val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = folderTabs.indexOfFirst { it.id == validFolder }.coerceAtLeast(0)) { folderTabs.size }
+    val pagerScope = androidx.compose.runtime.rememberCoroutineScope()
+    val pickFolder = { id: String ->
+        val i = folderTabs.indexOfFirst { it.id == id }
+        if (paged && i >= 0) pagerScope.launch { pager.animateScrollToPage(i) } else Settings.chatFolderAs(id)
+        Unit
+    }
+    if (paged) {
+        // The page settled on is the folder picked, and a folder picked elsewhere (Search every space) turns the page.
+        LaunchedEffect(pager.settledPage) { folderTabs.getOrNull(pager.settledPage)?.let { if (it.id != validFolder) Settings.chatFolderAs(it.id) } }
+        LaunchedEffect(validFolder) { val i = folderTabs.indexOfFirst { it.id == validFolder }; if (i >= 0 && i != pager.settledPage) pager.animateScrollToPage(i) }
+    }
+    val folderTabsRow = @Composable {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Theme.bg)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for ((tid, label) in model.folderTabs.map { it.id to it.label }) {
+                val active = validFolder == tid
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) Theme.accent else Theme.surface)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { pickFolder(tid) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        label,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) Theme.onAccent else Theme.muted,
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                    .clickable { showFolders = true }
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+            ) {
+                Icon(Icons.Outlined.Add, "Manage folders", Modifier.size(14.dp), tint = Theme.muted)
+            }
         }
-        LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
+    }
+    val spaceItems: androidx.compose.foundation.lazy.LazyListScope.(String) -> Unit = { folderId ->
+        items(spacesIn(folderId), key = { "v:${it.id}" }) { vault ->
+            val selected = filter?.vaultId == vault.id
+            ChatVaultRow(
+                vault,
+                previews[vault.id],
+                selected,
+                model.unreadCount(vault),
+                vault.id in model.lockedVaults,
+                onPinToggle = {
+                    val pinned = (vault.pinned_at ?: 0L) > 0L
+                    model.scope.launch {
+                        runCatching {
+                            VaultEncryption(model).save(
+                                vault,
+                                if (pinned) dev.notesapp.core.VaultChanges(clearPinnedAt = true)
+                                else dev.notesapp.core.VaultChanges(pinned_at = System.currentTimeMillis()),
+                            )
+                        }
+                    }
+                },
+            ) {
+                // Opens the space as it is, in the order the journal has: no stream mixes every space, so
+                // picking it again leaves it open.
+                go(Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written, vaultId = vault.id)))
+            }
+        }
+        if (spacesIn(folderId).isEmpty()) {
+            item(key = "folder-empty") {
+                Text("No spaces in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
+            }
+        }
+        item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (paged) {
+            folderTabsRow()
+            androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f), key = { folderTabs[it].id }) { page ->
+                LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 96.dp)) {
+                    spaceItems(folderTabs[page].id)
+                }
+            }
+        } else LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
             // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
             // and the account are in the tabs and the account button there).
             if (!phone) item {
@@ -356,83 +448,18 @@ fun Sidebar(
                 else -> {
                     // Spaces tab: the folder tabs, pinned at the top as the list scrolls so another folder is a press away,
                     // then the spaces, pinned first and then by activity, chat-style, then Manage spaces.
-                    if (sortedVaults.size > 1) stickyHeader(key = "folder-tabs") {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(Theme.bg)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            for ((tid, label) in model.folderTabs.map { it.id to it.label }) {
-                                val active = validFolder == tid
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (active) Theme.accent else Theme.surface)
-                                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                        .clickable { Settings.chatFolderAs(tid) }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        label,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (active) Theme.onAccent else Theme.muted,
-                                    )
-                                }
-                            }
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
-                                    .clickable { showFolders = true }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                            ) {
-                                Icon(Icons.Outlined.Add, "Manage folders", Modifier.size(14.dp), tint = Theme.muted)
-                            }
-                        }
-                    }
-                    items(filteredVaults, key = { "v:${it.id}" }) { vault ->
-                        val selected = filter?.vaultId == vault.id
-                        ChatVaultRow(
-                            vault,
-                            previews[vault.id],
-                            selected,
-                            model.unreadCount(vault),
-                            vault.id in model.lockedVaults,
-                            onPinToggle = {
-                                val pinned = (vault.pinned_at ?: 0L) > 0L
-                                model.scope.launch {
-                                    runCatching {
-                                        VaultEncryption(model).save(
-                                            vault,
-                                            if (pinned) dev.notesapp.core.VaultChanges(clearPinnedAt = true)
-                                            else dev.notesapp.core.VaultChanges(pinned_at = System.currentTimeMillis()),
-                                        )
-                                    }
-                                }
-                            },
-                        ) {
-                            // Opens the space as it is, in the order the journal has: no stream mixes every space, so
-                            // picking it again leaves it open.
-                            go(Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written, vaultId = vault.id)))
-                        }
-                    }
-                    if (filteredVaults.isEmpty()) {
-                        item(key = "folder-empty") {
-                            Text("No spaces in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
-                        }
-                    }
-                    item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
+                    if (sortedVaults.size > 1) stickyHeader(key = "folder-tabs") { folderTabsRow() }
+                    spaceItems(validFolder)
                 }
             }
         }
         if (showFolders) ChatFoldersDialog(rawVaults) { showFolders = false }
-        if (home) return@Column
         HorizontalDivider(color = Theme.line)
+        // At the foot everywhere: on the phone's list of spaces, its tabs, over the system's navigation bar.
+        if (home) {
+            Box(Modifier.fillMaxWidth().background(Theme.surface).navigationBarsPadding()) { tabsRow() }
+            return@Column
+        }
         tabsRow()
         if (phone) {
             HorizontalDivider(color = Theme.line)

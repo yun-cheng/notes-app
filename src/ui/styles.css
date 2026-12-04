@@ -433,7 +433,28 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .link-menu__hint { padding: 10px; color: var(--muted); font-size: 14px; }
 
 /* The date picker: a month of days, one picked or a range from a first to a last. */
-.dialog.dates-dialog { max-width: 400px; }
+.dialog.dates-dialog { max-width: 400px; gap: 8px; }
+/*
+ * The date picker: its title and ×, then the quick choices and the month, side by side on a computer (a list, as a
+ * filter's menu is) and the choices as a row above the month on a phone; under them what Apply would show, Cancel
+ * and Apply.
+ */
+.dates__top { display: flex; align-items: center; justify-content: space-between; margin: -4px -6px 0 0; }
+.dates__top h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.dates__body { display: flex; flex-direction: column; gap: 10px; }
+.dates__month { min-width: 0; }
+@media (min-width: 860px) {
+  .dialog.dates-dialog { max-width: 580px; }
+  .dates__body { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .dates__body .dates__quick { flex-direction: column; flex-wrap: nowrap; gap: 0; margin: 0; padding-right: 12px; border-right: 1px solid var(--line); }
+  .dates__body .dates__quick button { justify-content: space-between; min-height: 32px; padding: 0 10px; border-radius: 8px; background: none; }
+  .dates__body .dates__quick button:hover { background: var(--sunken); }
+  .dates__body .dates__quick button.is-on { background: none; }
+}
+.dates__length { align-self: flex-start; margin-top: 6px; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.dates__length:hover { background: var(--sunken); color: var(--text); }
+.dates__foot { align-items: center; }
+.dates__foot .dates__summary { flex: 1; min-width: 0; margin: 0; }
 .dates { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); row-gap: 2px; }
 .dates__weekday { padding: 2px 0 6px; text-align: center; font-size: 12px; color: var(--muted); }
 .dates__day { position: relative; display: flex; align-items: center; justify-content: center; height: 42px; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -453,10 +474,11 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .dates__day.is-anchor:is(.is-start, .is-end) .dates__num { box-shadow: inset 0 0 0 2px var(--on-accent); }
 .dates__summary { min-height: 20px; color: var(--muted); font-size: 14px; }
 /* Today, the past week and month, above the month: each shows at once. */
-.dates__quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.dates__quick .chip { min-height: 30px; padding: 0 12px; border: 0; font: inherit; font-size: 14px; cursor: pointer; }
-.dates__quick .chip:hover { color: var(--text); }
-.dates__quick .chip.is-set { background: var(--accent-soft); color: var(--text); font-weight: 500; }
+.dates__quick { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px; scroll-padding-inline: 16px; }
+.dates__quick::-webkit-scrollbar { display: none; }
+.dates__quick button { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--sunken); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.dates__quick button.is-on { background: var(--accent-soft); }
+.dates__quick button > svg { color: var(--accent); }
 .dates[hidden] { display: none; }
 /* "2 weeks ending Nov 9": a length from the picked day, muted until one of its parts is changed. */
 .dates__span { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; padding: 6px 8px; border-radius: 12px; background: var(--sunken); font-size: 14px; color: var(--muted); }

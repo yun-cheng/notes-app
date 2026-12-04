@@ -116,7 +116,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: `template-${t.id}`, group: 'Write', label: `New from template: ${displayTitle(t)}`, icon: 'template', keywords: 'template copy start reuse', run: () => void startFrom(t) });
     }
     for (const when of Object.keys(WHEN_LABEL)) {
-      all.push({ id: `when-${when}`, group: 'Filter', label: WHEN_LABEL[when], icon: 'calendar', keywords: 'written date when', run: narrow({ when }) });
+      all.push({ id: `when-${when}`, group: 'Filter', label: `Date: ${WHEN_LABEL[when]}`, icon: 'calendar', keywords: 'written date when day', run: narrow({ when }) });
     }
     for (const tag of index.tags) {
       const g = index.tagGroups.groupOf.get(tag.id);

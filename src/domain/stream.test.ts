@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
 import { parseDateKey } from './dates';
-import { CONTAINS_LABEL, datedFilter, daysWhen, entryMatcher, filterParams, filterParts, isFiltered, missingFromFilter, parseFilter, spanRange, spanSide, streamItems, whenLabel, type Contains, type TodoStatus } from './stream';
+import { CONTAINS_LABEL, datedFilter, daysWhen, entryMatcher, filterParams, filterParts, isFiltered, missingFromFilter, parseFilter, spanRange, spanSide, streamItems, whenLabel, whenRange, type Contains, type TodoStatus } from './stream';
 import { doc, note, p, tag, text, todo } from './testFixtures';
 
 const TODAY = '2026-11-12';
@@ -314,3 +314,22 @@ describe('missingFromFilter', () => {
     expect(missingFromFilter({ sort: 'newest' }, has)).toBeNull();
   });
 });
+
+describe('date presets', () => {
+  const today = '2026-03-15';
+  it('reach the days they name, moving with today', () => {
+    expect(whenRange('yesterday', today)).toEqual(['2026-03-14', '2026-03-14']);
+    expect(whenRange('this-month', today)).toEqual(['2026-03-01', '2026-03-15']);
+    expect(whenRange('last-month', today)).toEqual(['2026-02-01', '2026-02-28']);
+    expect(whenRange('this-year', today)).toEqual(['2026-01-01', '2026-03-15']);
+    expect(whenRange('last-year', today)).toEqual(['2025-01-01', '2025-12-31']);
+    expect(whenRange('last-month', '2026-01-10')).toEqual(['2025-12-01', '2025-12-31']);
+  });
+  it('are read from the address and named', () => {
+    for (const when of ['yesterday', 'this-month', 'last-month', 'this-year', 'last-year']) {
+      expect(parseFilter(new URLSearchParams(`when=${when}`)).when).toBe(when);
+      expect(whenLabel(when, today)).not.toBe(when);
+    }
+  });
+});
+

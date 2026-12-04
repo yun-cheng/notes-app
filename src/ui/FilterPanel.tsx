@@ -140,13 +140,12 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
 
 /**
  * The filters, in the title bar's second row on the journal, the Archive and the history, each a chip naming what it
- * narrows by over a menu of its choices (`PickMenu`): the kind of entry (All entries, Notes, Todos, Stacks or
- * Templates), the todos' Status once Todos is picked, what an entry Contains, its Tag, and on the views across spaces
- * its Space. A chip in use names its choice, like "Due today"; its menu's first choice (All entries, Any status…)
+ * narrows by over a menu of its choices (`PickMenu`): the Type of entry (Notes, Todos, Stacks or Templates), the
+ * todos' Status once Todos is picked, what an entry Contains, its Date (the date picker, `useDatesPicker`, which a
+ * day's heading opens too), its Tag, and on the views across spaces its Space. A chip in use names its choice, like "Due today"; its menu's first choice (All entries, Any status…)
  * takes it off, as a filter chip's menu does elsewhere, so a chip has one thing to press. On the history, Archived is
  * a switch: pressed, it narrows to archived entries' changes (the journal's archived entries are the Archive, a page
- * of their own). Dates are picked from a day's heading (`useDatesPicker`); once picked they show here too, pressed to
- * change them or show every day. The folder picked above the list of spaces shows as "In <folder>" with an × (it has
+ * of their own). The folder picked above the list of spaces shows as "In <folder>" with an × (it has
  * no menu), and Clear all takes every filter off, shown as soon as any is on. The order is kept
  * throughout. On the calendar and the timeline, which show todos with dates, only Status is offered; on Photos, Links
  * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
@@ -322,6 +321,22 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           Archived
         </Link>
       )}
+      {/* When entries were written: the date picker, which a day's heading opens too, at that day. */}
+      {!dated && (
+        <span className={`chip filter-chip${filter.when ? ' is-set' : ''}`}>
+          <button
+            type="button"
+            className="filter-chip__open"
+            aria-haspopup="dialog"
+            aria-label={filter.when ? `Date: ${whenLabel(filter.when, today)}` : 'Date'}
+            title={filter.when ? `Date: ${whenLabel(filter.when, today)}` : 'Filter by when it was written'}
+            onClick={() => dates.open(filter.when)}
+          >
+            <span className="filter-chip__value">{filter.when ? whenLabel(filter.when, today) : 'Date'}</span>
+            <Icon name="down" size={11} />
+          </button>
+        </span>
+      )}
       <PickMenu
         name="Tag"
         label="Tag"
@@ -345,15 +360,6 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
         />
       )}
       {/* Shown only once applied, so after the filters that are always there, which then don't move. */}
-      {/* Dates are picked from a day's heading; once they are, they show here, pressed to change them or show every day. */}
-      {!dated && filter.when && (
-        <span className="chip filter-chip is-set">
-          <button type="button" className="filter-chip__open" aria-haspopup="dialog" title="Change the dates" onClick={() => dates.open(filter.when)}>
-            <span className="filter-chip__value">{whenLabel(filter.when, today)}</span>
-            <Icon name="down" size={11} />
-          </button>
-        </span>
-      )}
       {/* A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing. */}
       {filter.vaultIds && scope && (
         <span className="chip filter-chip is-set">

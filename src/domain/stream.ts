@@ -1,6 +1,6 @@
 import type { CardIndex } from './cardIndex';
 import { checklistProgress, fileAttachments, hasPhoto, isAudio, isVideo, linkedCardIds, linkUrls, walk } from './content';
-import { addDays, formatRange, isDateKey, relativeDay, toDateKey } from './dates';
+import { addDays, addMonths, formatRange, isDateKey, relativeDay, toDateKey } from './dates';
 import { isStack } from './stacks';
 import { rankIn, type TagGroup } from './tagGroups';
 import type { Card, JSONNode, NoteCard, TodoCard } from './types';
@@ -22,9 +22,12 @@ export type EntryType = 'note' | 'todo' | 'stack';
  * open, but left out of the three by date: it's not up to you yet.
  */
 export type TodoStatus = 'open' | 'done' | 'today' | 'upcoming' | 'undated' | 'waiting';
-/** When it was written: today, the past 7 or 30 days, or one day (a date key). */
-/** A preset, one day (a date key), or a range of days written `from..to` (`2026-11-03..2026-11-09`). */
-export type When = 'today' | 'week' | 'month' | string;
+/**
+ * When it was written: a preset (today, yesterday, the past 7 or 30 days, this or last month, this or last year), one
+ * day (a date key), or a range of days written `from..to` (`2026-11-03..2026-11-09`). The presets move with the day,
+ * so a bookmark to This month stays this month.
+ */
+export type When = 'today' | 'yesterday' | 'week' | 'month' | 'this-month' | 'last-month' | 'this-year' | 'last-year' | string;
 
 /**
  * Entries holding something besides plain text: web links, photos, videos, sounds (voice messages most often), files
@@ -67,7 +70,7 @@ export interface StreamFilter {
 
 const TYPES: EntryType[] = ['note', 'todo', 'stack'];
 const STATUSES: TodoStatus[] = ['open', 'done', 'today', 'upcoming', 'undated', 'waiting'];
-const WHENS = ['today', 'week', 'month'];
+const WHENS = ['today', 'yesterday', 'week', 'month', 'this-month', 'last-month', 'this-year', 'last-year'];
 const SORTS: BaseSort[] = ['written', 'newest', 'edited', 'due'];
 const CONTAINS: Contains[] = ['link', 'photo', 'video', 'audio', 'file', 'checklist', 'code', 'entry', 'location', 'hidden'];
 
@@ -199,8 +202,18 @@ export function spanSide(day: string, count: number, unit: SpanUnit, today: stri
 /** The first and last day of a `when`, as date keys. */
 export function whenRange(when: When, today: string): [string, string] {
   if (when === 'today') return [today, today];
+  if (when === 'yesterday') return [addDays(today, -1), addDays(today, -1)];
   if (when === 'week') return [addDays(today, -6), today];
   if (when === 'month') return [addDays(today, -29), today];
+  const month = today.slice(0, 7);
+  if (when === 'this-month') return [`${month}-01`, today];
+  if (when === 'last-month') {
+    const last = addMonths(month, -1);
+    return [`${last}-01`, addDays(`${month}-01`, -1)];
+  }
+  const year = Number(today.slice(0, 4));
+  if (when === 'this-year') return [`${year}-01-01`, today];
+  if (when === 'last-year') return [`${year - 1}-01-01`, `${year - 1}-12-31`];
   return dayRange(when) ?? [when, when];
 }
 
@@ -260,7 +273,17 @@ export function contains(card: Card, has: Contains): boolean {
 export const SORT_LABEL: Record<BaseSort, string> = { written: 'Oldest first', newest: 'Newest first', edited: 'Recently edited', due: 'Due date' };
 export const STATUS_LABEL: Record<TodoStatus, string> = { open: 'Open', done: 'Done', today: 'Due today', upcoming: 'Upcoming', undated: 'No date', waiting: 'Waiting' };
 export const TYPE_LABEL: Record<EntryType, string> = { note: 'Notes', todo: 'Todos', stack: 'Stacks' };
-export const WHEN_LABEL: Record<string, string> = { today: 'Written today', week: 'Past 7 days', month: 'Past 30 days' };
+/** The presets, in the order the date picker offers them. */
+export const WHEN_LABEL: Record<string, string> = {
+  today: 'Today',
+  yesterday: 'Yesterday',
+  week: 'Past 7 days',
+  month: 'Past 30 days',
+  'this-month': 'This month',
+  'last-month': 'Last month',
+  'this-year': 'This year',
+  'last-year': 'Last year',
+};
 
 /** The group a sort orders by, if it's a group sort and the group is still there. */
 export function sortGroup(sort: StreamSort | undefined, groups: TagGroup[]): TagGroup | undefined {

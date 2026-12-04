@@ -1,55 +1,69 @@
 import NotesKit
 import SwiftUI
 
-/// This account's vaults, as the web app's Vaults page: a new one, hidden ones opened by their PIN, and each one's
-/// settings and people.
+/// Spaces and folders, as the web's: two lists, the spaces (New space first, each to its settings, Open a hidden space
+/// last) and the folders (New folder first, each to its page), every form on a page of its own.
 struct VaultsPage: View {
     @Environment(AppModel.self) private var model
-    @State private var name = ""
-    @State private var pin = ""
-    @State private var encrypt = true
-    @State private var hiddenPin = ""
-    @State private var recoveryKey: String?
-    @State private var working = false
-    @State private var message: String?
+    /// What's open over the lists. Kept here rather than in the phone's navigation path, which holds pages only.
+    @State private var route: Route?
+
+    enum Route: Hashable, Identifiable {
+        case space(String), newSpace, hidden, folder(String?)
+        var id: Self { self }
+    }
 
     var body: some View {
         Form {
             Section {
-                Text("A space decides who can see a note. Use tags for topics.").foregroundStyle(Theme.muted)
+                row("New space", "plus", accent: true) { route = .newSpace }
                 ForEach(model.shownVaults) { vault in
-                    NavigationLink(value: vault.id) {
-                        HStack(spacing: 10) {
-                            Image(systemName: vault.isPrivate ? "lock" : "doc.text").foregroundStyle(Theme.muted).frame(width: 20)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(vault.name).fontWeight(.semibold)
-                                Text(state(vault)).font(.caption).foregroundStyle(Theme.muted)
-                            }
-                        }
-                    }
+                    row(vault.name, vault.isPrivate ? "lock" : "doc.text", detail: state(vault)) { route = .space(vault.id) }
                 }
-            }
-            ChatFoldersSection()
-            Section("New space") {
-                TextField("Space name", text: $name)
-                PinField("PIN (optional, makes it private)", text: $pin)
-                if !pin.isEmpty { Toggle("Encrypt end to end", isOn: $encrypt) }
-                Button("Create space", action: create).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || working)
+                row("Open a hidden space", "lock", quiet: true) { route = .hidden }
+            } header: {
+                Text("Spaces")
+            } footer: {
+                Text("A space decides who can see a note. Use tags for topics.")
             }
             Section {
-                PinField("PIN", text: $hiddenPin, onSubmit: openHidden)
-                Button("Unlock", action: openHidden).disabled(hiddenPin.isEmpty)
+                row("New folder", "plus", accent: true) { route = .folder(nil) }
+                ForEach(model.chatFolders) { f in
+                    row(f.name, "folder", detail: "\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "space" : "spaces")") { route = .folder(f.id) }
+                }
             } header: {
-                Text("Hidden spaces")
+                Text("Folders")
             } footer: {
-                Text("A hidden space stays out of the app until its PIN is entered here.")
+                Text("Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.")
             }
-            if let message { Text(message).foregroundStyle(Theme.alert) }
         }
         .formStyle(.grouped)
         .navigationTitle("Spaces and folders")
-        .navigationDestination(for: String.self) { id in VaultDetail(id: id) }
-        .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
+        .navigationDestination(item: $route) { route in
+            switch route {
+            case .space(let id): VaultDetail(id: id)
+            case .newSpace: NewSpacePage { self.route = nil }
+            case .hidden: HiddenSpacePage { self.route = nil }
+            case .folder(let id): FolderPage(id: id) { self.route = nil }
+            }
+        }
+    }
+
+    /// A row that opens a page, with its icon, a line under its name, and the arrow on the right.
+    private func row(_ title: String, _ icon: String, detail: String? = nil, accent: Bool = false, quiet: Bool = false, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(accent ? Theme.accent : Theme.muted).frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).fontWeight(detail == nil ? .regular : .semibold).foregroundStyle(accent ? Theme.accent : quiet ? Theme.muted : Theme.text)
+                    if let detail { Text(detail).font(.caption).foregroundStyle(Theme.muted) }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// What the list says of a vault, as the web's: how many cards, or that it's locked or needs a PIN, whether it's
@@ -73,6 +87,36 @@ struct VaultsPage: View {
         if let w = vault.waiting, w > 0 { parts.append("\(w) waiting to be let in") }
         return parts.joined(separator: " · ")
     }
+}
+
+/// A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. Back to the list
+/// once made (an encrypted one's recovery key seen first).
+struct NewSpacePage: View {
+    @Environment(AppModel.self) private var model
+    let done: () -> Void
+    @State private var name = ""
+    @State private var pin = ""
+    @State private var encrypt = true
+    @State private var recoveryKey: String?
+    @State private var working = false
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Space name", text: $name)
+                PinField("PIN (optional, makes it private)", text: $pin)
+                if !pin.isEmpty { Toggle("Encrypt end to end", isOn: $encrypt) }
+            }
+            Section {
+                Button("Create space", action: create).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || working)
+                if let message { Text(message).foregroundStyle(Theme.alert) }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("New space")
+        .sheet(id: $recoveryKey, onDismiss: done) { key in RecoveryKeySheet(key: key) }
+    }
 
     private func create() {
         let n = name.trimmingCharacters(in: .whitespaces)
@@ -93,28 +137,104 @@ struct VaultsPage: View {
                     encryption: made.map { .some($0.encryption) }
                 )
                 let vault = try await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes)
-                if let made {
-                    model.repo.keyring.set(vault.id, key: made.key)
-                    recoveryKey = made.recoveryKey
-                }
+                if let made { model.repo.keyring.set(vault.id, key: made.key) }
                 await model.refresh()
                 if !p.isEmpty { await model.open(vault.id) }
                 model.sync?.schedule(after: 0)
-                name = ""
-                pin = ""
-                message = nil
                 model.say("Made \(n)")
+                if let made { recoveryKey = made.recoveryKey } else { done() }
             } catch {
                 message = "That space couldn't be created."
             }
         }
     }
+}
 
-    /// Opens every hidden vault this PIN is for.
-    private func openHidden() {
-        let entered = hiddenPin
-        hiddenPin = ""
-        Task { message = await model.unlockHidden(pin: entered).problem }
+/// A hidden space, out of the app until its PIN is typed here; back to the list once it's open.
+struct HiddenSpacePage: View {
+    @Environment(AppModel.self) private var model
+    let done: () -> Void
+    @State private var pin = ""
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section {
+                PinField("PIN", text: $pin, onSubmit: open)
+                Button("Unlock", action: open).disabled(pin.isEmpty)
+                if let message { Text(message).foregroundStyle(Theme.alert) }
+            } footer: {
+                Text("A hidden space stays out of the app until its PIN is entered here.")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Open a hidden space")
+    }
+
+    private func open() {
+        let entered = pin
+        pin = ""
+        Task {
+            message = await model.unlockHidden(pin: entered).problem
+            if message == nil { done() }
+        }
+    }
+}
+
+/// A folder: its name and its spaces, and Delete; with no `id`, a new one. Synced across the account's devices.
+struct FolderPage: View {
+    @Environment(AppModel.self) private var model
+    let id: String?
+    let done: () -> Void
+    @State private var name = ""
+    @State private var picked: Set<String> = []
+    @State private var loaded = false
+
+    var body: some View {
+        let folder = id.flatMap { id in model.chatFolders.first { $0.id == id } }
+        Form {
+            Section { TextField("Folder name (e.g. Work, Family)…", text: $name) }
+            Section("Spaces in it") {
+                ForEach(model.shownVaults) { v in
+                    Toggle(isOn: Binding(get: { picked.contains(v.id) }, set: { on in if on { picked.insert(v.id) } else { picked.remove(v.id) } })) {
+                        Text(v.name + ((v.members ?? 1) > 1 ? " (\(v.members!) members)" : ""))
+                    }
+                }
+            }
+            Section {
+                Button(folder == nil ? "Add folder" : "Save") { save(folder) }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty)
+                if let folder {
+                    Button("Delete folder", role: .destructive) {
+                        model.saveChatFolders(model.chatFolders.filter { $0.id != folder.id })
+                        model.say("Deleted “\(folder.name)”")
+                        done()
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(folder?.name ?? "New folder")
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            if let folder { name = folder.name; picked = Set(folder.vaultIds) }
+        }
+    }
+
+    private func save(_ folder: ChatFolder?) {
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        guard !clean.isEmpty, !picked.isEmpty else { return }
+        let ids = Array(picked)
+        if let folder {
+            model.saveChatFolders(model.chatFolders.map { $0.id == folder.id ? ChatFolder(id: $0.id, name: clean, vaultIds: ids) : $0 })
+            model.say("Updated “\(clean)”")
+        } else {
+            let fid = "f-\(UUID().uuidString.prefix(8).lowercased())"
+            model.saveChatFolders(model.chatFolders + [ChatFolder(id: fid, name: clean, vaultIds: ids)])
+            model.say("Created folder “\(clean)”")
+        }
+        done()
     }
 }
 

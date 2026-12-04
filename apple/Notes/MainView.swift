@@ -62,8 +62,8 @@ extension MainView {
 
 extension View {
     /// A sheet shown while `id` holds something, for what it names; closing the sheet clears it.
-    func sheet<Content: View>(id: Binding<String?>, @ViewBuilder content: @escaping (String) -> Content) -> some View {
-        sheet(item: Binding(get: { id.wrappedValue.map(SheetID.init) }, set: { id.wrappedValue = $0?.id })) { content($0.id) }
+    func sheet<Content: View>(id: Binding<String?>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping (String) -> Content) -> some View {
+        sheet(item: Binding(get: { id.wrappedValue.map(SheetID.init) }, set: { id.wrappedValue = $0?.id }), onDismiss: onDismiss) { content($0.id) }
     }
 }
 
@@ -744,90 +744,6 @@ struct Sidebar: View {
         // Every entry it's on, archived and templates too, as the web counts.
         let count = model.index.backlinks[tag.id]?.filter { $0.kind == .tag }.count ?? 0
         return row(tag.displayTitle, "tag", tint: tag.color.map(Theme.tint), selected: model.page.filter?.tagId == tag.id, count: count) { go(.journal(StreamFilter(tagId: tag.id))) }
-    }
-}
-
-/// The folders the list of spaces has as tabs, on the page that edits the spaces: each with Edit and Delete, and a form
-/// to add one or change it, as the web's. Synced across all the account's devices.
-struct ChatFoldersSection: View {
-    @Environment(AppModel.self) private var model
-    @State private var editingId: String?
-    @State private var name = ""
-    @State private var picked: Set<String> = []
-
-    var body: some View {
-                if !model.chatFolders.isEmpty {
-                    Section {
-                        ForEach(model.chatFolders) { f in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(f.name)
-                                    Text("\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "space" : "spaces")")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.muted)
-                                }
-                                Spacer()
-                                Button("Edit") {
-                                    editingId = f.id
-                                    name = f.name
-                                    picked = Set(f.vaultIds)
-                                }
-                                .buttonStyle(.borderless)
-                                Button("Delete", role: .destructive) {
-                                    let next = model.chatFolders.filter { $0.id != f.id }
-                                    model.saveChatFolders(next)
-                                    if editingId == f.id { resetForm() }
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    } header: {
-                        Text("Folders")
-                    } footer: {
-                        Text("Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.")
-                    }
-                }
-                Section(editingId == nil ? "New folder" : "Edit folder") {
-                    TextField("Folder name (e.g. Work, Family)…", text: $name)
-                    ForEach(model.shownVaults) { v in
-                        Toggle(isOn: Binding(
-                            get: { picked.contains(v.id) },
-                            set: { on in if on { picked.insert(v.id) } else { picked.remove(v.id) } }
-                        )) {
-                            Text(v.name + ((v.members ?? 1) > 1 ? " (\(v.members!) members)" : ""))
-                        }
-                    }
-                    HStack {
-                        Button(editingId == nil ? "Add folder" : "Save folder") { submit() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty)
-                        if editingId != nil {
-                            Button("Cancel") { resetForm() }.buttonStyle(.bordered)
-                        }
-                    }
-                }
-    }
-
-    private func resetForm() {
-        editingId = nil
-        name = ""
-        picked = []
-    }
-
-    private func submit() {
-        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
-        guard !clean.isEmpty, !picked.isEmpty else { return }
-        let ids = Array(picked)
-        if let editingId {
-            let next = model.chatFolders.map { $0.id == editingId ? ChatFolder(id: $0.id, name: clean, vaultIds: ids) : $0 }
-            model.saveChatFolders(next)
-            model.say("Updated “\(clean)”")
-        } else {
-            let id = "f-\(UUID().uuidString.prefix(8).lowercased())"
-            model.saveChatFolders(model.chatFolders + [ChatFolder(id: id, name: clean, vaultIds: ids)])
-            model.say("Created folder “\(clean)”")
-        }
-        resetForm()
     }
 }
 

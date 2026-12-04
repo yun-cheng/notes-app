@@ -33,7 +33,7 @@ object DeviceUnlock {
     private fun name(userId: String, vaultId: String) = "$userId:$vaultId"
     private fun alias(userId: String, vaultId: String) = "dev.notesapp.notes.vault.$userId.$vaultId"
 
-    class NeedsPin : Exception("Open the vault first.")
+    class NeedsPin : Exception("Open the space first.")
     class Failed : Exception("Fingerprint couldn't be set up on this device.")
 
     /** Whether the phone can check a fingerprint (or another strong biometric) at all. */

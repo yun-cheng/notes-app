@@ -69,7 +69,7 @@ struct JournalView: View {
     private var title: String {
         if filter.archived { return "Archive" }
         if filter.template { return "Templates" }
-        if let vault = filter.vaultId { return model.vault(vault)?.name ?? "Vault" }
+        if let vault = filter.vaultId { return model.vault(vault)?.name ?? "Space" }
         if let tag = filter.tagId { return model.card(tag)?.displayTitle ?? "Tag" }
         if filter.status == .today { return "Today" }
         return "Journal"
@@ -414,7 +414,7 @@ struct JournalView: View {
                 } else if model.viewOnly {
                     ViewOnlyBar()
                 } else if let v = filter.vaultId.flatMap({ model.vault($0) }), !v.canPost {
-                    Text(v.chat?.onlyAdminsPost == true && v.role != .viewer ? "Only admins can post in this vault." : "You have view-only access to this vault.")
+                    Text(v.chat?.onlyAdminsPost == true && v.role != .viewer ? "Only admins can post in this space." : "You have view-only access to this space.")
                         .font(.callout)
                         .foregroundStyle(Theme.muted)
                         .frame(maxWidth: .infinity)
@@ -699,9 +699,9 @@ struct JournalView: View {
                 }
                 .help("Notifications: \(vault.notify?.describe() ?? "All messages")")
                 Button { showRoomInfo = true } label: {
-                    Label("Room info & controls", systemImage: "info.circle")
+                    Label("About this space", systemImage: "info.circle")
                 }
-                .help("Room info, people & admin controls")
+                .help("About this space: people, notifications and admin settings")
             }
             Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
                 .keyboardShortcut("/", modifiers: [])

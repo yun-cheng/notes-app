@@ -52,7 +52,7 @@ enum DeviceUnlock {
             switch self {
             case .cancelled: nil
             case .failed: "\(DeviceUnlock.name) couldn't be set up on this device."
-            case .needsPin: "Open the vault first."
+            case .needsPin: "Open the space first."
             }
         }
     }

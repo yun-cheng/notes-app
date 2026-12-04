@@ -385,7 +385,7 @@ struct CommandPalette: View {
         Page.destinations.map { d in Command(id: d.title, icon: d.icon) { model.page = d.page } } + [
             Command(id: "Undo", icon: "arrow.uturn.backward") { model.undo() },
             Command(id: "Redo", icon: "arrow.uturn.forward") { model.redo() },
-            Command(id: "Lock private vaults", icon: "lock") { model.lockAll() },
+            Command(id: "Lock private spaces", icon: "lock") { model.lockAll() },
         ]
     }
 

@@ -108,7 +108,7 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
         Icon(Icons.Outlined.Lock, null, Modifier.size(40.dp), tint = Theme.muted)
         Text("${vault.name} is private", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Theme.text)
-        Text(if (useRecoveryKey) "Enter the recovery key you saved when the vault was encrypted." else "Enter its PIN to open it on this device.", color = Theme.muted, textAlign = TextAlign.Center)
+        Text(if (useRecoveryKey) "Enter the recovery key you saved when the space was encrypted." else "Enter its PIN to open it on this device.", color = Theme.muted, textAlign = TextAlign.Center)
         PinField(pin, { pin = it }, if (useRecoveryKey) "Recovery key" else "PIN", ::unlock, Modifier.widthIn(max = 300.dp))
         problem?.let { Text(it, color = Theme.alert) }
         Button(onClick = ::unlock, enabled = pin.isNotEmpty() && !working) {
@@ -132,7 +132,7 @@ fun RecoveryKeySheet(key: String, dismiss: () -> Unit) {
         Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Theme.bg).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Icon(Icons.Outlined.Key, null, Modifier.size(36.dp), tint = Theme.accent)
             Text("Save this recovery key", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Theme.text)
-            Text("It's the only way into this vault if the PIN is forgotten. It isn't stored anywhere, and won't be shown again.", color = Theme.muted, textAlign = TextAlign.Center)
+            Text("It's the only way into this space if the PIN is forgotten. It isn't stored anywhere, and won't be shown again.", color = Theme.muted, textAlign = TextAlign.Center)
             androidx.compose.foundation.text.selection.SelectionContainer {
                 // Four groups to a line, so a group never breaks.
                 val groups = key.split("-")
@@ -211,7 +211,7 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
                 name = ""; pin = ""; message = null
                 model.say("Made $n")
             } catch (_: Exception) {
-                message = "That vault couldn't be created."
+                message = "That space couldn't be created."
             }
             working = false
         }
@@ -223,22 +223,22 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
         model.scope.launch { message = model.unlockHidden(entered).problem }
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Vaults", openDrawer, filters = false, eye = false)
+        TopBar("Spaces", openDrawer, filters = false, eye = false)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            FormSection("Vaults") {
-                FormText("A vault decides who can see a note. Use tags for topics.")
+            FormSection("Spaces") {
+                FormText("A space decides who can see a note. Use tags for topics.")
                 model.shownVaults.forEach { v ->
                     FormDivider()
                     FormRow(v.name, vaultState(model, v), Modifier.clickable { detail = v.id }) { Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted) }
                 }
             }
-            FormSection("New vault") {
-                FormField(name, { name = it }, "Vault name")
+            FormSection("New space") {
+                FormField(name, { name = it }, "Space name")
                 PinField(pin, { pin = it }, "PIN (optional, makes it private)")
                 if (pin.isNotEmpty()) SwitchRow("Encrypt end to end", encrypt) { encrypt = it }
-                FormButton(if (working) "Making…" else "Create vault", enabled = name.isNotBlank() && !working, onClick = ::create)
+                FormButton(if (working) "Making…" else "Create space", enabled = name.isNotBlank() && !working, onClick = ::create)
             }
-            FormSection("Hidden vaults", "A hidden vault stays out of the app until its PIN is entered here.") {
+            FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered here.") {
                 PinField(hiddenPin, { hiddenPin = it }, onDone = ::openHidden)
                 FormButton("Unlock", enabled = hiddenPin.isNotEmpty(), onClick = ::openHidden)
             }
@@ -289,13 +289,13 @@ fun VaultDetail(id: String, back: () -> Unit) {
                 !vault.isPrivate && owner && encryptNew -> step("Encrypting…") { recoveryKey = crypt.encrypt(vault, next) }
                 else -> step("Saving…") {
                     crypt.save(vault, VaultChanges(pin = hashPin(next)))
-                    model.say(if (vault.isPrivate) "PIN changed" else if (owner) "Vault is private" else "Locked with your PIN")
+                    model.say(if (vault.isPrivate) "PIN changed" else if (owner) "Space is private" else "Locked with your PIN")
                 }
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             if (admin) FormSection("Name") {
-                FormField(name, { name = it }, "Vault name")
+                FormField(name, { name = it }, "Space name")
                 FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
             }
             if (!vault.isWithheld && ((vault.members ?: 1) > 1 || vault.chat != null)) {
@@ -304,7 +304,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
                     val norm = next.normalized()
                     change(VaultChanges(chat = norm, clearChat = norm == null), done)
                 }
-                if (admin) FormSection("Room controls") {
+                if (admin) FormSection("Admin settings") {
                     FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
                     FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
                         saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
@@ -331,7 +331,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
                         if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
                         chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
                     )
-                    if (chat.description != null || rules.isNotEmpty()) FormSection("Room info") {
+                    if (chat.description != null || rules.isNotEmpty()) FormSection("About this space") {
                         chat.description?.let { FormText(it, muted = false) }
                         if (rules.isNotEmpty()) FormText(rules.joinToString(" · "))
                     }
@@ -340,7 +340,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
             FormSection(if (owner) "Lock" else "Your lock") {
                 if (vault.isEncrypted) FormText(
                     if (vault.isMemberCopy) "End-to-end encrypted. Your PIN holds your copy of its key."
-                    else "End-to-end encrypted. Only devices where the PIN is entered${if ((vault.members ?: 1) > 1) ", yours or that of someone you let in," else ""} can read this vault.",
+                    else "End-to-end encrypted. Only devices where the PIN is entered${if ((vault.members ?: 1) > 1) ", yours or that of someone you let in," else ""} can read this space.",
                 )
                 if (vault.isMemberCopy && vault.encryption["member"].isNull) {
                     // A member who hasn't asked for its key yet.
@@ -372,7 +372,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
                     change(VaultChanges(members_need_pin = on), if (on) "Members need a PIN" else "Members need no PIN")
                 }
                 if (vault.isPrivate) {
-                    SwitchRow("Hide this vault until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
+                    SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
                     if (DeviceUnlock.available(context)) {
                         SwitchRow("Unlock with fingerprint on this device", deviceOn) { on ->
                             if (!on) { DeviceUnlock.turnOff(context, model.accountId, vault.id); deviceOn = false; return@SwitchRow }
@@ -381,11 +381,11 @@ fun VaultDetail(id: String, back: () -> Unit) {
                                 deviceOn = try { DeviceUnlock.turnOn(activity, vault, model.accountId, model.repo.keyring.key(vault.id)) } catch (e: Exception) { model.say(e.message ?: "Fingerprint couldn't be set up on this device."); false }
                             }
                         }
-                        FormText("Anyone with a fingerprint enrolled on it can then open this vault, and family members often have theirs enrolled.")
+                        FormText("Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled.")
                     }
                     if (vault.id !in model.lockedVaults) FormButton("Lock now") { model.lock(vault.id) }
                     when {
-                        vault.isMemberCopy -> FormText("Your PIN holds your copy of its key, so it can be changed but not removed. To give the vault up, leave it.")
+                        vault.isMemberCopy -> FormText("Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.")
                         !owner && vault.needsMemberPins -> FormText("Its owner asks everyone in it to keep a PIN on it, so yours can be changed but not removed.")
                         else -> FormButton("Remove PIN…", enabled = busy == null, color = Theme.alert) { confirmRemove = true }
                     }
@@ -399,7 +399,7 @@ fun VaultDetail(id: String, back: () -> Unit) {
                         MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
                         for (k in listOf("read", "write")) MenuCheck(label[k]!!, vault.ai_access == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
                     }
-                    FormText("Private vaults default to off and don't follow your account default.")
+                    FormText("Private spaces default to off and don't follow your account default.")
                 } else {
                     val current = vault.aiAccessSetting
                     val defaultLabel = if (vault.ai_access_override == null) "Default (${label[vault.ai_access] ?: "Off"})" else "Default"
@@ -418,15 +418,15 @@ fun VaultDetail(id: String, back: () -> Unit) {
         }
         recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null } }
         if (confirmStop) Confirm("Stop encrypting ${vault.name}?", "Its cards, photos and files will be stored readable again, still locked by its PIN.", "Stop encrypting", { confirmStop = false }) {
-            step("Decrypting…") { VaultEncryption(model).decrypt(vault, keepPin = true); model.say("Vault is no longer encrypted") }
+            step("Decrypting…") { VaultEncryption(model).decrypt(vault, keepPin = true); model.say("Space is no longer encrypted") }
         }
         if (confirmRemove) Confirm(
             "Remove the PIN from ${vault.name}?", if (vault.isEncrypted) "Its cards, photos and files will be decrypted and stored readable again." else "It won't be private any more.", "Remove PIN", { confirmRemove = false }, destructive = true,
         ) {
             DeviceUnlock.turnOff(context, model.accountId, vault.id)
             deviceOn = false
-            if (vault.isEncrypted) step("Decrypting…") { VaultEncryption(model).decrypt(vault); model.say("Vault is no longer private") }
-            else change(VaultChanges(clearPin = true), if (owner) "Vault is no longer private" else "Your PIN is removed")
+            if (vault.isEncrypted) step("Decrypting…") { VaultEncryption(model).decrypt(vault); model.say("Space is no longer private") }
+            else change(VaultChanges(clearPin = true), if (owner) "Space is no longer private" else "Your PIN is removed")
         }
     }
 }
@@ -487,10 +487,10 @@ fun VaultPeopleSection(vault: Vault) {
         if (vault.isEncrypted && m.key?.given == false) s += " · Asked for its key"
         return s
     }
-    val footer = if (!vault.isAdmin) null else if (vault.isEncrypted) "Everyone here sees every card in this vault once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
-    else "Everyone here sees every card in this vault${if (vault.needsMemberPins) ", once they've locked it with a PIN of their own" else ""}. To share just one card, use Share on that card."
+    val footer = if (!vault.isAdmin) null else if (vault.isEncrypted) "Everyone here sees every card in this space once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
+    else "Everyone here sees every card in this space${if (vault.needsMemberPins) ", once they've locked it with a PIN of their own" else ""}. To share just one card, use Share on that card."
     FormSection("People", footer) {
-        if (offline) FormText("Connect to the internet to see who can see this vault.")
+        if (offline) FormText("Connect to the internet to see who can see this space.")
         for (m in people?.members ?: emptyList()) {
             val canManage = m.user_id != model.accountId && m.role != "owner" && (vault.isOwner || (vault.isAdmin && m.role != "admin"))
             FormRow(m.name + if (m.user_id == model.accountId) " (you)" else "", detail(m)) {
@@ -533,7 +533,7 @@ fun VaultPeopleSection(vault: Vault) {
         if (vault.isEncrypted && key != null && (people?.members?.size ?: 0) > 1) {
             FormText("Its key's code here is ${VaultKeys.vaultKeyCode(key, vault.id)}. Everyone let in sees the same code. Compare it once with ${if (vault.isOwner) "each of them" else "its owner"}.")
         }
-        if (!vault.isOwner) FormButton("Leave this vault", color = Theme.alert) { confirmLeave = true }
+        if (!vault.isOwner) FormButton("Leave this space", color = Theme.alert) { confirmLeave = true }
     }
     if (confirmFirst) Confirm("Share ${vault.name}?", "Everything in ${vault.name} will be visible to $email${if (vault.isEncrypted) " once you let them in" else ""}.", "Share", { confirmFirst = false }, confirm = ::add)
     if (confirmLeave) Confirm("Leave ${vault.name}?", "Its cards will be removed from your devices.", "Leave", { confirmLeave = false }, destructive = true) {

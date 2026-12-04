@@ -125,7 +125,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     val title = when {
         filter.archived -> "Archive"
         filter.template -> "Templates"
-        filter.vaultId != null -> model.vault(filter.vaultId!!)?.name ?: "Vault"
+        filter.vaultId != null -> model.vault(filter.vaultId!!)?.name ?: "Space"
         filter.tagId != null -> model.card(filter.tagId!!)?.displayTitle ?: "Tag"
         filter.status == StreamFilter.TodoStatus.today -> "Today"
         else -> "Journal"
@@ -195,7 +195,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                     )
                 }
                 IconButton(onClick = { showRoomInfo = true }) {
-                    Icon(Icons.Outlined.Info, "Room info & controls", tint = Theme.text)
+                    Icon(Icons.Outlined.Info, "About this space", tint = Theme.text)
                 }
             }
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
@@ -417,7 +417,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (activeVault.chat?.onlyAdminsPost == true && activeVault.role != "viewer") "Only admins can post in this vault." else "You have view-only access to this vault.",
+                            if (activeVault.chat?.onlyAdminsPost == true && activeVault.role != "viewer") "Only admins can post in this space." else "You have view-only access to this space.",
                             fontSize = 13.sp,
                             color = Theme.muted,
                         )
@@ -566,7 +566,7 @@ fun FilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, pickDates: () -
             }
             if (templates) ToggleChip("Templates", filter.template) { set(filter.copy(template = !filter.template)) }
             filter.tagId?.let { SetChip(model.card(it)?.displayTitle ?: "Tag", Icons.Outlined.Label) { set(filter.copy(tagId = null)) } }
-            filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Vault", Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
+            filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
             if (filter.archived) SetChip("Archived", Icons.Outlined.Archive) { set(filter.copy(archived = false)) }
         }
         HorizontalDivider(color = Theme.line)

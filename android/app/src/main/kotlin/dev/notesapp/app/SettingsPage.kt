@@ -150,7 +150,7 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 FormButton("Add another account") { model.addingAccount = true }
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
-            FormSection("Backup", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private vault first to include it.") {
+            FormSection("Backup", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
                 FormButton("Download backup", onClick = ::exportBackup)
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
                 FormButton("Export as Markdown", onClick = ::exportMarkdown)
@@ -159,7 +159,7 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
             }
             FormSection("Reminders & notifications") {
-                FormText("Notifications on this device for due todos and new messages or replies in shared vaults (configure mute, throttle, and quiet hours per shared vault). Waiting todos don't remind. This is set for each device.")
+                FormText("Notifications on this device for due todos and new messages or replies in shared spaces (configure mute, throttle, and quiet hours per shared space). Waiting todos don't remind. This is set for each device.")
                 FormRow("This device") {
                     if (remindersOn) {
                         TextButton(onClick = { Reminders.test(context); model.say("Sent a test reminder") }) { Text("Send a test") }
@@ -201,7 +201,7 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 ChoiceRow("Copy as", styles[Settings.copyStyle] ?: "Rich text") { close -> for ((k, l) in styles) MenuCheck(l, Settings.copyStyle == k) { Settings.copyAs(k); close() } }
                 ChoiceRow("Paste as", pasteChoice.label) { close -> for (p in PasteStyle.entries) MenuCheck(p.label, Settings.pasteStyle == p.key) { Settings.pasteAs(p.key); close() } }
             }
-            FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the vault's owner.") {
+            FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
                 if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
                 drive?.let { d ->
                     when {
@@ -227,7 +227,7 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 val waiting = Attachments.pending.size
                 if (waiting > 0) FormText("$waiting ${if (waiting == 1) "photo or file is" else "photos and files are"} waiting to upload.")
             }
-            FormSection("AI apps", "Claude and other AI apps can read and edit vaults you open to them. In the app, add a custom connector with this address.") {
+            FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
                 FormRow("Connector address")
                 SelectionContainer { Text(model.api.mcpUrl, Modifier.padding(horizontal = 16.dp), fontFamily = Theme.mono, fontSize = 13.sp, color = Theme.text) }
                 FormButton("Copy address") { clipboard.setText(AnnotatedString(model.api.mcpUrl)); model.say("Copied") }
@@ -235,7 +235,7 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                 val ownedOpen = model.vaults.filter { it.isOwner && !it.isPrivate }
                 val ownedConfigurable = model.vaults.filter { it.isOwner && !it.isEncrypted && (!it.isPrivate || it.id !in model.lockedVaults) }
                 val shownDefault = defaultAiAccess ?: ownedOpen.firstOrNull { it.ai_access_override == null }?.ai_access ?: "off"
-                ChoiceRow("Default for open vaults", aiLabels[shownDefault] ?: "Off") { close ->
+                ChoiceRow("Default for open spaces", aiLabels[shownDefault] ?: "Off") { close ->
                     for ((k, l) in aiLabels) MenuCheck(l, shownDefault == k) {
                         close()
                         if (savingAiDefault) return@MenuCheck
@@ -253,8 +253,8 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                         }
                     }
                 }
-                FormText("Applies to every unlocked vault you own, including new ones, unless you choose otherwise below. Private vaults default to off; end-to-end encrypted vaults are always off.")
-                if (ownedConfigurable.size > 6) FormField(aiVaultFilter, { aiVaultFilter = it }, "Filter vaults…")
+                FormText("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
+                if (ownedConfigurable.size > 6) FormField(aiVaultFilter, { aiVaultFilter = it }, "Filter spaces…")
                 val q = aiVaultFilter.trim().lowercase()
                 val shownVaults = if (q.isEmpty()) ownedConfigurable else ownedConfigurable.filter { it.name.lowercase().contains(q) }
                 val defaultLabel = "Default (${aiLabels[shownDefault] ?: "Off"})"
@@ -302,13 +302,13 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                         }
                     }
                 }
-                if (q.isNotEmpty() && shownVaults.isEmpty()) FormText("No vault matches \"$aiVaultFilter\".")
+                if (q.isNotEmpty() && shownVaults.isEmpty()) FormText("No space matches \"$aiVaultFilter\".")
                 val lockedPrivateCount = model.vaults.count { it.isOwner && it.isPrivate && !it.isEncrypted && it.id in model.lockedVaults && !it.hidden }
-                if (lockedPrivateCount > 0) FormText("$lockedPrivateCount ${if (lockedPrivateCount == 1) "locked private vault" else "locked private vaults"} — unlock ${if (lockedPrivateCount == 1) "it" else "them"} first to change AI access (off by default).")
+                if (lockedPrivateCount > 0) FormText("$lockedPrivateCount ${if (lockedPrivateCount == 1) "locked private space" else "locked private spaces"} — unlock ${if (lockedPrivateCount == 1) "it" else "them"} first to change AI access (off by default).")
                 val encryptedCount = model.vaults.count { it.isEncrypted && !(it.hidden && it.id in model.lockedVaults) }
-                if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted vault is" else "encrypted vaults are"} always off.")
+                if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted space is" else "encrypted spaces are"} always off.")
                 val sharedOpen = model.vaults.filter { !it.isOwner && !it.isPrivate && !it.isWithheld && it.ai_access != "off" }
-                if (sharedOpen.isNotEmpty()) FormText("Shared vaults open to AI (read only): " + sharedOpen.joinToString(", ") { it.name } + ".")
+                if (sharedOpen.isNotEmpty()) FormText("Shared spaces open to AI (read only): " + sharedOpen.joinToString(", ") { it.name } + ".")
                 for (app in apps ?: emptyList()) FormRow(app.name, app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet") {
                     TextButton(onClick = { model.scope.launch { runCatching { model.api.disconnectAiApp(app.id) }; reload++ } }) { Text("Disconnect") }
                 }
@@ -333,10 +333,10 @@ fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
     FullScreen("Delete account", dismiss) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             FormSection {
-                FormText("This deletes your account and everything in the vaults you own, on the server and on your devices. It can't be undone.", muted = false)
+                FormText("This deletes your account and everything in the spaces you own, on the server and on your devices. It can't be undone.", muted = false)
                 summary?.let { s ->
                     for (v in s.vaults) FormText("${v.name}: ${v.cards} ${if (v.cards == 1) "entry" else "entries"}${if (v.others > 0) ", shared with ${v.others} ${if (v.others == 1) "person" else "people"} who'll lose it" else ""}")
-                    if (s.joined > 0) FormText("You'll also leave ${s.joined} ${if (s.joined == 1) "vault" else "vaults"} of other people.")
+                    if (s.joined > 0) FormText("You'll also leave ${s.joined} ${if (s.joined == 1) "space" else "spaces"} of other people.")
                 }
                 FormButton("Export as Markdown first", onClick = onExport)
             }

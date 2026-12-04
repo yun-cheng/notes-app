@@ -97,7 +97,7 @@ object Reminders {
     fun channel(c: Context) {
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Due todos", NotificationManager.IMPORTANCE_DEFAULT))
-        nm.createNotificationChannel(NotificationChannel(MESSAGES_CHANNEL, "Shared vault messages", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(MESSAGES_CHANNEL, "Shared space messages", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     /** Fires a local OS notification for a newly received shared-vault message or reply. */

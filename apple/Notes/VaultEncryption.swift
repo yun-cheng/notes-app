@@ -12,7 +12,7 @@ struct VaultEncryption {
     var api: ServerAPI { model.api }
 
     struct NeedsPin: LocalizedError {
-        var errorDescription: String? { "Lock the vault and open it with its PIN first." }
+        var errorDescription: String? { "Lock the space and open it with its PIN first." }
     }
 
     struct OutOfReach: LocalizedError {

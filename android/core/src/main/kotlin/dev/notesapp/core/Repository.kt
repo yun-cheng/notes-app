@@ -181,7 +181,7 @@ class Repository(
     private fun defaultVaultId(): String {
         val vaults = store.listVaults()
         mainVaultId?.let { id -> if (vaults.any { it.id == id }) return id }
-        return vaults.minByOrNull { it.created_at }?.id ?: throw IllegalStateException("No vault yet. Sync first.")
+        return vaults.minByOrNull { it.created_at }?.id ?: throw IllegalStateException("No space yet. Sync first.")
     }
 
     private fun newCard(id: String?, vaultId: String?, createdAt: Long?, fields: JsonObject): Card {

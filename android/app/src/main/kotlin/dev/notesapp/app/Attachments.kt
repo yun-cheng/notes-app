@@ -253,7 +253,7 @@ object Attachments {
         var item = item0.copy(account = model.accountId)
         var key: ByteArray? = null
         if (seal ?: (model.vault(vaultId)?.isEncrypted == true)) {
-            key = model.repo.keyring.key(vaultId) ?: throw AddError("Open the vault first.")
+            key = model.repo.keyring.key(vaultId) ?: throw AddError("Open the space first.")
             item = item.copy(sealed = true)
         }
         val facts = AttachmentSeal.Facts(item.mime, data.size, item.fileName, item.width, item.height, item.duration)

@@ -624,7 +624,7 @@ struct BatchBar: View {
                         tool("square.stack", "Stack", cards.contains(where: \.isStack) ? "Put them in the stack picked with them" : "Stack them: one entry holding them, in an order of their own") { stack(cards) }
                     }
                     if !pinnable.isEmpty {
-                        tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the vault" : "Pin to the top of the vault", active: allPinned) {
+                        tool(allPinned ? "pin.slash" : "pin", allPinned ? "Unpin" : "Pin", allPinned ? "Unpin from the top of the space" : "Pin to the top of the space", active: allPinned) {
                             model.pin(pinnable, !allPinned)
                         }
                     }

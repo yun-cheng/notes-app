@@ -61,7 +61,7 @@ class VaultEncryption(private val model: AppModel) {
     private val repo get() = model.repo
     private val api get() = model.api
 
-    class NeedsPin : Exception("Lock the vault and open it with its PIN first.")
+    class NeedsPin : Exception("Lock the space and open it with its PIN first.")
     class OutOfReach(count: Int) : Exception("${if (count == 1) "A photo or file" else "$count photos or files"} in it can't be fetched now. Try again when you're online.")
 
     companion object { fun encryptingName(vaultId: String) = "encrypting:$vaultId" }
@@ -243,7 +243,7 @@ fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
 /** What went wrong with a vault change, in a sentence. */
 fun vaultProblem(e: Throwable) = when (e) {
     is VaultEncryption.NeedsPin, is VaultEncryption.OutOfReach -> e.message!!
-    is ApiError.Offline -> "Connect to the internet to change a vault."
+    is ApiError.Offline -> "Connect to the internet to change a space."
     else -> "That didn't work. Try again."
 }
 

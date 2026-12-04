@@ -32,13 +32,13 @@ struct TagsPage: View {
                 }
             }
             Section {
-                Text("A tag is kept to the vaults you pick: it's offered only on entries there, and everyone in them has it. One for all vaults is offered everywhere, and only you see it.")
+                Text("A tag is kept to the spaces you pick: it's offered only on entries there, and everyone in them has it. One for all spaces is offered everywhere, and only you see it.")
                     .foregroundStyle(Theme.muted)
                 HStack {
                     TextField("", text: $newTag, prompt: Text("New tag")).labelsHidden().onSubmit(makeTag)
                     Picker("Where the new tag can go", selection: Binding(get: { newTagVault }, set: { pickedVault = $0 })) {
                         ForEach(TagEdits.homes(model)) { Text($0.name).tag($0.id) }
-                        Text("All vaults").tag("")
+                        Text("All spaces").tag("")
                     }
                     .labelsHidden().fixedSize()
                     Button(action: makeTag) { Image(systemName: "plus") }.disabled(newTag.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityLabel("Add tag")
@@ -112,10 +112,10 @@ enum TagEdits {
                     for v in besides where !shared.contains(v) { _ = try await api.share(tag.id, vaultId: v, role: .edit) }
                 }
                 await model.sync?.sync()
-                let names = next.map { $0.compactMap { model.vault($0)?.name }.joined(separator: ", ") } ?? "all vaults"
+                let names = next.map { $0.compactMap { model.vault($0)?.name }.joined(separator: ", ") } ?? "all spaces"
                 model.say("\(tag.title) is offered in \(names)")
             } catch {
-                model.say(error as? APIError == .offline ? "Offering a tag in more than one vault needs a connection." : "That didn't work. A new tag can go in more vaults once it has synced.")
+                model.say(error as? APIError == .offline ? "Offering a tag in more than one space needs a connection." : "That didn't work. A new tag can go in more spaces once it has synced.")
             }
         }
     }
@@ -154,9 +154,9 @@ struct TagRow: View {
             Spacer()
             Menu {
                 if !tag.keptToVault || vaults == nil {
-                    Button("All vaults ✓") {}
+                    Button("All spaces ✓") {}
                 } else {
-                    Button("All vaults") { TagEdits.setVaults(tag, nil, model: model) }
+                    Button("All spaces") { TagEdits.setVaults(tag, nil, model: model) }
                 }
                 Divider()
                 ForEach(TagEdits.homes(model)) { v in
@@ -173,7 +173,7 @@ struct TagRow: View {
                     }
                 }
             } label: {
-                Text(vaults?.compactMap { model.vault($0)?.name }.joined(separator: ", ") ?? "All vaults").font(.caption)
+                Text(vaults?.compactMap { model.vault($0)?.name }.joined(separator: ", ") ?? "All spaces").font(.caption)
             }
             .menuStyle(.button).fixedSize()
             if let group {

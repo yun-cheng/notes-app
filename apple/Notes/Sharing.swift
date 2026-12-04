@@ -32,13 +32,13 @@ struct SharePanel: View {
             }
             if home?.isEncrypted == true {
                 // The server shares nothing from an encrypted vault; the web says only that it didn't work.
-                Text("This entry is in an encrypted vault, so it can be shared only by sharing the vault.").foregroundStyle(Theme.muted)
+                Text("This entry is in an encrypted space, so it can be shared only by sharing the space.").foregroundStyle(Theme.muted)
             } else if let failed {
                 Text(failed).foregroundStyle(Theme.alert)
             }
             if isPrivate && !confirmed && home?.isEncrypted != true {
                 Section {
-                    Text("This card is in a private vault. Whoever you share it with can read it without your PIN.")
+                    Text("This card is in a private space. Whoever you share it with can read it without your PIN.")
                     Button("I understand, continue") { confirmed = true }
                 }
             }
@@ -62,17 +62,17 @@ struct SharePanel: View {
                 }
                 let others = model.vaults.filter { $0.id != card?.vaultId && !$0.isEncrypted && !$0.isWithheld && !model.lockedVaults.contains($0.id) }
                 if !others.isEmpty {
-                    Section("A vault's members") {
+                    Section("A space's members") {
                         HStack {
                             Picker("", selection: $target) {
-                                Text("Choose a vault").tag("")
+                                Text("Choose a space").tag("")
                                 ForEach(others) { v in Text(v.name + (v.members.map { " (\(people($0)))" } ?? "")).tag(v.id) }
                             }
                             .labelsHidden()
                             Picker("", selection: $vaultRole) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
                         }
                         if let chosen = others.first(where: { $0.id == target }) {
-                            Text("This card is in \(home?.name ?? "its vault")\(home?.members.map { " (\(people($0)))" } ?? ""). Share it with \(chosen.name)\(chosen.members.map { " (\(people($0)))" } ?? "")?")
+                            Text("This card is in \(home?.name ?? "its space")\(home?.members.map { " (\(people($0)))" } ?? ""). Share it with \(chosen.name)\(chosen.members.map { " (\(people($0)))" } ?? "")?")
                             Button("Share with \(chosen.name)") {
                                 let name = chosen.name
                                 changeVault(chosen.id, vaultRole, done: "Shared with \(name)")

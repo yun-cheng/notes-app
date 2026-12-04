@@ -109,9 +109,9 @@ fun setTagVaults(tag: Card, next: List<String>?, model: AppModel) {
                 for (v in besides) if (v !in shared) api.share(tag.id, vaultId = v, role = "edit")
             }
             model.sync?.sync()
-            model.say("${tag.title} is offered in ${next?.mapNotNull { model.vault(it)?.name }?.joinToString(", ") ?: "all vaults"}")
+            model.say("${tag.title} is offered in ${next?.mapNotNull { model.vault(it)?.name }?.joinToString(", ") ?: "all spaces"}")
         } catch (e: Exception) {
-            model.say(if (e is ApiError.Offline) "Offering a tag in more than one vault needs a connection." else "That didn't work. A new tag can go in more vaults once it has synced.")
+            model.say(if (e is ApiError.Offline) "Offering a tag in more than one space needs a connection." else "That didn't work. A new tag can go in more spaces once it has synced.")
         }
     }
 }
@@ -162,11 +162,11 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
                 FormButton("Add group", enabled = newGroup.isNotBlank(), onClick = ::makeGroup)
             }
             FormSection(if (groups.groups.isEmpty()) "Tags" else "Other tags") {
-                FormText("A tag is kept to the vaults you pick: it's offered only on entries there, and everyone in them has it. One for all vaults is offered everywhere, and only you see it.")
+                FormText("A tag is kept to the spaces you pick: it's offered only on entries there, and everyone in them has it. One for all spaces is offered everywhere, and only you see it.")
                 FormField(newTag, { newTag = it }, "New tag", onDone = ::makeTag)
-                ChoiceRow("Where the new tag can go", model.vault(newTagVault)?.name ?: "All vaults") { close ->
+                ChoiceRow("Where the new tag can go", model.vault(newTagVault)?.name ?: "All spaces") { close ->
                     for (v in tagHomes(model)) MenuCheck(v.name, newTagVault == v.id) { pickedVault = v.id; close() }
-                    MenuCheck("All vaults", newTagVault.isEmpty()) { pickedVault = ""; close() }
+                    MenuCheck("All spaces", newTagVault.isEmpty()) { pickedVault = ""; close() }
                 }
                 FormButton("Add tag", enabled = newTag.isNotBlank(), onClick = ::makeTag)
                 FormDivider()
@@ -225,7 +225,7 @@ fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
             if (tag.pinned) Icon(Icons.Outlined.PushPin, "Pinned to the sidebar", Modifier.size(16.dp), tint = Theme.muted)
             Column(Modifier.weight(1f)) {
                 Text(tag.displayTitle, color = Theme.text, fontWeight = FontWeight.SemiBold)
-                Text((if (count == 1) "1 entry" else "$count entries") + " · " + (vaults?.mapNotNull { model.vault(it)?.name }?.joinToString(", ") ?: "All vaults"), fontSize = 12.sp, color = Theme.muted)
+                Text((if (count == 1) "1 entry" else "$count entries") + " · " + (vaults?.mapNotNull { model.vault(it)?.name }?.joinToString(", ") ?: "All spaces"), fontSize = 12.sp, color = Theme.muted)
             }
             if (group != null) {
                 Icon(Icons.Outlined.KeyboardArrowUp, "Move up", Modifier.size(28.dp).clickable(enabled = group.members.first().id != tag.id) { members(moveMember(group.members.map { it.id }, tag.id, -1)) }, tint = Theme.muted)
@@ -235,7 +235,7 @@ fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
         }
         DropdownMenu(menu, { menu = false }, Modifier.align(Alignment.TopEnd)) {
             DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; editing = tag.title })
-            DropdownMenuItem(text = { Text("Vaults…") }, onClick = { menu = false; vaultsMenu = true })
+            DropdownMenuItem(text = { Text("Spaces…") }, onClick = { menu = false; vaultsMenu = true })
             DropdownMenuItem(text = { Text(if (tag.pinned) "Unpin from the sidebar" else "Pin to the sidebar") }, onClick = { menu = false; model.update(tag.id) { c -> c.with("pinned", j(!tag.pinned)) } })
             if (group != null) DropdownMenuItem(text = { Text("Take out of the group (the tag stays)") }, onClick = { menu = false; members(group.members.map { it.id }.filter { it != tag.id }) })
             if (model.canManage(tag)) DropdownMenuItem(text = { Text("Move to Trash", color = Theme.alert) }, onClick = {
@@ -245,7 +245,7 @@ fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
             })
         }
         DropdownMenu(vaultsMenu, { vaultsMenu = false }, Modifier.align(Alignment.TopEnd)) {
-            MenuCheck("All vaults", !tag.keptToVault || vaults == null) { vaultsMenu = false; if (tag.keptToVault && vaults != null) setTagVaults(tag, null, model) }
+            MenuCheck("All spaces", !tag.keptToVault || vaults == null) { vaultsMenu = false; if (tag.keptToVault && vaults != null) setTagVaults(tag, null, model) }
             HorizontalDivider()
             for (v in tagHomes(model)) {
                 val on = vaults?.contains(v.id) == true

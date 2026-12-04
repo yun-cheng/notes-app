@@ -236,7 +236,7 @@ private fun DayAgenda(day: String, all: List<Span>, modifier: Modifier) {
         model.scope.launch {
             when (model.save(EntryParser.parseEntries(typed, model.today, allTodos = true), SaveOptions(due = day))) {
                 is SaveResult.Saved -> if (text == typed) text = ""
-                is SaveResult.Unlock -> model.say("Unlock the vault first.")
+                is SaveResult.Unlock -> model.say("Unlock the space first.")
                 else -> {}
             }
         }

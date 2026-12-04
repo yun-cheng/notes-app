@@ -79,7 +79,7 @@ struct EntrySheet: View {
         if let card = model.card(id) {
             content(card)
         } else {
-            ContentUnavailableView("Not here", systemImage: "questionmark.square.dashed", description: Text("This entry isn't on this device, or its vault is locked."))
+            ContentUnavailableView("Not here", systemImage: "questionmark.square.dashed", description: Text("This entry isn't on this device, or its space is locked."))
                 #if os(macOS)
                 .frame(height: 240)
                 #endif
@@ -498,7 +498,7 @@ struct SheetBar: View {
                 .padding(.horizontal, 8).frame(height: 28)
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
             }
-            .help("Vaults")
+            .help("Spaces")
             .padding(.leading, 4)
         }
     }
@@ -792,7 +792,7 @@ struct VaultPicker: View {
                     }
                 }
             }
-            .navigationTitle("Vaults")
+            .navigationTitle("Spaces")
         }
     }
 }

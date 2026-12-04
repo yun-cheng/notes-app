@@ -85,7 +85,7 @@ struct SettingsPage: View {
             } header: {
                 Text("Backup")
             } footer: {
-                Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private vault first to include it.")
+                Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
             }
             Section {
                 Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
@@ -145,7 +145,7 @@ struct SettingsPage: View {
             } header: {
                 Text("Photos and files")
             } footer: {
-                Text("Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the vault's owner.")
+                Text("Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.")
             }
             Section {
                 LabeledContent("Connector address") {
@@ -155,14 +155,14 @@ struct SettingsPage: View {
                 let ownedOpen = model.vaults.filter { $0.isOwner && !$0.isPrivate }
                 let ownedConfigurable = model.vaults.filter { $0.isOwner && !$0.isEncrypted && (!$0.isPrivate || !model.lockedVaults.contains($0.id)) }
                 let shownDefault = defaultAiAccess ?? ownedOpen.first(where: { $0.ai_access_override == nil })?.ai_access ?? .off
-                Picker("Default for open vaults", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
+                Picker("Default for open spaces", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
                     ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
                 }
                 .disabled(savingAiDefault)
-                Text("Applies to every unlocked vault you own, including new ones, unless you choose otherwise below. Private vaults default to off; end-to-end encrypted vaults are always off.")
+                Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
                     .font(.caption).foregroundStyle(Theme.muted)
                 if ownedConfigurable.count > 6 {
-                    TextField("Filter vaults…", text: $aiVaultFilter)
+                    TextField("Filter spaces…", text: $aiVaultFilter)
                 }
                 let q = aiVaultFilter.trimmingCharacters(in: .whitespaces).lowercased()
                 let shownVaults = q.isEmpty ? ownedConfigurable : ownedConfigurable.filter { $0.name.lowercased().contains(q) }
@@ -186,21 +186,21 @@ struct SettingsPage: View {
                     }
                 }
                 if !q.isEmpty && shownVaults.isEmpty {
-                    Text("No vault matches “\(aiVaultFilter)”.").foregroundStyle(Theme.muted)
+                    Text("No space matches “\(aiVaultFilter)”.").foregroundStyle(Theme.muted)
                 }
                 let lockedPrivateCount = model.vaults.filter { $0.isOwner && $0.isPrivate && !$0.isEncrypted && model.lockedVaults.contains($0.id) && !$0.hidden }.count
                 if lockedPrivateCount > 0 {
-                    Text("\(lockedPrivateCount) \(lockedPrivateCount == 1 ? "locked private vault" : "locked private vaults") — unlock \(lockedPrivateCount == 1 ? "it" : "them") first to change AI access (off by default).")
+                    Text("\(lockedPrivateCount) \(lockedPrivateCount == 1 ? "locked private space" : "locked private spaces") — unlock \(lockedPrivateCount == 1 ? "it" : "them") first to change AI access (off by default).")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 let encryptedCount = model.vaults.filter { $0.isEncrypted && !($0.hidden && model.lockedVaults.contains($0.id)) }.count
                 if encryptedCount > 0 {
-                    Text("\(encryptedCount) \(encryptedCount == 1 ? "encrypted vault is" : "encrypted vaults are") always off.")
+                    Text("\(encryptedCount) \(encryptedCount == 1 ? "encrypted space is" : "encrypted spaces are") always off.")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 let sharedOpen = model.vaults.filter { !$0.isOwner && !$0.isPrivate && !$0.isWithheld && $0.ai_access != .off }
                 if !sharedOpen.isEmpty {
-                    Text("Shared vaults open to AI (read only): " + sharedOpen.map(\.name).joined(separator: ", ") + ".")
+                    Text("Shared spaces open to AI (read only): " + sharedOpen.map(\.name).joined(separator: ", ") + ".")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 ForEach(apps ?? []) { app in
@@ -218,7 +218,7 @@ struct SettingsPage: View {
             } header: {
                 Text("AI apps")
             } footer: {
-                Text("Claude and other AI apps can read and edit vaults you open to them. In the app, add a custom connector with this address.")
+                Text("Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.")
             }
             Section {
                 Button("Delete account…", role: .destructive) { deleting = true }
@@ -280,7 +280,7 @@ struct SettingsPage: View {
             try await VaultEncryption(model: model).save(vault, VaultChanges(ai_access: next))
             model.say("AI access changed")
         } catch {
-            model.say((error as? APIError == .offline) ? "Connect to the internet to change a vault." : "That change couldn't be saved.")
+            model.say((error as? APIError == .offline) ? "Connect to the internet to change a space." : "That change couldn't be saved.")
         }
     }
 
@@ -364,12 +364,12 @@ struct DeleteAccountSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("This deletes your account and everything in the vaults you own, on the server and on your devices. It can't be undone.")
+                    Text("This deletes your account and everything in the spaces you own, on the server and on your devices. It can't be undone.")
                     if let summary {
                         ForEach(summary.vaults) { v in
                             Text("\(v.name): \(v.cards) \(v.cards == 1 ? "entry" : "entries")\(v.others > 0 ? ", shared with \(v.others) \(v.others == 1 ? "person" : "people") who'll lose it" : "")")
                         }
-                        if summary.joined > 0 { Text("You'll also leave \(summary.joined) \(summary.joined == 1 ? "vault" : "vaults") of other people.") }
+                        if summary.joined > 0 { Text("You'll also leave \(summary.joined) \(summary.joined == 1 ? "space" : "spaces") of other people.") }
                     }
                     Button("Export as Markdown first") { onExport() }
                 }

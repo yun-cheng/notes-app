@@ -110,7 +110,7 @@ class Keyring {
     fun forget(vaultId: String) { keys.remove(vaultId) }
     fun forgetAll() = keys.clear()
 
-    class Locked : Exception("This vault is locked on this device.")
+    class Locked : Exception("This space is locked on this device.")
 
     fun encode(payload: kotlinx.serialization.json.JsonObject, id: String, vaultId: String): String {
         val text = payload.sortedText()

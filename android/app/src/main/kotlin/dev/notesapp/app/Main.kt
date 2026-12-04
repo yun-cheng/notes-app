@@ -238,7 +238,7 @@ val destinations = listOf(
     Destination("archive", "Archive", Icons.Outlined.Archive, Page.Journal(StreamFilter(archived = true))),
     Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash),
     Destination("tags", "All tags", Icons.Outlined.Label, Page.Tags, listed = false),
-    Destination("vaults", "Manage vaults", Icons.Outlined.Layers, Page.Vaults, listed = false),
+    Destination("vaults", "Manage spaces", Icons.Outlined.Layers, Page.Vaults, listed = false),
     Destination("settings", "Backup & settings", Icons.Outlined.Tune, Page.Settings, listed = false),
     Destination("search", "Search", Icons.Outlined.Search, Page.Search, listed = false),
 )
@@ -366,7 +366,7 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
                                     .clickable { showFolders = true }
                                     .padding(horizontal = 7.dp, vertical = 4.dp),
                             ) {
-                                Icon(Icons.Outlined.Add, "Manage chat folders", Modifier.size(14.dp), tint = Theme.muted)
+                                Icon(Icons.Outlined.Add, "Manage folders", Modifier.size(14.dp), tint = Theme.muted)
                             }
                         }
                     }
@@ -396,7 +396,7 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
                     }
                     if (filteredVaults.isEmpty()) {
                         item(key = "folder-empty") {
-                            Text("No vaults in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
+                            Text("No spaces in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
                         }
                     }
                     item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
@@ -410,7 +410,7 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SidebarTabButton(
-                "Vaults", Icons.Outlined.Layers, activeTab == "vaults",
+                "Spaces", Icons.Outlined.Layers, activeTab == "vaults",
                 badge = totalUnread, dot = activeTab != "vaults" && totalUnread == 0 && filter?.vaultId != null,
                 modifier = Modifier.weight(1f),
             ) { Settings.sidebarTabAs("vaults") }
@@ -611,7 +611,7 @@ private fun ChatVaultRow(
         }
         DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
             DropdownMenuItem(
-                text = { Text(if (pinned) "Unpin vault" else "Pin vault") },
+                text = { Text(if (pinned) "Unpin space" else "Pin space") },
                 leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
                 onClick = { menuOpen = false; onPinToggle() },
             )
@@ -632,10 +632,10 @@ private fun ChatFoldersDialog(visibleVaults: List<dev.notesapp.core.Vault>, onDi
 
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Chat folders") },
+        title = { Text("Folders") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Group vaults and shared rooms into custom tabs. Synced across all your devices.", fontSize = 12.sp, color = Theme.muted)
+                Text("Group spaces and shared rooms into custom tabs. Synced across all your devices.", fontSize = 12.sp, color = Theme.muted)
                 for (f in model.chatFolders) {
                     Row(
                         Modifier
@@ -647,7 +647,7 @@ private fun ChatFoldersDialog(visibleVaults: List<dev.notesapp.core.Vault>, onDi
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(f.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
-                            Text("${f.vaultIds.size} ${if (f.vaultIds.size == 1) "vault" else "vaults"}", fontSize = 12.sp, color = Theme.muted)
+                            Text("${f.vaultIds.size} ${if (f.vaultIds.size == 1) "space" else "spaces"}", fontSize = 12.sp, color = Theme.muted)
                         }
                         androidx.compose.material3.TextButton(onClick = { editingId = f.id; name = f.name; picked = f.vaultIds.toSet() }) { Text("Edit") }
                         androidx.compose.material3.TextButton(onClick = {
@@ -775,7 +775,7 @@ fun AccountBadge(onPick: () -> Unit) {
             DropdownMenuItem(text = { Text("Add another account") }, onClick = { open = false; model.addingAccount = true; onPick() })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Backup & settings") }, onClick = { open = false; model.page = Page.Settings; onPick() })
-            if (model.openVaults.isNotEmpty()) DropdownMenuItem(text = { Text("Lock private vaults") }, onClick = { open = false; model.lockAll() })
+            if (model.openVaults.isNotEmpty()) DropdownMenuItem(text = { Text("Lock private spaces") }, onClick = { open = false; model.lockAll() })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Sign out", color = Theme.alert) }, onClick = { open = false; model.signOut() })
         }
@@ -894,7 +894,7 @@ fun TopBar(title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, f
             if (openDrawer != null) {
                 if (filters) {
                     val narrowed = (model.page as? Page.Journal)?.filter?.let { it.tagId != null || it.vaultId != null } == true
-                    androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and vaults", tint = if (narrowed) Theme.accent else Theme.text) }
+                    androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and spaces", tint = if (narrowed) Theme.accent else Theme.text) }
                 }
                 AccountButton()
             }

@@ -30,7 +30,7 @@ public enum VaultOps {
     public static func spaceName(_ name: String?) -> String {
         let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var out = ""
-        for ch in trimmed.isEmpty ? "Untitled vault" : trimmed {
+        for ch in trimmed.isEmpty ? "Untitled space" : trimmed {
             if out.utf16.count + String(ch).utf16.count > 80 { break }
             out.append(ch)
         }

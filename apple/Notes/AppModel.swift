@@ -839,7 +839,7 @@ enum Page: Hashable {
         .init(key: "templates", title: "Templates", icon: "doc.on.doc", page: .journal(StreamFilter(template: true)), listed: false),
         .init(key: "trash", title: "Trash", icon: "trash", page: .trash),
         .init(key: "tags", title: "All tags", icon: "tag", page: .tags, listed: false),
-        .init(key: "vaults", title: "Manage vaults", icon: "square.stack.3d.up", page: .vaults, listed: false),
+        .init(key: "vaults", title: "Manage spaces", icon: "square.stack.3d.up", page: .vaults, listed: false),
         .init(key: "settings", title: "Backup & settings", icon: "slider.horizontal.3", page: .settings, listed: false),
     ]
 

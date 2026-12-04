@@ -165,7 +165,7 @@ final class Attachments {
             switch self {
             case .notAPicture: "That isn't a picture this app can read."
             case .tooBig(let s): s
-            case .locked: "Open the vault first."
+            case .locked: "Open the space first."
             }
         }
     }

@@ -734,7 +734,7 @@ struct AddToStackRow: View {
             case .saved:
                 text = ""
             case .unlock:
-                model.say("Unlock the vault first.")
+                model.say("Unlock the space first.")
             case .nothing:
                 break
             }
@@ -935,7 +935,7 @@ struct VaultLabel: View {
         let ids = [card.vaultId] + (model.sharedInto[card.id] ?? [])
         let vaults = ids.compactMap { model.vault($0) }
         if vaults.isEmpty {
-            if model.vault(card.vaultId) == nil { Label("Shared with you", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon).help("Shared with you from someone else's vault") }
+            if model.vault(card.vaultId) == nil { Label("Shared with you", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon).help("Shared with you from someone else's space") }
         } else if model.vaults.count > 1, !(model.page.filter?.vaultId != nil && vaults.count < 2) {
             HStack(spacing: 3) {
                 ForEach(Array(vaults.enumerated()), id: \.element.id) { i, v in

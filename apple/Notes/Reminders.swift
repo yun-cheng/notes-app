@@ -114,7 +114,7 @@ struct RemindersSettings: View {
 
     var body: some View {
         Section {
-            Text("Notifications on this device for due todos and new messages or replies in shared vaults (configure mute, throttle, and quiet hours per shared vault). Waiting todos don't remind. This is set for each device.")
+            Text("Notifications on this device for due todos and new messages or replies in shared spaces (configure mute, throttle, and quiet hours per shared space). Waiting todos don't remind. This is set for each device.")
                 .foregroundStyle(Theme.muted)
             HStack {
                 Text("This device")
@@ -188,7 +188,7 @@ struct VaultNotifySection: View {
             }
 
             if vault.isEncrypted {
-                Text("End-to-end encrypted vaults notify without revealing message text, so replies-only isn't available.")
+                Text("End-to-end encrypted spaces notify without revealing message text, so replies-only isn't available.")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
@@ -338,7 +338,7 @@ struct VaultNotifySheet: View {
                     }
                 }
             } else {
-                ContentUnavailableView("Vault not found", systemImage: "bell.slash")
+                ContentUnavailableView("Space not found", systemImage: "bell.slash")
             }
         }
         #if os(macOS)

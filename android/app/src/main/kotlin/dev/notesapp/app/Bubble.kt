@@ -737,7 +737,7 @@ fun AddToStackRow(stack: Card) {
         model.scope.launch {
             when (model.save(entries, opts)) {
                 is dev.notesapp.core.SaveResult.Saved -> text = ""
-                is dev.notesapp.core.SaveResult.Unlock -> model.say("Unlock the vault first.")
+                is dev.notesapp.core.SaveResult.Unlock -> model.say("Unlock the space first.")
                 dev.notesapp.core.SaveResult.Nothing -> {}
             }
         }

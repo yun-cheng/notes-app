@@ -194,7 +194,7 @@ public actor Repository {
         let vaults = try store.listVaults()
         if let id = mainVaultId, vaults.contains(where: { $0.id == id }) { return id }
         if let first = vaults.sorted(by: { $0.created_at < $1.created_at }).first { return first.id }
-        throw DatabaseError(description: "No vault yet. Sync first.")
+        throw DatabaseError(description: "No space yet. Sync first.")
     }
 
     /// Creation times never repeat, so entries saved together keep the order they were typed in. An entry written

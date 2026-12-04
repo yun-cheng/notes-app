@@ -95,7 +95,7 @@ struct EntryMenu: View {
             }
         }
         Section {
-            if model.canManage(card) { Button { model.panel = .vaults(card.id) } label: { Label("Vaults…", systemImage: "tray.2") } }
+            if model.canManage(card) { Button { model.panel = .vaults(card.id) } label: { Label("Spaces…", systemImage: "tray.2") } }
             let currentStack = model.index.stackOf[card.id]
             let targetStacks = (!card.isStack && !card.deleted && !model.viewOnly)
                 ? model.index.live.filter { $0.isStack && !$0.archived && $0.id != currentStack && model.canEdit($0) }

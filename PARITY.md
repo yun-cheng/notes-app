@@ -2,7 +2,7 @@
 
 The desktop web app is the standard. Each row is one thing the web app does, and how the Mac app, the iPhone app and
 the Android app do it. The phone apps are held to the web app on a phone where its two layouts differ (a tap opens, a
-long press picks, Tags and vaults and the account's picture take the sidebar's place).
+long press picks, Tags and spaces and the account's picture take the sidebar's place).
 
 - ✅ the same
 - ⚠️ there, but different (the note says how)
@@ -194,7 +194,7 @@ _Last checked 2026-12-03._
 
 | Web behavior | Mac | iPhone | Android | How |
 |---|---|---|---|---|
-| Vaults are called spaces in everything people read (New space, Spaces, Tags and spaces, Move to space…); Chat folders are Folders; a shared space's Room info and Room controls are About this space and Admin settings (since 2026-12-04) | ❌ says vault | ❌ says vault | ❌ says vault | T |
+| Vaults are called spaces in everything people read (New space, Spaces, Tags and spaces, Move to space…); Chat folders are Folders; a shared space's Room info and Room controls are About this space and Admin settings (since 2026-12-04) | ✅ (since 2026-12-04) | ✅ (since 2026-12-04) | ✅ (since 2026-12-04) | C |
 | Vaults page: each vault with its count and its state (Locked, Encrypted, Needs your PIN, waiting to be let in); Create vault (works offline, synced before cards when back online); Hidden vaults: Unlock | ✅ (offline since 2026-12-03) | ✅ (offline since 2026-12-03) | ✅ (offline since 2026-12-03) | C |
 | A vault's page: its entries with New note here, then Settings: Rename, Make private, Encrypt end to end, AI access on non-encrypted vaults (Default/Off/Read/Read and write on open vaults; Off by default/Read/Read and write on PIN-locked non-encrypted vaults) — all work offline and sync when back online; People with their roles (Can edit, Can view and comment), Remove, Share | ✅ (offline vault & AI updates since 2026-12-03) | ✅ (offline vault & AI updates since 2026-12-03) | ✅ (offline vault & AI updates since 2026-12-03) | C |
 | A private vault: a PIN lock, Change PIN, Remove PIN, Hide this vault until it is unlocked | ✅ | ✅ | ✅ | C |

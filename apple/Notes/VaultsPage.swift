@@ -16,7 +16,7 @@ struct VaultsPage: View {
     var body: some View {
         Form {
             Section {
-                Text("A vault decides who can see a note. Use tags for topics.").foregroundStyle(Theme.muted)
+                Text("A space decides who can see a note. Use tags for topics.").foregroundStyle(Theme.muted)
                 ForEach(model.shownVaults) { vault in
                     NavigationLink(value: vault.id) {
                         HStack(spacing: 10) {
@@ -29,24 +29,24 @@ struct VaultsPage: View {
                     }
                 }
             }
-            Section("New vault") {
-                TextField("Vault name", text: $name)
+            Section("New space") {
+                TextField("Space name", text: $name)
                 PinField("PIN (optional, makes it private)", text: $pin)
                 if !pin.isEmpty { Toggle("Encrypt end to end", isOn: $encrypt) }
-                Button("Create vault", action: create).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || working)
+                Button("Create space", action: create).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || working)
             }
             Section {
                 PinField("PIN", text: $hiddenPin, onSubmit: openHidden)
                 Button("Unlock", action: openHidden).disabled(hiddenPin.isEmpty)
             } header: {
-                Text("Hidden vaults")
+                Text("Hidden spaces")
             } footer: {
-                Text("A hidden vault stays out of the app until its PIN is entered here.")
+                Text("A hidden space stays out of the app until its PIN is entered here.")
             }
             if let message { Text(message).foregroundStyle(Theme.alert) }
         }
         .formStyle(.grouped)
-        .navigationTitle("Vaults")
+        .navigationTitle("Spaces")
         .navigationDestination(for: String.self) { id in VaultDetail(id: id) }
         .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
     }
@@ -104,7 +104,7 @@ struct VaultsPage: View {
                 message = nil
                 model.say("Made \(n)")
             } catch {
-                message = "That vault couldn't be created."
+                message = "That space couldn't be created."
             }
         }
     }
@@ -126,7 +126,7 @@ struct RecoveryKeySheet: View {
         VStack(spacing: 16) {
             Image(systemName: "key.fill").font(.largeTitle).foregroundStyle(Theme.accent)
             Text("Save this recovery key").font(.title2.bold())
-            Text("It's the only way into this vault if the PIN is forgotten. It isn't stored anywhere, and won't be shown again.")
+            Text("It's the only way into this space if the PIN is forgotten. It isn't stored anywhere, and won't be shown again.")
                 .multilineTextAlignment(.center).foregroundStyle(Theme.muted)
             Text(key).font(.title3.monospaced()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding().background(RoundedRectangle(cornerRadius: 10).fill(Theme.sunken))
             HStack {
@@ -164,7 +164,7 @@ struct VaultDetail: View {
                 if admin {
                     Section("Name") {
                         HStack {
-                            TextField("Vault name", text: $name)
+                            TextField("Space name", text: $name)
                             Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
                                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
                         }
@@ -198,7 +198,7 @@ struct VaultDetail: View {
                         Text("AI apps")
                     } footer: {
                         if vault.isPrivate {
-                            Text("Private vaults default to off and don't follow your account default.")
+                            Text("Private spaces default to off and don't follow your account default.")
                         }
                     }
                 }
@@ -217,7 +217,7 @@ struct VaultDetail: View {
             }
             .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
             .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
-                Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Vault is no longer encrypted") } }
+                Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Space is no longer encrypted") } }
             } message: {
                 Text("Its cards, photos and files will be stored readable again, still locked by its PIN.")
             }
@@ -235,7 +235,7 @@ struct VaultDetail: View {
     private func roomControls(_ vault: Vault) -> some View {
         let chat = vault.chat ?? Vault.ChatSettings()
         if vault.isAdmin {
-            Section("Room controls") {
+            Section("Admin settings") {
                 HStack {
                     TextField("Room description or topic…", text: $roomDescription)
                     Button("Save") {
@@ -282,7 +282,7 @@ struct VaultDetail: View {
                 (chat.slowModeSeconds ?? 0) > 0 ? "Slow mode: \(chat.slowModeSeconds!)s" : nil,
             ].compactMap { $0 }
             if chat.description != nil || !rules.isEmpty {
-                Section("Room info") {
+                Section("About this space") {
                     if let desc = chat.description { Text(desc).foregroundStyle(Theme.muted) }
                     if !rules.isEmpty { Text(rules.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted) }
                 }
@@ -296,7 +296,7 @@ struct VaultDetail: View {
         if vault.isEncrypted {
             Text(vault.isMemberCopy
                 ? "End-to-end encrypted. Your PIN holds your copy of its key."
-                : "End-to-end encrypted. Only devices where the PIN is entered\((vault.members ?? 1) > 1 ? ", yours or that of someone you let in," : "") can read this vault.")
+                : "End-to-end encrypted. Only devices where the PIN is entered\((vault.members ?? 1) > 1 ? ", yours or that of someone you let in," : "") can read this space.")
                 .font(.callout).foregroundStyle(Theme.muted)
         }
         if vault.isMemberCopy && vault.encryption?["member"]?.isNull != false {
@@ -326,16 +326,16 @@ struct VaultDetail: View {
             Toggle("Everyone in it needs a PIN of their own to see it", isOn: Binding(get: { vault.needsMemberPins }, set: { on in change(vault, VaultChanges(members_need_pin: on), done: on ? "Members need a PIN" : "Members need no PIN") }))
         }
         if vault.isPrivate {
-            Toggle("Hide this vault until it is unlocked", isOn: Binding(get: { vault.hidden }, set: { on in change(vault, VaultChanges(hidden: on), done: on ? "Hidden" : "No longer hidden") }))
+            Toggle("Hide this space until it is unlocked", isOn: Binding(get: { vault.hidden }, set: { on in change(vault, VaultChanges(hidden: on), done: on ? "Hidden" : "No longer hidden") }))
             if DeviceUnlock.available, let userId = model.account?.id {
                 Toggle(isOn: Binding(get: { deviceOn }, set: { on in setDevice(vault, userId: userId, on: on) })) {
                     Text("Unlock with \(DeviceUnlock.name) on this device")
-                    Text("Anyone whose \(DeviceUnlock.name == "Face ID" ? "face" : "finger") this device knows can then open this vault, and family members often have theirs set up.")
+                    Text("Anyone whose \(DeviceUnlock.name == "Face ID" ? "face" : "finger") this device knows can then open this space, and family members often have theirs set up.")
                 }
             }
             if !model.lockedVaults.contains(vault.id) { Button("Lock now") { model.lock(vault.id) } }
             if vault.isMemberCopy {
-                Text("Your PIN holds your copy of its key, so it can be changed but not removed. To give the vault up, leave it.").font(.caption).foregroundStyle(Theme.muted)
+                Text("Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.").font(.caption).foregroundStyle(Theme.muted)
             } else if !owner && vault.needsMemberPins {
                 Text("Its owner asks everyone in it to keep a PIN on it, so yours can be changed but not removed.").font(.caption).foregroundStyle(Theme.muted)
             } else {
@@ -349,7 +349,7 @@ struct VaultDetail: View {
         Task {
             defer { busy = nil }
             do { try await work() } catch {
-                model.say((error as? LocalizedError)?.errorDescription ?? (error as? APIError == .offline ? "Connect to the internet to change a vault." : "That didn't work. Try again."))
+                model.say((error as? LocalizedError)?.errorDescription ?? (error as? APIError == .offline ? "Connect to the internet to change a space." : "That didn't work. Try again."))
             }
         }
     }
@@ -370,7 +370,7 @@ struct VaultDetail: View {
         } else if !vault.isPrivate && vault.isOwner && encryptNew {
             step("Encrypting…") { recoveryKey = try await crypt.encrypt(vault, pin: next) }
         } else {
-            change(vault, VaultChanges(pin: .some(VaultPin.hash(next))), done: vault.isPrivate ? "PIN changed" : vault.isOwner ? "Vault is private" : "Locked with your PIN")
+            change(vault, VaultChanges(pin: .some(VaultPin.hash(next))), done: vault.isPrivate ? "PIN changed" : vault.isOwner ? "Space is private" : "Locked with your PIN")
         }
     }
 
@@ -404,9 +404,9 @@ struct VaultDetail: View {
     private func removePin(_ vault: Vault) {
         if let userId = model.account?.id { DeviceUnlock.turnOff(userId, vault.id) }
         if vault.isEncrypted {
-            step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault); model.say("Vault is no longer private") }
+            step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault); model.say("Space is no longer private") }
         } else {
-            change(vault, VaultChanges(pin: .some(nil)), done: vault.isOwner ? "Vault is no longer private" : "Your PIN is removed")
+            change(vault, VaultChanges(pin: .some(nil)), done: vault.isOwner ? "Space is no longer private" : "Your PIN is removed")
         }
     }
 }
@@ -426,7 +426,7 @@ struct VaultPeopleSection: View {
 
     var body: some View {
         Section {
-            if offline { Text("Connect to the internet to see who can see this vault.").foregroundStyle(Theme.muted) }
+            if offline { Text("Connect to the internet to see who can see this space.").foregroundStyle(Theme.muted) }
             ForEach(people?.members ?? []) { m in
                 let canManage = m.user_id != model.accountId && m.role != .owner && (vault.isOwner || (vault.isAdmin && m.role != .admin))
                 HStack {
@@ -481,14 +481,14 @@ struct VaultPeopleSection: View {
                 Text("Its key's code here is \(VaultKeys.vaultKeyCode(key, vaultId: vault.id)). Everyone let in sees the same code. Compare it once with \(vault.isOwner ? "each of them" : "its owner").")
                     .font(.caption).foregroundStyle(Theme.muted)
             }
-            if !vault.isOwner { Button("Leave this vault", role: .destructive) { confirmLeave = true } }
+            if !vault.isOwner { Button("Leave this space", role: .destructive) { confirmLeave = true } }
         } header: {
             Text("People")
         } footer: {
             if vault.isOwner {
                 Text(vault.isEncrypted
-                    ? "Everyone here sees every card in this vault once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
-                    : "Everyone here sees every card in this vault\(vault.needsMemberPins ? ", once they've locked it with a PIN of their own" : ""). To share just one card, use Share on that card.")
+                    ? "Everyone here sees every card in this space once you let them in: each sets a PIN of their own, which asks you for its key, sealed for them alone."
+                    : "Everyone here sees every card in this space\(vault.needsMemberPins ? ", once they've locked it with a PIN of their own" : ""). To share just one card, use Share on that card.")
             }
         }
         .task(id: "\(vault.id)|\(vault.isWithheld)|\(vault.lock)") { run { try await $0.vaultPeople(vault.id) } }

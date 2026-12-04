@@ -358,7 +358,7 @@ struct DayAgenda: View {
         Task {
             switch await model.save(entries, SaveOptions(due: day)) {
             case .saved: if text == typed { text = "" }
-            case .unlock: model.say("Unlock the vault first.")
+            case .unlock: model.say("Unlock the space first.")
             case .nothing: break
             }
         }

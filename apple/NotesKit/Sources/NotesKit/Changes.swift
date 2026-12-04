@@ -72,7 +72,7 @@ public enum Changes {
         if has("archived") { return after.archived ? "Archived" : "Unarchived" }
         if has("template") { return after.template ? "Made a template" : "No longer a template" }
         if has("type") { return after.type == .todo ? "Turned into a todo" : "Turned into a note" }
-        if has("vaultId") { return "Moved to another vault" }
+        if has("vaultId") { return "Moved to another space" }
         if has("status") && after.type == .todo { return after.isDone ? "Marked done" : "Reopened" }
         if has("waiting") && after.type == .todo { return after.waiting ? "Marked waiting" : "No longer waiting" }
         if has("content") { return "Edited" }

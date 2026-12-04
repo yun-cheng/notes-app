@@ -52,7 +52,7 @@ struct LibraryFilterRow<Lead: View>: View {
                     Button("Pick dates…") { pickDates = true }
                 }
                 if let tag = filter.tagId { SetChip(label: model.card(tag)?.displayTitle ?? "Tag", icon: "tag") { filter.tagId = nil } }
-                if let vault = filter.vaultId { SetChip(label: model.vault(vault)?.name ?? "Vault", icon: "tray") { filter.vaultId = nil } }
+                if let vault = filter.vaultId { SetChip(label: model.vault(vault)?.name ?? "Space", icon: "tray") { filter.vaultId = nil } }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)

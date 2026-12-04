@@ -63,7 +63,7 @@ object Changes {
             has("archived") -> if (a.archived) "Archived" else "Unarchived"
             has("template") -> if (a.template) "Made a template" else "No longer a template"
             has("type") -> if (a.type == CardType.todo) "Turned into a todo" else "Turned into a note"
-            has("vaultId") -> "Moved to another vault"
+            has("vaultId") -> "Moved to another space"
             has("status") && a.type == CardType.todo -> if (a.isDone) "Marked done" else "Reopened"
             has("waiting") && a.type == CardType.todo -> if (a.waiting) "Marked waiting" else "No longer waiting"
             has("content") -> "Edited"

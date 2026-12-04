@@ -96,12 +96,12 @@ fun SharePanel(id: String) {
         if (home != null) FormText("This card is in ${home.name}${if ((home.members ?: 1) > 1) " (${people(home.members ?: 1)})" else ""}. Sharing it doesn't share the cards it links to.")
         if (home?.isEncrypted == true) {
             // The server shares nothing from an encrypted vault; the web says only that it didn't work.
-            FormText("This entry is in an encrypted vault, so it can be shared only by sharing the vault.")
+            FormText("This entry is in an encrypted space, so it can be shared only by sharing the space.")
             return@Column
         }
         failed?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Theme.alert) }
         if (isPrivate && !confirmed) FormSection {
-            FormText("This card is in a private vault. Whoever you share it with can read it without your PIN.", muted = false)
+            FormText("This card is in a private space. Whoever you share it with can read it without your PIN.", muted = false)
             FormButton("I understand, continue") { confirmed = true }
         }
         if (shares == null || !confirmed) return@Column
@@ -113,12 +113,12 @@ fun SharePanel(id: String) {
             for (i in shares?.invites ?: emptyList()) { FormDivider(); ShareRow(i.email, "invited, sees it after signing up", i.role, { remove("invite", i.email) }) { change(i.email, it) } }
         }
         val others = model.vaults.filter { it.id != card?.vaultId && !it.isEncrypted && !it.isWithheld && it.id !in model.lockedVaults }
-        if (others.isNotEmpty()) FormSection("A vault's members") {
+        if (others.isNotEmpty()) FormSection("A space's members") {
             val chosen = others.firstOrNull { it.id == target }
-            ChoiceRow("Vault", chosen?.name ?: "Choose a vault") { close -> for (v in others) MenuCheck(v.name + (v.members?.let { " (${people(it)})" } ?: ""), target == v.id) { target = v.id; close() } }
-            ChoiceRow("Access for the vault's members", roles.first { it.first == vaultRole }.second) { close -> for ((r, l) in roles) MenuCheck(l, vaultRole == r) { vaultRole = r; close() } }
+            ChoiceRow("Space", chosen?.name ?: "Choose a space") { close -> for (v in others) MenuCheck(v.name + (v.members?.let { " (${people(it)})" } ?: ""), target == v.id) { target = v.id; close() } }
+            ChoiceRow("Access for the space's members", roles.first { it.first == vaultRole }.second) { close -> for ((r, l) in roles) MenuCheck(l, vaultRole == r) { vaultRole = r; close() } }
             if (chosen != null) {
-                FormText("This card is in ${home?.name ?: "its vault"}${home?.members?.let { " (${people(it)})" } ?: ""}. Share it with ${chosen.name}${chosen.members?.let { " (${people(it)})" } ?: ""}?", muted = false)
+                FormText("This card is in ${home?.name ?: "its space"}${home?.members?.let { " (${people(it)})" } ?: ""}. Share it with ${chosen.name}${chosen.members?.let { " (${people(it)})" } ?: ""}?", muted = false)
                 FormButton("Share with ${chosen.name}") { changeVault(chosen.id, vaultRole, "Shared with ${chosen.name}"); target = "" }
             }
             for (v in shares?.vaults ?: emptyList()) {

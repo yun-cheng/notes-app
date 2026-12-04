@@ -18,7 +18,7 @@ struct UnlockView: View {
         VStack(spacing: 16) {
             Image(systemName: "lock.fill").font(.system(size: 40)).foregroundStyle(.secondary)
             Text("\(vault.name) is private").font(.title2.bold())
-            Text(useRecoveryKey ? "Enter the recovery key you saved when the vault was encrypted." : "Enter its PIN to open it on this device.")
+            Text(useRecoveryKey ? "Enter the recovery key you saved when the space was encrypted." : "Enter its PIN to open it on this device.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             PinField(useRecoveryKey ? "Recovery key" : "PIN", text: $pin, onSubmit: unlock)

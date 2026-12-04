@@ -27,7 +27,7 @@ object VaultOps {
      * counts them), cut between whole code points, so a vault made here can always reach it.
      */
     fun spaceName(name: String?): String {
-        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Untitled vault"
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Untitled space"
         if (trimmed.length <= 80) return trimmed
         val end = if (Character.isHighSurrogate(trimmed[79])) 79 else 80
         return trimmed.substring(0, end).trimEnd()

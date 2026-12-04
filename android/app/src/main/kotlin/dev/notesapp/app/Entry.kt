@@ -143,7 +143,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     if (card == null) {
         FullScreen("Not here", dismiss) {
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("This entry isn't on this device, or its vault is locked.", color = Theme.muted)
+                Text("This entry isn't on this device, or its space is locked.", color = Theme.muted)
             }
         }
         return
@@ -558,7 +558,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             trailingIcon = { Switch(card.viewOnly, null) },
         )
         if (model.canManage(card) || (stack != null && edit) || targetStacks.isNotEmpty()) HorizontalDivider()
-        if (model.canManage(card)) item("Vaults…") { model.panel = EntryPanel.Vaults(card.id) }()
+        if (model.canManage(card)) item("Spaces…") { model.panel = EntryPanel.Vaults(card.id) }()
         if (targetStacks.isNotEmpty()) DropdownMenuItem(text = { Text("Add to stack…") }, onClick = { pickingStack = true })
         if (stack != null && edit) item("Take out of the stack") { model.update(stack) { s -> s.withStack((s.stack ?: emptyList()).filter { x -> x != card.id }) } }()
         if (!inSheet) item("Pick") { onPick() }()
@@ -649,7 +649,7 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
     val title = when (panel) {
         is EntryPanel.Tags -> "Tags"
         is EntryPanel.Due -> "Due date"
-        is EntryPanel.Vaults -> "Vaults"
+        is EntryPanel.Vaults -> "Spaces"
         is EntryPanel.Share -> "Share “${model.card(panel.id)?.displayTitle ?: ""}”"
         is EntryPanel.History -> "History"
     }

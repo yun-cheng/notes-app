@@ -113,7 +113,7 @@ fun LibraryFilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, lead: @C
                 DropdownMenuItem(text = { Text("Pick dates…") }, onClick = { close(); pickDates = true })
             }
             filter.tagId?.let { SetChip(model.card(it)?.displayTitle ?: "Tag", androidx.compose.material.icons.Icons.Outlined.Label) { set(filter.copy(tagId = null)) } }
-            filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Vault", androidx.compose.material.icons.Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
+            filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", androidx.compose.material.icons.Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
         }
         HorizontalDivider(color = Theme.line)
     }

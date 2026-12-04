@@ -38,7 +38,7 @@ struct FilterRow: View {
                     SetChip(label: model.card(tag)?.displayTitle ?? "Tag", icon: "tag") { filter.tagId = nil }
                 }
                 if let vault = filter.vaultId {
-                    SetChip(label: model.vault(vault)?.name ?? "Vault", icon: "tray") { filter.vaultId = nil }
+                    SetChip(label: model.vault(vault)?.name ?? "Space", icon: "tray") { filter.vaultId = nil }
                 }
                 if filter.archived { SetChip(label: "Archived", icon: "archivebox") { filter.archived = false } }
             }

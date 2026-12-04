@@ -198,7 +198,7 @@ struct PhoneHeaderButtons: View {
         if status { PageStatus(eye: header.eye) }
         let narrowed = model.page.filter.map { $0.tagId != nil || $0.vaultId != nil } ?? false
         if header.filters {
-            Button(action: header.openFilters) { Label("Tags and vaults", systemImage: "line.3.horizontal.decrease") }
+            Button(action: header.openFilters) { Label("Tags and spaces", systemImage: "line.3.horizontal.decrease") }
                 .tint(narrowed ? Theme.accent : nil)
         }
         AccountButton()
@@ -465,7 +465,7 @@ struct Sidebar: View {
                                         .background(Capsule().stroke(Theme.line, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
-                                .help("Manage chat folders")
+                                .help("Manage folders")
                             }
                             .padding(.vertical, 2)
                         }
@@ -491,7 +491,7 @@ struct Sidebar: View {
                         }
                     }
                     if filteredVaults.isEmpty {
-                        Text("No vaults in this folder.").font(.caption).foregroundStyle(Theme.muted)
+                        Text("No spaces in this folder.").font(.caption).foregroundStyle(Theme.muted)
                     }
                     row(Page.destination("vaults"), quiet: true)
                 }
@@ -499,7 +499,7 @@ struct Sidebar: View {
         }
         .sheet(isPresented: $showFolders) { ChatFoldersSheet() }
         .listStyle(.sidebar)
-        .navigationTitle(phone ? "Tags and vaults" : "Notes")
+        .navigationTitle(phone ? "Tags and spaces" : "Notes")
         #if os(iOS)
         .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
         #endif
@@ -510,7 +510,7 @@ struct Sidebar: View {
             VStack(spacing: 0) {
                 Divider()
                 HStack(spacing: 4) {
-                    sidebarTabButton("vaults", "Vaults", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
+                    sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
                     sidebarTabButton("views", "Views", "doc.text", selected: tab == "views", badge: 0, dot: false)
                     sidebarTabButton("tags", "Tags", "tag", selected: tab == "tags", badge: 0, dot: tab != "tags" && model.page.filter?.tagId != nil)
                 }
@@ -654,7 +654,7 @@ struct Sidebar: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(action: togglePin) {
-                Label(pinned ? "Unpin vault" : "Pin vault", systemImage: pinned ? "pin.slash" : "pin")
+                Label(pinned ? "Unpin space" : "Pin space", systemImage: pinned ? "pin.slash" : "pin")
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -690,7 +690,7 @@ struct ChatFoldersSheet: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(f.name)
-                                    Text("\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "vault" : "vaults")")
+                                    Text("\(f.vaultIds.count) \(f.vaultIds.count == 1 ? "space" : "spaces")")
                                         .font(.caption)
                                         .foregroundStyle(Theme.muted)
                                 }
@@ -732,7 +732,7 @@ struct ChatFoldersSheet: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Chat folders")
+            .navigationTitle("Folders")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
@@ -785,7 +785,7 @@ struct AccountBadge: View {
                     model.page = .settings
                     onPick()
                 }
-                if !model.openVaults.isEmpty { Button("Lock private vaults", action: model.lockAll) }
+                if !model.openVaults.isEmpty { Button("Lock private spaces", action: model.lockAll) }
                 Divider()
                 Button("Sign out", role: .destructive, action: model.signOut)
             } label: {

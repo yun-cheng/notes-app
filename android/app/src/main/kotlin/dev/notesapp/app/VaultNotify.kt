@@ -82,7 +82,7 @@ fun VaultNotifyControls(vault: Vault) {
         }
     }
     if (vault.isEncrypted) {
-        FormText("End-to-end encrypted vaults notify without revealing message text, so replies-only isn't available.")
+        FormText("End-to-end encrypted spaces notify without revealing message text, so replies-only isn't available.")
     }
 
     if (mode != "off") {

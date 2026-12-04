@@ -147,7 +147,7 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
  * a switch: pressed, it narrows to archived entries' changes (the journal's archived entries are the Archive, a page
  * of their own). Dates are picked from a day's heading (`useDatesPicker`); once picked they show here too, pressed to
  * change them or show every day. The folder picked above the list of spaces shows as "In <folder>" with an × (it has
- * no menu), and Clear all takes every filter off when there are several. The order is kept
+ * no menu), and Clear all takes every filter off, shown as soon as any is on. The order is kept
  * throughout. On the calendar and the timeline, which show todos with dates, only Status is offered; on Photos, Links
  * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
  * Photos and Videos.
@@ -363,7 +363,8 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           </button>
         </span>
       )}
-      {chips.length > 1 && (
+      {/* As soon as any filter is on, a press takes them all off (a single one too, as its chip has no ×). */}
+      {chips.length > 0 && (
         <Link replace className="filter-bar__clear" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined })}>
           Clear all
         </Link>

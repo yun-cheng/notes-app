@@ -281,7 +281,7 @@ val destinations = listOf(
     Destination("archive", "Archive", Icons.Outlined.Archive, Page.Journal(StreamFilter(archived = true))),
     Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash),
     Destination("tags", "All tags", Icons.Outlined.Label, Page.Tags, listed = false),
-    Destination("vaults", "Manage spaces", Icons.Outlined.Layers, Page.Vaults, listed = false),
+    Destination("vaults", "Spaces and folders", Icons.Outlined.Layers, Page.Vaults, listed = false),
     Destination("settings", "Backup & settings", Icons.Outlined.Tune, Page.Settings, listed = false),
     Destination("search", "Search", Icons.Outlined.Search, Page.Search, listed = false),
 )
@@ -304,7 +304,6 @@ fun Sidebar(
     fun go(p: Page) { model.page = p; onPick() }
     val filter = (model.page as? Page.Journal)?.filter
     val archived = index.live.count { it.isEntry && it.archived }
-    var showFolders by remember { mutableStateOf(false) }
     val rawVaults = model.shownVaults
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
     val sortedVaults = rawVaults.sortedWith(
@@ -362,17 +361,18 @@ fun Sidebar(
         LaunchedEffect(pager.settledPage) { folderTabs.getOrNull(pager.settledPage)?.let { if (it.id != validFolder) Settings.chatFolderAs(it.id) } }
         LaunchedEffect(validFolder) { val i = folderTabs.indexOfFirst { it.id == validFolder }; if (i >= 0 && i != pager.settledPage) pager.animateScrollToPage(i) }
     }
+    // The folders as tabs, with more than one space, and Edit, to the page that edits the spaces and the folders.
     val folderTabsRow = @Composable {
+      Row(Modifier.fillMaxWidth().background(Theme.bg), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier
-                .fillMaxWidth()
-                .background(Theme.bg)
+                .weight(1f)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for ((tid, label) in model.folderTabs.map { it.id to it.label }) {
+            if (rawVaults.size > 1) for ((tid, label) in model.folderTabs.map { it.id to it.label }) {
                 val active = validFolder == tid
                 Box(
                     Modifier
@@ -390,16 +390,13 @@ fun Sidebar(
                     )
                 }
             }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
-                    .clickable { showFolders = true }
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
-            ) {
-                Icon(Icons.Outlined.Add, "Manage folders", Modifier.size(14.dp), tint = Theme.muted)
-            }
         }
+        Text(
+            "Edit",
+            Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 14.dp, vertical = 6.dp),
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
+        )
+      }
     }
     val spaceItems: androidx.compose.foundation.lazy.LazyListScope.(String) -> Unit = { folderId ->
         items(spacesIn(folderId), key = { "v:${it.id}" }) { vault ->
@@ -433,7 +430,6 @@ fun Sidebar(
                 Text("No spaces in this folder.", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
             }
         }
-        item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
     }
     Column(Modifier.fillMaxSize()) {
         if (home && activeTab == "account") {
@@ -480,13 +476,12 @@ fun Sidebar(
                 }
                 else -> {
                     // Spaces tab: the folder tabs, pinned at the top as the list scrolls so another folder is a press away,
-                    // then the spaces, pinned first and then by activity, chat-style, then Manage spaces.
-                    if (sortedVaults.size > 1) stickyHeader(key = "folder-tabs") { folderTabsRow() }
+                    // then the spaces, pinned first and then by activity, chat-style.
+                    stickyHeader(key = "folder-tabs") { folderTabsRow() }
                     spaceItems(validFolder)
                 }
             }
         }
-        if (showFolders) ChatFoldersDialog(rawVaults) { showFolders = false }
         HorizontalDivider(color = Theme.line)
         // At the foot everywhere: on the phone's list of spaces, its tabs, over the system's navigation bar.
         if (home) {
@@ -659,9 +654,14 @@ private fun ChatVaultRow(
     }
 }
 
+/**
+ * The folders the list of spaces has as tabs, on the page that edits the spaces: each with Edit and Delete, and a form to
+ * add one or change it, as the web's. Synced across all the account's devices.
+ */
 @Composable
-private fun ChatFoldersDialog(visibleVaults: List<dev.notesapp.core.Vault>, onDismiss: () -> Unit) {
+fun ChatFoldersSection() {
     val model = LocalModel.current
+    val visibleVaults = model.shownVaults
     var editingId by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -670,12 +670,8 @@ private fun ChatFoldersDialog(visibleVaults: List<dev.notesapp.core.Vault>, onDi
         editingId = null; name = ""; picked = emptySet()
     }
 
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Folders") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Group spaces and shared rooms into custom tabs. Synced across all your devices.", fontSize = 12.sp, color = Theme.muted)
+    FormSection("Folders", "Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.") {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (f in model.chatFolders) {
                     Row(
                         Modifier
@@ -739,10 +735,7 @@ private fun ChatFoldersDialog(visibleVaults: List<dev.notesapp.core.Vault>, onDi
                     if (editingId != null) androidx.compose.material3.OutlinedButton(onClick = ::reset) { Text("Cancel") }
                 }
             }
-        },
-        containerColor = Theme.raised,
-        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+    }
 }
 
 @Composable

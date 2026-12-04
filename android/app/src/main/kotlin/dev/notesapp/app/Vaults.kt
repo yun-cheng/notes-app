@@ -223,7 +223,7 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
         model.scope.launch { message = model.unlockHidden(entered).problem }
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Spaces", openDrawer, filters = false, eye = false)
+        TopBar("Spaces and folders", openDrawer, filters = false, eye = false)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             FormSection("Spaces") {
                 FormText("A space decides who can see a note. Use tags for topics.")
@@ -232,6 +232,7 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
                     FormRow(v.name, vaultState(model, v), Modifier.clickable { detail = v.id }) { Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted) }
                 }
             }
+            ChatFoldersSection()
             FormSection("New space") {
                 FormField(name, { name = it }, "Space name")
                 PinField(pin, { pin = it }, "PIN (optional, makes it private)")

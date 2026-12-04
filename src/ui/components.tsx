@@ -15,7 +15,7 @@ import { useEntryActions } from './entryActions';
 import { usePopover } from './usePopover';
 import { colorClass } from './EntryStyle';
 import { SyncBadge } from './SyncStatus';
-import { AccountButton, DemoTag } from './AccountBadge';
+import { DemoTag } from './AccountBadge';
 import { VoiceBar } from './voice';
 import { composing } from './composing';
 import { usePagePlace } from './scrollPlace';
@@ -72,8 +72,6 @@ export function Page({
         <SyncBadge />
         {viewOnly && <ViewOnlyToggle />}
         {actions && <div className="page__actions">{actions}</div>}
-        {/* Phones have no sidebar: the account shows on their first page, the list of spaces, leaving room for titles elsewhere. */}
-        {home && <AccountButton className="only-mobile" />}
         {below && <div className="page__below">{below}</div>}
         <VoiceBar />
       </header>

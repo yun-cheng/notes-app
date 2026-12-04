@@ -8,6 +8,7 @@ import { useAccount } from '../../auth/AuthContext';
 import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
 import { describeSync } from '../../sync/engine';
 import { Page, Section } from '../components';
+import { AccountSwitcher } from '../AccountBadge';
 import { ClipboardSection } from '../ClipboardSection';
 import { DisplaySection } from '../DisplaySection';
 import { RemindersSection } from '../RemindersSection';
@@ -28,6 +29,28 @@ function download(data: BlobPart, name: string, type: string) {
 }
 
 export function SettingsPage() {
+  return (
+    <Page title="Backup & settings" viewOnly={false}>
+      <SettingsSections />
+    </Page>
+  );
+}
+
+/**
+ * A phone's Account tab, at the foot of its list of spaces: who's signed in, the other accounts to switch to and adding
+ * one, then the settings, as a computer has them behind the account at the sidebar's foot.
+ */
+export function AccountTab() {
+  return (
+    <div className="account-tab">
+      <AccountSwitcher />
+      <SettingsSections />
+    </div>
+  );
+}
+
+/** Backup & settings: the account, storage, backups, importing, reminders, display, copy and paste, photos, AI apps. */
+function SettingsSections() {
   const { index, repo, engine, locked } = useCards();
   const { account, signOut } = useAccount();
   const sync = useSyncStatus();
@@ -92,7 +115,7 @@ export function SettingsPage() {
   };
 
   return (
-    <Page title="Backup & settings" viewOnly={false}>
+    <>
       <Section title="Account">
         <p className="prose-note">
           Signed in as {account.name} ({account.email}). {describeSync(sync)}
@@ -156,6 +179,6 @@ export function SettingsPage() {
       <PhotosSection />
       <AiAppsSection />
       <DeleteAccountSection onExport={exportMarkdown} />
-    </Page>
+    </>
   );
 }

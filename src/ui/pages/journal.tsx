@@ -6,13 +6,16 @@ import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/date
 import { STATE_BOARD } from '../../domain/board';
 import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
-import { useCards, useToday } from '../../state/CardsContext';
+import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
 import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { FilterBar, FilterPanel, FilterSheetButton, SortMenu, useJournalFilter } from '../FilterPanel';
+import { FilterBar, FilterPanel, FilterSheetButton, shownTab, sidebarTabLabel, SortMenu, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { useAccount } from '../../auth/AuthContext';
+import { Avatar } from '../Avatar';
+import { AccountTab } from './SettingsPage';
 import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
 import { Icon } from '../Icon';
@@ -83,28 +86,38 @@ function SpaceOrSpaces() {
 }
 
 /**
- * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them.
- * It's the phone's only way around (there's no tab bar), with Search in its title bar and New note, into Quick notes,
- * floating at its foot.
+ * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them, and
+ * the account and its settings, all as tabs at its foot. It's the phone's only way around, with Search in its title bar
+ * and New note, into Quick notes, floating at its foot; the Account tab has neither.
  */
 function SpacesHome() {
   const newNote = useNewNote();
+  const { account } = useAccount();
+  const [picked] = useSidebarTab();
+  // Counted as the panel counts them: a hidden space stays out until it's unlocked.
+  const spaces = useCardsSelect((v) => v.vaults.filter((x) => !(x.hidden && v.locked.has(x.id))).length);
+  const tab = shownTab(picked, spaces, true);
+  const onAccount = tab === 'account';
   return (
     <Page
-      title="Spaces"
+      title={sidebarTabLabel(tab)}
       viewOnly={false}
       home
       className="page--spaces"
       actions={
-        <Link className="icon-btn" to="/search" aria-label="Search" title="Search">
-          <Icon name="search" />
-        </Link>
+        !onAccount && (
+          <Link className="icon-btn" to="/search" aria-label="Search" title="Search">
+            <Icon name="search" />
+          </Link>
+        )
       }
     >
-      <FilterPanel />
-      <button type="button" className="fab" aria-label="New note" title="New note" onClick={() => void newNote()}>
-        <Icon name="edit" size={22} />
-      </button>
+      <FilterPanel account={{ icon: <Avatar account={account} size={20} />, panel: <AccountTab /> }} />
+      {!onAccount && (
+        <button type="button" className="fab" aria-label="New note" title="New note" onClick={() => void newNote()}>
+          <Icon name="edit" size={22} />
+        </button>
+      )}
     </Page>
   );
 }

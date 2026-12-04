@@ -461,7 +461,14 @@ export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilte
  * the calendar and the timeline their todos, and on Photos its photos; Journal, History, Calendar, Timeline and Photos
  * switch between them.
  */
-export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () => void }) {
+export const FilterPanel = memo(function FilterPanel({
+  onPick,
+  account,
+}: {
+  onPick?: () => void;
+  /** The phone's list of spaces: a fourth tab, the account, with its photo for an icon and its page (`AccountTab`). */
+  account?: { icon: ReactNode; panel: ReactNode };
+}) {
   const filter = useJournalFilter();
   const filterTagId = filter.tagId;
   const { accountId, repo, engine } = useServices();
@@ -562,23 +569,8 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
     vaults.filter((v) => !(v.hidden && locked.has(v.id))),
     activity,
   );
-  const [savedTab, setSavedTab] = useState<SidebarTab | null>(() => {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_TAB_KEY);
-      return raw === 'vaults' || raw === 'views' || raw === 'tags' ? raw : null;
-    } catch {
-      return null;
-    }
-  });
-  const activeTab: SidebarTab = savedTab ?? (shownVaults.length > 1 ? 'vaults' : 'views');
-  const pickTab = (next: SidebarTab) => {
-    setSavedTab(next);
-    try {
-      localStorage.setItem(SIDEBAR_TAB_KEY, next);
-    } catch {
-      // Ignore storage errors.
-    }
-  };
+  const [savedTab, pickTab] = useSidebarTab();
+  const activeTab = shownTab(savedTab, shownVaults.length, !!account);
   let totalUnread = 0;
   for (const n of unread.values()) totalUnread += n;
   const [foldersOpen, setFoldersOpen] = useState(false);
@@ -630,6 +622,8 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
             </FilterSection>
           </>
         )}
+
+        {activeTab === 'account' && account?.panel}
 
         {activeTab === 'vaults' && (
           <nav aria-label="Spaces" className="sidebar__vaults" onTouchStart={swipe.start} onTouchEnd={swipe.end}>
@@ -723,7 +717,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       </div>
 
       <div className="sidebar-tabs" role="tablist" aria-label="Sidebar sections">
-        {SIDEBAR_TABS.map((t) => {
+        {SIDEBAR_TABS.filter((t) => t.id !== 'account' || account).map((t) => {
           const selected = activeTab === t.id;
           const badge = t.id === 'vaults' ? totalUnread : 0;
           const dot =
@@ -740,7 +734,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
               onClick={() => pickTab(t.id)}
             >
               <span className="sidebar-tab__icon">
-                <Icon name={t.icon} size={18} />
+                {t.id === 'account' && account ? account.icon : <Icon name={t.icon} size={18} />}
                 {badge > 0 && <span className="sidebar-tab__badge">{badge > 99 ? '99+' : badge}</span>}
                 {dot && <span className="sidebar-tab__dot" aria-hidden="true" />}
               </span>
@@ -792,13 +786,57 @@ function useFolderSwipe(tabs: readonly { id: string }[], current: string) {
   };
 }
 
-type SidebarTab = 'vaults' | 'views' | 'tags';
+export type SidebarTab = 'vaults' | 'views' | 'tags' | 'account';
 const SIDEBAR_TAB_KEY = 'notes-app:sidebar-tab';
 const SIDEBAR_TABS: readonly { id: SidebarTab; label: string; icon: IconName }[] = [
   { id: 'vaults', label: 'Spaces', icon: 'vault' },
   { id: 'views', label: 'Views', icon: 'notes' },
   { id: 'tags', label: 'Tags', icon: 'tag' },
+  { id: 'account', label: 'Account', icon: 'settings' },
 ];
+/** A tab's name, as a phone's list of spaces titles itself by the tab shown. */
+export const sidebarTabLabel = (tab: SidebarTab) => SIDEBAR_TABS.find((t) => t.id === tab)?.label ?? 'Spaces';
+
+/**
+ * The tab picked last on this device, kept as the sidebar and the phone's list of spaces share it. Storage can be off;
+ * then it lasts until a reload.
+ */
+let sidebarTab: SidebarTab | null = (() => {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_TAB_KEY);
+    return SIDEBAR_TABS.some((t) => t.id === raw) ? (raw as SidebarTab) : null;
+  } catch {
+    return null;
+  }
+})();
+const tabListeners = new Set<() => void>();
+function pickSidebarTab(next: SidebarTab) {
+  sidebarTab = next;
+  try {
+    localStorage.setItem(SIDEBAR_TAB_KEY, next);
+  } catch {
+    // Ignore storage errors.
+  }
+  for (const on of tabListeners) on();
+}
+export function useSidebarTab(): [SidebarTab | null, (next: SidebarTab) => void] {
+  const tab = useSyncExternalStore(
+    (on) => {
+      tabListeners.add(on);
+      return () => tabListeners.delete(on);
+    },
+    () => sidebarTab,
+  );
+  return [tab, pickSidebarTab];
+}
+/**
+ * The tab to show: the one picked, or Spaces when there's more than one space and Views when not. Account is the phone's
+ * list of spaces' only: a computer's sidebar has the account at its foot, so there it shows Spaces.
+ */
+export function shownTab(picked: SidebarTab | null, spaces: number, withAccount: boolean): SidebarTab {
+  if (picked && (picked !== 'account' || withAccount)) return picked;
+  return spaces > 1 || picked === 'account' ? 'vaults' : 'views';
+}
 
 /** Sidebar sections folded on this device, by ID. Storage can be off; then nothing stays folded after a reload. */
 const FOLDED_KEY = 'notes-app:sidebar-folded';

@@ -11,7 +11,7 @@ const MENU_WIDTH = 232;
 
 /**
  * The open account, the other accounts signed in on this browser to switch to, and adding or signing out of one.
- * Opens from the account at the foot of the sidebar, and from the photo in a phone's title bar.
+ * Opens from the account at the foot of the sidebar; a phone has them in its Account tab (`AccountSwitcher`).
  */
 function AccountMenu({ close, style }: { close: () => void; style: CSSProperties | undefined }) {
   const { account, others, switchTo, addAccount, signOut } = useAccount();
@@ -100,24 +100,42 @@ export function SidebarAccount() {
   );
 }
 
-/** The account's photo in a phone's title bar, opening the same menu. */
-export function AccountButton({ className = '' }: { className?: string }) {
-  const { account } = useAccount();
-  const menu = usePopover<HTMLSpanElement>();
+/**
+ * The account and the others signed in on this browser, as a list to switch from, with Add another account: the top of a
+ * phone's Account tab, as the account menu has them on a computer.
+ */
+export function AccountSwitcher() {
+  const { account, others, switchTo, addAccount } = useAccount();
   return (
-    <span className={`account-button ${className}`} ref={menu.root}>
-      <button
-        type="button"
-        className="icon-btn"
-        aria-expanded={!!menu.open}
-        aria-label={`${account.name} (${account.email}): switch account or sign out`}
-        title={account.email}
-        onClick={menu.toggle}
-      >
-        <Avatar account={account} />
+    <div className="account-switcher">
+      <div className="account-menu__me">
+        <Avatar account={account} size={48} />
+        <span className="account-menu__who">
+          <strong>
+            {account.name}
+            {isDemoAccount(account) && <span className="demo-tag">Demo</span>}
+          </strong>
+          <span>{account.email}</span>
+        </span>
+      </div>
+      {others.length > 0 && <p className="account-menu__label">Switch to</p>}
+      {others.map((other) => (
+        <button key={other.id} type="button" className="account-menu__item" onClick={() => switchTo(other)}>
+          <Avatar account={other} />
+          <span className="account-menu__who">
+            <strong>
+              {other.name}
+              {isDemoAccount(other) && <span className="demo-tag">Demo</span>}
+            </strong>
+            <span>{other.email}</span>
+          </span>
+        </button>
+      ))}
+      <button type="button" className="account-menu__item" onClick={addAccount}>
+        <Icon name="plus" />
+        Add another account
       </button>
-      {menu.open && <AccountMenu close={menu.close} style={menu.fixedStyle(MENU_WIDTH)} />}
-    </span>
+    </div>
   );
 }
 

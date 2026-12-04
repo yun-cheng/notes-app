@@ -29,6 +29,7 @@ struct VaultsPage: View {
                     }
                 }
             }
+            ChatFoldersSection()
             Section("New space") {
                 TextField("Space name", text: $name)
                 PinField("PIN (optional, makes it private)", text: $pin)
@@ -46,7 +47,7 @@ struct VaultsPage: View {
             if let message { Text(message).foregroundStyle(Theme.alert) }
         }
         .formStyle(.grouped)
-        .navigationTitle("Spaces")
+        .navigationTitle("Spaces and folders")
         .navigationDestination(for: String.self) { id in VaultDetail(id: id) }
         .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
     }

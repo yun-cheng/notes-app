@@ -340,7 +340,6 @@ struct Sidebar: View {
     /// Sections folded on this device, by ID, as the web keeps them.
     @AppStorage("sidebarFolded") private var foldedIds = ""
     @AppStorage("sidebarTab") private var savedTab = ""
-    @State private var showFolders = false
 
     /// The tab picked last, as the web's `shownTab`: Account is the phone's list of spaces' only, as a computer has the
     /// account at the sidebar's foot, so there it shows Spaces.
@@ -454,7 +453,6 @@ struct Sidebar: View {
                 }
             }
         }
-        .sheet(isPresented: $showFolders) { ChatFoldersSheet() }
         .listStyle(.sidebar)
         .navigationTitle(home ? Self.tabLabel(tab) : phone ? "Tags and spaces" : "Notes")
         #if os(iOS)
@@ -467,7 +465,7 @@ struct Sidebar: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if !phone { newNoteAndSearch }
-                if tab == "vaults" && model.shownVaults.count > 1 { folderTabs }
+                if tab == "vaults" { folderTabs }
             }
             .background(.bar)
         }
@@ -528,7 +526,6 @@ struct Sidebar: View {
             if filteredVaults.isEmpty {
                 Text("No spaces in this folder.").font(.caption).foregroundStyle(Theme.muted)
             }
-            row(Page.destination("vaults"), quiet: true)
         }
     }
 
@@ -586,25 +583,27 @@ struct Sidebar: View {
         .padding(.bottom, 2)
     }
 
-    /// All, Shared, Personal and the account's own folders, and + to manage them.
+    /// All, Shared, Personal and the account's own folders (with more than one space), and Edit, to the page that edits
+    /// the spaces and the folders, as the web's.
     private var folderTabs: some View {
         let picked = model.pickedFolder.id
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(model.folderTabs) { f in folderPill(f.id, f.label, active: picked == f.id) }
-                Button { showFolders = true } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
+        return HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    if model.shownVaults.count > 1 {
+                        ForEach(model.folderTabs) { f in folderPill(f.id, f.label, active: picked == f.id) }
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("Manage folders")
+                .padding(.leading, 12)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            Button("Edit") { go(.vaults) }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+                .padding(.trailing, 16)
+                .help("Edit spaces and folders")
+                .accessibilityLabel("Edit spaces and folders")
         }
     }
 
@@ -748,19 +747,17 @@ struct Sidebar: View {
     }
 }
 
-/// Sheet for creating, editing, and deleting custom chat folders (synced across all devices).
-struct ChatFoldersSheet: View {
-    @Environment(\.dismiss) private var dismiss
+/// The folders the list of spaces has as tabs, on the page that edits the spaces: each with Edit and Delete, and a form
+/// to add one or change it, as the web's. Synced across all the account's devices.
+struct ChatFoldersSection: View {
     @Environment(AppModel.self) private var model
     @State private var editingId: String?
     @State private var name = ""
     @State private var picked: Set<String> = []
 
     var body: some View {
-        NavigationStack {
-            Form {
                 if !model.chatFolders.isEmpty {
-                    Section("Your folders") {
+                    Section {
                         ForEach(model.chatFolders) { f in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -784,6 +781,10 @@ struct ChatFoldersSheet: View {
                                 .buttonStyle(.borderless)
                             }
                         }
+                    } header: {
+                        Text("Folders")
+                    } footer: {
+                        Text("Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.")
                     }
                 }
                 Section(editingId == nil ? "New folder" : "Edit folder") {
@@ -805,16 +806,6 @@ struct ChatFoldersSheet: View {
                         }
                     }
                 }
-            }
-            .formStyle(.grouped)
-            .navigationTitle("Folders")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 420, minHeight: 400)
-        #endif
     }
 
     private func resetForm() {

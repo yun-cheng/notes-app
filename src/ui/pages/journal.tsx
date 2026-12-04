@@ -3,7 +3,6 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
-import { STATE_BOARD } from '../../domain/board';
 import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
@@ -12,7 +11,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { FilterBar, FilterPanel, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { BoardMenu, FilterBar, FilterPanel, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -256,8 +255,6 @@ function JournalStream() {
   const actions = (
     <>
       {search.button}
-      {!vaultLocked && (filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />)}
-      <ViewSwitch filter={filter} />
       {tag && (
         <Link className="icon-btn" to={`/card/${tag.id}`} aria-label={`About the ${tag.title} tag`} title="Rename, describe or pin this tag">
           <Icon name="tag" />
@@ -307,7 +304,17 @@ function JournalStream() {
         below={
           <>
             {search.field}
-            <FilterBar filter={filter} />
+            <FilterBar
+              filter={filter}
+              end={
+                !vaultLocked && (
+                  <>
+                    {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
+                    <ViewSwitch filter={filter} />
+                  </>
+                )
+              }
+            />
             {vault && !vaultLocked && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
               <div className="vault-topic">{vault.chat.description}</div>
             )}
@@ -402,47 +409,21 @@ export function FloatDock({ open, children }: { open: boolean; children: ReactNo
 }
 
 /**
- * Switches the journal between the list and the board, opening the board this device showed last. A phone has no
- * room for it in the title bar: the sort menu, and the board's column menu, switch there.
+ * Switches the journal between the list and the board, at the right of its filter row: both shown, the one in use
+ * pressed, as a view switch is elsewhere. The board opens as this device showed it last.
  */
 function ViewSwitch({ filter }: { filter: StreamFilter }) {
   const { index } = useCards();
-  const on = !!filter.board;
+  const board = !!filter.board;
   return (
-    <Link
-      replace
-      className={`icon-btn view-switch${on ? ' is-active' : ''}`}
-      to={journalPath({ ...filter, board: on ? undefined : lastBoard(index.tagGroups.groups) })}
-      aria-label={on ? 'Show as a list' : 'Show as a board'}
-      title={on ? 'Show as a list' : 'Show as a board'}
-    >
-      <Icon name={on ? 'list' : 'board'} />
-    </Link>
-  );
-}
-
-/** On the board, in the sort's place: what the columns are, todo state or a tag group's tags. */
-function BoardMenu({ filter }: { filter: StreamFilter }) {
-  const { index } = useCards();
-  const navigate = useNavigate();
-  const groups = index.tagGroups.groups.filter((g) => g.members.length);
-  const current = filter.board === STATE_BOARD ? { id: STATE_BOARD, title: 'Todo state' } : groups.find((g) => g.id === filter.board);
-  if (!current) return null;
-  return (
-    <label className="sort-menu btn btn--quiet" title={`Columns: ${current.title}`}>
-      <Icon name="board" size={16} />
-      <span className="sort-menu__label">By {current.title.toLowerCase()}</span>
-      <select aria-label="Columns" value={current.id} onChange={(e) => void navigate(journalPath({ ...filter, board: e.target.value === 'list' ? undefined : e.target.value }), { replace: true })}>
-        <option value={STATE_BOARD}>By todo state</option>
-        {groups.map((g) => (
-          <option key={g.id} value={g.id}>
-            By {g.title.toLowerCase()}
-          </option>
-        ))}
-        <option value="pick">Other…</option>
-        <option value="list">List</option>
-      </select>
-    </label>
+    <span className="view-switch" role="group" aria-label="Show as">
+      <Link replace className={`icon-btn${board ? '' : ' is-active'}`} to={journalPath({ ...filter, board: undefined })} aria-label="List" aria-current={!board} title="Show as a list">
+        <Icon name="list" size={16} />
+      </Link>
+      <Link replace className={`icon-btn${board ? ' is-active' : ''}`} to={journalPath({ ...filter, board: board ? filter.board : lastBoard(index.tagGroups.groups) })} aria-label="Board" aria-current={board} title="Show as a board">
+        <Icon name="board" size={16} />
+      </Link>
+    </span>
   );
 }
 

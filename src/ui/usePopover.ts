@@ -44,11 +44,12 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>(
     setOpen(open ? null : rect.bottom > window.innerHeight * 0.55 ? 'up' : 'down');
   };
   /** A fixed position beside the button, for a menu inside a box that would clip it, like a sheet that scrolls. */
-  const fixedStyle = (width: number): CSSProperties | undefined =>
+  // `end`: lined up with the button's right edge, for a button at the right of its row.
+  const fixedStyle = (width: number, end = false): CSSProperties | undefined =>
     anchor
       ? {
           position: 'fixed',
-          left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)),
+          ...(end ? { right: Math.max(8, window.innerWidth - anchor.right), left: 'auto' } : { left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)) }),
           ...(open === 'up' ? { top: 'auto', bottom: window.innerHeight - anchor.top + 6 } : { top: anchor.bottom + 6, bottom: 'auto' }),
         }
       : undefined;

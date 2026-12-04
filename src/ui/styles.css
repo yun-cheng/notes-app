@@ -89,10 +89,31 @@ h1, h2, p { margin: 0; }
 .page-search input::-webkit-search-cancel-button { display: none; }
 .page-search__close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 7px; color: var(--muted); }
 .page-search__close:hover { background: var(--sunken); color: var(--text); }
-.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 16px; }
-/* On a computer the chips wrap, as a mouse can't easily scroll sideways; on a phone they scroll, as a finger can. */
-@media (max-width: 859px) { .filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } }
-.filter-bar::-webkit-scrollbar { display: none; }
+.filter-bar { display: flex; align-items: flex-start; gap: 8px; padding: 0 16px; }
+.filter-bar__chips { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+/* On a computer the chips wrap, as a mouse can't easily scroll sideways; on a phone they scroll, as a finger can, to
+   the screen's edge on the left and under the order on the right. */
+@media (max-width: 859px) {
+  .filter-bar { gap: 0; padding: 0; }
+  .filter-bar__chips { flex-wrap: nowrap; overflow-x: auto; padding: 0 16px; scrollbar-width: none; }
+  /* Faded at the right where they pass under the order, with room after the last so it's never faded. */
+  .filter-bar__chips:has(+ .filter-bar__end) { padding-right: 20px; mask-image: linear-gradient(to left, transparent, #000 20px); }
+  .filter-bar__end { padding-right: 16px; }
+}
+.filter-bar__chips::-webkit-scrollbar { display: none; }
+/* How the list is shown (its order, the board's columns, list or board): quiet, at the right, as high as a chip. */
+.filter-bar__end { display: flex; flex: none; align-items: center; gap: 2px; }
+.filter-bar__end .icon-btn { width: 28px; height: 28px; border-radius: 7px; }
+.filter-bar__end .icon-btn:hover { background: var(--sunken); color: var(--text); }
+/* List or board: a chip-high segmented switch, as Photos' Photos and Videos is in its row. */
+.view-switch { display: inline-flex; margin-left: 4px; padding: 2px; border-radius: 999px; background: var(--sunken); }
+.filter-bar__end .view-switch .icon-btn { width: 30px; height: 24px; border-radius: 999px; }
+.view-switch .icon-btn.is-active { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
+.filter-display { display: inline-flex; }
+.btn.filter-display__open { gap: 5px; min-height: 28px; padding: 0 6px; border-radius: 7px; font-size: 13px; font-weight: 400; }
+.btn.filter-display__open:hover, .btn.filter-display__open[aria-expanded="true"] { border-color: transparent; background: var(--sunken); color: var(--text); }
+.filter-display__open > svg:last-child { opacity: 0.7; }
+@media (max-width: 520px) { .filter-display__value { display: none; } }
 /* A filter not in use is quiet; one in use is tinted and names its choice. */
 .filter-chip { flex: none; gap: 0; padding: 0; color: var(--muted); }
 .filter-chip.is-set { background: var(--accent-soft); color: var(--text); font-weight: 500; }
@@ -1078,12 +1099,8 @@ body:has(.fab) .toast-slot { bottom: calc(148px + env(safe-area-inset-bottom)); 
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--accent);
 }
-/* The order, in the journal's top bar: a quiet button with a native menu laid invisibly over it. */
-.sort-menu { position: relative; gap: 6px; }
 .restore-all { gap: 6px; }
-.sort-menu select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font: inherit; }
-.sort-menu:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (max-width: 520px) { .sort-menu__label, .restore-all__label { display: none; } }
+@media (max-width: 520px) { .restore-all__label { display: none; } }
 .composer__unlock { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 2px 10px rgb(0 0 0 / 6%); }
 .composer__unlock > p { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 
@@ -1578,7 +1595,6 @@ body.is-dragging-card, body.is-dragging-card * { cursor: grabbing !important; us
 .board-setup__groups .btn { display: flex; justify-content: space-between; gap: 12px; text-align: left; }
 .board-setup__tags { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-setup__note { font-size: 13px; }
-@media (max-width: 419px) { .view-switch { display: none; } }
 /* What an entry holds, at a glance: checklist progress and open comments. */
 .bubble__badge { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* The count of open comments opens them. */

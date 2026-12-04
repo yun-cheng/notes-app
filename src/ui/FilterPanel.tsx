@@ -1,6 +1,7 @@
-import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type PointerEvent } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useBackToClose } from './backStack';
+import { STATE_BOARD } from '../domain/board';
 import { useBackdropClose } from './useBackdrop';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -151,7 +152,7 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
  * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
  * Photos and Videos.
  */
-export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: ReactNode }) {
+export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: ReactNode; end?: ReactNode }) {
   const scope = useFolderScope();
   const { index, vaults, sharedInto, locked } = useCards();
   const today = useToday();
@@ -277,7 +278,8 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template));
 
   return (
-    <div className="filter-bar" role="group" aria-label="Filters">
+    <div className="filter-bar">
+      <div className="filter-bar__chips" role="group" aria-label="Filters">
       {lead}
       {!dated && !onLibrary && (
         <PickMenu
@@ -375,6 +377,10 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           Clear all
         </Link>
       )}
+      </div>
+      {/* How the list is shown, apart from what's in it: at the right, on the first line, and on a phone kept in view
+          as the chips scroll under it. */}
+      {end && <div className="filter-bar__end">{end}</div>}
       {dates.dialog}
     </div>
   );
@@ -436,8 +442,9 @@ function sections(items: PickItem[]): { id: string; title?: string; items: PickI
 }
 
 /**
- * A filter chip: what it narrows by, or its choice once picked (with an × to take it off), over a menu of its choices,
- * each chip's alike. A long list, like the tags or the spaces, has a search at the top once there are many, and its
+ * A filter chip: what it narrows by, or its choice once picked, over a menu of its choices, each chip's alike. With
+ * `icon`, it's instead how the list is shown, like its order: a quiet button at the row's right, never tinted, naming
+ * its choice (on a narrow phone, only its icon), over the same menu. A long list, like the tags or the spaces, has a search at the top once there are many, and its
  * choices under their headings (managing them is Settings' job, not a filter's). A section with many choices, like a tag group with
  * hundreds of tags, shows its few most used, and its heading opens it: the whole section, in the same
  * order, under the same search (now within it), with a way back. Escape or back leaves the section before the menu.
@@ -451,6 +458,7 @@ function PickMenu({
   noun,
   tint = '',
   value,
+  icon,
   items,
   empty = '',
 }: {
@@ -464,6 +472,8 @@ function PickMenu({
   noun?: string;
   tint?: string;
   value: string | undefined;
+  /** For how the list is shown rather than a filter: the button's icon (see above). */
+  icon?: IconName;
   items: () => PickItem[];
   empty?: string;
 }) {
@@ -496,6 +506,8 @@ function PickMenu({
   const path = useFilterPath();
 
   const all = shown ? items() : [];
+  // A menu with no icons at all keeps no room for them.
+  const iconed = all.some((i) => i.icon);
   const among = opened ? all.filter((i) => i.heading?.id === opened.id) : all;
   const words = query.trim().toLowerCase();
   const found = words ? among.filter((i) => i.label.toLowerCase().includes(words)) : among;
@@ -548,7 +560,7 @@ function PickMenu({
       autoFocus={o.checked && !(noun && all.length >= SEARCH_FROM) && window.matchMedia('(pointer: fine)').matches}
       onClick={() => choose(o)}
     >
-      {o.icon ? <Icon name={o.icon} size={14} /> : <span className="pick-menu__no-icon" />}
+      {o.icon ? <Icon name={o.icon} size={14} /> : iconed && <span className="pick-menu__no-icon" />}
       <span className="pick-menu__name">{o.label}</span>
       {o.checked && <Icon name="check" size={14} />}
     </button>
@@ -613,29 +625,38 @@ function PickMenu({
     </>
   );
 
+  const open = (e: MouseEvent<HTMLButtonElement>) => {
+    leaveSection();
+    if (window.matchMedia(PHONE).matches) setSheet(true);
+    else popover.toggle(e);
+  };
   return (
-    <span ref={popover.root} className={`chip filter-chip${value ? ` is-set${tint}` : ''}`}>
-      <button
-        type="button"
-        className="filter-chip__open"
-        aria-haspopup="menu"
-        aria-expanded={shown}
-        aria-label={value ? `${label}: ${value}` : label}
-        onClick={(e) => {
-          leaveSection();
-          if (window.matchMedia(PHONE).matches) setSheet(true);
-          else popover.toggle(e);
-        }}
-        title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
-      >
-        <span className="filter-chip__value">{value ?? name}</span>
-        <Icon name="down" size={11} />
-      </button>
+    <span ref={popover.root} className={icon ? 'filter-display' : `chip filter-chip${value ? ` is-set${tint}` : ''}`}>
+      {icon ? (
+        <button type="button" className="btn btn--quiet filter-display__open" aria-haspopup="menu" aria-expanded={shown} aria-label={`${label}: ${value}`} title={`${label}: ${value}`} onClick={open}>
+          <Icon name={icon} size={15} />
+          <span className="filter-display__value">{value}</span>
+          <Icon name="down" size={11} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="filter-chip__open"
+          aria-haspopup="menu"
+          aria-expanded={shown}
+          aria-label={value ? `${label}: ${value}` : label}
+          onClick={open}
+          title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
+        >
+          <span className="filter-chip__value">{value ?? name}</span>
+          <Icon name="down" size={11} />
+        </button>
+      )}
       {popover.open && (
         // A menu with a search keeps one width as what it shows changes; the others are as wide as their words.
         <span
           className={`style-menu filter-chip__menu pick-menu${noun ? ' pick-menu--search' : ''}`}
-          style={popover.fixedStyle(noun ? 280 : 200)}
+          style={popover.fixedStyle(noun ? 280 : 200, !!icon)}
           role="menu"
           aria-label={label}
           onKeyDown={onKeys}
@@ -702,54 +723,46 @@ function PickSheet({
 }
 
 /**
- * The journal's order, in its top bar: the order in use, named, over a native menu of the others, so a phone
- * shows its own picker. On a narrow screen only the icon shows.
+ * The journal's order, at the right of its filter row: the order in use, named, over the same menu as the filters'
+ * (a sheet on a phone). The board's columns take its place on the board (`BoardMenu`).
  */
 export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilter }) {
   const groups = useCardsSelect((v) => v.index.tagGroups.groups);
-  const navigate = useNavigate();
   const sort = filter.sort ?? 'written';
-  const label = sortLabel(sort, groups);
-  const boards = groups.filter((g) => g.members.length);
+  const item = (s: StreamSort): PickItem => ({ key: s, label: sortLabel(s, groups), checked: sort === s, next: { ...filter, sort: s } });
   return (
-    <label className="sort-menu btn btn--quiet" title={`Sort: ${label}`}>
-      <Icon name="sort" size={16} />
-      <span className="sort-menu__label">{label}</span>
-      <select
-        aria-label="Sort"
-        value={sort}
-        onChange={(e) => {
-          const value = e.target.value;
-          // The board is picked here too, where a phone has no room for its own button.
-          if (value.startsWith('board:')) void navigate(journalPath({ ...filter, board: value.slice(6) }), { replace: true });
-          else void navigate(journalPath({ ...filter, sort: value as StreamSort }), { replace: true });
-        }}
-      >
-        {(Object.keys(SORT_LABEL) as BaseSort[]).map((s) => (
-          <option key={s} value={s}>
-            {SORT_LABEL[s]}
-          </option>
-        ))}
-        {groups
-          // A group with no tags would sort everything under "No priority": it isn't offered until it has some.
-          .filter((g) => g.ordered && g.members.length)
-          .map((g) => (
-            <option key={g.id} value={`group:${g.id}`}>
-              {sortLabel(`group:${g.id}`, groups)}
-            </option>
-          ))}
-        <optgroup label="Board">
-          <option value="board:state">Board by todo state</option>
-          {boards.map((g) => (
-            <option key={g.id} value={`board:${g.id}`}>
-              Board by {g.title.toLowerCase()}
-            </option>
-          ))}
-        </optgroup>
-      </select>
-    </label>
+    <PickMenu
+      name="Sort"
+      label="Sort"
+      title="Sort"
+      icon="sort"
+      value={sortLabel(sort, groups)}
+      items={() => [
+        ...(Object.keys(SORT_LABEL) as BaseSort[]).map(item),
+        // A group with no tags would sort everything under "No priority": it isn't offered until it has some.
+        ...groups.filter((g) => g.ordered && g.members.length).map((g) => item(`group:${g.id}`)),
+      ]}
+    />
   );
 });
+
+/** On the board, in the sort's place: what its columns are, todo state or a tag group's tags, or another group set up. */
+export function BoardMenu({ filter }: { filter: StreamFilter }) {
+  const groups = useCardsSelect((v) => v.index.tagGroups.groups).filter((g) => g.members.length);
+  const current = filter.board === STATE_BOARD ? { id: STATE_BOARD, title: 'Todo state' } : groups.find((g) => g.id === filter.board);
+  if (!current) return null;
+  const item = (id: string, label: string): PickItem => ({ key: id, label, checked: current.id === id, next: { ...filter, board: id } });
+  return (
+    <PickMenu
+      name="Columns"
+      label="Columns"
+      title="Columns"
+      icon="board"
+      value={`By ${current.title.toLowerCase()}`}
+      items={() => [item(STATE_BOARD, 'By todo state'), ...groups.map((g) => item(g.id, `By ${g.title.toLowerCase()}`)), item('pick', 'Other…')]}
+    />
+  );
+}
 
 /**
  * The places to narrow the journal to, in the sidebar on a computer and in a sheet on a phone: its tags, by group,

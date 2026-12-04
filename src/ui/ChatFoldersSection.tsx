@@ -1,38 +1,22 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { useBackToClose } from './backStack';
-import { createPortal } from 'react-dom';
+import { useState, type FormEvent } from 'react';
 import type { ChatFolder } from '../domain/chatFolders';
 import { sortVaults } from '../domain/locks';
 import { useCards } from '../state/CardsContext';
-import { Icon } from './Icon';
+import { Section } from './components';
 import { useToast } from './Toast';
-import { useBackdropClose } from './useBackdrop';
 
 /**
- * Dialog for creating, editing, and deleting custom chat folders (tabs of vaults/chats).
- * Synced offline-first across all of the user's devices.
+ * The folders the list of spaces has as tabs, on the page that edits the spaces: each with Edit and Delete, and a form
+ * to add one or change it. Synced offline-first across all of the account's devices.
  */
-export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
+export function ChatFoldersSection() {
   const { vaults, locked, chatFolders, repo, engine } = useCards();
   const toast = useToast();
-  const backdrop = useBackdropClose(onClose);
-  useBackToClose(onClose);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
 
   const visibleVaults = sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)));
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
 
   const startEdit = (folder: ChatFolder) => {
     setEditingId(folder.id);
@@ -86,17 +70,9 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
     if (editingId === folder.id) resetForm();
   };
 
-  // Drawn on the page itself, not inside the sidebar that opens it, whose own layer would keep it under the journal.
-  return createPortal(
-    <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog folder-dialog" role="dialog" aria-modal="true" aria-label="Folders">
-        <div className="dialog__head">
-          <h2>Folders</h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={18} />
-          </button>
-        </div>
-
+  return (
+    <Section title="Folders">
+      <div className="folder-dialog">
         <p className="prose-note">Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.</p>
 
         {chatFolders.length > 0 && (
@@ -106,7 +82,7 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
                 <span className="folder-list__info">
                   <span className="folder-list__name">{f.name}</span>
                   <span className="folder-list__count">
-                    {f.vaultIds.length} {f.vaultIds.length === 1 ? 'vault' : 'vaults'}
+                    {f.vaultIds.length} {f.vaultIds.length === 1 ? 'space' : 'spaces'}
                   </span>
                 </span>
                 <button type="button" className="btn btn--quiet" onClick={() => startEdit(f)}>
@@ -153,7 +129,6 @@ export function ChatFoldersDialog({ onClose }: { onClose: () => void }) {
           </div>
         </form>
       </div>
-    </div>,
-    document.body,
+    </Section>
   );
 }

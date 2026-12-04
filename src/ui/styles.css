@@ -1887,7 +1887,14 @@ body:has(.viewer) .context-menu { z-index: 70; }
 }
 .folder-tab:hover { color: var(--text); background: var(--sunken); }
 .folder-tab.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.folder-tab--add { display: inline-grid; place-items: center; padding: 3px 6px; }
+/* Edit, at the end of the folders: to the page that edits the spaces and the folders. */
+.folder-tab--edit { margin-left: auto; border-color: transparent; background: none; color: var(--accent); font-weight: 600; text-decoration: none; }
+.folder-tab--edit:hover { background: var(--accent-soft); color: var(--accent); }
+/*
+ * A sideways swipe anywhere on a phone's list of spaces goes to the next folder: the list reaches down to the tabs, so a
+ * folder with few spaces still has room for it, and the browser keeps only up and down for itself.
+ */
+.page--spaces .sidebar__vaults { touch-action: pan-y; min-height: calc(100dvh - var(--head-height, 58px) - 72px - env(safe-area-inset-bottom)); }
 .nav-chat__row { display: flex; align-items: center; gap: 2px; border-radius: 8px; }
 .nav-chat__row:hover { background: var(--sunken); }
 .nav-chat__row.is-active { background: var(--accent-soft); }
@@ -1916,7 +1923,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .nav-chat__pin:hover { background: var(--surface); color: var(--text); }
 .nav-chat__pin.is-pinned:hover { color: var(--accent); }
 @media (hover: none) { .nav-chat__pin { opacity: 0.45; } .nav-chat__pin.is-pinned { opacity: 1; } }
-.folder-dialog { max-width: 440px; width: calc(100vw - 32px); display: flex; flex-direction: column; gap: 12px; }
+.folder-dialog { max-width: 560px; display: flex; flex-direction: column; gap: 12px; }
 .folder-list { display: flex; flex-direction: column; gap: 6px; }
 .folder-list__row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: var(--sunken); }
 .folder-list__row.is-editing { outline: 1.5px solid var(--accent); }

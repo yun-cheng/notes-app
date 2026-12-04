@@ -1,4 +1,4 @@
-import { Children, isValidElement, memo, useRef, useState, useSyncExternalStore, type ReactNode, type TouchEvent } from 'react';
+import { Children, isValidElement, memo, useRef, useState, useSyncExternalStore, type ReactNode, type PointerEvent } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -14,7 +14,6 @@ import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Vault } from '../domain/types';
 import { deviceTimeZone, isMutedNow } from '../domain/notifications';
-import { ChatFoldersDialog } from './ChatFoldersDialog';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
   CONTAINS_LABEL,
@@ -582,7 +581,6 @@ export const FilterPanel = memo(function FilterPanel({
   const activeTab = shownTab(onPick ? sheetTab : savedTab, shownVaults.length, !!account);
   let totalUnread = 0;
   for (const n of unread.values()) totalUnread += n;
-  const [foldersOpen, setFoldersOpen] = useState(false);
   // The folder picked here also scopes the views across spaces (`useJournalFilter`).
   const validFolder = useFolder(shownVaults, chatFolders).id;
   const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
@@ -635,10 +633,10 @@ export const FilterPanel = memo(function FilterPanel({
         {activeTab === 'account' && account?.panel}
 
         {activeTab === 'vaults' && (
-          <nav aria-label="Spaces" className="sidebar__vaults" onTouchStart={swipe.start} onTouchEnd={swipe.end}>
-            {shownVaults.length > 1 && (
-              <div className="folder-tabs" role="tablist" aria-label="Folders">
-                {tabsOfFolders.map((tab) => (
+          <nav aria-label="Spaces" className="sidebar__vaults" onPointerDown={swipe.start} onPointerUp={swipe.end} onPointerCancel={swipe.cancel}>
+            {/* The folders as tabs, with more than one space, and Edit, to the page that edits spaces and folders. */}
+            <div className="folder-tabs" role="tablist" aria-label="Folders">
+                {shownVaults.length > 1 && tabsOfFolders.map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
@@ -651,17 +649,15 @@ export const FilterPanel = memo(function FilterPanel({
                     {tab.label}
                   </button>
                 ))}
-                <button
-                  type="button"
-                  className="folder-tab folder-tab--add"
-                  aria-label="Manage folders"
-                  title="Manage folders"
-                  onClick={() => setFoldersOpen(true)}
+                <Link
+                  to="/vaults"
+                  className={`folder-tab folder-tab--edit${pathname.startsWith('/vault') ? ' is-active' : ''}`}
+                  title="Edit spaces and folders"
+                  onClick={onPick}
                 >
-                  <Icon name="plus" size={12} />
-                </button>
+                  Edit
+                </Link>
               </div>
-            )}
             <div key={validFolder} className={`folder-pane${swipe.from ? ` folder-pane--${swipe.from}` : ''}`}>
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
@@ -719,10 +715,6 @@ export const FilterPanel = memo(function FilterPanel({
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No spaces in this folder.</div>}
             </div>
-            <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
-              <span className="nav-item__pad" />
-              <span>Manage spaces</span>
-            </Link>
           </nav>
         )}
       </div>
@@ -754,7 +746,6 @@ export const FilterPanel = memo(function FilterPanel({
           );
         })}
       </div>
-      {foldersOpen && <ChatFoldersDialog onClose={() => setFoldersOpen(false)} />}
     </div>
   );
 });
@@ -765,7 +756,7 @@ export const FilterPanel = memo(function FilterPanel({
  * list slides in from.
  */
 function useFolderSwipe(tabs: readonly { id: string }[], current: string) {
-  const at = useRef<{ x: number; y: number } | null>(null);
+  const at = useRef<{ x: number; y: number; id: number } | null>(null);
   const [from, setFrom] = useState<'next' | 'prev' | null>(null);
   // Picked by its tab too, the list slides in from the side the folder is on.
   const pick = (id: string) => {
@@ -775,20 +766,24 @@ function useFolderSwipe(tabs: readonly { id: string }[], current: string) {
     pickFolder(id);
     document.querySelector(`.folder-tab[data-folder="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
+  // A finger's, not the mouse's; and not on the folder tabs, which scroll sideways themselves. The list lets the
+  // browser have only up and down (`touch-action: pan-y`), so a sideways swipe ends here rather than being cancelled.
   return {
     from,
     pick,
-    start: (e: TouchEvent) => {
-      const t = e.touches[0];
-      at.current = e.touches.length === 1 && t ? { x: t.clientX, y: t.clientY } : null;
+    start: (e: PointerEvent) => {
+      const off = e.pointerType !== 'touch' || !e.isPrimary || (e.target instanceof Element && e.target.closest('.folder-tabs'));
+      at.current = off ? null : { x: e.clientX, y: e.clientY, id: e.pointerId };
     },
-    end: (e: TouchEvent) => {
-      const s = at.current;
-      const t = e.changedTouches[0];
+    cancel: () => {
       at.current = null;
-      if (!s || !t || tabs.length < 2) return;
-      const dx = t.clientX - s.x;
-      const dy = t.clientY - s.y;
+    },
+    end: (e: PointerEvent) => {
+      const s = at.current;
+      at.current = null;
+      if (!s || s.id !== e.pointerId || tabs.length < 2) return;
+      const dx = e.clientX - s.x;
+      const dy = e.clientY - s.y;
       if (Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
       const i = tabs.findIndex((x) => x.id === current);
       const next = tabs[i + (dx < 0 ? 1 : -1)];

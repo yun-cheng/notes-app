@@ -95,7 +95,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       { id: 'go-templates', group: 'Go to', label: 'Templates', icon: 'template', keywords: 'template copy reuse checklist', run: go(journalPath({ template: true })) },
       { id: 'go-search', group: 'Go to', label: 'Search', icon: 'search', keywords: 'find', run: go('/search') },
       { id: 'go-tags', group: 'Go to', label: 'All tags', icon: 'tag', keywords: 'labels folders', run: go('/tags') },
-      { id: 'go-vaults', group: 'Go to', label: 'Spaces', icon: 'lock', keywords: 'private pin members', run: go('/vaults') },
+      { id: 'go-vaults', group: 'Go to', label: 'Spaces and folders', icon: 'lock', keywords: 'private pin members folders edit', run: go('/vaults') },
       { id: 'go-settings', group: 'Go to', label: 'Backup & settings', icon: 'settings', keywords: 'export import ai photos account sign out', run: go('/settings') },
       { id: 'undo', group: 'Edit', label: 'Undo', hint: `${MOD}Z`, icon: 'undo', keywords: 'take back revert last change', run: () => void undo() },
       { id: 'redo', group: 'Edit', label: 'Redo', hint: REDO_KEYS, icon: 'redo', keywords: 'put back again', run: () => void redo() },

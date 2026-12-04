@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { ChatFoldersSection } from '../ChatFoldersSection';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
@@ -135,7 +136,7 @@ export function VaultsPage() {
   const { index, vaults, locked } = useCards();
   const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)));
   return (
-    <Page title="Spaces" viewOnly={false}>
+    <Page title="Spaces and folders" viewOnly={false}>
       <p className="prose-note">A space decides who can see a note. Use tags for topics.</p>
       <div className="list">
         {shown.map((v) => {
@@ -159,6 +160,7 @@ export function VaultsPage() {
           );
         })}
       </div>
+      <ChatFoldersSection />
       <Section title="New space">
         <CreateVaultForm />
       </Section>

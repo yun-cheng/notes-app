@@ -14,6 +14,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       [`${MOD}K`, 'Commands and search'],
       ['/', 'Search the journal, Links or Files in place; elsewhere, commands and search'],
       ['?', 'These shortcuts'],
+      [`${MOD}\\`, 'Hide or show the sidebar, on a computer'],
       [`${MOD}Z`, 'Undo the last change, outside a text box'],
       [REDO_KEYS, 'Redo'],
     ],

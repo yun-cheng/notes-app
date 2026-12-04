@@ -253,7 +253,14 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
     display: flex; flex-direction: column; gap: 4px;
     padding: 20px 12px 0; border-right: 1px solid var(--line);
   }
-  .sidebar__brand { font: 600 20px/1.2 var(--serif); padding: 0 10px 12px; flex: none; }
+  /* The name, with Hide sidebar, a quiet icon, at its right. */
+  .sidebar__top { display: flex; flex: none; align-items: center; justify-content: space-between; margin: -6px 0 6px; }
+  .sidebar__brand { font: 600 20px/1.2 var(--serif); padding: 0 10px; }
+  .sidebar__hide { width: 32px; height: 32px; border-radius: 8px; }
+  .sidebar__hide:hover, .app__show-sidebar:hover { background: var(--sunken); color: var(--text); }
+  /* Hidden, the page takes the whole width, and Show sidebar stays at the window's top left. */
+  .app.is-sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
+  .app__show-sidebar { position: fixed; top: 18px; left: 8px; z-index: 30; width: 32px; height: 32px; border-radius: 8px; }
   .sidebar__new { margin: 0 4px 12px; flex: none; }
   /* Pinned to the sidebar's foot, so whose notes these are stays in view however far the sidebar scrolls. */
   .sidebar__account-wrap { flex: none; margin: 0 -12px; padding: 6px 10px 10px; border-top: 1px solid var(--line); background: var(--bg); }

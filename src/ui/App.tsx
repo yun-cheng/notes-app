@@ -34,7 +34,8 @@ import { NotHere } from './NotHere';
 import { SidebarAccount } from './AccountBadge';
 import { journalPath, type SheetState } from './paths';
 import { BackStack } from './backStack';
-import { isMac, ShortcutsDialog } from './Shortcuts';
+import { isMac, MOD, ShortcutsDialog } from './Shortcuts';
+import { setSidebarHidden, toggleSidebar, useSidebarHidden } from './sidebarState';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 
@@ -45,7 +46,12 @@ function Sidebar({ onCommands }: { onCommands: () => void }) {
   const newNote = useNewNote();
   return (
     <aside className="sidebar">
-      <div className="sidebar__brand">Notes</div>
+      <div className="sidebar__top">
+        <div className="sidebar__brand">Notes</div>
+        <button type="button" className="icon-btn sidebar__hide" aria-label="Hide sidebar" title={`Hide sidebar (${MOD}\\)`} onClick={() => setSidebarHidden(true)}>
+          <Icon name="sidebar" size={18} />
+        </button>
+      </div>
       <button type="button" className="btn btn--primary sidebar__new" onClick={() => void newNote()}>
         New note
       </button>
@@ -80,6 +86,7 @@ function Layout() {
   const toast = useToast();
   const [commands, setCommands] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
+  const sidebarHidden = useSidebarHidden();
   const undoing = useUndo();
   const undo = useRef(undoing);
   undo.current = undoing;
@@ -90,6 +97,12 @@ function Layout() {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
         setCommands((open) => !open);
+        return;
+      }
+      // Hides or shows a computer's sidebar, from anywhere, typing included, as other apps do.
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '\\' && window.matchMedia('(min-width: 860px)').matches) {
+        e.preventDefault();
+        toggleSidebar();
         return;
       }
       const typing = e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]');
@@ -141,8 +154,15 @@ function Layout() {
   }, [toast]);
 
   return (
-    <div className="app">
-      <Sidebar onCommands={() => setCommands(true)} />
+    <div className={`app${sidebarHidden ? ' is-sidebar-hidden' : ''}`}>
+      {sidebarHidden ? (
+        // At the top left, as other apps put it, out of the way of the title.
+        <button type="button" className="icon-btn only-desktop app__show-sidebar" aria-label="Show sidebar" title={`Show sidebar (${MOD}\\)`} onClick={() => setSidebarHidden(false)}>
+          <Icon name="sidebar" size={18} />
+        </button>
+      ) : (
+        <Sidebar onCommands={() => setCommands(true)} />
+      )}
       <main className="main">
         <SessionBanner />
         <PageOrNotHere />

@@ -20,6 +20,7 @@ import { MOD, REDO_KEYS } from './Shortcuts';
 import { useToast } from './Toast';
 import { useSaveEntries } from './useSaveEntry';
 import { setViewOnly, useViewOnly } from './viewOnly';
+import { setSidebarHidden, useSidebarHidden } from './sidebarState';
 import { useUndo } from './useUndo';
 import { useStartFromTemplate } from './useTemplates';
 import { isTemplate } from '../domain/templates';
@@ -71,6 +72,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
   const engine = useMemo(() => (searching ? buildSearch(index) : null), [index, searching]);
 
   const viewOnly = useViewOnly();
+  const sidebarHidden = useSidebarHidden();
   const startFrom = useStartFromTemplate();
   const go = (to: string) => () => void navigate(to);
   // A filter narrows the page it's picked on: the history, the calendar or the timeline from there (one the calendar
@@ -139,6 +141,10 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     }
     for (const g of index.tagGroups.groups.filter((x) => x.ordered && x.members.length)) {
       all.push({ id: `sort-group-${g.id}`, group: 'Sort', label: `Sort: by ${g.title.toLowerCase()}`, icon: 'upcoming', keywords: 'order group rank', run: order(`group:${g.id}`) });
+    }
+    // A phone has no sidebar.
+    if (window.matchMedia('(min-width: 860px)').matches) {
+      all.push({ id: 'view-sidebar', group: 'View', label: sidebarHidden ? 'Show sidebar' : 'Hide sidebar', icon: 'sidebar', keywords: 'sidebar panel collapse expand toggle', run: () => setSidebarHidden(!sidebarHidden) });
     }
     if (current.board) all.push({ id: 'view-list', group: 'View', label: 'Show as a list', icon: 'list', keywords: 'stream journal chat board off', run: board(undefined) });
     all.push({ id: 'view-board-state', group: 'View', label: 'Show as a board by todo state', icon: 'board', keywords: 'board kanban columns trello open waiting done', run: board('state') });

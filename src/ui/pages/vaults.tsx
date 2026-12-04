@@ -312,7 +312,7 @@ export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault;
         {isPrivate
           ? `Private spaces default to off and don't follow your account default. ${AI_HINT[vault.ai_access]}`
           : value === 'default'
-            ? `Following your account default in Backup & settings. ${AI_HINT[vault.ai_access]}`
+            ? `Following your account default in Settings, Privacy and security. ${AI_HINT[vault.ai_access]}`
             : AI_HINT[vault.ai_access]}
       </p>
     </div>

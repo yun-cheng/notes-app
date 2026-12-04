@@ -39,7 +39,7 @@ export function useShareLink() {
     const result: Promise<ShareLinkResult> = link?.url ? Promise.resolve({ url: link.url }) : shareDriveLink(id);
     const copied = copyComing(result.then((r) => ('url' in r ? r.url : Promise.reject(new Error(r.error)))));
     void Promise.all([result, copied]).then(([r, ok]) => {
-      if ('error' in r) return toast(problem(r.error, noun), r.error === 'needs_drive' ? { action: { label: 'Settings', run: () => void navigate('/settings') } } : undefined);
+      if ('error' in r) return toast(problem(r.error, noun), r.error === 'needs_drive' ? { action: { label: 'Settings', run: () => void navigate('/settings/data') } } : undefined);
       known.set(id, { url: r.url, can: link?.can ?? true });
       const open = { label: 'Open', run: () => openOutside(r.url) };
       const shared = link?.url ? 'Copied its public link' : 'Shared publicly on Google Drive, and copied its link';

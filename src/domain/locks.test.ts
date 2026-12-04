@@ -41,6 +41,18 @@ describe('VaultLocks', () => {
     vi.advanceTimersByTime(11_000);
     expect(l.getOpen().has('a')).toBe(false);
   });
+
+  it('locks after the idle time set, or only on leaving the app', async () => {
+    const l = locks();
+    await l.tryUnlock(await privateVault('a', '1234'), '1234');
+    l.setAutoLock(10_000);
+    vi.advanceTimersByTime(11_000);
+    expect(l.getOpen().has('a')).toBe(false);
+    await l.tryUnlock(await privateVault('a', '1234'), '1234');
+    l.setAutoLock(null);
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(l.getOpen().has('a')).toBe(true);
+  });
   it('finds hidden vaults by PIN without naming them', async () => {
     const l = locks();
     const [a, b] = await Promise.all([privateVault('a', '1111'), privateVault('b', '2222')]);

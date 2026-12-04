@@ -1,6 +1,55 @@
 import { Section } from './components';
 import type { RailSpacingChoice } from '../domain/rail';
-import { LINK_STYLES, PHOTO_STYLES, RAIL_SPACINGS, setDisplayPrefs, useDisplayPrefs, type LinkStyle, type PhotoStyle } from './displayPrefs';
+import {
+  LINK_STYLES,
+  LOCK_AFTERS,
+  PHOTO_STYLES,
+  RAIL_SPACINGS,
+  setDisplayPrefs,
+  TEXT_SIZES,
+  THEMES,
+  useDisplayPrefs,
+  WEEK_STARTS,
+  type LinkStyle,
+  type LockAfter,
+  type PhotoStyle,
+  type TextSize,
+  type Theme,
+  type WeekStart,
+} from './displayPrefs';
+
+/** Settings, Appearance: the theme and text size, the journal's previews and rail, and the calendar's weeks. */
+export function LookSection() {
+  const prefs = useDisplayPrefs();
+  return (
+    <>
+      <Section title="Look">
+        <p className="prose-note">On this device.</p>
+        <Choice label="Theme" options={THEMES} value={prefs.theme} onPick={(theme: Theme) => setDisplayPrefs({ theme })} />
+        <Choice label="Text size" options={TEXT_SIZES} value={prefs.textSize} onPick={(textSize: TextSize) => setDisplayPrefs({ textSize })} />
+        <p className="prose-note">The size of entries' text, in the journal and an open entry.</p>
+      </Section>
+      <DisplaySection />
+      <Section title="Calendar">
+        <Choice label="Weeks start on" options={WEEK_STARTS} value={prefs.weekStart} onPick={(weekStart: WeekStart) => setDisplayPrefs({ weekStart })} />
+      </Section>
+    </>
+  );
+}
+
+/** Settings, Privacy and security: how long private spaces stay open on this device. */
+export function PrivacyDeviceSection() {
+  const prefs = useDisplayPrefs();
+  return (
+    <Section title="Private spaces">
+      <Choice label="Lock after" options={LOCK_AFTERS} value={prefs.lockAfter} onPick={(lockAfter: LockAfter) => setDisplayPrefs({ lockAfter })} />
+      <p className="prose-note">
+        How long a private space stays open on this device with nothing done. It always locks when the app goes to the background or the
+        page is reloaded.
+      </p>
+    </Section>
+  );
+}
 
 /** How link and photo previews look under journal entries, and how the rail spaces its years, on this device. */
 export function DisplaySection() {

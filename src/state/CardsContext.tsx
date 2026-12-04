@@ -1,4 +1,5 @@
 import Dexie from 'dexie';
+import { getDisplayPrefs, lockAfterMs, subscribeDisplayPrefs } from '../ui/displayPrefs';
 import { canWriteIn } from '../domain/access';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { buildIndex, updateIndex, type CardIndex } from '../domain/cardIndex';
@@ -492,11 +493,16 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       setVaults((was) => (was && JSON.stringify(was) === JSON.stringify(sorted) ? was : sorted));
     });
     const stopLocks = locks.start();
+    // How long private spaces stay open, as set on this device (Settings, Privacy and security).
+    const lockAsSet = () => locks.setAutoLock(lockAfterMs(getDisplayPrefs()));
+    lockAsSet();
+    const stopLockPrefs = subscribeDisplayPrefs(lockAsSet);
     return () => {
       active = false;
       stop();
       stopKeys();
       stopVaults();
+      stopLockPrefs();
       stopDirty();
       stopLocks();
       stopSync?.();

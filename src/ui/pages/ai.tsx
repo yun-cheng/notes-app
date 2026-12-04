@@ -22,7 +22,7 @@ const vaultSummary = (vaults: Vault[]) => {
 
 /**
  * The page an AI app sends the person to, to approve it once. Which vaults AI apps may reach is managed in the app
- * under Backup & settings → AI apps (default for open vaults, plus per-vault overrides).
+ * under Settings → Privacy and security → AI apps (default for open vaults, plus per-vault overrides).
  */
 export function ConnectPage() {
   const query = new URLSearchParams(useLocation().search);
@@ -96,7 +96,7 @@ export function ConnectPage() {
             )}
             <p className="prose-note">
               You can set a default for all open spaces or change individual spaces any time in{' '}
-              <Link to="/settings">Backup &amp; settings</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
+              <Link to="/settings/privacy">Settings, Privacy and security</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
               change it makes is kept in history, marked as made by {client.name}, and can be undone.
             </p>
 

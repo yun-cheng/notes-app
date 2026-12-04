@@ -4,19 +4,41 @@ import type { LinkStyle, PhotoStyle, PreviewStyle } from '../domain/types';
 
 export type { LinkStyle, PhotoStyle };
 
+export type Theme = 'system' | 'light' | 'dark';
+export type TextSize = 'small' | 'default' | 'large';
+export type WeekStart = 'auto' | 'sunday' | 'monday';
+export type LockAfter = '1' | '5' | '15' | 'leave';
+
 export interface DisplayPrefs {
   links: LinkStyle;
   photos: PhotoStyle;
   /** How the rail beside a long page spaces its years (`railSpacing`). */
   rail: RailSpacingChoice;
+  /** Light or dark, or as the device is set. */
+  theme: Theme;
+  /** The size of entries' text, in the journal and an open entry. */
+  textSize: TextSize;
+  /** The first day of the calendar's weeks: as the browser's language has it, or set. */
+  weekStart: WeekStart;
+  /** How long private spaces stay open with nothing done, in minutes, or until leaving the app. */
+  lockAfter: LockAfter;
 }
 
 export const LINK_STYLES: Record<LinkStyle, string> = { card: 'Cards', compact: 'One line', off: 'Off' };
 export const PHOTO_STYLES: Record<PhotoStyle, string> = { large: 'Large', thumbs: 'Thumbnails', off: 'Off' };
 export const RAIL_SPACINGS: Record<RailSpacingChoice, string> = { entries: 'By entries', near: 'Nearer years larger' };
+export const THEMES: Record<Theme, string> = { system: 'As the device', light: 'Light', dark: 'Dark' };
+export const TEXT_SIZES: Record<TextSize, string> = { small: 'Smaller', default: 'Default', large: 'Larger' };
+export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language', sunday: 'Sunday', monday: 'Monday' };
+export const LOCK_AFTERS: Record<LockAfter, string> = { '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
 
 const KEY = 'notes-app:display';
-const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries' };
+const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5' };
+
+/** One stored choice, if it's one of `options`, else the default. */
+function pick<T extends string>(raw: unknown, options: Record<T, string>, fallback: T): T {
+  return typeof raw === 'string' && raw in options ? (raw as T) : fallback;
+}
 
 /** Kept on this device only: a phone and a computer may want different looks. Storage can be off; the defaults apply then. */
 function read(): DisplayPrefs {
@@ -26,6 +48,10 @@ function read(): DisplayPrefs {
       links: typeof raw.links === 'string' && raw.links in LINK_STYLES ? (raw.links as LinkStyle) : DEFAULTS.links,
       photos: typeof raw.photos === 'string' && raw.photos in PHOTO_STYLES ? (raw.photos as PhotoStyle) : DEFAULTS.photos,
       rail: typeof raw.rail === 'string' && raw.rail in RAIL_SPACINGS ? (raw.rail as RailSpacingChoice) : DEFAULTS.rail,
+      theme: pick(raw.theme, THEMES, DEFAULTS.theme),
+      textSize: pick(raw.textSize, TEXT_SIZES, DEFAULTS.textSize),
+      weekStart: pick(raw.weekStart, WEEK_STARTS, DEFAULTS.weekStart),
+      lockAfter: pick(raw.lockAfter, LOCK_AFTERS, DEFAULTS.lockAfter),
     };
   } catch {
     return DEFAULTS;
@@ -34,7 +60,38 @@ function read(): DisplayPrefs {
 
 let current = typeof window === 'undefined' ? DEFAULTS : read();
 const listeners = new Set<() => void>();
-const notify = () => listeners.forEach((l) => l());
+const notify = () => {
+  applyLook();
+  listeners.forEach((l) => l());
+};
+
+/** The theme and text size, on the page's root, where the styles read them. */
+function applyLook() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (current.theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = current.theme;
+  if (current.textSize === 'default') delete root.dataset.textSize;
+  else root.dataset.textSize = current.textSize;
+  // The browser's own bar, in the page's color: each of the two follows the device unless a theme is picked.
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+    meta.dataset.media ??= meta.media;
+    meta.media = current.theme === 'system' ? meta.dataset.media : meta.dataset.media.includes(current.theme) ? 'all' : 'not all';
+  }
+}
+
+/** Whether the page is dark now: as picked, or as the device is. */
+export function isDark(): boolean {
+  if (current.theme !== 'system') return current.theme === 'dark';
+  return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+applyLook();
+
+/** The choices now, for what isn't drawn (the lock's timer, the calendar's first day). */
+export const getDisplayPrefs = () => current;
+
+/** How long private spaces stay open with nothing done, or `null` to lock only on leaving the app. */
+export const lockAfterMs = (prefs: Pick<DisplayPrefs, 'lockAfter'>) => (prefs.lockAfter === 'leave' ? null : Number(prefs.lockAfter) * 60_000);
 
 if (typeof window !== 'undefined') {
   // Another tab changed them.
@@ -55,13 +112,13 @@ export function setDisplayPrefs(patch: Partial<DisplayPrefs>) {
   notify();
 }
 
-const subscribe = (listener: () => void) => {
+export const subscribeDisplayPrefs = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
 
 export function useDisplayPrefs(): DisplayPrefs {
-  return useSyncExternalStore(subscribe, () => current, () => DEFAULTS);
+  return useSyncExternalStore(subscribeDisplayPrefs, () => current, () => DEFAULTS);
 }
 
 /**

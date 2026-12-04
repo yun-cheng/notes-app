@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isDark } from '../ui/displayPrefs';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchConfig } from '../sync/http';
 import type { Account } from '../sync/protocol';
@@ -78,7 +79,7 @@ export function SignInScreen({ onCredential, accounts = [], onPick, onCancel }: 
             });
           },
         });
-        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const dark = isDark();
         google.accounts.id.renderButton(button.current, { theme: dark ? 'filled_black' : 'outline', size: 'large', shape: 'pill', text: 'signin_with', width: 260 });
         setPhase('ready');
       } catch (err) {

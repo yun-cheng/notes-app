@@ -1,62 +1,42 @@
 :root {
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* Light or dark as the device is, unless Settings, Appearance picks one (`data-theme`): each color is both. */
   color-scheme: light dark;
   /*
    * Each step apart by enough to tell at a glance (refined 2026-11-17, when chips, a switch's pick and a chip in use
    * were hard to tell from what's around them): the page, the cards on it, the wells of chips and switches, the
    * lines, and what's raised out of a well, like a switch's pick. Muted text keeps 4.5:1 on the page and in a well.
    */
-  --bg: #f5f2ea;
-  --surface: #fffefb;
-  --sunken: #e8e3d8;
-  --raised: #ffffff;
-  --line: #d6cfc1;
-  --text: #22262a;
-  --muted: #5f6563;
-  --accent: #1f5c57;
-  --accent-soft: #c6e1d7;
-  --on-accent: #fbfaf6;
-  --alert: #b23a2e;
-  --added: #d6ecd2;
-  --removed: #f5d9d3;
-  --shadow: 0 8px 28px rgb(36 40 42 / 16%);
+  --bg: light-dark(#f5f2ea, #151817);
+  --surface: light-dark(#fffefb, #232927);
+  --sunken: light-dark(#e8e3d8, #313835);
+  --raised: light-dark(#ffffff, #48514d);
+  --line: light-dark(#d6cfc1, #454e4a);
+  --text: light-dark(#22262a, #ece9e2);
+  --muted: light-dark(#5f6563, #a7aeaa);
+  --accent: light-dark(#1f5c57, #84c9bc);
+  --accent-soft: light-dark(#c6e1d7, #2e5b53);
+  --on-accent: light-dark(#fbfaf6, #12211e);
+  --alert: light-dark(#b23a2e, #f0907f);
+  --added: light-dark(#d6ecd2, #24452c);
+  --removed: light-dark(#f5d9d3, #4d2a25);
+  --shadow: 0 8px 28px light-dark(rgb(36 40 42 / 16%), rgb(0 0 0 / 45%));
   --serif: "Iowan Old Style", "New York", ui-serif, "Noto Serif", Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   /* Syntax colors in code. */
-  --code-keyword: #8a3f9e;
-  --code-string: #3d7a35;
-  --code-number: #a35a12;
-  --code-comment: #7d837f;
-  --code-title: #2160a8;
-  --code-type: #1f6f74;
-  --code-meta: #a3434f;
+  --code-keyword: light-dark(#8a3f9e, #d19ae0);
+  --code-string: light-dark(#3d7a35, #a6d189);
+  --code-number: light-dark(#a35a12, #efb37a);
+  --code-comment: light-dark(#7d837f, #8b938f);
+  --code-title: light-dark(#2160a8, #8cb8f0);
+  --code-type: light-dark(#1f6f74, #7fd0c8);
+  --code-meta: light-dark(#a3434f, #f19aa5);
 }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #151817;
-    --surface: #232927;
-    --sunken: #313835;
-    --raised: #48514d;
-    --line: #454e4a;
-    --text: #ece9e2;
-    --muted: #a7aeaa;
-    --accent: #84c9bc;
-    --accent-soft: #2e5b53;
-    --on-accent: #12211e;
-    --alert: #f0907f;
-    --added: #24452c;
-    --removed: #4d2a25;
-    --shadow: 0 8px 28px rgb(0 0 0 / 45%);
-    --code-keyword: #d19ae0;
-    --code-string: #a6d189;
-    --code-number: #efb37a;
-    --code-comment: #8b938f;
-    --code-title: #8cb8f0;
-    --code-type: #7fd0c8;
-    --code-meta: #f19aa5;
-  }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+/* Settings, Appearance, Text size: entries' text in the journal and an open entry. */
+:root[data-text-size="small"] { --entry-scale: 0.9; }
+:root[data-text-size="large"] { --entry-scale: 1.15; }
 
 * { box-sizing: border-box; }
 /* The scrollbar's room is kept even when a page is too short to scroll, so a filter that shortens it doesn't shift it sideways. */
@@ -362,7 +342,7 @@ a.filter-chip--icon { display: inline-flex; align-items: center; }
 .toolbar .tool-b { font-weight: 700; }
 .toolbar .tool-i { font-style: italic; font-family: var(--serif); }
 
-.prose { min-height: 34dvh; padding: 10px 0 24px; outline: none; font-size: 17px; line-height: 1.65; overflow-wrap: anywhere; }
+.prose { min-height: 34dvh; padding: 10px 0 24px; outline: none; font-size: calc(17px * var(--entry-scale, 1)); line-height: 1.65; overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 0.7em; }
 /* Lines of text follow one another with no gap, as in the journal box and the bubbles; an empty line makes one. */
 .prose > p + p { margin-top: 0; }
@@ -671,7 +651,7 @@ a.change__title:hover { color: var(--accent); }
 }
 .bubble:hover { border-color: var(--muted); }
 .bubble__title { font-weight: 600; }
-.bubble__text { min-width: 0; }
+.bubble__text { min-width: 0; font-size: calc(16px * var(--entry-scale, 1)); }
 .bubble__lines { display: block; white-space: pre-line; }
 /*
  * A list item's line (`indentRuns`): its marker apart, so a long item wraps under its own text, and indented an em a
@@ -905,7 +885,7 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .note-sheet .title-field { font: 600 19px/1.3 var(--sans); }
 .note-sheet .title-row--todo .title-field { font-weight: 400; }
 .note-sheet .editor { margin-top: 0; }
-.note-sheet .prose { min-height: 5em; padding: 2px 0 8px; font-size: 16px; line-height: 1.55; }
+.note-sheet .prose { min-height: 5em; padding: 2px 0 8px; font-size: calc(16px * var(--entry-scale, 1)); line-height: 1.55; }
 .note-sheet .toolbar { background: var(--surface); top: -14px; }
 .note-sheet .tag-picker { margin: 0; }
 .note-sheet .section { margin-top: 10px; }
@@ -989,6 +969,8 @@ button.tag-scope { max-width: 12em; overflow: hidden; text-overflow: ellipsis; w
 }
 .page--spaces .filters .nav-item { padding: 8px 10px; font-size: 15px; }
 /* The phone's Account tab: who's signed in and the others to switch to, then the settings, as their page has them. */
+.settings-groups { margin-top: 12px; }
+.row--danger .row__title, .row--danger .row__icon { color: var(--alert); }
 .account-switcher { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 8px; border-bottom: 1px solid var(--line); }
 .account-switcher .account-menu__me { padding: 6px 2px 10px; font-size: 16px; }
 .account-switcher .account-menu__who > span { font-size: 13px; }

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { Link, Navigate, useLocation, useParams } from 'react-router';
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
 import { makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
@@ -6,11 +7,14 @@ import { filesFromZip, IMPORT_LIMIT, IMPORTABLE, readImport, type TextFile } fro
 import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
+import { deviceTimeZone, describeNotify } from '../../domain/notifications';
 import { describeSync } from '../../sync/engine';
 import { Page, Section } from '../components';
 import { AccountSwitcher } from '../AccountBadge';
 import { ClipboardSection } from '../ClipboardSection';
-import { DisplaySection } from '../DisplaySection';
+import { LookSection, PrivacyDeviceSection } from '../DisplaySection';
+import { Icon, type IconName } from '../Icon';
+import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
 import { useToast } from '../Toast';
 import { useSaveEntries } from '../useSaveEntry';
@@ -19,6 +23,185 @@ import { AiAppsSection } from './ai';
 import { PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
 
+/**
+ * Settings, grouped: who's signed in and the others to switch to, then a row for each group, each to a page of its own.
+ * A computer opens it from the gear at the sidebar's foot; a phone has it as its Account tab.
+ */
+export function SettingsPage() {
+  // Back from connecting Google Drive, whose answer the server sends here: it's said where Drive is, Your data.
+  const { search } = useLocation();
+  if (new URLSearchParams(search).has('drive')) return <Navigate to={`/settings/data${search}`} replace />;
+  return (
+    <Page title="Settings" viewOnly={false}>
+      <AccountSwitcher />
+      <SettingsGroups />
+    </Page>
+  );
+}
+
+/** A phone's Account tab, at the foot of its list of spaces: the account, then the groups of settings. */
+export function AccountTab() {
+  return (
+    <div className="account-tab">
+      <AccountSwitcher />
+      <SettingsGroups />
+    </div>
+  );
+}
+
+type Group = { to: string; icon: IconName; title: string; about: string };
+
+const GROUPS: readonly Group[] = [
+  { to: '/settings/account', icon: 'settings', title: 'Account and sync', about: 'Sync now, sign out' },
+  { to: '/vaults', icon: 'vault', title: 'Spaces and folders', about: 'Who can see a note, locks, people; the folder tabs and their order' },
+  { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
+  { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
+  { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, the calendar\'s weeks' },
+  { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as' },
+  { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'When private spaces lock, hidden spaces, AI apps' },
+  { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, export, import, Google Drive' },
+];
+
+/** The groups of settings, as rows to their pages, with Delete account apart at the end. */
+function SettingsGroups() {
+  return (
+    <>
+      <div className="list settings-groups">
+        {GROUPS.map((g) => (
+          <Link key={g.to} className="row row--link" to={g.to}>
+            <span className="row__icon">
+              <Icon name={g.icon} size={18} />
+            </span>
+            <span className="row__body">
+              <span className="row__title">{g.title}</span>
+              <span className="row__preview">{g.about}</span>
+            </span>
+          </Link>
+        ))}
+      </div>
+      <div className="list settings-groups">
+        <Link className="row row--link row--danger" to="/settings/delete">
+          <span className="row__icon">
+            <Icon name="trash" size={18} />
+          </span>
+          <span className="row__body">
+            <span className="row__title">Delete account</span>
+          </span>
+        </Link>
+      </div>
+    </>
+  );
+}
+
+const GROUP_PAGES: Record<string, { title: string; body: () => ReactNode }> = {
+  account: { title: 'Account and sync', body: () => <AccountSettings /> },
+  notifications: { title: 'Notifications', body: () => <NotificationSettings /> },
+  appearance: { title: 'Appearance', body: () => <LookSection /> },
+  writing: { title: 'Writing', body: () => <ClipboardSection /> },
+  privacy: { title: 'Privacy and security', body: () => <PrivacySettings /> },
+  data: { title: 'Your data', body: () => <DataSettings /> },
+  delete: { title: 'Delete account', body: () => <DeleteSettings /> },
+};
+
+/** One group of settings, at `/settings/<group>`. */
+export function SettingsGroupPage() {
+  const { group = '' } = useParams();
+  const page = GROUP_PAGES[group];
+  if (!page) {
+    return (
+      <Page title="Not found" viewOnly={false}>
+        <NotHere thing="setting" away={{ to: '/settings', label: 'See all settings' }} />
+      </Page>
+    );
+  }
+  return (
+    <Page title={page.title} viewOnly={false}>
+      {page.body()}
+    </Page>
+  );
+}
+
+function AccountSettings() {
+  const { engine } = useCards();
+  const { account, signOut } = useAccount();
+  const sync = useSyncStatus();
+  return (
+    <Section title="Account">
+      <p className="prose-note">
+        Signed in as {account.name} ({account.email}). {describeSync(sync)}
+        {sync.lastSyncedAt ? `, last synced at ${formatClock(sync.lastSyncedAt)}` : ''}.
+      </p>
+      {isDemoAccount(account) && (
+        <div className="banner">
+          <span>
+            This is the demo account on your local server, for trying the app. Running <code>npm run demo</code> puts its sample notes
+            back as they were and keeps anything you added, but keep notes that matter in your own account: sign out, then sign in
+            with Google.
+          </span>
+        </div>
+      )}
+      <div className="button-row">
+        <button type="button" className="btn" disabled={sync.state === 'syncing'} onClick={() => void engine.sync()}>
+          Sync now
+        </button>
+        <button type="button" className="btn" onClick={() => void signOut()}>
+          Sign out
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+/** Reminders on this device, then each shared space's own notifications, opened from here rather than from each space. */
+function NotificationSettings() {
+  const { vaults, locked } = useCards();
+  const shared = vaults.filter((v) => (v.members ?? 1) > 1 && !(v.hidden && locked.has(v.id)));
+  const now = Date.now();
+  const tz = deviceTimeZone();
+  return (
+    <>
+      <RemindersSection />
+      <Section title="Shared spaces">
+        {shared.length ? (
+          <div className="list">
+            {shared.map((v) => (
+              <Link key={v.id} className="row row--link" to={`/vault/${encodeURIComponent(v.id)}`}>
+                <span className="row__icon">
+                  <Icon name="comment" size={18} />
+                </span>
+                <span className="row__body">
+                  <span className="row__title">{v.name}</span>
+                  <span className="row__preview">{describeNotify(v.notify, now, tz)}</span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <p className="prose-note">No shared spaces yet. Their messages and replies notify you here once you have some.</p>
+        )}
+      </Section>
+    </>
+  );
+}
+
+function PrivacySettings() {
+  return (
+    <>
+      <PrivacyDeviceSection />
+      <Section title="Hidden spaces">
+        <p className="prose-note">A hidden space stays out of the app until its PIN is entered.</p>
+        <div className="button-row">
+          <Link className="btn" to="/vaults/hidden">
+            Open a hidden space
+          </Link>
+        </div>
+      </Section>
+      <AiAppsSection />
+    </>
+  );
+}
+
+/** Downloads `data` as a file named `name`. */
 function download(data: BlobPart, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement('a');
@@ -28,32 +211,25 @@ function download(data: BlobPart, name: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function SettingsPage() {
-  return (
-    <Page title="Backup & settings" viewOnly={false}>
-      <SettingsSections />
-    </Page>
-  );
+/** Every card the account can read, as a zip of Markdown files. */
+function useExportMarkdown() {
+  const { index } = useCards();
+  const today = useToday();
+  const toast = useToast();
+  return () => {
+    const files = markdownFiles(index);
+    download(zipMarkdown(files) as BlobPart, `notes-markdown-${today}.zip`, 'application/zip');
+    toast(`Exported ${count(files.length, 'card')} as Markdown`);
+  };
 }
 
-/**
- * A phone's Account tab, at the foot of its list of spaces: who's signed in, the other accounts to switch to and adding
- * one, then the settings, as a computer has them behind the account at the sidebar's foot.
- */
-export function AccountTab() {
-  return (
-    <div className="account-tab">
-      <AccountSwitcher />
-      <SettingsSections />
-    </div>
-  );
+function DeleteSettings() {
+  return <DeleteAccountSection onExport={useExportMarkdown()} />;
 }
 
-/** Backup & settings: the account, storage, backups, importing, reminders, display, copy and paste, photos, AI apps. */
-function SettingsSections() {
-  const { index, repo, engine, locked } = useCards();
-  const { account, signOut } = useAccount();
-  const sync = useSyncStatus();
+/** Storage, backups, export, import, and Google Drive for photos and files. */
+function DataSettings() {
+  const { index, repo, locked } = useCards();
   const today = useToday();
   const toast = useToast();
   const [persisted, setPersisted] = useState<boolean | null>(null);
@@ -61,16 +237,11 @@ function SettingsSections() {
   const importInput = useRef<HTMLInputElement>(null);
   const { saveEntries } = useSaveEntries();
   const { undoButton } = useUndo();
+  const exportMarkdown = useExportMarkdown();
 
   useEffect(() => {
     void navigator.storage?.persisted?.().then(setPersisted);
   }, []);
-
-  const exportMarkdown = () => {
-    const files = markdownFiles(index);
-    download(zipMarkdown(files) as BlobPart, `notes-markdown-${today}.zip`, 'application/zip');
-    toast(`Exported ${count(files.length, 'card')} as Markdown`);
-  };
 
   const exportBackup = async () => {
     const { vaults, cards } = await repo.exportAll(locked);
@@ -116,29 +287,6 @@ function SettingsSections() {
 
   return (
     <>
-      <Section title="Account">
-        <p className="prose-note">
-          Signed in as {account.name} ({account.email}). {describeSync(sync)}
-          {sync.lastSyncedAt ? `, last synced at ${formatClock(sync.lastSyncedAt)}` : ''}.
-        </p>
-        {isDemoAccount(account) && (
-          <div className="banner">
-            <span>
-              This is the demo account on your local server, for trying the app. Running <code>npm run demo</code> puts its sample notes
-              back as they were and keeps anything you added, but keep notes that matter in your own account: sign out, then sign in
-              with Google.
-            </span>
-          </div>
-        )}
-        <div className="button-row">
-          <button type="button" className="btn" disabled={sync.state === 'syncing'} onClick={() => void engine.sync()}>
-            Sync now
-          </button>
-          <button type="button" className="btn" onClick={() => void signOut()}>
-            Sign out
-          </button>
-        </div>
-      </Section>
       <Section title="Storage">
         <p className="prose-note">
           {persisted === null && 'Checking how this browser stores your notes.'}
@@ -173,12 +321,7 @@ function SettingsSections() {
           <input ref={importInput} type="file" multiple accept=".md,.markdown,.mdown,.txt,.zip,text/markdown,text/plain,application/zip" hidden onChange={(e) => void importFiles(e)} />
         </div>
       </Section>
-      <RemindersSection />
-      <DisplaySection />
-      <ClipboardSection />
       <PhotosSection />
-      <AiAppsSection />
-      <DeleteAccountSection onExport={exportMarkdown} />
     </>
   );
 }

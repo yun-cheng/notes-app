@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { getDisplayPrefs } from './displayPrefs';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { addDays, addMonths, formatMonth, monthGrid, monthKey, parseDateKey, relativeDay, toDateKey } from '../domain/dates';
@@ -8,6 +9,9 @@ import { Icon } from './Icon';
 
 /** The first day of the week where the person is: 0 for Sunday, 1 for Monday. */
 export function firstDayOfWeek(): number {
+  // As set in Settings, Appearance, else as the browser's language has it.
+  const set = getDisplayPrefs().weekStart;
+  if (set !== 'auto') return set === 'monday' ? 1 : 0;
   try {
     const locale = new Intl.Locale(navigator.language) as Intl.Locale & {
       getWeekInfo?: () => { firstDay: number };

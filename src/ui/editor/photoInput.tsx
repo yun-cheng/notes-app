@@ -103,7 +103,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
               ? ['attachment', 'attachments']
               : ['photo', 'photos'];
     const these = added > 1 ? `These ${what[1]} stay` : `This ${what[0]} stays`;
-    if (problem === 'needs_drive') toast(`${these} on this device until Google Drive is connected.`, { action: { label: 'Settings', run: () => void navigate('/settings') } });
+    if (problem === 'needs_drive') toast(`${these} on this device until Google Drive is connected.`, { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
     else if (problem === 'not_configured') toast(`${these} on this device for now: storage isn't set up on the server yet.`);
   };
   /** A sound, kept as it is, with its length and how loud it is along it, to play where it is. */

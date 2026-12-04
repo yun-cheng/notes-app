@@ -29,7 +29,7 @@ export class VaultLocks {
 
   constructor(
     private now: () => number = Date.now,
-    private autoLockMs = AUTO_LOCK_MS,
+    private autoLockMs: number | null = AUTO_LOCK_MS,
     private keys: VaultKeyHooks = noKeys,
   ) {}
 
@@ -115,10 +115,16 @@ export class VaultLocks {
   /** Restarts the idle timer. */
   touch() {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = this.open.size ? setTimeout(() => this.lockAll(), this.autoLockMs) : null;
+    this.timer = this.open.size && this.autoLockMs !== null ? setTimeout(() => this.lockAll(), this.autoLockMs) : null;
   }
 
-  /** Locks on going to the background and after five idle minutes. */
+  /** How long open vaults stay open with nothing done, or `null` to lock only on leaving the app (Settings). */
+  setAutoLock(ms: number | null) {
+    this.autoLockMs = ms;
+    this.touch();
+  }
+
+  /** Locks on going to the background and after the idle time set (five minutes unless changed). */
   start(): () => void {
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') this.lockAll();

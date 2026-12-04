@@ -51,7 +51,7 @@ function AccountMenu({ close, style }: { close: () => void; style: CSSProperties
       </button>
       <Link to="/settings" className="account-menu__item" onClick={close}>
         <Icon name="settings" />
-        Backup & settings
+        Settings
       </Link>
       <button type="button" className="account-menu__item" onClick={run(() => void signOut())}>
         <Icon name="signout" />
@@ -89,8 +89,8 @@ export function SidebarAccount() {
         <NavLink
           to="/settings"
           className="icon-btn sidebar__settings-btn"
-          aria-label="Backup & settings"
-          title="Backup & settings"
+          aria-label="Settings"
+          title="Settings"
         >
           <Icon name="settings" size={18} />
         </NavLink>

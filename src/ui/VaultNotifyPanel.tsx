@@ -223,7 +223,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
 
       {showSettingsLink && (
         <p className="prose-note">
-          Browser push notifications are turned on per device in <Link to="/settings">Backup &amp; settings</Link>.
+          Browser push notifications are turned on per device in <Link to="/settings/notifications">Settings, Notifications</Link>.
         </p>
       )}
     </div>

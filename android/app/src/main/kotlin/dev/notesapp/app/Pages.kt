@@ -116,7 +116,7 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
     var filter by remember { mutableStateOf(StreamFilter()) }
     var picked by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(Unit) { AttachmentKeeper.sweep(model, now = true) }
-    val match = Stream.matcher(filter, model.today, model.sharedInto)
+    val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
     val items = model.index.trash.filter { it.isEntry && match(it, null) }.sortedByDescending { it.updatedAt }
     val tags = if (filter.isFiltered) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
     val restorable = (items + tags).filter { model.canWrite(it) }
@@ -196,10 +196,16 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
 fun SearchPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
     var query by remember { mutableStateOf("") }
-    val hits = remember(query, model.index, model.readySearch) { model.searchFor(query) }
+    // Kept to the folder picked above the list of spaces, as the other views across spaces are.
+    val scope = model.folderScope
+    val hits = remember(query, model.index, model.readySearch, scope, model.sharedInto) { model.searchFor(query).filter { model.inFolder(it.card) } }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Search", openDrawer, filters = false)
         PageSearchField(query, { query = it }, placeholder = "Search notes, todos and tags") { query = "" }
+        if (scope != null) Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("In ${scope.first.label} only. ", fontSize = 13.sp, color = Theme.muted)
+            Text("Search every space", Modifier.clickable { Settings.chatFolderAs(dev.notesapp.core.FolderTab.ALL) }, fontSize = 13.sp, color = Theme.accent)
+        }
         LazyColumn(Modifier.fillMaxSize()) {
             items(hits, key = { it.card.id }) { hit ->
                 Row(
@@ -256,7 +262,7 @@ fun AppModel.stretch(id: String, end: Boolean, days: Int) {
 
 /** Todos the calendar and the timeline show: the filter for them. */
 fun AppModel.datedTodos(filter: StreamFilter): List<Card> {
-    val match = Stream.matcher(filter.copy(type = StreamFilter.EntryType.todo), today, sharedInto)
+    val match = Stream.matcher(scoped(filter).copy(type = StreamFilter.EntryType.todo), today, sharedInto)
     return index.todos.filter { it.span != null && match(it, null) }
 }
 

@@ -268,7 +268,14 @@ class AppModel(private val context: Context, val site: String) {
     }
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
     var toast by mutableStateOf<Toast?>(null)
-    var page by mutableStateOf<Page>(Page.Journal())
+    private var shownPage by mutableStateOf<Page>(Page.Journal())
+    var page: Page
+        get() = shownPage
+        set(next) {
+            shownPage = next
+            // The space open, for the journal to open at next time (`homeSpace`).
+            (next as? Page.Journal)?.filter?.vaultId?.let { id -> account?.let { Settings.lastSpaceAs(it.id, id) } }
+        }
     var openEntry by mutableStateOf<String?>(null)
     /** Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`. */
     var openStacks by mutableStateOf<Set<String>>(emptySet())
@@ -381,6 +388,7 @@ class AppModel(private val context: Context, val site: String) {
 
     private suspend fun begin(account: Account, token: String) {
         this.account = account
+        askedQuickNotes = false
         loadVaultSeen(account.id)
         repo.setMainVault("vault-${account.id}")
         device = repo.deviceId() to deviceName
@@ -412,6 +420,8 @@ class AppModel(private val context: Context, val site: String) {
         phase = Phase.signedIn
         refresh()
         engine.sync()
+        syncStatus = engine.status.value
+        ensureQuickNotes()
         if (engine.status.value.state == SyncEngine.State.signedOut) signOut()
         else if (liveActive) liveClient.start()
     }
@@ -552,6 +562,7 @@ class AppModel(private val context: Context, val site: String) {
         today = DateKey.today()
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
         chatFolders = folders
+        ensureQuickNotes()
         shared = sharedNow
         sharedInto = into
         commentCounts = counts
@@ -692,6 +703,57 @@ class AppModel(private val context: Context, val site: String) {
     fun vault(id: String) = vaults.firstOrNull { it.id == id }
     val mainVault get() = vaults.firstOrNull { it.isDefault(accountId) } ?: vaults.firstOrNull()
     val diaryVault get() = vaults.firstOrNull { it.isDiary(accountId) }
+    /** The account's Quick notes, whatever it's called now, or its main space until it has one: where New note and what's written outside any space go. */
+    val quickNotesVault get() = vaults.firstOrNull { it.isQuickNotes(accountId) } ?: mainVault
+
+    /** Where the journal opens on a wide screen, as no stream mixes every space: the space last open here, or Quick notes. */
+    val homeSpace: String?
+        get() {
+            val last = Settings.lastSpace(accountId)
+            val locked = lockedVaults
+            return vaults.firstOrNull { it.id == last && !(it.hidden && it.id in locked) }?.id ?: quickNotesVault?.id
+        }
+
+    /** New note: the writing box of the space being looked at, else of Quick notes, with the cursor in it. */
+    fun newNote() {
+        page = Page.Journal(StreamFilter(vaultId = (page as? Page.Journal)?.filter?.vaultId ?: quickNotesVault?.id))
+        focusBox++
+    }
+
+    val folderTabs get() = dev.notesapp.core.FolderTab.tabs(shownVaults, chatFolders)
+    /** The folder picked, while it's still one there is (another device may have deleted it), else All. */
+    val pickedFolder: dev.notesapp.core.FolderTab get() = folderTabs.let { tabs -> tabs.firstOrNull { it.id == Settings.chatFolder } ?: tabs[0] }
+    /** The folder picked and its spaces, or null for All: what a view across spaces keeps to. */
+    val folderScope: Pair<dev.notesapp.core.FolderTab, Set<String>>?
+        get() {
+            val folder = pickedFolder
+            if (folder.id == dev.notesapp.core.FolderTab.ALL) return null
+            return folder to dev.notesapp.core.FolderTab.spaces(folder.id, shownVaults, chatFolders).map { it.id }.toSet()
+        }
+    /** A view across spaces kept to the folder picked; one space picked stays as it is. */
+    fun scoped(f: StreamFilter): StreamFilter = folderScope?.takeIf { f.vaultId == null }?.let { f.copy(vaultIds = it.second) } ?: f
+    /** Whether a card is in the folder picked: in one of its spaces, or shared into one. Every card is, with All. */
+    fun inFolder(card: Card): Boolean {
+        val ids = folderScope?.second ?: return true
+        return card.vaultId in ids || (sharedInto[card.id] ?: emptyList()).any { it in ids }
+    }
+
+    private var askedQuickNotes = false
+    /**
+     * Makes the account's Quick notes when it hasn't one, as the web's `useQuickNotes`: the server makes it at sign-in,
+     * and for an account from before it, here once a sync has said which spaces it has. Its ID comes from the account,
+     * so the server or another device making it too makes the same one; a space can't be deleted, so it's made once.
+     */
+    private fun ensureQuickNotes() {
+        val engine = sync ?: return
+        if (askedQuickNotes || syncStatus.lastSyncedAt == null || vaults.isEmpty() || vaults.any { it.isQuickNotes(accountId) }) return
+        askedQuickNotes = true
+        val owner = accountId
+        scope.launch {
+            runCatching { repo.createVaultLocal(owner, dev.notesapp.core.VaultChanges(id = Vault.quickNotesId(owner), name = "Quick notes")) }
+            engine.schedule(scope, 0)
+        }
+    }
 
     /** Whether this account may change the card: its role in the card's vault, or the share that reached it, and not view only. */
     fun canEdit(card: Card) = !viewOnly && !card.viewOnly && canWrite(card)

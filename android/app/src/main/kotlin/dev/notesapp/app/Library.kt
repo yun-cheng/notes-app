@@ -76,7 +76,7 @@ data class HeldDay<T>(val day: String, val items: List<Pair<T, Card>>)
  * the newer.
  */
 fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -> String, take: (Card) -> List<T>): List<HeldDay<T>> {
-    val cards = Stream.items(model.index, filter.copy(sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
+    val cards = Stream.items(model.index, model.scoped(filter).copy(sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = mutableSetOf<String>()
     val days = mutableListOf<Pair<String, MutableList<Pair<T, Card>>>>()
@@ -114,6 +114,7 @@ fun LibraryFilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, lead: @C
             }
             filter.tagId?.let { SetChip(model.card(it)?.displayTitle ?: "Tag", androidx.compose.material.icons.Icons.Outlined.Label) { set(filter.copy(tagId = null)) } }
             filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", androidx.compose.material.icons.Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
+            FolderChip(filter)
         }
         HorizontalDivider(color = Theme.line)
     }

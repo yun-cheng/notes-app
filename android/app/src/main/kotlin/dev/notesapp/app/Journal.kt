@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -127,13 +128,19 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
         filter.template -> "Templates"
         filter.vaultId != null -> model.vault(filter.vaultId!!)?.name ?: "Space"
         filter.tagId != null -> model.card(filter.tagId!!)?.displayTitle ?: "Tag"
-        filter.status == StreamFilter.TodoStatus.today -> "Today"
+        // A view across spaces is named by what it shows: Due today, Waiting, a day.
+        filter.status != null -> StreamLabels.status[filter.status!!] ?: "Todos"
+        filter.`when` != null -> StreamLabels.`when`(filter.`when`!!, model.today)
         else -> "Journal"
     }
+    // On a phone a space is the whole screen, as a chat is: its title bar goes back to the list of spaces, and has
+    // room for its name rather than Tags and spaces and the account's picture.
+    val space = openDrawer != null && !fixed && filter.vaultId != null
+    val scope = model.folderScope
     // Worked out again only when the cards, the filter or the day change, not on every redraw (a pick, a keystroke).
     // Until every card is read, the newest few hundred (`AppModel.preview`); what needs them all waits for the rest.
     val partial = !model.loaded
-    var all = remember(model.shown, filter, model.today, model.sharedInto) { Stream.items(model.shown, filter, model.today, model.sharedInto) }
+    var all = remember(model.shown, filter, scope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
     all = if (searching && query.isNotBlank()) {
         val hits = remember(model.index, model.readySearch, query) { model.searchFor(query).map { it.card.id }.toSet() }
         all.filter { it.card.id in hits }
@@ -174,7 +181,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member count for shared vaults.
-        TopBar(title, openDrawer, status = false, subtitle = subtitle) {
+        TopBar(
+            title, openDrawer, status = false, subtitle = subtitle, filters = !space, account = !space,
+            back = if (space) ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) }) else null,
+        ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
                 TextButton(onClick = { picked = all.map { it.card.id }.toSet() }) { Text("Select all") }
@@ -202,7 +212,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
             SortMenu(filter, setFilter)
             if (openDrawer == null) BoardMenu(filter, setFilter)
         }
-        FilterRow(filter, setFilter, { pickDates = "" })
+        FilterRow(filter, setFilter, { pickDates = "" }, space = false)
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
@@ -546,7 +556,11 @@ fun MenuCheck(label: String, checked: Boolean, onClick: () -> Unit) {
  * names its choice and has an × to take it off; the sidebar's tag and vault show as chips too.
  */
 @Composable
-fun FilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, pickDates: () -> Unit, templates: Boolean = true) {
+fun FilterRow(
+    filter: StreamFilter, set: (StreamFilter) -> Unit, pickDates: () -> Unit, templates: Boolean = true,
+    /** A chip for the space it's narrowed to. A space's own journal has none: it is that space, named in the title. */
+    space: Boolean = true,
+) {
     val model = LocalModel.current
     Column {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -566,11 +580,22 @@ fun FilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, pickDates: () -
             }
             if (templates) ToggleChip("Templates", filter.template) { set(filter.copy(template = !filter.template)) }
             filter.tagId?.let { SetChip(model.card(it)?.displayTitle ?: "Tag", Icons.Outlined.Label) { set(filter.copy(tagId = null)) } }
-            filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
+            if (space) filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
+            FolderChip(filter)
             if (filter.archived) SetChip("Archived", Icons.Outlined.Archive) { set(filter.copy(archived = false)) }
         }
         HorizontalDivider(color = Theme.line)
     }
+}
+
+/**
+ * A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing, with
+ * an × to show every space, as the web's "In Personal ×".
+ */
+@Composable
+fun FolderChip(filter: StreamFilter) {
+    val scope = LocalModel.current.folderScope
+    if (filter.vaultId == null && scope != null) SetChip("In ${scope.first.label}", Icons.Outlined.Layers) { Settings.chatFolderAs(dev.notesapp.core.FolderTab.ALL) }
 }
 
 /** A chip that opens a menu of choices; once one is picked it's tinted, names it, and has an × to take it off. */

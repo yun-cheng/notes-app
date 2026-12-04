@@ -20,7 +20,22 @@ object Settings {
         voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
         folded = prefs?.getStringSet("sidebarFolded", null)?.toSet() ?: emptySet()
         sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
+        chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
     }
+
+    /**
+     * The folder picked above the list of spaces, as the web keeps it: besides narrowing the list, it keeps the views
+     * across spaces (Today, a tag, the calendar, Photos, Search) to its spaces (`AppModel.scoped`).
+     */
+    var chatFolder by mutableStateOf(dev.notesapp.core.FolderTab.ALL)
+        private set
+
+    fun chatFolderAs(id: String) { chatFolder = id; save("chatFolder", id) }
+
+    /** The space last open on this device, by account, for the journal to open at on a wide screen (`AppModel.homeSpace`). */
+    fun lastSpace(accountId: String): String? = prefs?.getString("lastSpace:$accountId", null)
+
+    fun lastSpaceAs(accountId: String, id: String) { if (lastSpace(accountId) != id) save("lastSpace:$accountId", id) }
 
     /** Active bottom tab in the sidebar (`vaults`, `views`, `tags`, or empty for default). */
     var sidebarTab by mutableStateOf("")

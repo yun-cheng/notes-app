@@ -353,8 +353,9 @@ fun HistoryPage(openDrawer: (() -> Unit)?) {
         synced = withContext(Dispatchers.Default) { all.mapNotNull { v -> repo.syncedChange(v)?.let { v to it } } }
     }
     val locked = model.lockedVaults
-    val rows = remember(local, synced, filter, locked, model.today, next) {
-        val shown = { c: Change -> c.after.vaultId !in locked && Changes.matches(c, filter, model.today) }
+    val rows = remember(local, synced, filter, model.folderScope, locked, model.today, next) {
+        val scoped = model.scoped(filter)
+        val shown = { c: Change -> c.after.vaultId !in locked && Changes.matches(c, scoped, model.today) }
         // Older changes here wait for the server's versions of their time, so the history has no gaps.
         val reach = next?.split("-")?.firstOrNull()?.toLongOrNull() ?: Long.MIN_VALUE
         val mine = Changes.grouped(local.filter(shown)).map { HistoryRow(it.group, it.changes, it.at) }.filter { it.at >= reach || next == null }
@@ -500,7 +501,7 @@ fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
 @Composable
 fun BoardView(filter: StreamFilter, board: String) {
     val model = LocalModel.current
-    val items = Stream.items(model.index, filter.copy(board = null), model.today, model.sharedInto)
+    val items = Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto)
     val group = model.index.tagGroups.groups.firstOrNull { it.id == board }
     val columns = if (board == Board.STATE) Board.stateColumns(items) else group?.let { Board.columns(items, it) } ?: emptyList()
     if (columns.isEmpty()) { FormText("The tag group for this board is gone."); return }

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -130,21 +131,30 @@ fun Root() {
     }
 }
 
-/** The phone's frame, as the web app's: tabs (Journal, Today, Calendar, Search), with Tags and vaults in a sheet. */
+/**
+ * The phone's frame, as the web app's: tabs (Spaces, Today, Calendar, Search), Spaces first as a chat app opens on its
+ * chats, and a space over the whole screen, without the tabs; Tags and spaces in a sheet on the pages that have it.
+ */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneFrame() {
     val model = LocalModel.current
     var filtersOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(0) }
-    // As the web's on a phone: no sidebar, but Tags and vaults in the title bar, opening its pages, groups, tags and
-    // vaults in a sheet.
+    // As the web's on a phone: no sidebar, but Tags and spaces in the title bar, opening its pages, groups, tags and
+    // spaces in a sheet.
     val openDrawer: (() -> Unit)? = { filtersOpen = true }
-    // A page picked from another tab (a day on the calendar, a tag in a result) shows in the Journal tab, as the web's
-    // tabs follow the address; the calendar picked from the sidebar lights its own tab.
+    // A page picked from another tab (a day on the calendar, a tag in a result) shows in the Spaces tab, over the list,
+    // as the web's tabs follow the address; the calendar picked from the sidebar lights its own tab.
     var shownPage by remember { mutableStateOf(model.page) }
     if (model.page != shownPage) { shownPage = model.page; tab = if (model.page == Page.Calendar) 2 else 0 }
-    BackHandler(tab == 0 && model.page != Page.Journal()) { model.page = Page.Journal() }
+    val page = model.page
+    val filter = (page as? Page.Journal)?.filter
+    // The list of spaces shows for the bare journal (no stream mixes every space) and while the calendar has its tab.
+    val onList = page == Page.Calendar || filter?.mixesSpaces == true
+    // A space fills the screen, as a chat does: no tabs while one is open.
+    val inSpace = tab == 0 && !onList && filter?.vaultId != null
+    BackHandler(tab == 0 && !onList) { model.page = Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written)) }
     if (filtersOpen) androidx.compose.material3.ModalBottomSheet({ filtersOpen = false }, containerColor = Theme.bg, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Sidebar(onPick = { tab = if (model.page == Page.Calendar) 2 else 0; filtersOpen = false }, phone = true)
     }
@@ -152,7 +162,7 @@ fun PhoneFrame() {
         Column(Modifier.fillMaxSize().background(Theme.bg)) {
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> PageView(model.page, openDrawer)
+                    0 -> if (onList) SpacesHome() else PageView(page, openDrawer)
                     1 -> JournalView(StreamFilter(status = StreamFilter.TodoStatus.today), openDrawer, fixed = true)
                     2 -> CalendarPage(openDrawer)
                     else -> SearchPage(openDrawer)
@@ -160,13 +170,12 @@ fun PhoneFrame() {
                 ToastView(Modifier.align(Alignment.BottomCenter))
             }
             // The keyboard takes the tabs' place while it's up.
-            if (!androidx.compose.foundation.layout.WindowInsets.isImeVisible) NavigationBar(containerColor = Theme.surface, tonalElevation = 0.dp) {
-                val items = listOf("journal", "today", "calendar", "search").map { destination(it).let { d -> d.title to d.icon } }
+            if (!androidx.compose.foundation.layout.WindowInsets.isImeVisible && !inSpace) NavigationBar(containerColor = Theme.surface, tonalElevation = 0.dp) {
+                val items = listOf("Spaces" to Icons.Outlined.Layers) + listOf("today", "calendar", "search").map { destination(it).let { d -> d.title to d.icon } }
                 items.forEachIndexed { i, (label, icon) ->
                     NavigationBarItem(
-                        // As the web's tabs, which are links: Journal is lit on the journal (any filter) and goes to the
-                        // whole journal; on a page with no tab of its own (Photos, Tags), none is lit.
-                        selected = tab == i && (i != 0 || model.page is Page.Journal), onClick = { if (i == 0) model.page = Page.Journal(); tab = i },
+                        // As the web's tabs, which are links: Spaces goes back to the list of spaces, pressed again too.
+                        selected = tab == i, onClick = { if (i == 0) model.page = Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written)); tab = i },
                         icon = { Icon(icon, null) }, label = { Text(label) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Theme.accent, selectedTextColor = Theme.accent, indicatorColor = Theme.accentSoft, unselectedIconColor = Theme.muted, unselectedTextColor = Theme.muted),
                     )
@@ -176,6 +185,15 @@ fun PhoneFrame() {
     }
     model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
+}
+
+/** A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them. */
+@Composable
+fun SpacesHome() {
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Spaces", {}, filters = false, eye = false)
+        Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true) }
+    }
 }
 
 /** A wide screen's frame: the sidebar always beside the page, as the web app's. */
@@ -207,7 +225,13 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         return
     }
     when (page) {
-        is Page.Journal -> androidx.compose.runtime.key(page.filter) { JournalView(page.filter, openDrawer) }
+        // On a wide screen the bare journal opens the space last open here, or Quick notes, as no stream mixes every
+        // space. (A phone shows its list of spaces instead.)
+        is Page.Journal -> if (page.filter.mixesSpaces) {
+            val home = model.homeSpace
+            LaunchedEffect(home) { if (home != null) model.page = Page.Journal(page.filter.copy(vaultId = home)) }
+            Box(Modifier.fillMaxSize().background(Theme.bg))
+        } else androidx.compose.runtime.key(page.filter) { JournalView(page.filter, openDrawer) }
         Page.Trash -> TrashPage(openDrawer)
         Page.History -> HistoryPage(openDrawer)
         Page.Calendar -> CalendarPage(openDrawer)
@@ -227,7 +251,8 @@ class Destination(val key: String, val title: String, val icon: ImageVector, val
 
 /** Every page with a name, in the sidebar's order: the sidebar, the phone's tabs and the drawer all take them from here. */
 val destinations = listOf(
-    Destination("journal", "Journal", Icons.AutoMirrored.Outlined.Article, Page.Journal()),
+    // No longer a view of its own (no stream mixes every space): it opens the list of spaces, or a space.
+    Destination("journal", "Journal", Icons.AutoMirrored.Outlined.Article, Page.Journal(), listed = false),
     Destination("today", "Today", Icons.Outlined.WbSunny, Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today)), listed = false),
     Destination("history", "History", Icons.Outlined.History, Page.History),
     Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar),
@@ -249,14 +274,18 @@ fun destination(key: String) = destinations.first { it.key == key }
  * The sidebar, as the web app's: New note, the pages, tag groups with their tags, other tags, vaults, and the account
  * at the foot.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
+fun Sidebar(
+    onPick: () -> Unit, phone: Boolean = false,
+    /** The phone's first page, its list of spaces: the switch between Spaces, Views and Tags at the top, and no Done. */
+    home: Boolean = false,
+) {
     val model = LocalModel.current
     val index = model.index
     fun go(p: Page) { model.page = p; onPick() }
     val filter = (model.page as? Page.Journal)?.filter
     val archived = index.live.count { it.isEntry && it.archived }
-    var selectedFolder by remember { mutableStateOf("all") }
     var showFolders by remember { mutableStateOf(false) }
     val rawVaults = model.shownVaults
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
@@ -265,37 +294,47 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             .thenByDescending { it.pinned_at ?: 0L }
             .thenByDescending { previews[it.id]?.lastAt ?: 0L }
     )
-    val hasShared = sortedVaults.any { (it.members ?: 1) > 1 }
-    val validFolder = when {
-        selectedFolder == "all" -> "all"
-        hasShared && (selectedFolder == "shared" || selectedFolder == "personal") -> selectedFolder
-        model.chatFolders.any { it.id == selectedFolder } -> selectedFolder
-        else -> "all"
-    }
-    val filteredVaults = when (validFolder) {
-        "all" -> sortedVaults
-        "shared" -> sortedVaults.filter { (it.members ?: 1) > 1 }
-        "personal" -> sortedVaults.filter { (it.members ?: 1) <= 1 }
-        else -> {
-            val custom = model.chatFolders.firstOrNull { it.id == validFolder }
-            if (custom != null) {
-                val ids = custom.vaultIds.toSet()
-                sortedVaults.filter { it.id in ids }
-            } else sortedVaults
-        }
-    }
+    // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
+    val validFolder = model.pickedFolder.id
+    val filteredVaults = dev.notesapp.core.FolderTab.spaces(validFolder, sortedVaults, model.chatFolders)
     val activeTab = when (Settings.sidebarTab) {
         "vaults", "views", "tags" -> Settings.sidebarTab
         else -> if (rawVaults.size > 1) "vaults" else "views"
     }
     val totalUnread = rawVaults.sumOf { model.unreadCount(it) }
+    val tabsRow = @Composable {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SidebarTabButton(
+                "Spaces", Icons.Outlined.Layers, activeTab == "vaults",
+                badge = totalUnread, dot = activeTab != "vaults" && totalUnread == 0 && filter?.vaultId != null,
+                modifier = Modifier.weight(1f),
+            ) { Settings.sidebarTabAs("vaults") }
+            SidebarTabButton(
+                "Views", Icons.AutoMirrored.Outlined.Article, activeTab == "views",
+                badge = 0, dot = false,
+                modifier = Modifier.weight(1f),
+            ) { Settings.sidebarTabAs("views") }
+            SidebarTabButton(
+                "Tags", Icons.Outlined.Label, activeTab == "tags",
+                badge = 0, dot = activeTab != "tags" && filter?.tagId != null,
+                modifier = Modifier.weight(1f),
+            ) { Settings.sidebarTabAs("tags") }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
+        if (home) {
+            tabsRow()
+            HorizontalDivider(color = Theme.line)
+        }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
             // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
             // and the account are in the tabs and the account button there).
             if (!phone) item {
                 Text("Notes", Modifier.padding(start = 10.dp, bottom = 10.dp), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
-                Button(onClick = { go(Page.Journal()); model.focusBox++ }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
+                Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
             }
             when (activeTab) {
                 "views" -> {
@@ -323,32 +362,26 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
                     if (!Settings.isFolded("tags") || model.page == Page.Tags) item { destination("tags").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
                 }
                 else -> {
-                    // Vaults tab: folder filter tabs + activity-sorted chat-style vaults + Manage vaults.
-                    if (sortedVaults.size > 1) item(key = "folder-tabs") {
+                    // Spaces tab: the folder tabs, pinned at the top as the list scrolls so another folder is a press away,
+                    // then the spaces, pinned first and then by activity, chat-style, then Manage spaces.
+                    if (sortedVaults.size > 1) stickyHeader(key = "folder-tabs") {
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .background(Theme.bg)
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val tabs = buildList {
-                                add("all" to "All")
-                                if (hasShared) {
-                                    add("shared" to "Shared")
-                                    add("personal" to "Personal")
-                                }
-                                for (f in model.chatFolders) add(f.id to f.name)
-                            }
-                            for ((tid, label) in tabs) {
+                            for ((tid, label) in model.folderTabs.map { it.id to it.label }) {
                                 val active = validFolder == tid
                                 Box(
                                     Modifier
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (active) Theme.accent else Theme.surface)
                                         .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                        .clickable { selectedFolder = tid }
+                                        .clickable { Settings.chatFolderAs(tid) }
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                                 ) {
                                     Text(
@@ -391,7 +424,9 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
                                 }
                             },
                         ) {
-                            go(Page.Journal(if (selected) StreamFilter() else StreamFilter(vaultId = vault.id)))
+                            // Opens the space as it is, in the order the journal has: no stream mixes every space, so
+                            // picking it again leaves it open.
+                            go(Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written, vaultId = vault.id)))
                         }
                     }
                     if (filteredVaults.isEmpty()) {
@@ -404,27 +439,9 @@ fun Sidebar(onPick: () -> Unit, phone: Boolean = false) {
             }
         }
         if (showFolders) ChatFoldersDialog(rawVaults) { showFolders = false }
+        if (home) return@Column
         HorizontalDivider(color = Theme.line)
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            SidebarTabButton(
-                "Spaces", Icons.Outlined.Layers, activeTab == "vaults",
-                badge = totalUnread, dot = activeTab != "vaults" && totalUnread == 0 && filter?.vaultId != null,
-                modifier = Modifier.weight(1f),
-            ) { Settings.sidebarTabAs("vaults") }
-            SidebarTabButton(
-                "Views", Icons.AutoMirrored.Outlined.Article, activeTab == "views",
-                badge = 0, dot = false,
-                modifier = Modifier.weight(1f),
-            ) { Settings.sidebarTabAs("views") }
-            SidebarTabButton(
-                "Tags", Icons.Outlined.Label, activeTab == "tags",
-                badge = 0, dot = activeTab != "tags" && filter?.tagId != null,
-                modifier = Modifier.weight(1f),
-            ) { Settings.sidebarTabAs("tags") }
-        }
+        tabsRow()
         if (phone) {
             HorizontalDivider(color = Theme.line)
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).navigationBarsPadding()) {
@@ -553,6 +570,7 @@ private fun ChatVaultRow(
     val icon = when {
         locked -> Icons.Outlined.Lock
         shared -> Icons.Outlined.ChatBubbleOutline
+        vault.isQuickNotes(LocalModel.current.accountId) -> Icons.Outlined.Description
         else -> Icons.Outlined.Inbox
     }
     val muted = shared && (vault.notify?.isMuted() ?: false)
@@ -869,16 +887,25 @@ fun SyncBadge() {
 
 /** A page's top bar: the drawer's button, its title, and what it offers on the right. */
 @Composable
-fun TopBar(title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, filters: Boolean = true, eye: Boolean = true, status: Boolean = true, actions: @Composable () -> Unit = {}) {
+fun TopBar(
+    title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, filters: Boolean = true, eye: Boolean = true, status: Boolean = true,
+    /** A way back before the title, as a space's back to the list of spaces on a phone. */
+    back: (() -> Unit)? = null,
+    /** The account's picture on a phone: not in a space, whose title bar has room for its name. */
+    account: Boolean = true,
+    actions: @Composable () -> Unit = {},
+) {
     val model = LocalModel.current
     Row(
         Modifier.fillMaxWidth().background(Theme.bg).padding(top = statusBarTop()).padding(start = 4.dp, end = 8.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(12.dp))
+        if (back != null) androidx.compose.material3.IconButton(onClick = back) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack, "All spaces", tint = Theme.text) }
+        else Spacer(Modifier.width(12.dp))
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
-            PageTitle(title, Modifier.weight(1f, fill = false))
-            if (subtitle != null) Text(subtitle, Modifier.padding(start = 10.dp, bottom = 3.dp), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = Theme.muted, maxLines = 1)
+            // The name first, the count or members in the room left after it.
+            PageTitle(title)
+            if (subtitle != null) Text(subtitle, Modifier.weight(1f, fill = false).padding(start = 10.dp, bottom = 3.dp), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = Theme.muted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
             // As the web's on every page: the sync state, and the eye where something can be changed. The journal
@@ -896,7 +923,7 @@ fun TopBar(title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, f
                     val narrowed = (model.page as? Page.Journal)?.filter?.let { it.tagId != null || it.vaultId != null } == true
                     androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and spaces", tint = if (narrowed) Theme.accent else Theme.text) }
                 }
-                AccountButton()
+                if (account) AccountButton()
             }
         }
     }

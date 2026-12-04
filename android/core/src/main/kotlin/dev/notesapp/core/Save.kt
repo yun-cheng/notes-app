@@ -53,6 +53,8 @@ sealed class SaveResult {
 data class SaveContext(val accountId: String, val vaults: List<Vault>, val locked: Set<String>, val index: CardIndex, val sharedInto: SharedInto) {
     val mainVault get() = vaults.firstOrNull { it.isDefault(accountId) } ?: vaults.firstOrNull()
     val diaryVault get() = vaults.firstOrNull { it.isDiary(accountId) }
+    /** The account's Quick notes, whatever it's called now, or its main space until it has one. */
+    val quickNotesVault get() = vaults.firstOrNull { it.isQuickNotes(accountId) } ?: mainVault
 }
 
 /**
@@ -62,8 +64,9 @@ data class SaveContext(val accountId: String, val vaults: List<Vault>, val locke
 suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOptions(), context: SaveContext, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): SaveResult {
     if (entries.isEmpty()) return SaveResult.Nothing
     val diary = context.diaryVault?.id
-    val main = context.mainVault?.id
-    val vaultOf = { e: Entry -> if (e.diary && diary != null) diary else opts.vaultId }
+    // Written outside any space (Today, a tag), it goes to Quick notes.
+    val main = context.quickNotesVault?.id
+    val vaultOf = { e: Entry -> if (e.diary && diary != null) diary else opts.vaultId ?: main }
     entries.mapNotNull(vaultOf).firstOrNull { it in context.locked }?.let { return SaveResult.Unlock(it) }
 
     val group = action()

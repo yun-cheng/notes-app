@@ -196,6 +196,39 @@ class ChangeLogTest {
         assertTrue(repo.allCards().all { it.deleted })
     }
 
+    @Test fun writtenOutsideASpaceGoesToQuickNotes() = runBlocking {
+        val repo = repo()
+        val context = SaveContext(me, vaults + Vault(id = "notes-u1", name = "Inbox", owner_id = "u1", created_at = 3), emptySet(), CardIndex(emptyList()), emptyMap())
+        val saved = repo.save(EntryParser.parseEntries("x #idea\ny", "2026-11-12"), context = context) as SaveResult.Saved
+        assertEquals("notes-u1", repo.card(saved.ids[0])?.vaultId)
+        assertEquals("notes-u1", repo.allCards().first { it.type == CardType.tag }.vaultId)
+        // Written in a space, it stays there.
+        val into = repo.save(EntryParser.parseEntries("z", "2026-11-12"), SaveOptions(vaultId = "vault-u1"), context) as SaveResult.Saved
+        assertEquals("vault-u1", repo.card(into.ids[0])?.vaultId)
+    }
+
+    @Test fun aViewAcrossSpacesKeepsToTheFolder() {
+        fun note(id: String, vault: String) = Card(id, vault, 1, false, 1, jobj("type" to j("note"), "title" to j(""), "tags" to jstrings(emptyList()), "content" to Doc.fromText(id), "createdAt" to j(1L)))
+        val index = CardIndex(listOf(note("h", "v2"), note("i", "v3")))
+        fun ids(f: StreamFilter, into: SharedInto = emptyMap()) = Stream.items(index, f, "2026-11-12", into).map { it.card.id }
+        assertEquals(listOf("h"), ids(StreamFilter(vaultIds = setOf("v2"))))
+        assertEquals(listOf("h", "i"), ids(StreamFilter(vaultIds = setOf("v2")), mapOf("i" to listOf("v2"))))
+        assertEquals(listOf("i"), ids(StreamFilter(vaultId = "v3", vaultIds = setOf("v2"))))
+        assertTrue(StreamFilter(sort = StreamFilter.Sort.Newest).mixesSpaces && !StreamFilter(status = StreamFilter.TodoStatus.today).mixesSpaces)
+    }
+
+    @Test fun foldersOfSpaces() {
+        fun space(id: String, members: Int) = Vault(id = id, name = id, owner_id = "u1", created_at = 1, members = members)
+        val alone = listOf(space("a", 1), space("b", 1))
+        val work = ChatFolder("f-work", "Work", listOf("b", "c"))
+        assertEquals(listOf("All", "Work"), FolderTab.tabs(alone, listOf(work)).map { it.label })
+        val mixed = alone + space("c", 3)
+        assertEquals(listOf("all", "shared", "personal"), FolderTab.tabs(mixed, emptyList()).map { it.id })
+        assertEquals(listOf("c"), FolderTab.spaces("shared", mixed, emptyList()).map { it.id })
+        assertEquals(listOf("a", "b"), FolderTab.spaces("personal", mixed, emptyList()).map { it.id })
+        assertEquals(listOf("b", "c"), FolderTab.spaces("f-work", mixed, listOf(work)).map { it.id })
+    }
+
     @Test fun aRepeatingTodoMovesOnWhenTicked() = runBlocking {
         val repo = repo()
         val todo = repo.createTodo(title = "Gym", due = "2026-11-12", repeat = Repeat(Repeat.Unit.week, 1))

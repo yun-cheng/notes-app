@@ -20,6 +20,11 @@ data class StreamFilter(
     val `when`: String? = null,
     val tagId: String? = null,
     val vaultId: String? = null,
+    /**
+     * The spaces of the folder picked above the list of spaces, when it isn't All and no one space is: a view across
+     * spaces (Today, the calendar, Photos) keeps to them. Set as a view is shown, not part of the page.
+     */
+    val vaultIds: Set<String>? = null,
     val has: Contains? = null,
     val archived: Boolean = false,
     val template: Boolean = false,
@@ -36,6 +41,9 @@ data class StreamFilter(
         data object Due : Sort()
         data class Group(val id: String) : Sort()
     }
+
+    /** Whether it mixes every space: no space, tag, status, day, Archive or templates. No stream does, as on the web. */
+    val mixesSpaces get() = vaultId == null && tagId == null && status == null && `when` == null && !archived && !template
 
     val isFiltered get() = type != null || status != null || `when` != null || tagId != null || vaultId != null || has != null || archived || template
     val effectiveType get() = if (status != null) EntryType.todo else type
@@ -124,11 +132,13 @@ object Stream {
     fun matcher(f: StreamFilter, today: String, sharedInto: SharedInto = emptyMap()): (Card, String?) -> Boolean {
         val type = f.effectiveType
         val (from, to) = f.`when`?.let { whenRange(it, today) } ?: ("" to "9999")
+        val within = if (f.vaultId == null) f.vaultIds else null
         return { card, dayIn ->
             var ok = card.isEntry
             if (ok && type != null) ok = if (type == StreamFilter.EntryType.stack) card.isStack else card.type.name == type.name && !card.isStack
             if (ok && f.tagId != null) ok = f.tagId in card.tags
             if (ok && f.vaultId != null) ok = card.vaultId == f.vaultId || (sharedInto[card.id] ?: emptyList()).contains(f.vaultId)
+            if (ok && within != null) ok = card.vaultId in within || (sharedInto[card.id] ?: emptyList()).any { it in within }
             if (ok && f.status != null) ok = card.type == CardType.todo && matchesStatus(card, f.status, today)
             if (ok && f.has != null) ok = when (f.has) {
                 StreamFilter.Contains.link -> Doc.linkUrls(card.content).isNotEmpty()

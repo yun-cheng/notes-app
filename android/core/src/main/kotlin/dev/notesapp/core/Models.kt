@@ -86,6 +86,12 @@ data class Vault(
     val aiAccessSetting get() = ai_access_override ?: "default"
     fun isDiary(userId: String) = id == "diary-$userId"
     fun isDefault(userId: String) = id == "vault-$userId"
+    /** Every account's Quick notes, made at sign-in (or by the app, for an account from before it), as the web's. */
+    fun isQuickNotes(userId: String) = id == quickNotesId(userId)
+
+    companion object {
+        fun quickNotesId(userId: String) = "notes-$userId"
+    }
 }
 
 @Serializable
@@ -108,6 +114,34 @@ data class CommentCount(val card_id: String, val open: Int)
 /** A user-defined tab grouping specific vaults / chat rooms. */
 @Serializable
 data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>)
+
+/**
+ * A tab above the list of spaces: All, Shared, Personal, or one of the account's own folders, as the web's
+ * `folderScope.ts`. The one picked narrows the list, and the views across spaces (Today, the calendar, Photos).
+ */
+data class FolderTab(val id: String, val label: String) {
+    companion object {
+        const val ALL = "all"
+        const val SHARED = "shared"
+        const val PERSONAL = "personal"
+
+        /** The tabs there are: Shared and Personal only when some space is shared. */
+        fun tabs(shown: List<Vault>, folders: List<ChatFolder>): List<FolderTab> {
+            val hasShared = shown.any { (it.members ?: 1) > 1 }
+            return listOf(FolderTab(ALL, "All")) +
+                (if (hasShared) listOf(FolderTab(SHARED, "Shared"), FolderTab(PERSONAL, "Personal")) else emptyList()) +
+                folders.map { FolderTab(it.id, it.name) }
+        }
+
+        /** The spaces in a folder, in the order given. */
+        fun spaces(id: String, shown: List<Vault>, folders: List<ChatFolder>): List<Vault> = when (id) {
+            SHARED -> shown.filter { (it.members ?: 1) > 1 }
+            PERSONAL -> shown.filter { (it.members ?: 1) <= 1 }
+            ALL -> shown
+            else -> folders.firstOrNull { it.id == id }?.vaultIds?.toSet()?.let { ids -> shown.filter { it.id in ids } } ?: shown
+        }
+    }
+}
 
 @Serializable
 data class ChatFoldersResponse(val folders: List<ChatFolder>)

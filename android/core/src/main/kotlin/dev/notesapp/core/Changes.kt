@@ -115,7 +115,7 @@ object Changes {
     }
 
     fun matches(c: Change, f: StreamFilter, today: String): Boolean {
-        val inVault = { card: Card -> f.vaultId == null || card.vaultId == f.vaultId }
+        val inVault = { card: Card -> if (f.vaultId != null) card.vaultId == f.vaultId else f.vaultIds?.contains(card.vaultId) ?: true }
         val narrowed = f.effectiveType != null || f.has != null || f.`when` != null || f.archived
         if (c.sealed) return !narrowed && f.tagId == null && inVault(c.after)
         val match = Stream.matcher(f, today)

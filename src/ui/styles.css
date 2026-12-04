@@ -157,7 +157,7 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 /* The way back from an opened section: its name, the arrow where the icons are. */
 .pick-menu .pick-menu__back { flex: none; display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: var(--row-font); font-weight: 600; text-align: left; cursor: pointer; }
 .pick-menu .pick-menu__back:hover { background: var(--sunken); }
-.dialog.pick-sheet { height: 80dvh; overflow: hidden; gap: 6px; padding-top: 14px; }
+.dialog.pick-sheet { max-height: 80dvh; overflow: hidden; gap: 6px; padding-top: 14px; }
 .pick-sheet__title { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .pick-sheet .pick-menu__list { flex: 1; }
 .pick-sheet .pick-menu__head, .pick-sheet .pick-menu .pick-menu__open { font-size: 13px; }

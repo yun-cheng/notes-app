@@ -84,16 +84,8 @@ export function useFilterPath(): (filter: StreamFilter) => string {
 
 const STATUSES: TodoStatus[] = ['open', 'today', 'upcoming', 'undated', 'waiting', 'done'];
 
-/** One choice in a filter chip's menu: picking the one in use takes it off. */
-interface FilterOption {
-  key: string;
-  label: string;
-  icon?: IconName;
-  next: StreamFilter;
-  checked: boolean;
-  /** Set apart from the choices above it by a line. */
-  apart?: boolean;
-}
+/** Each todo status's icon in its menu. */
+const STATUS_ICON: Record<TodoStatus, IconName> = { open: 'todo', today: 'today', upcoming: 'upcoming', undated: 'calendar', waiting: 'hourglass', done: 'check' };
 
 /** Each Contains choice as its menu names it, in the menu's order. */
 const CONTAINS_CHOICE: Record<Contains, string> = {
@@ -179,7 +171,8 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   const inSpace = pathname === '/journal' && !!filter.vaultId;
   // The calendar's todos are all todos, so its status is no second chip.
   const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived') && !(inSpace && p.part === 'vaultId'));
-  const option = <K extends keyof StreamFilter>(key: K, value: NonNullable<StreamFilter[K]>, label: string, also: StreamFilter = {}, icon?: IconName): FilterOption => {
+  // One choice in a chip's menu: picking the one in use takes it off.
+  const option = <K extends keyof StreamFilter>(key: K, value: NonNullable<StreamFilter[K]>, label: string, icon: IconName, also: StreamFilter = {}): PickItem => {
     const checked = filter[key] === value;
     return { key: String(value), label, icon, checked, next: { ...filter, ...also, [key]: checked ? undefined : value } };
   };
@@ -188,7 +181,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   const type = effectiveType(filter);
   // Templates are entries too, kept apart: the journal swaps to them, filtered by the rest as usual.
   const offerTemplates = !onArchive && !onTrash;
-  const kinds: FilterOption[] = [
+  const kinds: PickItem[] = [
     { key: 'all', label: 'All entries', icon: 'notes', checked: !type && !filter.template, next: { ...filter, type: undefined, status: undefined, template: undefined } },
     ...(['note', 'todo', 'stack'] as const).map((t) => ({
       key: t,
@@ -272,31 +265,34 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
     <div className="filter-bar" role="group" aria-label="Filters">
       {lead}
       {!dated && !onLibrary && (
-        <FilterMenu
+        <PickMenu
           name="All entries"
           label="Kind of entry"
+          title="Show"
           value={kind}
           clear={kind ? path({ ...filter, type: undefined, status: undefined, template: undefined }) : undefined}
-          options={kinds}
+          items={() => kinds}
         />
       )}
       {showTodoStatus && (
-        <FilterMenu
+        <PickMenu
           name="Status"
           label="Todo status"
+          title="Status"
           value={filter.status && STATUS_LABEL[filter.status]}
           clear={filter.status ? path(without('status')) : undefined}
           // Every todo on the calendar has a date.
-          options={STATUSES.filter((s) => !dated || s !== 'undated').map((s) => option('status', s, STATUS_LABEL[s], { type: 'todo' }))}
+          items={() => STATUSES.filter((s) => !dated || s !== 'undated').map((s) => option('status', s, STATUS_LABEL[s], STATUS_ICON[s], { type: 'todo' }))}
         />
       )}
       {!dated && !onLibrary && (
-        <FilterMenu
+        <PickMenu
           name="Contains"
           label="What it holds"
+          title="Contains"
           value={filter.has && CONTAINS_LABEL[filter.has]}
           clear={filter.has ? path(without('has')) : undefined}
-          options={(Object.keys(CONTAINS_CHOICE) as Contains[]).map((h) => option('has', h, CONTAINS_CHOICE[h], {}, CONTAINS_ICON[h]))}
+          items={() => (Object.keys(CONTAINS_CHOICE) as Contains[]).map((h) => option('has', h, CONTAINS_CHOICE[h], CONTAINS_ICON[h]))}
         />
       )}
       {/* Dates are picked from a day's heading; once they are, they show here, pressed to change them. */}
@@ -327,6 +323,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
       <PickMenu
         name="Tags"
         label="Tag"
+        title="Tags"
         noun="tags"
         icon="tag"
         tint={tag ? colorClass(tag) : ''}
@@ -352,6 +349,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
         <PickMenu
           name="All spaces"
           label="Space"
+          title="Spaces"
           noun="spaces"
           icon={vault && (vault.members ?? 1) > 1 ? 'comment' : 'vault'}
           value={filter.vaultId ? (vault?.name ?? 'Space') : undefined}
@@ -390,79 +388,14 @@ function spaceActivity(
   return lastActivity.activity;
 }
 
-/**
- * A filter chip: what it narrows by, or its choice once picked (with an × to take it off), over a menu of its
- * choices. The menu sits fixed, so the row's sideways scroll doesn't clip it.
- */
-function FilterMenu({
-  name,
-  label,
-  value,
-  clear,
-  options,
-}: {
-  /** What the chip says while it's not in use. */
-  name: string;
-  /** What it narrows by, for its menu and screen readers. */
-  label: string;
-  value: string | undefined;
-  clear: string | undefined;
-  options: FilterOption[];
-}) {
-  const { open, root, toggle, close, fixedStyle } = usePopover<HTMLSpanElement>();
-  const navigate = useNavigate();
-  const path = useFilterPath();
-  return (
-    <span ref={root} className={`chip filter-chip${value ? ' is-set' : ''}`}>
-      <button
-        type="button"
-        className="filter-chip__open"
-        aria-haspopup="menu"
-        aria-expanded={!!open}
-        aria-label={value ? `${label}: ${value}` : label}
-        onClick={toggle}
-        title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
-      >
-        <span className="filter-chip__value">{value ?? name}</span>
-        <Icon name="down" size={11} />
-      </button>
-      {clear && (
-        <Link replace className="filter-chip__clear" to={clear} aria-label={`Remove filter: ${value}`} title="Remove this filter">
-          ×
-        </Link>
-      )}
-      {open && (
-        <span className="style-menu filter-chip__menu" style={fixedStyle(220)} role="menu" aria-label={label}>
-          <span className="style-menu__group">
-            {options.map((o) => (
-              <button
-                key={o.key}
-                type="button"
-                role="menuitemradio"
-                aria-checked={o.checked}
-                className={o.apart ? 'is-apart' : undefined}
-                onClick={() => {
-                  close();
-                  void navigate(path(o.next), { replace: true });
-                }}
-              >
-                {o.icon && <Icon name={o.icon} size={14} />}
-                {o.label}
-              </button>
-            ))}
-          </span>
-        </span>
-      )}
-    </span>
-  );
-}
-
-/** One choice in a menu with a search (`PickMenu`): a tag or a space. */
+/** One choice in a filter chip's menu (`PickMenu`): a kind of entry, a status, a tag, a space… */
 interface PickItem {
   key: string;
   label: string;
   icon: IconName;
   tint?: string;
+  /** Set apart from the choices above it by a line, as Templates is from the kinds of entry. */
+  apart?: boolean;
   /** The section it's listed under, when the choices come in groups: its ID and the title over it. */
   heading?: { id: string; title: string };
   /**
@@ -492,7 +425,8 @@ function sections(items: PickItem[]): { id: string; title?: string; items: PickI
 }
 
 /**
- * A filter chip over a long list, like the tags or the spaces: a search at the top once there are many, and the
+ * A filter chip: what it narrows by, or its choice once picked (with an × to take it off), over a menu of its choices,
+ * each chip's alike. A long list, like the tags or the spaces, has a search at the top once there are many, and its
  * choices under their headings (managing them is Settings' job, not a filter's). A section with many choices, like a tag group with
  * hundreds of tags, shows its few most used, and its heading opens it: the whole section, in the same
  * order, under the same search (now within it), with a way back. Escape or back leaves the section before the menu.
@@ -502,26 +436,30 @@ function sections(items: PickItem[]): { id: string; title?: string; items: PickI
 function PickMenu({
   name,
   label,
+  title,
   noun,
   icon,
   tint = '',
   value,
   clear,
   items,
-  empty,
+  empty = '',
 }: {
   /** What the chip says while it's not in use. */
   name: string;
   /** What it narrows by, for its menu and screen readers. */
   label: string;
-  /** What the search looks for, plural. */
-  noun: string;
-  icon: IconName;
+  /** The phone's sheet's title. */
+  title: string;
+  /** What the search looks for, plural; without it, there's no search. */
+  noun?: string;
+  /** Beside the choice picked, in the chip. */
+  icon?: IconName;
   tint?: string;
   value: string | undefined;
   clear: string | undefined;
   items: () => PickItem[];
-  empty: string;
+  empty?: string;
 }) {
   const [query, setQuery] = useState('');
   // The section opened from its See all, or none for the whole menu.
@@ -569,7 +507,7 @@ function PickMenu({
       type="button"
       role="menuitemradio"
       aria-checked={o.checked}
-      className={o.tint || undefined}
+      className={[o.tint?.trim(), o.apart && 'is-apart'].filter(Boolean).join(' ') || undefined}
       onClick={() => {
         close();
         void navigate(path(o.next), { replace: true });
@@ -583,7 +521,7 @@ function PickMenu({
   const body = (
     <>
       {/* At the top, in the whole menu and in a section opened from it alike. */}
-      {all.length >= SEARCH_FROM && (
+      {noun && all.length >= SEARCH_FROM && (
         <input
           // A fresh field for each section, so the one opened takes the typing.
           key={opened?.id ?? ''}
@@ -654,7 +592,7 @@ function PickMenu({
         }}
         title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
       >
-        {value && <Icon name={icon} size={13} />}
+        {value && icon && <Icon name={icon} size={13} />}
         <span className="filter-chip__value">{value ?? name}</span>
         <Icon name="down" size={11} />
       </button>
@@ -669,7 +607,7 @@ function PickMenu({
         </span>
       )}
       {sheet && (
-        <PickSheet title={noun[0].toUpperCase() + noun.slice(1)} label={label} onClose={close} onEscape={() => (openedRef.current ? leaveSection() : close())}>
+        <PickSheet title={title} label={label} onClose={close} onEscape={() => (openedRef.current ? leaveSection() : close())}>
           {body}
         </PickSheet>
       )}

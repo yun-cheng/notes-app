@@ -98,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Account
@@ -165,26 +166,47 @@ fun PhoneFrame() {
 }
 
 /**
- * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them, the
- * switch between them as its tabs at the foot; Search in its top bar and New note floating over the tabs, into Quick notes.
+ * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them, and
+ * the account and its settings, the switch between them as its tabs at the foot; Search in its top bar and New note
+ * floating over the tabs, into Quick notes, but for on the Account tab. It's titled by its tab.
  */
 @Composable
 fun SpacesHome() {
     val model = LocalModel.current
+    val tab = shownTab(Settings.sidebarTab, model.shownVaults.size, home = true)
+    val onAccount = tab == "account"
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         Column(Modifier.fillMaxSize()) {
-            TopBar("Spaces", {}, filters = false, eye = false) {
-                androidx.compose.material3.IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
+            TopBar(tabLabel(tab), null, filters = false, eye = false) {
+                if (!onAccount) androidx.compose.material3.IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
             Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true) }
         }
-        androidx.compose.material3.FloatingActionButton(
+        if (!onAccount) androidx.compose.material3.FloatingActionButton(
             onClick = { model.newNote() },
             Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 18.dp, bottom = 18.dp + 64.dp),
             containerColor = Theme.accent,
             contentColor = Theme.onAccent,
         ) { Icon(Icons.Outlined.Edit, "New note") }
     }
+}
+
+/**
+ * The sidebar's tab to show, as the web's `shownTab`: the one picked, or Spaces when there's more than one space and
+ * Views when not. Account is the phone's list of spaces' only, as a wide screen has the account at the sidebar's foot.
+ */
+fun shownTab(picked: String, spaces: Int, home: Boolean): String = when {
+    picked == "vaults" || picked == "views" || picked == "tags" || (picked == "account" && home) -> picked
+    spaces > 1 || picked == "account" -> "vaults"
+    else -> "views"
+}
+
+/** A tab's name, as the phone's list of spaces is titled by the tab shown. */
+fun tabLabel(tab: String) = when (tab) {
+    "views" -> "Views"
+    "tags" -> "Tags"
+    "account" -> "Account"
+    else -> "Spaces"
 }
 
 /** A wide screen's frame: the sidebar always beside the page, as the web app's. */
@@ -288,10 +310,7 @@ fun Sidebar(
     )
     // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
     val validFolder = model.pickedFolder.id
-    val activeTab = when (Settings.sidebarTab) {
-        "vaults", "views", "tags" -> Settings.sidebarTab
-        else -> if (rawVaults.size > 1) "vaults" else "views"
-    }
+    val activeTab = shownTab(Settings.sidebarTab, rawVaults.size, home)
     val totalUnread = rawVaults.sumOf { model.unreadCount(it) }
     val tabsRow = @Composable {
         Row(
@@ -313,6 +332,13 @@ fun Sidebar(
                 badge = 0, dot = activeTab != "tags" && filter?.tagId != null,
                 modifier = Modifier.weight(1f),
             ) { Settings.sidebarTabAs("tags") }
+            // The phone's list of spaces' fourth tab, the account and its settings, with the account's photo for its icon.
+            if (home) SidebarTabButton(
+                "Account", Icons.Outlined.AccountCircle, activeTab == "account",
+                badge = 0, dot = false,
+                modifier = Modifier.weight(1f),
+                avatar = model.account,
+            ) { Settings.sidebarTabAs("account") }
         }
     }
     val spacesIn = { folderId: String -> dev.notesapp.core.FolderTab.spaces(folderId, sortedVaults, model.chatFolders) }
@@ -406,7 +432,10 @@ fun Sidebar(
         item { destination("vaults").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
     }
     Column(Modifier.fillMaxSize()) {
-        if (paged) {
+        if (home && activeTab == "account") {
+            // Who's signed in and the others to switch to, then the settings, as the web's Account tab.
+            Box(Modifier.weight(1f)) { SettingsPage(null, tab = true) }
+        } else if (paged) {
             folderTabsRow()
             androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f), key = { folderTabs[it].id }) { page ->
                 LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 96.dp)) {
@@ -415,7 +444,7 @@ fun Sidebar(
             }
         } else LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
             // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
-            // and the account are in the tabs and the account button there).
+            // and the account are on the list of spaces, the account and settings as its Account tab).
             if (!phone) item {
                 Text("Notes", Modifier.padding(start = 10.dp, bottom = 10.dp), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
                 Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
@@ -495,6 +524,8 @@ private fun SidebarTabButton(
     badge: Int,
     dot: Boolean,
     modifier: Modifier = Modifier,
+    /** The account whose photo is the icon, for the Account tab. */
+    avatar: dev.notesapp.core.Account? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -507,7 +538,7 @@ private fun SidebarTabButton(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(Modifier.width(38.dp).height(22.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
             if (badge > 0) {
                 Text(
                     if (badge > 99) "99+" else "$badge",
@@ -539,38 +570,6 @@ private fun SidebarTabButton(
             color = if (selected) Theme.accent else Theme.muted,
             maxLines = 1,
         )
-    }
-}
-
-/** The account's picture in a phone's title bar, as the web's: its menu has the account, the others to switch to, Add another account, Backup & settings and Sign out. */
-@Composable
-fun AccountButton() {
-    val model = LocalModel.current
-    val account = model.account ?: return
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Box(Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable { open = true }, contentAlignment = Alignment.Center) { Avatar(account, 30.dp) }
-        DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Avatar(account, 32.dp)
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Theme.text)
-                        if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.clip(RoundedCornerShape(50)).background(Theme.alert.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert)
-                    }
-                    Text(account.email, fontSize = 12.sp, color = Theme.muted)
-                }
-            }
-            HorizontalDivider(color = Theme.line)
-            val others = model.accounts.filter { it.id != account.id }
-            if (others.isNotEmpty()) {
-                Text("Switch to", Modifier.padding(horizontal = 14.dp, vertical = 4.dp), fontSize = 12.sp, color = Theme.muted)
-                for (other in others) DropdownMenuItem(text = { Text("${other.name} (${other.email})") }, onClick = { open = false; model.switchTo(other) }, leadingIcon = { Avatar(other, 22.dp) })
-            }
-            DropdownMenuItem(text = { Text("Add another account") }, onClick = { open = false; model.addingAccount = true }, leadingIcon = { Icon(Icons.Outlined.Add, null) })
-            DropdownMenuItem(text = { Text("Backup & settings") }, onClick = { open = false; model.page = Page.Settings }, leadingIcon = { Icon(Icons.Outlined.Tune, null) })
-            DropdownMenuItem(text = { Text("Sign out") }, onClick = { open = false; model.signOut() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, null) })
-        }
     }
 }
 
@@ -910,8 +909,6 @@ fun TopBar(
     title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, filters: Boolean = true, eye: Boolean = true, status: Boolean = true,
     /** A way back before the title, as a space's back to the list of spaces on a phone. */
     back: (() -> Unit)? = null,
-    /** The account's picture on a phone, which shows on the list of spaces only. */
-    account: Boolean = true,
     actions: @Composable () -> Unit = {},
 ) {
     val model = LocalModel.current
@@ -939,14 +936,10 @@ fun TopBar(
                 }
             }
             actions()
-            // A phone's, as the web's there: Tags and vaults on the pages that have it, and the account's picture.
-            if (openDrawer != null) {
-                if (filters) {
-                    val narrowed = (model.page as? Page.Journal)?.filter?.let { it.tagId != null || it.vaultId != null } == true
-                    androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and spaces", tint = if (narrowed) Theme.accent else Theme.text) }
-                }
-                // Only on the list of spaces, as the web's, leaving the other pages' titles room.
-                if (account && phoneBack == null) AccountButton()
+            // A phone's, as the web's there: Tags and vaults on the pages that have it.
+            if (openDrawer != null && filters) {
+                val narrowed = (model.page as? Page.Journal)?.filter?.let { it.tagId != null || it.vaultId != null } == true
+                androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and spaces", tint = if (narrowed) Theme.accent else Theme.text) }
             }
         }
     }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,7 +54,11 @@ import java.util.Date
  * shows, copy and paste, photos and Google Drive, AI apps, and deleting the account.
  */
 @Composable
-fun SettingsPage(openDrawer: (() -> Unit)?) {
+fun SettingsPage(
+    openDrawer: (() -> Unit)?,
+    /** As the phone's Account tab: no title bar of its own, and who's signed in and the others to switch to first, as the web's. */
+    tab: Boolean = false,
+) {
     val model = LocalModel.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -134,8 +139,9 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
     }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Backup & settings", openDrawer, filters = false, eye = false)
+        if (!tab) TopBar("Backup & settings", openDrawer, filters = false, eye = false)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            if (tab) model.account?.let { account -> AccountSwitcher(account) }
             FormSection("Account") {
                 model.account?.let { account ->
                     val synced = model.sync?.let { val s = model.syncStatus; " " + s.summary + (s.lastSyncedAt?.let { ", last synced at " + formatMillis(it, date = null) } ?: "") + "." } ?: ""
@@ -147,7 +153,7 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
                     )
                 }
                 model.sync?.let { sync -> FormButton("Sync now", enabled = model.syncStatus.state != SyncEngine.State.syncing) { model.scope.launch { sync.sync() } } }
-                FormButton("Add another account") { model.addingAccount = true }
+                if (!tab) FormButton("Add another account") { model.addingAccount = true }
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
             FormSection("Backup", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
@@ -321,6 +327,34 @@ fun SettingsPage(openDrawer: (() -> Unit)?) {
 }
 
 private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
+
+/** The top of the phone's Account tab: who's signed in, the other accounts on this device to switch to, and Add another account. */
+@Composable
+private fun AccountSwitcher(account: dev.notesapp.core.Account) {
+    val model = LocalModel.current
+    FormSection {
+        androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+            Avatar(account, 48.dp)
+            Column {
+                androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    Text(account.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1)
+                    if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.background(Theme.alert.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Theme.alert)
+                }
+                Text(account.email, fontSize = 14.sp, color = Theme.muted, maxLines = 1)
+            }
+        }
+        for (other in model.accounts.filter { it.id != account.id }) {
+            androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().clickable { model.switchTo(other) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                Avatar(other, 28.dp)
+                Column {
+                    Text(other.name, fontSize = 16.sp, color = Theme.text, maxLines = 1)
+                    Text(other.email, fontSize = 13.sp, color = Theme.muted, maxLines = 1)
+                }
+            }
+        }
+        FormButton("Add another account") { model.addingAccount = true }
+    }
+}
 
 /** Deleting this account, after it says what goes with it and the account's email is typed to confirm. */
 @Composable

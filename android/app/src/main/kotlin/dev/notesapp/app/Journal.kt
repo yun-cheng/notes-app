@@ -182,7 +182,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member count for shared vaults.
         TopBar(
-            title, openDrawer, status = false, subtitle = subtitle, filters = !space, account = !space,
+            title, openDrawer, status = false, subtitle = subtitle, filters = !space,
             back = if (space) ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) }) else null,
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.

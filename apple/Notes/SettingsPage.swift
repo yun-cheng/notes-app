@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 /// journal shows, copy and paste, photos and Google Drive, AI apps, and deleting the account.
 struct SettingsPage: View {
     @Environment(AppModel.self) private var model
+    /// As the phone's Account tab: who's signed in, the others to switch to and Add another account first, as the web's.
+    var switcher = false
     @Environment(\.webAuthenticationSession) private var webAuth
     @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
     @AppStorage("photoStyle") private var photoStyle = "large"
@@ -59,6 +61,34 @@ struct SettingsPage: View {
 
     var body: some View {
         Form {
+            if switcher, let account = model.account {
+                Section {
+                    HStack(spacing: 12) {
+                        Avatar(account: account, size: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(account.name).font(.headline).lineLimit(1)
+                                if account.email.lowercased().hasSuffix(".test") { DemoTag() }
+                            }
+                            Text(account.email).font(.subheadline).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    ForEach(model.accounts.filter { $0.id != account.id }) { other in
+                        Button { model.switchTo(other) } label: {
+                            HStack(spacing: 12) {
+                                Avatar(account: other, size: 28)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(other.name).foregroundStyle(Theme.text).lineLimit(1)
+                                    Text(other.email).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                                }
+                            }
+                        }
+                        .accessibilityLabel("Switch to \(other.name) (\(other.email))")
+                    }
+                    Button { model.addingAccount = true } label: { Label("Add another account", systemImage: "plus") }
+                }
+            }
             Section("Account") {
                 if let account = model.account {
                     let synced = model.sync.map { s in " " + s.summary + (s.lastSyncedAt.map { ", last synced at " + $0.formatted(date: .omitted, time: .shortened) } ?? "") + "." } ?? ""
@@ -229,7 +259,7 @@ struct SettingsPage: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Backup & settings")
+        .navigationTitle(switcher ? "Account" : "Backup & settings")
         .task { await load() }
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .json, defaultFilename: exporting?.name) { _ in
             exporting = nil

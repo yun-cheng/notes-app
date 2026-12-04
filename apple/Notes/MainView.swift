@@ -84,7 +84,7 @@ struct WideFrame: View {
     }
 }
 
-/// A page that puts the phone's Tags and vaults and account buttons at the end of its own, as the journal does, sets
+/// A page that puts the phone's Tags and vaults button at the end of its own, as the journal does, sets
 /// this, and finds them in `PhoneHeader`.
 struct PlacesPhoneHeader: PreferenceKey {
     static let defaultValue = false
@@ -97,7 +97,7 @@ struct PlacesPageStatus: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
-/// A phone's Tags and vaults and account buttons at the end of a page's own buttons, as the web orders them: a page
+/// A phone's Tags and vaults button at the end of a page's own buttons, as the web orders them: a page
 /// with buttons of its own puts this last among them, and marks itself with `.placesPhoneTail()`.
 struct PhoneTail: View {
     @Environment(\.phoneHeader) private var header
@@ -124,8 +124,6 @@ struct PhoneHeader {
     var openFilters: () -> Void
     /// Whether the page shows the eye, as the web's: not on Settings, Vaults, Photos, Links or Files.
     var eye = true
-    /// The account's picture: not in a space, whose title bar has room for its name.
-    var account = true
 }
 
 extension EnvironmentValues {
@@ -149,14 +147,16 @@ struct PageStatus: View {
 }
 
 #if os(iOS)
-/// The phone, as the web app's there: it opens on the list of spaces, whose switch between Spaces, Views and Tags is its
-/// tabs, at the foot, with search pulled down from under the title and New note (into Quick notes) in the title bar. A
-/// page picked from it, a space or a view, slides over it, without the tabs, with the back arrow to it.
+/// The phone, as the web app's there: it opens on the list of spaces, whose switch between Spaces, Views, Tags and
+/// Account is its tabs, at the foot, with search pulled down from under the title and New note (into Quick notes) in the
+/// title bar (New note but for on Account). A page picked from it, a space or a view, slides over it, without the tabs, with the
+/// back arrow to it.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
     /// What shows over the list: the page the app shows, whichever it is.
     enum Over: Hashable { case page }
     @State private var query = ""
+    @AppStorage("sidebarTab") private var savedTab = ""
 
     /// The list of spaces shows for the bare journal: no stream mixes every space.
     static func onList(_ page: Page) -> Bool { page.filter?.mixesSpaces == true }
@@ -177,11 +177,14 @@ struct PhoneFrame: View {
                 }
             }
             .phoneSidebarButton(filters: false, eye: false)
-            // Pulled down from under the title, as Apple's apps search a list with tabs below it.
+            // Pulled down from under the title, as Apple's apps search a list with tabs below it. It stays on the Account
+            // tab, unlike the web's: put back after it, iOS moves the field to the foot of the screen.
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search notes, todos and tags")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: model.newNote) { Label("New note", systemImage: "square.and.pencil") }
+                if savedTab != "account" {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: model.newNote) { Label("New note", systemImage: "square.and.pencil") }
+                    }
                 }
             }
             .navigationDestination(for: Over.self) { _ in OverSpaces() }
@@ -189,8 +192,8 @@ struct PhoneFrame: View {
     }
 }
 
-/// A page over the list of spaces on a phone, with the back arrow to it. The account's picture is on the list only, as
-/// the web's, leaving the title bar room; a space, which fills the screen as a chat does, has no Tags and spaces either.
+/// A page over the list of spaces on a phone, with the back arrow to it; a space, which fills the screen as a chat does,
+/// has no Tags and spaces.
 private struct OverSpaces: View {
     @Environment(AppModel.self) private var model
 
@@ -203,18 +206,18 @@ private struct OverSpaces: View {
             Theme.bg.ignoresSafeArea()
         } else {
             PageView(page: page)
-                .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page), account: false)
+                .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page))
         }
     }
 }
 
 extension View {
     /// A phone's title bar, as the web's there: Tags and vaults (the sidebar's pages, groups, tags and vaults in a
-    /// sheet) on the pages that have it, and the account button on every page.
-    func phoneSidebarButton(filters: Bool = true, eye: Bool = true, account: Bool = true) -> some View { modifier(PhoneSidebarButton(filters: filters, eye: eye, account: account)) }
+    /// sheet) on the pages that have it.
+    func phoneSidebarButton(filters: Bool = true, eye: Bool = true) -> some View { modifier(PhoneSidebarButton(filters: filters, eye: eye)) }
 }
 
-/// The phone's Tags and vaults and account buttons, for a page that places them itself.
+/// The phone's Tags and vaults button, for a page that places it itself.
 struct PhoneHeaderButtons: View {
     @Environment(AppModel.self) private var model
     let header: PhoneHeader
@@ -228,7 +231,6 @@ struct PhoneHeaderButtons: View {
             Button(action: header.openFilters) { Label("Tags and spaces", systemImage: "line.3.horizontal.decrease") }
                 .tint(narrowed ? Theme.accent : nil)
         }
-        if header.account { AccountButton() }
     }
 }
 
@@ -236,19 +238,18 @@ struct PhoneSidebarButton: ViewModifier {
     @Environment(AppModel.self) private var model
     var filters = true
     var eye = true
-    var account = true
     @State private var open = false
     @State private var placed = false
     @State private var statusPlaced = false
     func body(content: Content) -> some View {
-        let header = PhoneHeader(filters: filters, openFilters: { open = true }, eye: eye, account: account)
+        let header = PhoneHeader(filters: filters, openFilters: { open = true }, eye: eye)
         content
             .environment(\.phoneHeader, header)
             .onPreferenceChange(PlacesPhoneHeader.self) { placed = $0 }
             .onPreferenceChange(PlacesPageStatus.self) { statusPlaced = $0 }
             .toolbar {
-                // The sync state and eye first, a page's own buttons next, then Tags and vaults and the account, as the
-                // web's title bar on a phone.
+                // The sync state and eye first, a page's own buttons next, then Tags and vaults, as the web's title bar
+                // on a phone.
                 if !statusPlaced { ToolbarItemGroup(placement: .topBarTrailing) { PageStatus(eye: eye) } }
                 if !placed { ToolbarItemGroup(placement: .topBarTrailing) { PhoneHeaderButtons(header: header) } }
             }
@@ -256,34 +257,6 @@ struct PhoneSidebarButton: ViewModifier {
                 NavigationStack { Sidebar(onPick: { open = false }, phone: true) }
                     .presentationDetents([.large])
             }
-    }
-}
-
-/// The account's picture in a phone's title bar, as the web's: its menu has the account, the others to switch to,
-/// Add another account, Backup & settings and Sign out.
-struct AccountButton: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if let account = model.account {
-            Menu {
-                Section {
-                    Label("\(account.name) (\(account.email))", systemImage: "person.crop.circle")
-                }
-                let others = model.accounts.filter { $0.id != account.id }
-                if !others.isEmpty {
-                    Section("Switch to") {
-                        ForEach(others) { other in Button("\(other.name) (\(other.email))") { model.switchTo(other) } }
-                    }
-                }
-                Button { model.addingAccount = true } label: { Label("Add another account", systemImage: "plus") }
-                Button { model.page = .settings } label: { Label("Backup & settings", systemImage: "slider.horizontal.3") }
-                Button(role: .destructive, action: model.signOut) { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right") }
-            } label: {
-                Avatar(account: account, size: 30).clipShape(Circle())
-            }
-            .accessibilityLabel("\(account.name) (\(account.email)): switch account or sign out")
-        }
     }
 }
 #endif
@@ -346,7 +319,7 @@ struct Sidebar: View {
     @Environment(AppModel.self) private var model
     var onPick: () -> Void = {}
     /// On a phone, as the web's Tags and spaces sheet: only the pages, groups, tags and spaces (New note, Search, the
-    /// settings and the account are at the list's foot and in the account button there).
+    /// settings and the account are the list of spaces' Account tab).
     var phone = false
     /// The phone's first page, its list of spaces, as the web's `SpacesHome`: no Done, and a swipe across the list of
     /// spaces moves between its folders.
@@ -362,9 +335,11 @@ struct Sidebar: View {
     @AppStorage("sidebarTab") private var savedTab = ""
     @State private var showFolders = false
 
+    /// The tab picked last, as the web's `shownTab`: Account is the phone's list of spaces' only, as a computer has the
+    /// account at the sidebar's foot, so there it shows Spaces.
     private var activeTab: String {
-        if savedTab == "vaults" || savedTab == "views" || savedTab == "tags" { return savedTab }
-        return model.shownVaults.count > 1 ? "vaults" : "views"
+        if savedTab == "vaults" || savedTab == "views" || savedTab == "tags" || (savedTab == "account" && home) { return savedTab }
+        return model.shownVaults.count > 1 || savedTab == "account" ? "vaults" : "views"
     }
 
     private func folded(_ id: String) -> Bool { foldedIds.split(separator: ",").contains(Substring(id)) }
@@ -427,7 +402,12 @@ struct Sidebar: View {
         // to the next folder or the one before, following the finger, as the web's `useFolderSwipe` does.
         let pages = home && tab == "vaults" && model.folderTabs.count > 1
         Group {
-            if pages {
+            if home && tab == "account" {
+                // Who's signed in and the others to switch to, then the settings, as the web's Account tab.
+                #if os(iOS)
+                SettingsPage(switcher: true).listStyle(.insetGrouped)
+                #endif
+            } else if pages {
                 #if os(iOS)
                 TabView(selection: Binding(get: { model.pickedFolder.id }, set: { id in withAnimation { model.pickedFolderId = id } })) {
                     ForEach(model.folderTabs) { f in
@@ -469,7 +449,7 @@ struct Sidebar: View {
         }
         .sheet(isPresented: $showFolders) { ChatFoldersSheet() }
         .listStyle(.sidebar)
-        .navigationTitle(home ? "Spaces" : phone ? "Tags and spaces" : "Notes")
+        .navigationTitle(home ? Self.tabLabel(tab) : phone ? "Tags and spaces" : "Notes")
         #if os(iOS)
         .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
         #endif
@@ -545,11 +525,23 @@ struct Sidebar: View {
         }
     }
 
+    /// A tab's name, as the phone's list of spaces is titled by the tab shown.
+    static func tabLabel(_ tab: String) -> String {
+        switch tab {
+        case "views": "Views"
+        case "tags": "Tags"
+        case "account": "Account"
+        default: "Spaces"
+        }
+    }
+
     private func sidebarTabs(tab: String, totalUnread: Int) -> some View {
         HStack(spacing: 4) {
             sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
             sidebarTabButton("views", "Views", "doc.text", selected: tab == "views", badge: 0, dot: false)
             sidebarTabButton("tags", "Tags", "tag", selected: tab == "tags", badge: 0, dot: tab != "tags" && model.page.filter?.tagId != nil)
+            // The phone's list of spaces' fourth tab, the account and its settings, with the account's photo for its icon.
+            if home { sidebarTabButton("account", "Account", "person.crop.circle", selected: tab == "account", badge: 0, dot: false) }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -613,9 +605,13 @@ struct Sidebar: View {
         Button { savedTab = id } label: {
             VStack(spacing: 2) {
                 ZStack(alignment: .topTrailing) {
-                    Image(systemName: icon)
-                        .font(.system(size: 15))
-                        .frame(width: 22, height: 20)
+                    if id == "account", let account = model.account {
+                        Avatar(account: account, size: 20).clipShape(Circle()).frame(width: 22, height: 20)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.system(size: 15))
+                            .frame(width: 22, height: 20)
+                    }
                     if badge > 0 {
                         Text(badge > 99 ? "99+" : "\(badge)")
                             .font(.system(size: 9.5, weight: .bold))

@@ -165,7 +165,7 @@ function History({ card }: { card: Card }) {
   };
 
   const back = (
-    <Link className="icon-btn" to={cardPath(card)} aria-label="Back to card" title="Back to card">
+    <Link className="icon-btn page__back" to={cardPath(card)} aria-label="Back to card" title="Back to card">
       <Icon name="left" />
     </Link>
   );
@@ -173,7 +173,7 @@ function History({ card }: { card: Card }) {
 
   if (unsynced || versions?.length === 0) {
     return (
-      <Page title="History" actions={back}>
+      <Page title="History" back={back}>
         <p className="history__subject">{heading}</p>
         <Empty>
           {unsynced
@@ -185,7 +185,7 @@ function History({ card }: { card: Card }) {
   }
 
   return (
-    <Page title="History" actions={back}>
+    <Page title="History" back={back}>
       <p className="history__subject">{heading}</p>
       {error && (
         <p className="history__error" role="alert">

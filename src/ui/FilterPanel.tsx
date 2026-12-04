@@ -595,6 +595,8 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
       <div className="filters__body">
         {activeTab === 'views' && (
           <nav aria-label="Views">
+            {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
+            {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
             {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
             {link('calendar', 'Calendar', datedLink('/calendar'), datedActive('/calendar'), 'calendar')}
             {link('timeline', 'Timeline', datedLink('/timeline'), datedActive('/timeline'), 'timeline')}

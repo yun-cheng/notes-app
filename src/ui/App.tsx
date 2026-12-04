@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
-import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
 import { registerSW } from 'virtual:pwa-register';
 import { AuthGate, useAccount } from '../auth/AuthContext';
 import { PairPage } from '../auth/PairPage';
@@ -10,7 +10,7 @@ import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
 import { useQuickNotes } from './quickNotes';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
-import { Icon, type IconName } from './Icon';
+import { Icon } from './Icon';
 import { ConnectPage } from './pages/ai';
 import { PublicPage } from './pages/public';
 import { CardPage, DayPage } from './pages/cards';
@@ -38,31 +38,6 @@ import { useUndo } from './useUndo';
 
 /** How often an open app looks for a new version of itself. */
 const UPDATE_EVERY_MS = 30 * 60 * 1000;
-
-/** The phone's tab bar: the list of spaces first, as a chat app's chats. Today is a journal filter: open todos due by today. */
-const TABS: { to: string; label: string; icon: IconName }[] = [
-  { to: '/journal', label: 'Spaces', icon: 'vault' },
-  { to: journalPath({ status: 'today' }), label: 'Today', icon: 'today' },
-  { to: '/calendar', label: 'Calendar', icon: 'calendar' },
-  { to: '/search', label: 'Search', icon: 'search' },
-];
-
-function TabBar() {
-  const { pathname, search } = useLocation();
-  const here = pathname + search;
-  // Spaces stays lit in a space and for any filter except the one that has its own tab.
-  const active = (to: string) => (to === '/journal' ? pathname === '/journal' && !TABS.some((t) => t.to === here && t.to !== to) : here === to || pathname === to);
-  return (
-    <nav className="tabbar" aria-label="Main">
-      {TABS.map((n) => (
-        <Link key={n.to} to={n.to} className={active(n.to) ? 'active' : undefined} aria-current={active(n.to) ? 'page' : undefined}>
-          <Icon name={n.icon} size={22} />
-          <span>{n.label}</span>
-        </Link>
-      ))}
-    </nav>
-  );
-}
 
 function Sidebar({ onCommands }: { onCommands: () => void }) {
   const newNote = useNewNote();
@@ -170,7 +145,6 @@ function Layout() {
         <SessionBanner />
         <PageOrNotHere />
       </main>
-      <TabBar />
       {commands && <CommandPalette onClose={() => setCommands(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
     </div>

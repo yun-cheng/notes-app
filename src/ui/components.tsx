@@ -36,11 +36,14 @@ export function Page({
   below,
   viewOnly = true,
   ownPlace = false,
+  home = false,
   children,
 }: {
   title: ReactNode;
-  /** A way back before the title, as a space's back to the list of spaces on a phone. */
+  /** A way back before the title, as a space's back to the list of spaces on a phone. Left out, a phone has `PhoneBack`. */
   back?: ReactNode;
+  /** The phone's first page, the list of spaces, which has no way back. */
+  home?: boolean;
   /** Added to the page's own, for what it is (a space). */
   className?: string;
   actions?: ReactNode;
@@ -63,19 +66,39 @@ export function Page({
   return (
     <div className={`page page--headed${className ? ` ${className}` : ''}`} ref={page}>
       <header className={`page__head${below ? ' page__head--below' : ''}`} ref={head}>
-        {back}
+        {back ?? (!home && <PhoneBack />)}
         <h1>{title}</h1>
         <DemoTag />
         <SyncBadge />
         {viewOnly && <ViewOnlyToggle />}
         {actions && <div className="page__actions">{actions}</div>}
-        {/* Phones have no sidebar, so the account shows on every page here. */}
-        <AccountButton className="only-mobile" />
+        {/* Phones have no sidebar: the account shows on their first page, the list of spaces, leaving room for titles elsewhere. */}
+        {home && <AccountButton className="only-mobile" />}
         {below && <div className="page__below">{below}</div>}
         <VoiceBar />
       </header>
       {children}
     </div>
+  );
+}
+
+/**
+ * A phone has no tab bar: every page but the list of spaces has an arrow back, to where it was opened from, or to the
+ * list of spaces when it was opened from outside the app (a link, a reload).
+ */
+function PhoneBack() {
+  const navigate = useNavigate();
+  const { key } = useLocation();
+  if (key === 'default')
+    return (
+      <Link className="icon-btn only-mobile page__back" to="/journal" aria-label="All spaces" title="All spaces">
+        <Icon name="left" />
+      </Link>
+    );
+  return (
+    <button type="button" className="icon-btn only-mobile page__back" aria-label="Back" title="Back" onClick={() => void navigate(-1)}>
+      <Icon name="left" />
+    </button>
   );
 }
 

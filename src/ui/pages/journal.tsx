@@ -11,7 +11,7 @@ import { useViewOnly } from '../viewOnly';
 import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
-import { Empty, Page } from '../components';
+import { Empty, Page, useNewNote } from '../components';
 import { FilterBar, FilterPanel, FilterSheetButton, SortMenu, useJournalFilter } from '../FilterPanel';
 import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
@@ -82,11 +82,29 @@ function SpaceOrSpaces() {
   return <Navigate to={journalPath({ ...filter, vaultId: space })} replace />;
 }
 
-/** A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them. */
+/**
+ * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them.
+ * It's the phone's only way around (there's no tab bar), with Search in its title bar and New note, into Quick notes,
+ * floating at its foot.
+ */
 function SpacesHome() {
+  const newNote = useNewNote();
   return (
-    <Page title="Spaces" viewOnly={false} className="page--spaces">
+    <Page
+      title="Spaces"
+      viewOnly={false}
+      home
+      className="page--spaces"
+      actions={
+        <Link className="icon-btn" to="/search" aria-label="Search" title="Search">
+          <Icon name="search" />
+        </Link>
+      }
+    >
       <FilterPanel />
+      <button type="button" className="fab" aria-label="New note" title="New note" onClick={() => void newNote()}>
+        <Icon name="edit" size={22} />
+      </button>
     </Page>
   );
 }

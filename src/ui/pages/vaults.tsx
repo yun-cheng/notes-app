@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ChatFoldersSection } from '../ChatFoldersSection';
+import { FoldersList, useLeave } from './folders';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
@@ -61,6 +61,7 @@ function EncryptChoice({ on, onChange }: { on: boolean; onChange: (on: boolean) 
 function CreateVaultForm() {
   const { repo, engine, accountId, keyring, locks, vaults } = useCards();
   const toast = useToast();
+  const leave = useLeave('/vaults');
   const [name, setName] = useState('');
   const [pin, setPin] = useState('');
   const [encrypt, setEncrypt] = useState(true);
@@ -83,9 +84,10 @@ function CreateVaultForm() {
       }
       if (pin) locks.unlockVerified(created.id);
       void engine.sync();
-      setName('');
-      setPin('');
+      toast(`Created “${created.name}”`);
+      // Back to the list of spaces, once an encrypted one's recovery key has been seen.
       if (sealed) setRecoveryKey(sealed.recoveryKey);
+      else leave();
     } catch {
       toast("That space couldn't be created.");
     }
@@ -101,13 +103,14 @@ function CreateVaultForm() {
         Create space
       </button>
       {error && <p className="lock-panel__error">{error}</p>}
-      {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={() => setRecoveryKey(null)} />}
+      {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={leave} />}
     </form>
   );
 }
 
 function UnlockHiddenForm() {
   const { vaults, locked, locks } = useCards();
+  const leave = useLeave('/vaults');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -119,6 +122,7 @@ function UnlockHiddenForm() {
     setPin('');
     if (result === 'wrong') setError("That PIN isn't right.");
     if (result === 'throttled') setError('Too many tries. Wait 30 seconds and try again.');
+    if (result !== 'wrong' && result !== 'throttled') leave();
   };
 
   return (
@@ -137,8 +141,16 @@ export function VaultsPage() {
   const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)));
   return (
     <Page title="Spaces and folders" viewOnly={false}>
-      <p className="prose-note">A space decides who can see a note. Use tags for topics.</p>
+      <Section title="Spaces">
       <div className="list">
+        <Link className="row row--link row--add" to="/vaults/new">
+          <span className="row__icon">
+            <Icon name="plus" size={18} />
+          </span>
+          <span className="row__body">
+            <span className="row__title">New space</span>
+          </span>
+        </Link>
         {shown.map((v) => {
           const count = index.live.filter((c) => c.vaultId === v.id).length;
           const waitingIn = v.encryption && isMemberCopy(v.encryption) && v.encryption.member;
@@ -159,14 +171,37 @@ export function VaultsPage() {
             </Link>
           );
         })}
+        <Link className="row row--link row--quiet" to="/vaults/hidden">
+          <span className="row__icon">
+            <Icon name="lock" size={18} />
+          </span>
+          <span className="row__body">
+            <span className="row__title">Open a hidden space</span>
+          </span>
+        </Link>
       </div>
-      <ChatFoldersSection />
-      <Section title="New space">
-        <CreateVaultForm />
+      <p className="prose-note">A space decides who can see a note. Use tags for topics.</p>
       </Section>
-      <Section title="Hidden spaces">
-        <UnlockHiddenForm />
-      </Section>
+      <FoldersList />
+    </Page>
+  );
+}
+
+/** A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. */
+export function NewSpacePage() {
+  return (
+    <Page title="New space" viewOnly={false}>
+      <CreateVaultForm />
+    </Page>
+  );
+}
+
+/** A hidden space, out of the app until its PIN is typed here. */
+export function HiddenSpacePage() {
+  return (
+    <Page title="Open a hidden space" viewOnly={false}>
+      <p className="prose-note">A hidden space stays out of the app until its PIN is entered here.</p>
+      <UnlockHiddenForm />
     </Page>
   );
 }

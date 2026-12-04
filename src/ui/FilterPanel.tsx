@@ -651,7 +651,7 @@ export const FilterPanel = memo(function FilterPanel({
                 ))}
                 <Link
                   to="/vaults"
-                  className={`folder-tab folder-tab--edit${pathname.startsWith('/vault') ? ' is-active' : ''}`}
+                  className={`folder-tab folder-tab--edit${/^\/(vault|folders)/.test(pathname) ? ' is-active' : ''}`}
                   title="Edit spaces and folders"
                   onClick={onPick}
                 >

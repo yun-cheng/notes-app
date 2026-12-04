@@ -1932,6 +1932,11 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .folder-list__count { font-size: 12px; color: var(--muted); }
 .folder-form { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
 .folder-vaults { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+/* A folder's own page has room for all its spaces. */
+.page .folder-dialog .folder-vaults { max-height: none; }
+/* Spaces and folders: New space, New folder, in the accent; Open a hidden space quieter. */
+.row--add .row__title, .row--add .row__icon { color: var(--accent); }
+.row--quiet .row__title { color: var(--muted); font-weight: 400; }
 .folder-form__actions { display: flex; gap: 8px; }
 /* Search kept to a folder says so, with a way to search every space instead. */
 .search-scope { margin: 8px 0 0; }

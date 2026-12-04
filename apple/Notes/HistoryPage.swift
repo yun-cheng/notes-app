@@ -89,7 +89,8 @@ struct HistoryPage: View {
     /// This device's actions and the changes that came by sync as one history, newest first, narrowed by the filter.
     private func merged() -> [Row] {
         let locked = model.lockedVaults
-        let shown = { (c: Change) in !locked.contains(c.after.vaultId) && Changes.matches(c, filter, today: model.today) }
+        let scoped = model.scoped(filter)
+        let shown = { (c: Change) in !locked.contains(c.after.vaultId) && Changes.matches(c, scoped, today: model.today) }
         var rows = Changes.grouped(local.filter(shown)).map { Row(group: $0.group, changes: $0.changes, at: $0.at) }
         // Older changes here wait for the server's versions of their time, so the history has no gaps.
         let reach = next.flatMap { $0.split(separator: "-").first.flatMap { Int64($0) } } ?? Int64.min

@@ -347,8 +347,8 @@ struct JournalBox: View {
         focused = true
     }
 
-    /// The vault what's added goes into: the journal's, or the account's own.
-    private var targetVault: String { filter.vaultId ?? model.mainVault?.id ?? "" }
+    /// The space what's added goes into: the journal's, or Quick notes.
+    private var targetVault: String { filter.vaultId ?? model.quickNotesVault?.id ?? "" }
 
     /// Attaches raw image bytes as a photo and keeps focus in the writing box so typing goes on after it.
     private func addImageData(_ data: Data) {

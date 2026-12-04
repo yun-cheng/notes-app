@@ -10,6 +10,8 @@ struct FilterRow: View {
     @Binding var pickDates: Bool
     /// The Templates chip; the Trash has none.
     var templates = true
+    /// A chip for the space it's narrowed to. A space's own journal has none: it is that space, named in the title.
+    var space = true
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -37,9 +39,10 @@ struct FilterRow: View {
                 if let tag = filter.tagId {
                     SetChip(label: model.card(tag)?.displayTitle ?? "Tag", icon: "tag") { filter.tagId = nil }
                 }
-                if let vault = filter.vaultId {
+                if space, let vault = filter.vaultId {
                     SetChip(label: model.vault(vault)?.name ?? "Space", icon: "tray") { filter.vaultId = nil }
                 }
+                FolderChip(filter: filter)
                 if filter.archived { SetChip(label: "Archived", icon: "archivebox") { filter.archived = false } }
             }
             .padding(.horizontal, 16)
@@ -47,6 +50,20 @@ struct FilterRow: View {
         }
         .background(Theme.bg)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+    }
+}
+
+/// A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing, with
+/// an × to show every space, as the web's "In Personal ×".
+struct FolderChip: View {
+    @Environment(AppModel.self) private var model
+    let filter: StreamFilter
+
+    var body: some View {
+        if filter.vaultId == nil, let scope = model.folderScope {
+            SetChip(label: "In \(scope.folder.label)", icon: "square.stack.3d.up") { model.pickedFolderId = FolderTab.all }
+                .help("Show every space, not only \(scope.folder.label)")
+        }
     }
 }
 

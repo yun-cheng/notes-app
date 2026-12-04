@@ -39,7 +39,7 @@ extension AppModel {
     /// Todos the calendar and the timeline show: the journal's filter for them, if it has one.
     func datedTodos(_ filter: StreamFilter?) -> [Card] {
         let f = filter ?? StreamFilter()
-        let match = Stream.matcher(f.with { $0.type = .todo }, today: today, sharedInto: sharedInto)
+        let match = Stream.matcher(scoped(f).with { $0.type = .todo }, today: today, sharedInto: sharedInto)
         return index.todos.filter { $0.span != nil && match($0, nil) }
     }
 }

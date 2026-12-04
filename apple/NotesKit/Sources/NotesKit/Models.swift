@@ -128,6 +128,10 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     /// Every account's diary is a vault like any other, made at its first sign-in.
     public func isDiary(of userId: String) -> Bool { id == "diary-\(userId)" }
     public func isDefault(of userId: String) -> Bool { id == "vault-\(userId)" }
+    /// Every account's Quick notes: a space made for it at sign-in (or by the app, for an account from before it), where
+    /// what's written outside any space goes, as the web's `quickNotesId`.
+    public static func quickNotesId(of userId: String) -> String { "notes-\(userId)" }
+    public func isQuickNotes(of userId: String) -> Bool { id == Self.quickNotesId(of: userId) }
 }
 
 public struct Account: Codable, Sendable, Hashable, Identifiable {
@@ -175,6 +179,38 @@ public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
         self.id = id
         self.name = name
         self.vaultIds = vaultIds
+    }
+}
+
+/// A tab above the list of spaces: All, Shared, Personal, or one of the account's own folders, as the web's
+/// `folderScope.ts`. The one picked narrows the list, and the views across spaces (Today, the calendar, Photos).
+public struct FolderTab: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let label: String
+
+    public static let all = "all"
+    public static let shared = "shared"
+    public static let personal = "personal"
+
+    /// The tabs there are: Shared and Personal only when some space is shared.
+    public static func tabs(_ shown: [Vault], _ folders: [ChatFolder]) -> [FolderTab] {
+        let hasShared = shown.contains { ($0.members ?? 1) > 1 }
+        return [FolderTab(id: all, label: "All")]
+            + (hasShared ? [FolderTab(id: shared, label: "Shared"), FolderTab(id: personal, label: "Personal")] : [])
+            + folders.map { FolderTab(id: $0.id, label: $0.name) }
+    }
+
+    /// The spaces in a folder, in the order given.
+    public static func spaces(in id: String, _ shown: [Vault], _ folders: [ChatFolder]) -> [Vault] {
+        switch id {
+        case shared: return shown.filter { ($0.members ?? 1) > 1 }
+        case personal: return shown.filter { ($0.members ?? 1) <= 1 }
+        case all: return shown
+        default:
+            guard let folder = folders.first(where: { $0.id == id }) else { return shown }
+            let ids = Set(folder.vaultIds)
+            return shown.filter { ids.contains($0.id) }
+        }
     }
 }
 

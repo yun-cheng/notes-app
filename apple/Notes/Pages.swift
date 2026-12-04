@@ -13,7 +13,7 @@ struct TrashPage: View {
     @State private var position = ScrollPosition()
 
     private var items: [Card] {
-        let match = Stream.matcher(filter, today: model.today, sharedInto: model.sharedInto)
+        let match = Stream.matcher(model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
         return model.index.trash.filter { $0.isEntry && match($0, nil) }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -340,8 +340,18 @@ struct SearchPage: View {
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
-        let hits = q.isEmpty ? [] : model.searchHits(q)
+        // Kept to the folder picked above the list of spaces, as the other views across spaces are.
+        let scope = model.folderScope
+        let hits = q.isEmpty ? [] : model.searchHits(q).filter { model.inFolder($0.card) }
         List {
+            if let scope {
+                HStack(spacing: 4) {
+                    Text("In \(scope.folder.label) only.").foregroundStyle(Theme.muted)
+                    Button("Search every space") { model.pickedFolderId = FolderTab.all }.buttonStyle(.borderless)
+                }
+                .font(.subheadline)
+                .listRowBackground(Color.clear)
+            }
             ForEach(hits, id: \.card.id) { hit in
                 Button {
                     if hit.card.type == .tag { model.page = .journal(StreamFilter(tagId: hit.card.id)) } else { model.openEntry = hit.card.id }

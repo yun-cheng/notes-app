@@ -10,7 +10,7 @@ struct BoardView: View {
     let board: String
 
     var body: some View {
-        let items = Stream.items(model.index, filter.with { $0.board = nil }, today: model.today, sharedInto: model.sharedInto)
+        let items = Stream.items(model.index, model.scoped(filter).with { $0.board = nil }, today: model.today, sharedInto: model.sharedInto)
         let group = model.index.tagGroups.groups.first { $0.id == board }
         let columns = board == Board.state ? Board.stateColumns(items) : group.map { Board.columns(items, group: $0) } ?? []
         if columns.isEmpty {

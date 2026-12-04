@@ -30,6 +30,9 @@ public struct StreamFilter: Sendable, Hashable {
     public var when: String?
     public var tagId: String?
     public var vaultId: String?
+    /// The spaces of the folder picked above the list of spaces, when it isn't All and no one space is: a view across
+    /// spaces (Today, the calendar, Photos) keeps to them. Set as a view is shown, not part of the page.
+    public var vaultIds: Set<String>?
     public var has: Contains?
     /// Archived entries instead of the rest.
     public var archived = false
@@ -40,7 +43,7 @@ public struct StreamFilter: Sendable, Hashable {
 
     public init(
         sort: Sort = .written, type: EntryType? = nil, status: TodoStatus? = nil, when: String? = nil, tagId: String? = nil, vaultId: String? = nil,
-        has: Contains? = nil, archived: Bool = false, template: Bool = false, board: String? = nil
+        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, board: String? = nil
     ) {
         self.sort = sort
         self.type = type
@@ -48,11 +51,16 @@ public struct StreamFilter: Sendable, Hashable {
         self.when = when
         self.tagId = tagId
         self.vaultId = vaultId
+        self.vaultIds = vaultIds
         self.has = has
         self.archived = archived
         self.template = template
         self.board = board
     }
+
+    /// Whether it mixes every space: no space, tag, status, day, Archive or templates. No stream does any more, as on
+    /// the web; the journal opens a space instead.
+    public var mixesSpaces: Bool { vaultId == nil && tagId == nil && status == nil && when == nil && !archived && !template }
 
     public var isFiltered: Bool { type != nil || status != nil || when != nil || tagId != nil || vaultId != nil || has != nil || archived || template }
 
@@ -167,11 +175,13 @@ public enum Stream {
     public static func matcher(_ filter: StreamFilter, today: String, sharedInto: SharedInto = [:]) -> (Card, String?) -> Bool {
         let type = filter.effectiveType
         let (from, to) = filter.when.map { whenRange($0, today: today) } ?? ("", "9999")
+        let within = filter.vaultId == nil ? filter.vaultIds : nil
         return { card, day in
             guard card.isEntry else { return false }
             if let type, type == .stack ? !card.isStack : (card.type.rawValue != type.rawValue || card.isStack) { return false }
             if let tag = filter.tagId, !card.tags.contains(tag) { return false }
             if let vault = filter.vaultId, card.vaultId != vault, !(sharedInto[card.id] ?? []).contains(vault) { return false }
+            if let within, !within.contains(card.vaultId), !(sharedInto[card.id] ?? []).contains(where: within.contains) { return false }
             if let status = filter.status, card.type != .todo || !matchesStatus(card, status, today: today) { return false }
             if let has = filter.has {
                 switch has {

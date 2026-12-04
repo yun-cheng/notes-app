@@ -71,12 +71,14 @@ struct JournalView: View {
         if filter.template { return "Templates" }
         if let vault = filter.vaultId { return model.vault(vault)?.name ?? "Space" }
         if let tag = filter.tagId { return model.card(tag)?.displayTitle ?? "Tag" }
-        if filter.status == .today { return "Today" }
+        // A view across spaces is named by what it shows: Due today, Waiting, a day.
+        if let status = filter.status { return StreamLabels.status[status] ?? "Todos" }
+        if let when = filter.when { return StreamLabels.when(when, today: model.today) }
         return "Journal"
     }
 
     private var items: [StreamItem] {
-        var items = Stream.items(model.index, filter, today: model.today, sharedInto: model.sharedInto)
+        var items = Stream.items(model.index, model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
         if searching && !query.trimmingCharacters(in: .whitespaces).isEmpty {
             let hits = Set(model.searchHits(query).map(\.card.id))
             items = items.filter { hits.contains($0.card.id) }
@@ -195,7 +197,7 @@ struct JournalView: View {
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
         VStack(spacing: 0) {
-            FilterRow(filter: $filter, pickDates: $pickDates)
+            FilterRow(filter: $filter, pickDates: $pickDates, space: false)
             if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template {
                 Text(desc)
                     .font(.caption)

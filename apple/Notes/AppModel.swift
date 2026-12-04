@@ -112,6 +112,35 @@ final class AppModel {
     /// Custom chat folders grouping vaults, synced offline-first.
     private(set) var chatFolders: [ChatFolder] = []
 
+    /// The folder picked above the list of spaces, kept on this device, as the web's: besides narrowing the list, it
+    /// keeps the views across spaces (Today, a tag, the calendar, Photos, Search) to its spaces.
+    var pickedFolderId = UserDefaults.standard.string(forKey: "chatFolderTab") ?? FolderTab.all {
+        didSet { UserDefaults.standard.set(pickedFolderId, forKey: "chatFolderTab") }
+    }
+    var folderTabs: [FolderTab] { FolderTab.tabs(shownVaults, chatFolders) }
+    /// The folder picked, while it's still one there is (another device may have deleted it), else All.
+    var pickedFolder: FolderTab {
+        let tabs = folderTabs
+        return tabs.first { $0.id == pickedFolderId } ?? tabs[0]
+    }
+    /// The folder picked and its spaces, or nil for All: what a view across spaces keeps to.
+    var folderScope: (folder: FolderTab, ids: Set<String>)? {
+        let folder = pickedFolder
+        guard folder.id != FolderTab.all else { return nil }
+        return (folder, Set(FolderTab.spaces(in: folder.id, shownVaults, chatFolders).map(\.id)))
+    }
+    /// Whether a card is in the folder picked: in one of its spaces, or shared into one. Every card is, with All.
+    func inFolder(_ card: Card) -> Bool {
+        guard let ids = folderScope?.ids else { return true }
+        return ids.contains(card.vaultId) || (sharedInto[card.id] ?? []).contains(where: ids.contains)
+    }
+
+    /// A view across spaces kept to the folder picked; one space picked stays as it is.
+    func scoped(_ filter: StreamFilter) -> StreamFilter {
+        guard filter.vaultId == nil, let scope = folderScope else { return filter }
+        return filter.with { $0.vaultIds = scope.ids }
+    }
+
     func saveChatFolders(_ folders: [ChatFolder]) {
         Task {
             do {
@@ -199,6 +228,7 @@ final class AppModel {
     /// Whether `knownCardIds` holds the open account's cards yet: its first refresh fills it without notifying, so
     /// opening an account, or switching to one, never notifies of what was already there.
     @ObservationIgnored private var knownCardsSeeded = false
+    @ObservationIgnored private var askedQuickNotes = false
     @ObservationIgnored private var lastChatNotifiedAt: [String: Int64] = [:]
 
     func setLiveActive(_ active: Bool) {
@@ -209,7 +239,10 @@ final class AppModel {
     /// What a toast says, with an action to undo, for a moment.
     var toast: Toast?
     /// The page shown, and the entry open over it.
-    var page: Page = .journal(StreamFilter())
+    var page: Page = .journal(StreamFilter()) {
+        // The space open, for the journal to open at next time (`homeSpace`).
+        didSet { if let id = page.filter?.vaultId, account != nil { UserDefaults.standard.set(id, forKey: "lastSpace:\(accountId)") } }
+    }
     var openEntry: String?
     /// Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`.
     var openStacks: Set<String> = []
@@ -374,6 +407,7 @@ final class AppModel {
 
     private func begin(account: Account, token: String) async {
         self.account = account
+        askedQuickNotes = false
         await repo.setMainVault("vault-\(account.id)")
         if let id = try? await repo.deviceId() { device = (id, Self.deviceName) }
         let engine = SyncEngine(repo: repo, api: ServerAPI(site: site, token: token, device: device))
@@ -398,6 +432,7 @@ final class AppModel {
         phase = .signedIn
         await refresh()
         await engine.sync()
+        ensureQuickNotes()
         if engine.state == .signedOut {
             signOut()
         } else if liveActive {
@@ -532,6 +567,7 @@ final class AppModel {
         setIfChanged(\.commentCounts, counts)
         setIfChanged(\.chatFolders, folders)
         setIfChanged(\.unsynced, waiting)
+        ensureQuickNotes()
         let marks = all.map(CardMark.init)
         let locked = lockedVaults
         guard marks != indexed.marks || locked != indexed.locked else {
@@ -659,6 +695,36 @@ final class AppModel {
     func vault(_ id: String) -> Vault? { vaults.first { $0.id == id } }
     var mainVault: Vault? { vaults.first { $0.isDefault(of: accountId) } ?? vaults.first }
     var diaryVault: Vault? { vaults.first { $0.isDiary(of: accountId) } }
+    /// The account's Quick notes, whatever it's called now, or its main space until it has one: where New note and
+    /// what's written outside any space go.
+    var quickNotesVault: Vault? { vaults.first { $0.isQuickNotes(of: accountId) } ?? mainVault }
+
+    /// Where the journal opens, as no stream mixes every space: the space last open on this device, or Quick notes.
+    var homeSpace: String? {
+        let last = UserDefaults.standard.string(forKey: "lastSpace:\(accountId)")
+        let locked = lockedVaults
+        if let last, let open = vaults.first(where: { $0.id == last && !($0.hidden && locked.contains($0.id)) }) { return open.id }
+        return quickNotesVault?.id
+    }
+
+    /// New note: the writing box of the space being looked at, else of Quick notes, with the cursor in it.
+    func newNote() {
+        page = .journal(StreamFilter(vaultId: page.filter?.vaultId ?? quickNotesVault?.id))
+        focusBox += 1
+    }
+
+    /// Makes the account's Quick notes when it hasn't one, as the web's `useQuickNotes`: the server makes it at sign-in,
+    /// and for an account from before it, here once a sync has said which spaces it has. Its ID comes from the account,
+    /// so the server or another device making it too makes the same one; a space can't be deleted, so it's made once.
+    func ensureQuickNotes() {
+        guard !askedQuickNotes, let sync, sync.lastSyncedAt != nil, !vaults.isEmpty, !vaults.contains(where: { $0.isQuickNotes(of: accountId) }) else { return }
+        askedQuickNotes = true
+        let owner = accountId
+        Task {
+            _ = try? await repo.createVaultLocal(ownerId: owner, changes: VaultChanges(id: Vault.quickNotesId(of: owner), name: "Quick notes"))
+            sync.schedule(after: 0)
+        }
+    }
 
     /// Whether this account may change the card: its role in the card's vault, or the share that reached it, and not
     /// set to view only.
@@ -826,7 +892,8 @@ enum Page: Hashable {
 
     /// Every page with a name, in the sidebar's order.
     static let destinations: [Destination] = [
-        .init(key: "journal", title: "Journal", icon: "doc.text", page: .journal(StreamFilter())),
+        // No longer a view of its own (no stream mixes every space): it opens the space last open, or Quick notes.
+        .init(key: "journal", title: "Journal", icon: "doc.text", page: .journal(StreamFilter()), listed: false),
         .init(key: "today", title: "Today", icon: "sun.max", page: .journal(StreamFilter(status: .today)), listed: false),
         .init(key: "upcoming", title: "Upcoming", icon: "calendar.badge.clock", page: .journal(StreamFilter(status: .upcoming)), listed: false),
         .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history),

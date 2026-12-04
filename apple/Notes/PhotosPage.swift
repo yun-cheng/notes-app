@@ -11,7 +11,7 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
 
     @MainActor
     static func of(_ model: AppModel, _ filter: StreamFilter, once: Bool, take: (Card) -> [T]) -> [HeldDay<T>] {
-        var f = filter
+        var f = model.scoped(filter)
         f.sort = .newest
         let cards = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
             .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
@@ -53,6 +53,7 @@ struct LibraryFilterRow<Lead: View>: View {
                 }
                 if let tag = filter.tagId { SetChip(label: model.card(tag)?.displayTitle ?? "Tag", icon: "tag") { filter.tagId = nil } }
                 if let vault = filter.vaultId { SetChip(label: model.vault(vault)?.name ?? "Space", icon: "tray") { filter.vaultId = nil } }
+                FolderChip(filter: filter)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)

@@ -135,7 +135,10 @@ public enum Changes {
 
     /// Whether a change belongs in a filtered history: the card passed the filter before the change or after it.
     public static func matches(_ change: Change, _ filter: StreamFilter, today: String) -> Bool {
-        let inVault = { (card: Card) in filter.vaultId == nil || card.vaultId == filter.vaultId }
+        let inVault = { (card: Card) in
+            if let vault = filter.vaultId { return card.vaultId == vault }
+            return filter.vaultIds?.contains(card.vaultId) ?? true
+        }
         let narrowed = filter.effectiveType != nil || filter.has != nil || filter.when != nil || filter.archived
         if change.sealed { return !narrowed && filter.tagId == nil && inVault(change.after) }
         let match = Stream.matcher(filter, today: today)

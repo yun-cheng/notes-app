@@ -290,6 +290,18 @@ func makeRepo(_ clock: Clock = Clock()) async throws -> Repository {
         #expect(try await repo.allCards().allSatisfy(\.deleted))
     }
 
+    @Test func writtenOutsideASpaceGoesToQuickNotes() async throws {
+        let repo = try await repo()
+        let quick = Vault(id: "notes-u1", name: "Inbox", owner_id: "u1", lock: .none, ai_access: .off, created_at: 3, pin: nil, hidden: false)
+        let context = SaveContext(accountId: Self.me, vaults: Self.vaults + [quick], locked: [], index: CardIndex([]), sharedInto: [:])
+        guard case .saved(let ids, _) = try await repo.save(EntryParser.parseEntries("x #idea\ny", today: "2026-11-12"), SaveOptions(), in: context) else { Issue.record("not saved"); return }
+        #expect(try await repo.card(ids[0])?.vaultId == "notes-u1")
+        #expect(try await repo.allCards().first { $0.type == .tag }?.vaultId == "notes-u1")
+        // Written in a space, it stays there.
+        guard case .saved(let into, _) = try await repo.save(EntryParser.parseEntries("z", today: "2026-11-12"), SaveOptions(vaultId: "vault-u1"), in: context) else { Issue.record("not saved"); return }
+        #expect(try await repo.card(into[0])?.vaultId == "vault-u1")
+    }
+
     @Test func aRepeatingTodoMovesOnWhenTicked() async throws {
         let repo = try await repo()
         let todo = try await repo.createTodo(title: "Gym", due: "2026-11-12", repeat: Repeat(unit: .week, every: 1))

@@ -53,10 +53,7 @@ struct NotesApp: App {
         .defaultSize(width: 1100, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Note") {
-                    model.page = .journal(StreamFilter())
-                    model.focusBox += 1
-                }
+                Button("New Note") { model.newNote() }
                 .keyboardShortcut("n")
             }
             // Cmd+Z undoes the last change anywhere in the app, as on the web, except while typing in a text field,

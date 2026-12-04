@@ -2,8 +2,8 @@ import NotesKit
 import QuickLook
 import SwiftUI
 
-/// The app's frame, as the web app's: a sidebar of pages, tag groups, tags and vaults beside the page on a wide
-/// screen, and on a phone a tab bar (Journal, Today, Calendar, Search) with the tags and vaults in a sheet.
+/// The app's frame, as the web app's: a sidebar of spaces, pages and tags beside the page on a wide screen, and on a
+/// phone a tab bar (Spaces, Today, Calendar, Search), a space opening over the whole screen.
 struct MainView: View {
     @Environment(AppModel.self) private var model
     #if DEBUG
@@ -124,6 +124,8 @@ struct PhoneHeader {
     var openFilters: () -> Void
     /// Whether the page shows the eye, as the web's: not on Settings, Vaults, Photos, Links or Files.
     var eye = true
+    /// The account's picture: not in a space, whose title bar has room for its name.
+    var account = true
 }
 
 extension EnvironmentValues {
@@ -147,24 +149,40 @@ struct PageStatus: View {
 }
 
 #if os(iOS)
-/// The phone's tabs, as the web app's tab bar.
+/// The phone's tabs, as the web app's tab bar: Spaces first, as a chat app opens on its chats.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
-    enum Tab: Hashable { case journal, today, calendar, search }
-    @State private var tab: Tab = .journal
+    enum Tab: Hashable { case spaces, today, calendar, search }
+    /// What the Spaces tab shows over its list: the page the app shows, whichever it is.
+    enum Over: Hashable { case page }
+    @State private var tab: Tab = .spaces
     @State private var shown: Date?
 
+    /// The list of spaces shows for the bare journal (no stream mixes every space) and while the calendar has its tab.
+    static func onList(_ page: Page) -> Bool { page == .calendar || page.filter?.mixesSpaces == true }
+
     var body: some View {
-        // As the web's tabs, which are links: Journal goes to the whole journal, pressed again too; a page picked from
-        // the sidebar shows in the Journal tab, and the calendar in its own.
+        // As the web's tabs, which are links: Spaces goes back to the list of spaces, pressed again too; a page picked
+        // from the list shows over it in the Spaces tab, and the calendar in its own.
         let selection = Binding<Tab>(get: { tab }, set: { next in
             // Not as the tabs first appear, which keeps a page the app was opened on (`-page`).
-            if next == .journal, let shown, Date().timeIntervalSince(shown) > 0.5 { model.page = .journal(StreamFilter()) }
+            if next == .spaces, let shown, Date().timeIntervalSince(shown) > 0.5 { model.page = .journal(StreamFilter()) }
             tab = next
         })
+        // Read here, in the body, so a change shows: a binding's own closures aren't watched.
+        let shownOver: [Over] = Self.onList(model.page) ? [] : [.page]
+        let over = Binding<[Over]>(get: { shownOver }, set: { path in
+            if path.isEmpty, !Self.onList(model.page) { model.page = .journal(StreamFilter(sort: model.page.filter?.sort ?? .written)) }
+        })
         TabView(selection: selection) {
-            SwiftUI.Tab("Journal", systemImage: "doc.text", value: .journal) {
-                NavigationStack { PageView(page: model.page).phoneSidebarButton(filters: ![Page.tags, .vaults, .settings].contains(model.page), eye: PageView.hasEye(model.page)) }
+            SwiftUI.Tab("Spaces", systemImage: "square.stack.3d.up", value: .spaces) {
+                NavigationStack(path: over) {
+                    Sidebar(phone: true, home: true)
+                        .phoneSidebarButton(filters: false, eye: false)
+                        // A space fills the screen, as a chat does: no tabs while one is open over the list.
+                        .toolbar(shownOver.isEmpty || model.page.filter?.vaultId == nil ? .visible : .hidden, for: .tabBar)
+                        .navigationDestination(for: Over.self) { _ in OverSpaces() }
+                }
             }
             SwiftUI.Tab("Today", systemImage: "sun.max", value: .today) {
                 NavigationStack { JournalView(filter: StreamFilter(status: .today), isPage: false).phoneSidebarButton() }
@@ -176,15 +194,34 @@ struct PhoneFrame: View {
                 NavigationStack { SearchPage().phoneSidebarButton(filters: false) }
             }
         }
-        .onChange(of: model.page) { _, page in tab = page == .calendar ? .calendar : .journal }
+        .onChange(of: model.page) { _, page in tab = page == .calendar ? .calendar : .spaces }
         .onAppear { shown = Date() }
+    }
+}
+
+/// A page over the list of spaces on a phone, with the back arrow to it. A space fills the screen, as a chat does: no
+/// tabs, and no Tags and spaces or account's picture in its title bar, which has room for its name.
+private struct OverSpaces: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let page = model.page
+        let space = page.filter?.vaultId != nil
+        // Going back, the page is the list's while this one slides away: it draws nothing then, as the bare journal
+        // would open the last space again on its way out.
+        if PhoneFrame.onList(page) {
+            Theme.bg.ignoresSafeArea()
+        } else {
+            PageView(page: page)
+                .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page), account: !space)
+        }
     }
 }
 
 extension View {
     /// A phone's title bar, as the web's there: Tags and vaults (the sidebar's pages, groups, tags and vaults in a
     /// sheet) on the pages that have it, and the account button on every page.
-    func phoneSidebarButton(filters: Bool = true, eye: Bool = true) -> some View { modifier(PhoneSidebarButton(filters: filters, eye: eye)) }
+    func phoneSidebarButton(filters: Bool = true, eye: Bool = true, account: Bool = true) -> some View { modifier(PhoneSidebarButton(filters: filters, eye: eye, account: account)) }
 }
 
 /// The phone's Tags and vaults and account buttons, for a page that places them itself.
@@ -201,7 +238,7 @@ struct PhoneHeaderButtons: View {
             Button(action: header.openFilters) { Label("Tags and spaces", systemImage: "line.3.horizontal.decrease") }
                 .tint(narrowed ? Theme.accent : nil)
         }
-        AccountButton()
+        if header.account { AccountButton() }
     }
 }
 
@@ -209,11 +246,12 @@ struct PhoneSidebarButton: ViewModifier {
     @Environment(AppModel.self) private var model
     var filters = true
     var eye = true
+    var account = true
     @State private var open = false
     @State private var placed = false
     @State private var statusPlaced = false
     func body(content: Content) -> some View {
-        let header = PhoneHeader(filters: filters, openFilters: { open = true }, eye: eye)
+        let header = PhoneHeader(filters: filters, openFilters: { open = true }, eye: eye, account: account)
         content
             .environment(\.phoneHeader, header)
             .onPreferenceChange(PlacesPhoneHeader.self) { placed = $0 }
@@ -282,6 +320,7 @@ struct PageView: View {
     @ViewBuilder
     private var content: some View {
         switch page {
+        case .journal(let filter) where filter.mixesSpaces: HomeSpace(filter: filter)
         case .journal(let filter): JournalView(filter: filter).id(filter)
         case .trash: TrashPage()
         case .history: HistoryPage()
@@ -297,14 +336,31 @@ struct PageView: View {
     }
 }
 
+/// The bare journal on a computer: no stream mixes every space, so it opens the space last open on this device, or
+/// Quick notes, as the web's `SpaceOrSpaces`. (A phone shows its list of spaces instead.)
+struct HomeSpace: View {
+    @Environment(AppModel.self) private var model
+    let filter: StreamFilter
+
+    var body: some View {
+        let home = model.homeSpace
+        Color.clear
+            .pageBackground()
+            .task(id: home) { if let home { model.page = .journal(filter.with { $0.vaultId = home }) } }
+    }
+}
+
 /// The sidebar, as the web app's: New note, Search, the pages, tag groups with their tags, other tags, vaults, and
 /// the account at the foot.
 struct Sidebar: View {
     @Environment(AppModel.self) private var model
     var onPick: () -> Void = {}
-    /// On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, Search, the
+    /// On a phone, as the web's Tags and spaces sheet: only the pages, groups, tags and spaces (New note, Search, the
     /// settings and the account are in the tabs and the account button there).
     var phone = false
+    /// The phone's first page, its list of spaces, as the web's `SpacesHome`: the switch between Spaces, Views and Tags
+    /// at the top, under the title, and no Done.
+    var home = false
 
     private func go(_ page: Page) {
         model.page = page
@@ -314,7 +370,6 @@ struct Sidebar: View {
     /// Sections folded on this device, by ID, as the web keeps them.
     @AppStorage("sidebarFolded") private var foldedIds = ""
     @AppStorage("sidebarTab") private var savedTab = ""
-    @AppStorage("chatFolderTab") private var selectedFolder = "all"
     @State private var showFolders = false
 
     private var activeTab: String {
@@ -379,31 +434,6 @@ struct Sidebar: View {
         let tab = activeTab
         let totalUnread = model.shownVaults.reduce(0) { $0 + model.unreadCount(for: $1) }
         List {
-            if !phone {
-                Section {
-                    Button {
-                        go(.journal(StreamFilter()))
-                        model.focusBox += 1
-                    } label: {
-                        Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .listRowSeparator(.hidden)
-                    Button {
-                        model.showPalette = true
-                        onPick()
-                    } label: {
-                        HStack {
-                            Label("Search", systemImage: "magnifyingglass")
-                            Spacer()
-                            #if os(macOS)
-                            Text("⌘K").font(.caption).foregroundStyle(Theme.muted)
-                            #endif
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
             if tab == "views" {
                 Section {
                     ForEach(Page.destinations.filter(\.listed), id: \.key) { d in
@@ -438,56 +468,14 @@ struct Sidebar: View {
                         if ta != tb { return ta > tb }
                         return false
                     }
-                    let hasShared = sortedVaults.contains { ($0.members ?? 1) > 1 }
-                    let validFolder: String = {
-                        if selectedFolder == "all" { return "all" }
-                        if hasShared && (selectedFolder == "shared" || selectedFolder == "personal") { return selectedFolder }
-                        if model.chatFolders.contains(where: { $0.id == selectedFolder }) { return selectedFolder }
-                        return "all"
-                    }()
-                    if sortedVaults.count > 1 {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 5) {
-                                folderPill("all", "All", active: validFolder == "all")
-                                if hasShared {
-                                    folderPill("shared", "Shared", active: validFolder == "shared")
-                                    folderPill("personal", "Personal", active: validFolder == "personal")
-                                }
-                                ForEach(model.chatFolders) { f in
-                                    folderPill(f.id, f.name, active: validFolder == f.id)
-                                }
-                                Button { showFolders = true } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(Theme.muted)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 4)
-                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                                .help("Manage folders")
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 4, trailing: 6))
-                    }
-                    let filteredVaults: [Vault] = {
-                        switch validFolder {
-                        case "all": return sortedVaults
-                        case "shared": return sortedVaults.filter { ($0.members ?? 1) > 1 }
-                        case "personal": return sortedVaults.filter { ($0.members ?? 1) <= 1 }
-                        default:
-                            if let custom = model.chatFolders.first(where: { $0.id == validFolder }) {
-                                let ids = Set(custom.vaultIds)
-                                return sortedVaults.filter { ids.contains($0.id) }
-                            }
-                            return sortedVaults
-                        }
-                    }()
+                    // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
+                    let filteredVaults = FolderTab.spaces(in: model.pickedFolder.id, sortedVaults, model.chatFolders)
                     ForEach(filteredVaults) { vault in
                         let selected = model.page.filter?.vaultId == vault.id
+                        // Opens the space as it is, in the order the journal has: no stream mixes every space, so
+                        // picking it again leaves it open.
                         chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
-                            go(.journal(selected ? StreamFilter() : StreamFilter(vaultId: vault.id)))
+                            go(.journal(StreamFilter(sort: model.page.filter?.sort ?? .written, vaultId: vault.id)))
                         }
                     }
                     if filteredVaults.isEmpty {
@@ -499,23 +487,32 @@ struct Sidebar: View {
         }
         .sheet(isPresented: $showFolders) { ChatFoldersSheet() }
         .listStyle(.sidebar)
-        .navigationTitle(phone ? "Tags and spaces" : "Notes")
+        .navigationTitle(home ? "Spaces" : phone ? "Tags and spaces" : "Notes")
         #if os(iOS)
         .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
         #endif
         .toolbar {
-            if phone { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onPick) } }
+            if phone && !home { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onPick) } }
+        }
+        // The folder tabs stay pinned above the list of spaces as it scrolls, so another folder is a press away; on the
+        // phone's list of spaces, under the switch between Spaces, Views and Tags.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if home {
+                    sidebarTabs(tab: tab, totalUnread: totalUnread)
+                    Divider()
+                }
+                if !phone { newNoteAndSearch }
+                if tab == "vaults" && model.shownVaults.count > 1 { folderTabs }
+            }
+            .background(.bar)
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 4) {
-                    sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
-                    sidebarTabButton("views", "Views", "doc.text", selected: tab == "views", badge: 0, dot: false)
-                    sidebarTabButton("tags", "Tags", "tag", selected: tab == "tags", badge: 0, dot: tab != "tags" && model.page.filter?.tagId != nil)
+                if !home {
+                    Divider()
+                    sidebarTabs(tab: tab, totalUnread: totalUnread)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
                 if !phone {
                     Divider()
                     HStack(spacing: 4) {
@@ -537,6 +534,70 @@ struct Sidebar: View {
                 }
             }
             .background(.bar)
+        }
+    }
+
+    private func sidebarTabs(tab: String, totalUnread: Int) -> some View {
+        HStack(spacing: 4) {
+            sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
+            sidebarTabButton("views", "Views", "doc.text", selected: tab == "views", badge: 0, dot: false)
+            sidebarTabButton("tags", "Tags", "tag", selected: tab == "tags", badge: 0, dot: tab != "tags" && model.page.filter?.tagId != nil)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
+
+    /// New note and Search, at the top of a computer's sidebar.
+    private var newNoteAndSearch: some View {
+        VStack(spacing: 6) {
+            Button {
+                model.newNote()
+                onPick()
+            } label: {
+                Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            Button {
+                model.showPalette = true
+                onPick()
+            } label: {
+                HStack {
+                    Label("Search", systemImage: "magnifyingglass")
+                    Spacer()
+                    #if os(macOS)
+                    Text("⌘K").font(.caption).foregroundStyle(Theme.muted)
+                    #endif
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+    }
+
+    /// All, Shared, Personal and the account's own folders, and + to manage them.
+    private var folderTabs: some View {
+        let picked = model.pickedFolder.id
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(model.folderTabs) { f in folderPill(f.id, f.label, active: picked == f.id) }
+                Button { showFolders = true } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Manage folders")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
     }
 
@@ -576,7 +637,7 @@ struct Sidebar: View {
     }
 
     private func folderPill(_ id: String, _ label: String, active: Bool) -> some View {
-        Button { selectedFolder = id } label: {
+        Button { model.pickedFolderId = id } label: {
             Text(label)
                 .font(.system(size: 11, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? Theme.onAccent : Theme.muted)
@@ -590,7 +651,7 @@ struct Sidebar: View {
 
     private func chatVaultRow(_ vault: Vault, preview: AppModel.VaultPreview?, selected: Bool, go action: @escaping () -> Void) -> some View {
         let shared = (vault.members ?? 1) > 1
-        let icon = model.lockedVaults.contains(vault.id) ? "lock" : (shared ? "bubble.left.and.bubble.right" : "tray")
+        let icon = model.lockedVaults.contains(vault.id) ? "lock" : shared ? "bubble.left.and.bubble.right" : vault.isQuickNotes(of: model.accountId) ? "note.text" : "tray"
         let badge = model.unreadCount(for: vault)
         let muted = shared && (vault.notify?.isMuted() ?? false)
         let pinned = (vault.pinned_at ?? 0) > 0

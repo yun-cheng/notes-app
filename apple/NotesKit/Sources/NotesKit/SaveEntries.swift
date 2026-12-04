@@ -69,6 +69,8 @@ public struct SaveContext: Sendable {
 
     public var mainVault: Vault? { vaults.first { $0.isDefault(of: accountId) } ?? vaults.first }
     public var diaryVault: Vault? { vaults.first { $0.isDiary(of: accountId) } }
+    /// The account's Quick notes, whatever it's called now, or its main space until it has one.
+    public var quickNotesVault: Vault? { vaults.first { $0.isQuickNotes(of: accountId) } ?? mainVault }
 }
 
 extension Repository {
@@ -77,8 +79,9 @@ extension Repository {
     public func save(_ entries: [Entry], _ opts: SaveOptions = SaveOptions(), in context: SaveContext, now: Date = Date()) throws -> SaveResult {
         guard !entries.isEmpty else { return .nothing }
         let diary = context.diaryVault?.id
-        let main = context.mainVault?.id
-        let vaultOf = { (e: Entry) in e.diary && diary != nil ? diary : opts.vaultId }
+        // Written outside any space (Today, a tag), it goes to Quick notes.
+        let main = context.quickNotesVault?.id
+        let vaultOf = { (e: Entry) in e.diary && diary != nil ? diary : opts.vaultId ?? main }
         if let locked = entries.compactMap(vaultOf).first(where: context.locked.contains) { return .unlock(vaultId: locked) }
 
         let group = action()

@@ -198,10 +198,32 @@ import Testing
         #expect(ids(StreamFilter(sort: .newest)) == ["g", "d", "c", "b", "a"])
         #expect(ids(StreamFilter(sort: .due)) == ["b", "d", "c", "a", "g"])
         #expect(ids(StreamFilter(when: "2026-11-11..2026-11-12")) == ["b", "c"])
+        // Kept to a folder's spaces, a card shared into one of them included; one space picked wins over the folder.
+        let elsewhere = CardIndex(cards + [Self.card("h", [:], vault: "v2", created: base), Self.card("i", [:], vault: "v3", created: base)])
+        let within = { (f: StreamFilter, into: SharedInto) in Stream.items(elsewhere, f, today: "2026-11-12", sharedInto: into).map(\.card.id) }
+        #expect(within(StreamFilter(vaultIds: ["v2"]), [:]) == ["h"])
+        #expect(within(StreamFilter(vaultIds: ["v2"]), ["i": ["v2"]]) == ["h", "i"])
+        #expect(within(StreamFilter(vaultId: "v3", vaultIds: ["v2"]), [:]) == ["i"])
         #expect(Stream.foldStacks(Stream.items(index, StreamFilter(), today: "2026-11-12"), stackOf: index.stackOf).map(\.card.id) == ["b", "c", "d", "g"])
         #expect(index.stackEntries(index.byId["g"]!).map(\.id) == ["a"])
         #expect(moveInStack(["a", "hidden", "b", "c"], shown: ["a", "b", "c"], id: "a", to: 2) == ["b", "hidden", "c", "a"])
         #expect(moveInStack(["a", "hidden", "b", "c"], shown: ["a", "b", "c"], id: "c", to: 0) == ["c", "hidden", "a", "b"])
+    }
+
+    @Test func foldersOfSpaces() {
+        func space(_ id: String, _ members: Int) -> Vault {
+            var v = Vault(id: id, name: id, owner_id: "u1", lock: .none, ai_access: .off, created_at: 1, pin: nil, hidden: false)
+            v.members = members
+            return v
+        }
+        let alone = [space("a", 1), space("b", 1)]
+        let work = ChatFolder(id: "f-work", name: "Work", vaultIds: ["b", "c"])
+        #expect(FolderTab.tabs(alone, [work]).map(\.label) == ["All", "Work"])
+        let mixed = alone + [space("c", 3)]
+        #expect(FolderTab.tabs(mixed, []).map(\.id) == ["all", "shared", "personal"])
+        #expect(FolderTab.spaces(in: "shared", mixed, []).map(\.id) == ["c"])
+        #expect(FolderTab.spaces(in: "personal", mixed, []).map(\.id) == ["a", "b"])
+        #expect(FolderTab.spaces(in: "f-work", mixed, [work]).map(\.id) == ["b", "c"])
     }
 
     @Test func pastedPicturesAndImageUrls() {

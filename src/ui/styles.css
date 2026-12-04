@@ -130,29 +130,37 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .filter-chip__menu .style-menu__group > button[aria-checked="true"] > svg { color: var(--accent); }
 .filter-chip__menu .style-menu__group > button[aria-checked="true"]::before { left: auto; right: 12px; }
 .filter-chip__menu .style-menu__group > button.is-apart { margin-top: 5px; }
-/* The tags' and spaces' menus: a search at the top once there are many, the list scrolling under it */
-.style-menu.pick-menu { width: 260px; max-height: min(420px, 60dvh); }
-.pick-menu__search { flex: none; width: 100%; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); color: var(--text); font: inherit; font-size: 14px; }
+.filter-chip__menu .style-menu__group > button.is-apart::after { content: ''; position: absolute; top: -3px; left: 6px; right: 6px; border-top: 1px solid var(--line); }
+
+/*
+ * The tags' and spaces' menus (`PickMenu`): a search at the top once there are many, then the list, scrolling under
+ * it. Every row is one height (--row), the search and a section's heading too, so the list keeps one rhythm; icons
+ * and the back arrow sit on one line at the left (10px in), and words on another after them (34px in), headings'
+ * words with the icons. A thin line, not a gap, sets each section apart. On a phone, a sheet, with taller rows.
+ */
+.pick-menu { --row: 32px; --row-font: 14px; }
+.pick-sheet { --row: 44px; --row-font: 16px; }
+.style-menu.pick-menu { width: 260px; max-height: min(420px, 60dvh); gap: 4px; }
+.pick-menu__search { flex: none; width: 100%; min-height: var(--row); padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); color: var(--text); font: inherit; font-size: var(--row-font); }
 .pick-menu__list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.pick-menu__list > .style-menu__label { padding-top: 8px; }
-.pick-menu__list > .style-menu__label:first-child { padding-top: 2px; }
-.filter-chip__menu .pick-menu__list > button { padding-right: 10px; }
-.filter-chip__menu .pick-menu__list > button[aria-checked="true"] { padding-right: 30px; }
-.filter-chip__menu .pick-menu__list > button.tint > svg { color: var(--tint); }
+.pick-menu .pick-menu__list > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
+.pick-menu .pick-menu__list > button[aria-checked="true"] { padding-right: 30px; }
+.pick-menu .pick-menu__list > button.tint > svg { color: var(--tint); }
 .pick-menu__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A section's heading, with See all at its end to open the whole of it, and the way back from it. */
-.pick-menu__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.pick-menu__all { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 8px; border: 0; border-radius: 6px; background: none; color: var(--accent); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
-.pick-menu__all:hover { background: var(--accent-soft); }
-.pick-menu__back { flex: none; display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
-.pick-menu__back:hover { background: var(--sunken); }
-/* On a phone, the same menu as a sheet from the foot of the screen: the list fills it and scrolls, rows big enough for a thumb. */
-.dialog.pick-sheet { height: 80dvh; overflow: hidden; gap: 8px; padding-top: 14px; }
-.pick-sheet__title { margin: 0 0 2px; font-size: 17px; font-weight: 600; }
-.pick-sheet .pick-menu__search { min-height: 40px; font-size: 16px; }
+/* A section's heading: small grey words on a whole row; one holding more than it shows opens the whole of it, saying how many. */
+.pick-menu .pick-menu__head { display: flex; align-items: stretch; min-height: var(--row); padding: 0; }
+.pick-menu .pick-menu__head:not(:has(> button)) { align-items: center; padding: 0 10px; }
+.pick-menu .pick-menu__head:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--line); }
+.pick-menu .pick-menu__open { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+.pick-menu .pick-menu__open:hover { background: var(--sunken); color: var(--text); }
+.pick-menu__total { display: inline-flex; align-items: center; gap: 2px; font-weight: 400; font-variant-numeric: tabular-nums; }
+/* The way back from an opened section: its name, the arrow where the icons are. */
+.pick-menu .pick-menu__back { flex: none; display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: var(--row-font); font-weight: 600; text-align: left; cursor: pointer; }
+.pick-menu .pick-menu__back:hover { background: var(--sunken); }
+.dialog.pick-sheet { height: 80dvh; overflow: hidden; gap: 6px; padding-top: 14px; }
+.pick-sheet__title { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .pick-sheet .pick-menu__list { flex: 1; }
-.pick-sheet .style-menu__group > button, .pick-sheet .pick-menu__back { min-height: 44px; font-size: 16px; }
-.pick-sheet .filter-chip__menu .style-menu__group > button.is-apart::after { content: ''; position: absolute; top: -3px; left: 6px; right: 6px; border-top: 1px solid var(--line); }
+.pick-sheet .pick-menu__head, .pick-sheet .pick-menu .pick-menu__open { font-size: 13px; }
 .avatar { object-fit: cover; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font: 600 13px/1 var(--sans); }
 .avatar.is-demo { background: var(--alert); color: var(--on-accent); }
 /* The demo account is marked wherever it shows, so it isn't taken for your own. */

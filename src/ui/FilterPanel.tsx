@@ -494,7 +494,7 @@ function sections(items: PickItem[]): { id: string; title?: string; items: PickI
 /**
  * A filter chip over a long list, like the tags or the spaces: a search at the top once there are many, and the
  * choices under their headings (managing them is Settings' job, not a filter's). A section with many choices, like a tag group with
- * hundreds of tags, shows its few most used, and See all on its heading opens it: the whole section, in the same
+ * hundreds of tags, shows its few most used, and its heading opens it: the whole section, in the same
  * order, under the same search (now within it), with a way back. Escape or back leaves the section before the menu.
  * On a computer it's a menu under the chip; on a phone, a sheet from the foot of the screen, with room for a long
  * list. The choices are worked out only while it's open (`items`), as it reads every entry.
@@ -606,25 +606,31 @@ function PickMenu({
       <span className="style-menu__group pick-menu__list">
         {groups.map((g) => (
           <Fragment key={g.id}>
-            {!opened && g.title && (
-              <span className="style-menu__label pick-menu__head">
-                <span>{g.title}</span>
-                {brief && g.total > g.items.length && (
+            {!opened &&
+              g.title &&
+              (brief && g.total > g.items.length ? (
+                // A section with more than it shows: its whole heading opens it, saying how many it holds.
+                <span className="style-menu__label pick-menu__head">
                   <button
                     type="button"
-                    className="pick-menu__all"
+                    className="pick-menu__open"
                     aria-label={`See all ${g.total} in ${g.title}`}
+                    title={`See all ${g.total}`}
                     onClick={() => {
                       setOpened({ id: g.id, title: g.title! });
                       setQuery('');
                     }}
                   >
-                    See all
-                    <Icon name="right" size={12} />
+                    <span>{g.title}</span>
+                    <span className="pick-menu__total">
+                      {g.total}
+                      <Icon name="right" size={12} />
+                    </span>
                   </button>
-                )}
-              </span>
-            )}
+                </span>
+              ) : (
+                <span className="style-menu__label pick-menu__head">{g.title}</span>
+              ))}
             {g.items.map(pick)}
           </Fragment>
         ))}

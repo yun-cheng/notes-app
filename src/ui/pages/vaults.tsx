@@ -3,7 +3,7 @@ import { ChatFoldersSection } from '../ChatFoldersSection';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { canPostWithRole, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
+import { formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
@@ -11,7 +11,7 @@ import type { AiAccess, AiAccessSetting, Vault } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
 import type { VaultChanges } from '../../sync/http';
-import { CardRow, Empty, Page, Section, useNewNote } from '../components';
+import { Page, Section } from '../components';
 import { NotHere } from '../NotHere';
 import { Icon } from '../Icon';
 import { KeyCode } from '../KeyCode';
@@ -651,8 +651,7 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
 
 export function VaultPage() {
   const { id } = useParams();
-  const { index, vaults, locked, locks } = useCards();
-  const newNote = useNewNote();
+  const { vaults, locked, locks } = useCards();
   const vault = vaults.find((v) => v.id === id);
 
   if (!vault) {
@@ -669,36 +668,19 @@ export function VaultPage() {
       </Page>
     );
   }
-  const cards = index.live.filter((c) => c.vaultId === vault.id);
+  // A space's settings, opened from Spaces and folders: its entries are in the space itself, as the apps have it.
   return (
     <Page
       title={vault.name}
       actions={
-        <>
-          {vault.lock === 'pin' && (
-            <button type="button" className="btn" onClick={() => locks.lock(vault.id)}>
-              Lock now
-            </button>
-          )}
-          {canPostWithRole(vault.role, vault.chat) && !vault.withheld && (
-            <button type="button" className="btn btn--primary" onClick={() => void newNote([], vault.id)}>
-              New note here
-            </button>
-          )}
-        </>
+        vault.lock === 'pin' && (
+          <button type="button" className="btn" onClick={() => locks.lock(vault.id)}>
+            Lock now
+          </button>
+        )
       }
     >
-      {vault.withheld ? (
-        <SetOwnPin vault={vault} />
-      ) : cards.length ? (
-        <div className="list">
-          {cards.map((c) => (
-            <CardRow key={c.id} card={c} />
-          ))}
-        </div>
-      ) : (
-        <Empty>Nothing in this space yet.</Empty>
-      )}
+      {vault.withheld && <SetOwnPin vault={vault} />}
       {/* A member's own lock; admins also rename and manage room controls. */}
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
       {!vault.withheld && ((vault.members ?? 1) > 1 || !!vault.chat) && <VaultAdminSection key={`admin-${vault.id}`} vault={vault} />}

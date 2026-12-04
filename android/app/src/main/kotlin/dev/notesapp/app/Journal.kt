@@ -110,7 +110,7 @@ private const val PAGE_SIZE = 150
  */
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean = false) {
+fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
     var filter by remember { mutableStateOf(initial) }
     var searching by remember { mutableStateOf(false) }
@@ -120,7 +120,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     var pickDates by remember { mutableStateOf<String?>(null) }
     val setFilter: (StreamFilter) -> Unit = { f ->
         filter = f
-        if (!fixed) model.page = Page.Journal(f)
+        model.page = Page.Journal(f)
     }
 
     val title = when {
@@ -135,7 +135,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?, fixed: Boolean
     }
     // On a phone a space is the whole screen, as a chat is: its title bar goes back to the list of spaces, and has
     // room for its name rather than Tags and spaces and the account's picture.
-    val space = openDrawer != null && !fixed && filter.vaultId != null
+    val space = openDrawer != null && filter.vaultId != null
     val scope = model.folderScope
     // Worked out again only when the cards, the filter or the day change, not on every redraw (a pick, a keystroke).
     // Until every card is read, the newest few hundred (`AppModel.preview`); what needs them all waits for the rest.

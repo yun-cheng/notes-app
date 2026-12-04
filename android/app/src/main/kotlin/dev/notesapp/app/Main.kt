@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Link
@@ -73,9 +74,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -131,68 +129,61 @@ fun Root() {
     }
 }
 
+/** On a phone, the way back to the list of spaces from any other page, which its top bar shows as an arrow. */
+val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /**
- * The phone's frame, as the web app's: tabs (Spaces, Today, Calendar, Search), Spaces first as a chat app opens on its
- * chats, and a space over the whole screen, without the tabs; Tags and spaces in a sheet on the pages that have it.
+ * The phone's frame, as the web app's there: no tabs. It opens on the list of spaces, its only way around (Spaces,
+ * Views and Tags), with Search in its top bar and New note (into Quick notes) floating at its foot. Any other page, a
+ * space or a view, fills the screen with an arrow back to the list; Tags and spaces is in a sheet on the pages that
+ * have it.
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneFrame() {
     val model = LocalModel.current
     var filtersOpen by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(0) }
     // As the web's on a phone: no sidebar, but Tags and spaces in the title bar, opening its pages, groups, tags and
     // spaces in a sheet.
     val openDrawer: (() -> Unit)? = { filtersOpen = true }
-    // A page picked from another tab (a day on the calendar, a tag in a result) shows in the Spaces tab, over the list,
-    // as the web's tabs follow the address; the calendar picked from the sidebar lights its own tab.
-    var shownPage by remember { mutableStateOf(model.page) }
-    if (model.page != shownPage) { shownPage = model.page; tab = if (model.page == Page.Calendar) 2 else 0 }
     val page = model.page
     val filter = (page as? Page.Journal)?.filter
-    // The list of spaces shows for the bare journal (no stream mixes every space) and while the calendar has its tab.
-    val onList = page == Page.Calendar || filter?.mixesSpaces == true
-    // A space fills the screen, as a chat does: no tabs while one is open.
-    val inSpace = tab == 0 && !onList && filter?.vaultId != null
-    BackHandler(tab == 0 && !onList) { model.page = Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written)) }
+    // The list of spaces shows for the bare journal: no stream mixes every space.
+    val onList = filter?.mixesSpaces == true
+    val home = { model.page = Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written)) }
+    BackHandler(!onList, home)
     if (filtersOpen) androidx.compose.material3.ModalBottomSheet({ filtersOpen = false }, containerColor = Theme.bg, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Sidebar(onPick = { tab = if (model.page == Page.Calendar) 2 else 0; filtersOpen = false }, phone = true)
+        Sidebar(onPick = { filtersOpen = false }, phone = true)
     }
-    run {
-        Column(Modifier.fillMaxSize().background(Theme.bg)) {
-            Box(Modifier.weight(1f)) {
-                when (tab) {
-                    0 -> if (onList) SpacesHome() else PageView(page, openDrawer)
-                    1 -> JournalView(StreamFilter(status = StreamFilter.TodoStatus.today), openDrawer, fixed = true)
-                    2 -> CalendarPage(openDrawer)
-                    else -> SearchPage(openDrawer)
-                }
-                ToastView(Modifier.align(Alignment.BottomCenter))
-            }
-            // The keyboard takes the tabs' place while it's up.
-            if (!androidx.compose.foundation.layout.WindowInsets.isImeVisible && !inSpace) NavigationBar(containerColor = Theme.surface, tonalElevation = 0.dp) {
-                val items = listOf("Spaces" to Icons.Outlined.Layers) + listOf("today", "calendar", "search").map { destination(it).let { d -> d.title to d.icon } }
-                items.forEachIndexed { i, (label, icon) ->
-                    NavigationBarItem(
-                        // As the web's tabs, which are links: Spaces goes back to the list of spaces, pressed again too.
-                        selected = tab == i, onClick = { if (i == 0) model.page = Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written)); tab = i },
-                        icon = { Icon(icon, null) }, label = { Text(label) },
-                        colors = NavigationBarItemDefaults.colors(selectedIconColor = Theme.accent, selectedTextColor = Theme.accent, indicatorColor = Theme.accentSoft, unselectedIconColor = Theme.muted, unselectedTextColor = Theme.muted),
-                    )
-                }
-            }
-        }
+    Box(Modifier.fillMaxSize().background(Theme.bg)) {
+        if (onList) SpacesHome()
+        else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { PageView(page, openDrawer) }
+        ToastView(Modifier.align(Alignment.BottomCenter).padding(bottom = if (onList) 80.dp else 0.dp))
     }
     model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
 }
 
-/** A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them. */
+/**
+ * A phone's first page: its spaces, in their folders, with the views and tags beside them, as the sidebar has them;
+ * Search in its top bar and New note floating at its foot, into Quick notes.
+ */
 @Composable
 fun SpacesHome() {
-    Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Spaces", {}, filters = false, eye = false)
-        Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true) }
+    val model = LocalModel.current
+    Box(Modifier.fillMaxSize().background(Theme.bg)) {
+        Column(Modifier.fillMaxSize()) {
+            TopBar("Spaces", {}, filters = false, eye = false) {
+                androidx.compose.material3.IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
+            }
+            Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true) }
+        }
+        androidx.compose.material3.FloatingActionButton(
+            onClick = { model.newNote() },
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(18.dp),
+            containerColor = Theme.accent,
+            contentColor = Theme.onAccent,
+        ) { Icon(Icons.Outlined.Edit, "New note") }
     }
 }
 
@@ -249,11 +240,12 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
 /** A page to go to by name, with its icon. `listed` ones are in the sidebar's list of pages. */
 class Destination(val key: String, val title: String, val icon: ImageVector, val page: Page, val listed: Boolean = true)
 
-/** Every page with a name, in the sidebar's order: the sidebar, the phone's tabs and the drawer all take them from here. */
+/** Every page with a name, in the sidebar's order: the sidebar and the drawer take them from here. */
 val destinations = listOf(
     // No longer a view of its own (no stream mixes every space): it opens the list of spaces, or a space.
     Destination("journal", "Journal", Icons.AutoMirrored.Outlined.Article, Page.Journal(), listed = false),
-    Destination("today", "Today", Icons.Outlined.WbSunny, Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today)), listed = false),
+    // First of Views, as the web's: open todos due by today, across the spaces in the folder picked.
+    Destination("today", "Today", Icons.Outlined.WbSunny, Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today))),
     Destination("history", "History", Icons.Outlined.History, Page.History),
     Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar),
     Destination("timeline", "Timeline", Icons.Outlined.Timeline, Page.Timeline),
@@ -891,7 +883,7 @@ fun TopBar(
     title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, filters: Boolean = true, eye: Boolean = true, status: Boolean = true,
     /** A way back before the title, as a space's back to the list of spaces on a phone. */
     back: (() -> Unit)? = null,
-    /** The account's picture on a phone: not in a space, whose title bar has room for its name. */
+    /** The account's picture on a phone, which shows on the list of spaces only. */
     account: Boolean = true,
     actions: @Composable () -> Unit = {},
 ) {
@@ -900,7 +892,10 @@ fun TopBar(
         Modifier.fillMaxWidth().background(Theme.bg).padding(top = statusBarTop()).padding(start = 4.dp, end = 8.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (back != null) androidx.compose.material3.IconButton(onClick = back) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack, "All spaces", tint = Theme.text) }
+        // On a phone every page but the list of spaces has its way back to it.
+        val phoneBack = LocalPhoneBack.current
+        val goBack = back ?: phoneBack
+        if (goBack != null) androidx.compose.material3.IconButton(onClick = goBack) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack, "All spaces", tint = Theme.text) }
         else Spacer(Modifier.width(12.dp))
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
             // The name first, the count or members in the room left after it.
@@ -923,7 +918,8 @@ fun TopBar(
                     val narrowed = (model.page as? Page.Journal)?.filter?.let { it.tagId != null || it.vaultId != null } == true
                     androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and spaces", tint = if (narrowed) Theme.accent else Theme.text) }
                 }
-                if (account) AccountButton()
+                // Only on the list of spaces, as the web's, leaving the other pages' titles room.
+                if (account && phoneBack == null) AccountButton()
             }
         }
     }

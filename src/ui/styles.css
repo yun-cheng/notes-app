@@ -218,13 +218,10 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .account-menu__item:hover { background: var(--accent-soft); }
 .account-menu__item > svg { flex: none; margin: 0 4px; color: var(--muted); }
 .account-menu hr { margin: 6px 0; border: 0; border-top: 1px solid var(--line); }
-.sync-badge { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 6px; border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 12px; font-weight: 500; }
-/* Just the icon on a narrow phone, so the page's title keeps its room. */
-.sync-badge span { display: none; }
-@media (min-width: 420px) { .sync-badge { padding: 4px 9px; } .sync-badge span { display: inline; } }
-.sync-badge.is-synced { background: none; }
+.sync-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; border-radius: 9px; color: var(--muted); }
+.sync-badge:hover, .sync-badge[aria-expanded="true"] { background: var(--sunken); color: var(--text); }
 .sync-badge.is-offline { color: var(--text); }
-.sync-badge.is-trouble { color: var(--alert); }
+.sync-badge.is-trouble { background: color-mix(in srgb, var(--alert) 14%, transparent); color: var(--alert); }
 /* View only: an eye in the title bar, named and tinted while it's on. */
 .view-only-toggle { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 6px; border: 0; border-radius: 999px; background: none; color: var(--muted); font: 500 12px/1 var(--sans); cursor: pointer; }
 .view-only-toggle:hover { color: var(--text); background: var(--sunken); }

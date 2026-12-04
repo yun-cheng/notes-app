@@ -11,8 +11,10 @@ const PANEL_WIDTH = 250;
 const time = formatClock;
 
 /**
- * How sync is going, in every page's title bar: Synced, Syncing…, Offline or Not synced, with what that means and
- * a Sync now button behind it. A narrow phone shows just the icon, so the title keeps its room.
+ * How sync is going, in every page's title bar: an icon alone (a cloud with a tick, arrows while sending, a cloud
+ * struck through offline, a warning when it's stuck), named in its tooltip, as sync is shown elsewhere. Pressed, it
+ * says Synced, Syncing…, Offline or Not synced, what that means, and Sync now. Only a warning is colored: the
+ * others need nothing done.
  */
 export function SyncBadge() {
   const { engine } = useCards();
@@ -30,8 +32,7 @@ export function SyncBadge() {
         title={summary.label}
         onClick={menu.toggle}
       >
-        <Icon name={ICONS[summary.look]} size={16} />
-        <span>{summary.label}</span>
+        <Icon name={ICONS[summary.look]} size={18} />
       </button>
       {menu.open && (
         // Kept on screen on a phone, where the badge sits too far left for a panel lined up with its right edge.

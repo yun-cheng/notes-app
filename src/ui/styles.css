@@ -980,23 +980,34 @@ button.tag-scope { max-width: 12em; overflow: hidden; text-overflow: ellipsis; w
 .filter-sheet .sidebar-tabs { margin: 0 -16px; padding: 6px 12px; background: var(--surface); }
 /*
  * A phone's first page, the list of spaces (`SpacesHome`): the sidebar's panel as a page, its switch between Spaces,
- * Views and Tags at the top, and rows the size of a finger.
+ * Views and Tags at the foot, where a thumb is, as a tab bar, and rows the size of a finger.
  */
 .page--spaces .filters__body { overflow: visible; }
-.page--spaces .sidebar-tabs { order: -1; margin: 0 0 10px; padding: 0 0 8px; border-top: 0; border-bottom: 1px solid var(--line); }
+.page--spaces .sidebar-tabs {
+  position: fixed; inset: auto 0 0 0; z-index: 10; margin: 0;
+  padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+  background: var(--surface); border-top: 1px solid var(--line);
+}
 .page--spaces .filters .nav-item { padding: 8px 10px; font-size: 15px; }
 .page__back { flex: none; margin-left: -8px; }
 /* A page opened from the list of spaces has a smaller title than the list's own, leaving room for its buttons. */
 @media (max-width: 859px) { .page__back + h1 { font-size: 24px; } }
-/* The list of spaces' New note, at the foot where a thumb is; the sidebar has its own on a wide screen. */
+/* The list of spaces' New note, over its tab bar where a thumb is; the sidebar has its own on a wide screen. */
 .fab {
-  position: fixed; z-index: 10; right: 18px; bottom: calc(18px + env(safe-area-inset-bottom));
+  position: fixed; z-index: 10; right: 18px; bottom: calc(80px + env(safe-area-inset-bottom));
   display: grid; place-items: center; width: 56px; height: 56px; border: 0; border-radius: 18px;
   background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow); cursor: pointer;
 }
 .fab:active { filter: brightness(0.94); }
-body:has(.fab) .toast-slot { bottom: calc(86px + env(safe-area-inset-bottom)); }
-.main:has(.fab) { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+body:has(.fab) .toast-slot { bottom: calc(148px + env(safe-area-inset-bottom)); }
+.main:has(.fab) { padding-bottom: calc(158px + env(safe-area-inset-bottom)); }
+/* A swipe across the list of spaces moves to the next folder or the one before: the list slides in from that side. */
+.folder-pane { display: flex; flex-direction: column; gap: 2px; }
+.folder-pane--next { animation: folder-in-next 0.18s ease-out; }
+.folder-pane--prev { animation: folder-in-prev 0.18s ease-out; }
+@keyframes folder-in-next { from { transform: translateX(24%); opacity: 0.4; } }
+@keyframes folder-in-prev { from { transform: translateX(-24%); opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) { .folder-pane--next, .folder-pane--prev { animation: none; } }
 @media (min-width: 860px) { .fab { display: none; } }
 .sidebar-tab {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;

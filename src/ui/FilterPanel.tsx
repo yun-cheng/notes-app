@@ -1,4 +1,4 @@
-import { Children, isValidElement, memo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Children, isValidElement, memo, useRef, useState, useSyncExternalStore, type ReactNode, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -586,6 +586,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
   const validFolder = useFolder(shownVaults, chatFolders).id;
   const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
   const tabsOfFolders = folderTabs(shownVaults, chatFolders);
+  const swipe = useFolderSwipe(tabsOfFolders, validFolder);
   const now = Date.now();
   const tz = deviceTimeZone();
   const tagCount = (id: string) => counts.get(id) ?? 0;
@@ -631,7 +632,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
         )}
 
         {activeTab === 'vaults' && (
-          <nav aria-label="Spaces" className="sidebar__vaults">
+          <nav aria-label="Spaces" className="sidebar__vaults" onTouchStart={swipe.start} onTouchEnd={swipe.end}>
             {shownVaults.length > 1 && (
               <div className="folder-tabs" role="tablist" aria-label="Folders">
                 {tabsOfFolders.map((tab) => (
@@ -641,7 +642,8 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
                     role="tab"
                     aria-selected={validFolder === tab.id}
                     className={`folder-tab${validFolder === tab.id ? ' is-active' : ''}`}
-                    onClick={() => pickFolder(tab.id)}
+                    data-folder={tab.id}
+                    onClick={() => swipe.pick(tab.id)}
                   >
                     {tab.label}
                   </button>
@@ -657,6 +659,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
                 </button>
               </div>
             )}
+            <div key={validFolder} className={`folder-pane${swipe.from ? ` folder-pane--${swipe.from}` : ''}`}>
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
               const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault';
@@ -710,6 +713,7 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
               );
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No spaces in this folder.</div>}
+            </div>
             <Link to="/vaults" className={`nav-item nav-item--quiet${pathname.startsWith('/vault') ? ' active' : ''}`} onClick={onPick}>
               <span className="nav-item__pad" />
               <span>Manage spaces</span>
@@ -749,6 +753,44 @@ export const FilterPanel = memo(function FilterPanel({ onPick }: { onPick?: () =
     </div>
   );
 });
+
+/**
+ * A swipe across the list of spaces, as across a chat app's folders: to the left, the next folder; to the right, the one
+ * before. Only a clear sideways swipe counts, so scrolling the list never changes the folder; `from` says which side the
+ * list slides in from.
+ */
+function useFolderSwipe(tabs: readonly { id: string }[], current: string) {
+  const at = useRef<{ x: number; y: number } | null>(null);
+  const [from, setFrom] = useState<'next' | 'prev' | null>(null);
+  // Picked by its tab too, the list slides in from the side the folder is on.
+  const pick = (id: string) => {
+    if (id === current) return;
+    const i = tabs.findIndex((x) => x.id === current);
+    setFrom(tabs.findIndex((x) => x.id === id) > i ? 'next' : 'prev');
+    pickFolder(id);
+    document.querySelector(`.folder-tab[data-folder="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  return {
+    from,
+    pick,
+    start: (e: TouchEvent) => {
+      const t = e.touches[0];
+      at.current = e.touches.length === 1 && t ? { x: t.clientX, y: t.clientY } : null;
+    },
+    end: (e: TouchEvent) => {
+      const s = at.current;
+      const t = e.changedTouches[0];
+      at.current = null;
+      if (!s || !t || tabs.length < 2) return;
+      const dx = t.clientX - s.x;
+      const dy = t.clientY - s.y;
+      if (Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+      const i = tabs.findIndex((x) => x.id === current);
+      const next = tabs[i + (dx < 0 ? 1 : -1)];
+      if (next) pick(next.id);
+    },
+  };
+}
 
 type SidebarTab = 'vaults' | 'views' | 'tags';
 const SIDEBAR_TAB_KEY = 'notes-app:sidebar-tab';

@@ -16,13 +16,23 @@ export function useLeave(fallback: string) {
 }
 
 /**
- * The folders the list of spaces has as tabs, on Spaces and folders: New folder first, then each, opening its own page
- * to rename it, pick its spaces or delete it.
+ * The folders, in their order as tabs above the list of spaces: New folder first, each to its own page (its name, its
+ * spaces, Delete), with arrows to move it up or down the tabs.
  */
-export function FoldersList() {
-  const { chatFolders } = useCards();
+export function FoldersPage() {
+  const { chatFolders, repo, engine } = useCards();
+  const toast = useToast();
+  const move = (from: number, to: number) => {
+    const next = [...chatFolders];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    void repo
+      .setChatFoldersLocal(next)
+      .then(() => void engine.sync())
+      .catch(() => toast("Couldn't save folders."));
+  };
   return (
-    <Section title="Folders">
+    <Page title="Folders" viewOnly={false}>
       <div className="list">
         <Link className="row row--link row--add" to="/folders/new">
           <span className="row__icon">
@@ -32,22 +42,30 @@ export function FoldersList() {
             <span className="row__title">New folder</span>
           </span>
         </Link>
-        {chatFolders.map((f) => (
-          <Link key={f.id} className="row row--link" to={`/folders/${encodeURIComponent(f.id)}`}>
-            <span className="row__icon">
-              <Icon name="vault" size={18} />
-            </span>
-            <span className="row__body">
-              <span className="row__title">{f.name}</span>
-              <span className="row__preview">
-                {f.vaultIds.length} {f.vaultIds.length === 1 ? 'space' : 'spaces'}
+        {chatFolders.map((f, i) => (
+          <div key={f.id} className="row folder-row">
+            <Link className="folder-row__open" to={`/folders/${encodeURIComponent(f.id)}`}>
+              <span className="row__icon">
+                <Icon name="list" size={18} />
               </span>
-            </span>
-          </Link>
+              <span className="row__body">
+                <span className="row__title">{f.name}</span>
+                <span className="row__preview">
+                  {f.vaultIds.length} {f.vaultIds.length === 1 ? 'space' : 'spaces'}
+                </span>
+              </span>
+            </Link>
+            <button type="button" className="icon-btn" aria-label={`Move ${f.name} up`} title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)}>
+              <Icon name="up" size={16} />
+            </button>
+            <button type="button" className="icon-btn" aria-label={`Move ${f.name} down`} title="Move down" disabled={i === chatFolders.length - 1} onClick={() => move(i, i + 1)}>
+              <Icon name="down" size={16} />
+            </button>
+          </div>
         ))}
       </div>
-      <p className="prose-note">Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.</p>
-    </Section>
+      <p className="prose-note">Group spaces into folders, shown as tabs above the list of spaces in this order, after All, Shared and Personal. Synced across all your devices.</p>
+    </Page>
   );
 }
 
@@ -56,16 +74,23 @@ export function FolderPage() {
   const { id } = useParams();
   const { vaults, locked, chatFolders, repo, engine } = useCards();
   const toast = useToast();
-  const leave = useLeave('/vaults');
+  const leave = useLeave('/folders');
   const folder = id === 'new' ? null : chatFolders.find((f) => f.id === id);
   const [name, setName] = useState(folder?.name ?? '');
   const [picked, setPicked] = useState<Set<string>>(() => new Set(folder?.vaultIds ?? []));
-  const visibleVaults = sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)));
+  const [query, setQuery] = useState('');
+  // Those in the folder first, as it was opened, so they're found among hundreds; a tick doesn't move a space.
+  const [inAtOpen] = useState(() => new Set(folder?.vaultIds ?? []));
+  const words = query.trim().toLowerCase();
+  const visibleVaults = sortVaults(vaults)
+    .filter((v) => !(v.hidden && locked.has(v.id)))
+    .sort((a, b) => Number(inAtOpen.has(b.id)) - Number(inAtOpen.has(a.id)));
+  const found = words ? visibleVaults.filter((v) => v.name.toLowerCase().includes(words)) : visibleVaults;
 
   if (id !== 'new' && !folder) {
     return (
       <Page title="Not found" viewOnly={false}>
-        <NotHere thing="folder" away={{ to: '/vaults', label: 'See your spaces and folders' }} />
+        <NotHere thing="folder" away={{ to: '/folders', label: 'See your folders' }} />
       </Page>
     );
   }
@@ -110,9 +135,11 @@ export function FolderPage() {
           autoFocus={!folder}
           onChange={(e) => setName(e.target.value)}
         />
-        <Section title="Spaces in it">
+        <Section title={`Spaces in it (${picked.size})`}>
+          <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
           <div className="folder-vaults">
-            {visibleVaults.map((v) => (
+            {words && !found.length && <p className="prose-note">No space is called that.</p>}
+            {found.map((v) => (
               <label key={v.id} className="check-row">
                 <input type="checkbox" checked={picked.has(v.id)} onChange={() => toggle(v.id)} />
                 <span>

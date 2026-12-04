@@ -1932,6 +1932,12 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .folder-list__count { font-size: 12px; color: var(--muted); }
 .folder-form { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
 .folder-vaults { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+/* A search over a long list (Spaces, a folder's spaces). */
+.list-search { width: 100%; margin-bottom: 8px; }
+/* A folder in Folders: the row opens it; its arrows move it up or down the tabs. */
+.folder-row { align-items: center; gap: 2px; }
+.folder-row__open { display: flex; flex: 1; min-width: 0; gap: 12px; color: inherit; text-decoration: none; }
+.folder-row__open:hover .row__title { color: var(--accent); }
 /* A folder's own page has room for all its spaces. */
 .page .folder-dialog .folder-vaults { max-height: none; }
 /* Spaces and folders: New space, New folder, in the accent; Open a hidden space quieter. */

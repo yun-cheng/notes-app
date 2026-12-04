@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { FoldersList, useLeave } from './folders';
+import { useLeave } from './folders';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
@@ -61,7 +61,7 @@ function EncryptChoice({ on, onChange }: { on: boolean; onChange: (on: boolean) 
 function CreateVaultForm() {
   const { repo, engine, accountId, keyring, locks, vaults } = useCards();
   const toast = useToast();
-  const leave = useLeave('/vaults');
+  const leave = useLeave('/vaults/spaces');
   const [name, setName] = useState('');
   const [pin, setPin] = useState('');
   const [encrypt, setEncrypt] = useState(true);
@@ -110,7 +110,7 @@ function CreateVaultForm() {
 
 function UnlockHiddenForm() {
   const { vaults, locked, locks } = useCards();
-  const leave = useLeave('/vaults');
+  const leave = useLeave('/vaults/spaces');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -136,21 +136,59 @@ function UnlockHiddenForm() {
   );
 }
 
+/**
+ * Spaces and folders, from Edit over the list of spaces: two rows, each to its own page, the spaces (with a search, as
+ * there may be hundreds) and the folders (in their order as tabs).
+ */
 export function VaultsPage() {
-  const { index, vaults, locked } = useCards();
-  const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)));
+  const { vaults, locked, chatFolders } = useCards();
+  const spaces = vaults.filter((v) => !(v.hidden && locked.has(v.id))).length;
   return (
     <Page title="Spaces and folders" viewOnly={false}>
-      <Section title="Spaces">
       <div className="list">
-        <Link className="row row--link row--add" to="/vaults/new">
+        <Link className="row row--link" to="/vaults/spaces">
           <span className="row__icon">
-            <Icon name="plus" size={18} />
+            <Icon name="vault" size={18} />
           </span>
           <span className="row__body">
-            <span className="row__title">New space</span>
+            <span className="row__title">Spaces</span>
+            <span className="row__preview">{plural(spaces, 'space')}: who can see a note, its lock, AI access and people</span>
           </span>
         </Link>
+        <Link className="row row--link" to="/folders">
+          <span className="row__icon">
+            <Icon name="list" size={18} />
+          </span>
+          <span className="row__body">
+            <span className="row__title">Folders</span>
+            <span className="row__preview">{plural(chatFolders.length, 'folder')}: the tabs above the list of spaces, and their order</span>
+          </span>
+        </Link>
+      </div>
+    </Page>
+  );
+}
+
+/** Every space, found by name: New space first, each to its settings, Open a hidden space last. */
+export function SpacesListPage() {
+  const { index, vaults, locked } = useCards();
+  const [query, setQuery] = useState('');
+  const words = query.trim().toLowerCase();
+  const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)) && (!words || v.name.toLowerCase().includes(words)));
+  return (
+    <Page title="Spaces" viewOnly={false}>
+      <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
+      <div className="list">
+        {!words && (
+          <Link className="row row--link row--add" to="/vaults/new">
+            <span className="row__icon">
+              <Icon name="plus" size={18} />
+            </span>
+            <span className="row__body">
+              <span className="row__title">New space</span>
+            </span>
+          </Link>
+        )}
         {shown.map((v) => {
           const count = index.live.filter((c) => c.vaultId === v.id).length;
           const waitingIn = v.encryption && isMemberCopy(v.encryption) && v.encryption.member;
@@ -171,18 +209,19 @@ export function VaultsPage() {
             </Link>
           );
         })}
-        <Link className="row row--link row--quiet" to="/vaults/hidden">
-          <span className="row__icon">
-            <Icon name="lock" size={18} />
-          </span>
-          <span className="row__body">
-            <span className="row__title">Open a hidden space</span>
-          </span>
-        </Link>
+        {words && !shown.length && <p className="prose-note">No space is called that.</p>}
+        {!words && (
+          <Link className="row row--link row--quiet" to="/vaults/hidden">
+            <span className="row__icon">
+              <Icon name="lock" size={18} />
+            </span>
+            <span className="row__body">
+              <span className="row__title">Open a hidden space</span>
+            </span>
+          </Link>
+        )}
       </div>
       <p className="prose-note">A space decides who can see a note. Use tags for topics.</p>
-      </Section>
-      <FoldersList />
     </Page>
   );
 }

@@ -17,8 +17,8 @@ import { CardPage, DayPage } from './pages/cards';
 import { ChangesPage } from './pages/changes';
 import { HistoryPage } from './pages/history';
 import { SettingsPage } from './pages/SettingsPage';
-import { HiddenSpacePage, NewSpacePage, VaultPage, VaultsPage } from './pages/vaults';
-import { FolderPage } from './pages/folders';
+import { HiddenSpacePage, NewSpacePage, SpacesListPage, VaultPage, VaultsPage } from './pages/vaults';
+import { FolderPage, FoldersPage } from './pages/folders';
 import { EntrySheet } from './EntrySheet';
 import { JournalPage, OldNoteRedirect } from './pages/journal';
 import { TagsPage } from './pages/tags';
@@ -223,6 +223,8 @@ function SignedInApp() {
           <Route path="vault/:id" element={<VaultPage />} />
           <Route path="vaults/new" element={<NewSpacePage />} />
           <Route path="vaults/hidden" element={<HiddenSpacePage />} />
+          <Route path="vaults/spaces" element={<SpacesListPage />} />
+          <Route path="folders" element={<FoldersPage />} />
           <Route path="folders/:id" element={<FolderPage />} />
           <Route path="search" element={<SearchPage />} />
           <Route path="settings" element={<SettingsPage />} />

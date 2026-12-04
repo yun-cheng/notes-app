@@ -334,7 +334,6 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
         clear={filter.tagId ? path(without('tagId')) : undefined}
         items={tagItems}
         empty="No entries shown here have tags."
-        more={{ label: 'Manage tags', to: '/tags' }}
       />
       {/* A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing. */}
       {filter.vaultIds && scope && (
@@ -493,8 +492,8 @@ function sections(items: PickItem[]): { id: string; title?: string; items: PickI
 }
 
 /**
- * A filter chip over a long list, like the tags or the spaces: a search at the top once there are many, the choices
- * under their headings, and a link to where they're managed. A section with many choices, like a tag group with
+ * A filter chip over a long list, like the tags or the spaces: a search at the top once there are many, and the
+ * choices under their headings (managing them is Settings' job, not a filter's). A section with many choices, like a tag group with
  * hundreds of tags, shows its few most used, and See all on its heading opens it: the whole section, in the same
  * order, under the same search (now within it), with a way back. Escape or back leaves the section before the menu.
  * On a computer it's a menu under the chip; on a phone, a sheet from the foot of the screen, with room for a long
@@ -510,7 +509,6 @@ function PickMenu({
   clear,
   items,
   empty,
-  more,
 }: {
   /** What the chip says while it's not in use. */
   name: string;
@@ -524,7 +522,6 @@ function PickMenu({
   clear: string | undefined;
   items: () => PickItem[];
   empty: string;
-  more?: { label: string; to: string };
 }) {
   const [query, setQuery] = useState('');
   // The section opened from its See all, or none for the whole menu.
@@ -633,13 +630,6 @@ function PickMenu({
         ))}
         {!found.length && <span className="style-menu__note">{words ? `No ${noun} match “${query.trim()}”.` : empty}</span>}
       </span>
-      {more && (
-        <span className="style-menu__group">
-          <Link to={more.to} role="menuitem" className="pick-menu__more" onClick={close}>
-            {more.label}
-          </Link>
-        </span>
-      )}
     </>
   );
 

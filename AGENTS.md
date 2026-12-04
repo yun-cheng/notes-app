@@ -21,6 +21,10 @@ TipTap JSON without losing fields they don't know.
 
 - **Build, don't ask.** Don't stop for product questions: pick a sensible default, note it in PLAN.md, and say what was
   chosen at the end. Ask only when truly blocked.
+- **Web first.** A new feature, or a change to how something works or looks, that every platform shares is built on
+  the web alone first. Bring it to the Mac, iPhone and Android only once the owner has tried it and said it's final:
+  the design often changes a few times on the way, and building it four times over meanwhile is wasted. Until then
+  its PARITY.md row marks the native apps ❌ (waiting for the web's to be final).
 - **Work on `main`.** No feature branches unless asked.
 - **Finish every task unasked:** small commits, one idea each, each one typechecking, passing its tests and building.
   Update README.md and PLAN.md in the same commit as what they describe, and PARITY.md with every feature or behavior

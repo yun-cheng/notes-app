@@ -119,32 +119,34 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .filter-chip--toggle { padding: 0 10px; text-decoration: none; }
 .filter-chip--toggle:hover { color: var(--text); }
 .filter-chip--clear-all:hover { color: var(--text); }
-.style-menu.filter-chip__menu { width: 220px; font-weight: 400; }
+.style-menu.filter-chip__menu { font-weight: 400; }
 /* A chip's own words and its caret: what it narrows by, or the choice picked. */
 .filter-chip__open > .filter-chip__value { padding: 0; }
 .filter-chip__open > svg:last-child { opacity: 0.6; }
-/* Each choice with its icon in line, and the one picked ticked at the end. */
-.filter-chip__menu .style-menu__group > button { gap: 10px; padding: 0 30px 0 10px; }
+/* Each choice with its icon in line, and the one picked ticked at the end, as menus do. */
+.filter-chip__menu .style-menu__group > button { gap: 10px; padding: 0 10px; }
 .filter-chip__menu .style-menu__group > button > svg { flex: none; color: var(--muted); }
-.filter-chip__menu .style-menu__group > button[aria-checked="true"] { font-weight: 600; }
-.filter-chip__menu .style-menu__group > button[aria-checked="true"] > svg { color: var(--accent); }
-.filter-chip__menu .style-menu__group > button[aria-checked="true"]::before { left: auto; right: 12px; }
-.filter-chip__menu .style-menu__group > button.is-apart { margin-top: 5px; }
-.filter-chip__menu .style-menu__group > button.is-apart::after { content: ''; position: absolute; top: -3px; left: 6px; right: 6px; border-top: 1px solid var(--line); }
+.filter-chip__menu .style-menu__group > button[aria-checked="true"]::before { content: none; }
+.filter-chip__menu .style-menu__group > button[aria-checked="true"] > svg:last-child { color: var(--accent); }
+.pick-menu__no-icon { flex: none; width: 14px; }
+/* A switch, like Archived on the history: ticked while on. */
+.filter-chip--toggle.is-set { gap: 5px; padding-left: 9px; }
+.filter-chip--toggle.is-set > svg { color: var(--accent); }
 
 /*
  * The tags' and spaces' menus (`PickMenu`): a search at the top once there are many, then the list, scrolling under
  * it. Every row is one height (--row), the search and a section's heading too, so the list keeps one rhythm; icons
  * and the back arrow sit on one line at the left (10px in), and words on another after them (34px in), headings'
- * words with the icons. A thin line, not a gap, sets each section apart. On a phone, a sheet, with taller rows.
+ * words with the icons. A thin line, not a gap, sets each section apart. A short menu is as wide as its words; one
+ * with a search keeps one width, so it doesn't jump as it's searched. On a phone, a sheet, with taller rows.
  */
 .pick-menu { --row: 32px; --row-font: 14px; }
 .pick-sheet { --row: 44px; --row-font: 16px; }
-.style-menu.pick-menu { width: 260px; max-height: min(420px, 60dvh); gap: 4px; }
+.style-menu.pick-menu { width: max-content; min-width: 180px; max-width: 280px; max-height: min(420px, 60dvh); gap: 4px; }
+.style-menu.pick-menu--search { width: 280px; }
 .pick-menu__search { flex: none; width: 100%; min-height: var(--row); padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); color: var(--text); font: inherit; font-size: var(--row-font); }
 .pick-menu__list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .pick-menu .pick-menu__list > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
-.pick-menu .pick-menu__list > button[aria-checked="true"] { padding-right: 30px; }
 .pick-menu .pick-menu__list > button.tint > svg { color: var(--tint); }
 .pick-menu__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A section's heading: small grey words on a whole row; one holding more than it shows opens the whole of it, saying how many. */

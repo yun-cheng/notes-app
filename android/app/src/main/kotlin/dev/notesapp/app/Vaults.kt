@@ -21,6 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
@@ -172,23 +176,83 @@ fun describe(vault: Vault): String {
     return parts.joinToString(" · ")
 }
 
-/** This account's vaults, as the web app's Vaults page: a new one, hidden ones opened by their PIN, and each one's settings and people. */
+/** What Spaces and folders has open over its lists: a space's settings, a new space, a hidden space, or a folder. */
+private sealed class VaultsRoute {
+    data class Space(val id: String) : VaultsRoute()
+    data object NewSpace : VaultsRoute()
+    data object Hidden : VaultsRoute()
+    data class Folder(val id: String?) : VaultsRoute()
+}
+
+/**
+ * Spaces and folders, as the web's: two lists, the spaces (New space first, each to its settings, Open a hidden space
+ * last) and the folders (New folder first, each to its page), every form on a page of its own.
+ */
 @Composable
 fun VaultsPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
-    var detail by remember { mutableStateOf<String?>(null) }
+    var route by remember { mutableStateOf<VaultsRoute?>(null) }
+    route?.let { r ->
+        val close = { route = null }
+        BackHandler(onBack = close)
+        when (r) {
+            is VaultsRoute.Space -> VaultDetail(r.id, close)
+            VaultsRoute.NewSpace -> NewSpacePage(close)
+            VaultsRoute.Hidden -> HiddenSpacePage(close)
+            is VaultsRoute.Folder -> FolderPage(r.id, close)
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Spaces and folders", openDrawer, filters = false, eye = false)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            FormSection("Spaces", "A space decides who can see a note. Use tags for topics.") {
+                OpenRow("New space", Icons.Outlined.Add, accent = true) { route = VaultsRoute.NewSpace }
+                model.shownVaults.forEach { v ->
+                    FormDivider()
+                    OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v)) { route = VaultsRoute.Space(v.id) }
+                }
+                FormDivider()
+                OpenRow("Open a hidden space", Icons.Outlined.Lock, quiet = true) { route = VaultsRoute.Hidden }
+            }
+            FormSection("Folders", "Group spaces into folders, shown as tabs above the list of spaces. Synced across all your devices.") {
+                OpenRow("New folder", Icons.Outlined.Add, accent = true) { route = VaultsRoute.Folder(null) }
+                model.chatFolders.forEach { f ->
+                    FormDivider()
+                    OpenRow(f.name, Icons.Outlined.Folder, "${f.vaultIds.size} ${if (f.vaultIds.size == 1) "space" else "spaces"}") { route = VaultsRoute.Folder(f.id) }
+                }
+            }
+        }
+    }
+}
+
+/** A row that opens a page: its icon, its name with a line under it, and the arrow on the right. */
+@Composable
+private fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, open: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = if (accent) Theme.accent else Theme.muted)
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (accent) Theme.accent else if (quiet) Theme.muted else Theme.text, fontSize = 16.sp, fontWeight = if (detail != null) FontWeight.SemiBold else FontWeight.Normal)
+            if (detail != null) Text(detail, color = Theme.muted, fontSize = 13.sp)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted)
+    }
+}
+
+/** A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. */
+@Composable
+private fun NewSpacePage(back: () -> Unit) {
+    val model = LocalModel.current
     var name by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var encrypt by remember { mutableStateOf(true) }
-    var hiddenPin by remember { mutableStateOf("") }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    detail?.let { id ->
-        BackHandler { detail = null }
-        VaultDetail(id) { detail = null }
-        return
-    }
     fun create() {
         val n = name.trim()
         val p = pin
@@ -201,52 +265,104 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
                 val made = if (p.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { dev.notesapp.core.VaultKeys.create(p) } else null
                 val changes = VaultChanges(name = n, pin = hashed, encryption = made?.encryption)
                 val vault = model.repo.createVaultLocal(model.accountId, changes)
-                if (made != null) {
-                    model.repo.keyring.set(vault.id, made.key)
-                    recoveryKey = made.recoveryKey
-                }
+                if (made != null) model.repo.keyring.set(vault.id, made.key)
                 model.refresh()
                 if (p.isNotEmpty()) model.openVault(vault.id)
                 model.sync?.schedule(model.scope, 0)
-                name = ""; pin = ""; message = null
                 model.say("Made $n")
+                // Back to the list, once an encrypted one's recovery key has been seen.
+                if (made != null) recoveryKey = made.recoveryKey else back()
             } catch (_: Exception) {
                 message = "That space couldn't be created."
             }
             working = false
         }
     }
-    /** Opens every hidden vault this PIN is for. */
-    fun openHidden() {
-        val entered = hiddenPin
-        hiddenPin = ""
-        model.scope.launch { message = model.unlockHidden(entered).problem }
-    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Spaces and folders", openDrawer, filters = false, eye = false)
+        TopBar("New space", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            FormSection("Spaces") {
-                FormText("A space decides who can see a note. Use tags for topics.")
-                model.shownVaults.forEach { v ->
-                    FormDivider()
-                    FormRow(v.name, vaultState(model, v), Modifier.clickable { detail = v.id }) { Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted) }
-                }
-            }
-            ChatFoldersSection()
-            FormSection("New space") {
+            FormSection {
                 FormField(name, { name = it }, "Space name")
                 PinField(pin, { pin = it }, "PIN (optional, makes it private)")
                 if (pin.isNotEmpty()) SwitchRow("Encrypt end to end", encrypt) { encrypt = it }
                 FormButton(if (working) "Making…" else "Create space", enabled = name.isNotBlank() && !working, onClick = ::create)
             }
-            FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered here.") {
-                PinField(hiddenPin, { hiddenPin = it }, onDone = ::openHidden)
-                FormButton("Unlock", enabled = hiddenPin.isNotEmpty(), onClick = ::openHidden)
+            message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Theme.alert) }
+        }
+    }
+    recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null; back() } }
+}
+
+/** A hidden space, out of the app until its PIN is typed here; back to the list once it's open. */
+@Composable
+private fun HiddenSpacePage(back: () -> Unit) {
+    val model = LocalModel.current
+    var pin by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    fun open() {
+        val entered = pin
+        pin = ""
+        model.scope.launch {
+            message = model.unlockHidden(entered).problem
+            if (message == null) back()
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Open a hidden space", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            FormSection(footer = "A hidden space stays out of the app until its PIN is entered here.") {
+                PinField(pin, { pin = it }, onDone = ::open)
+                FormButton("Unlock", enabled = pin.isNotEmpty(), onClick = ::open)
             }
             message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Theme.alert) }
         }
     }
-    recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null } }
+}
+
+/** A folder: its name and its spaces, and Delete; with no `id`, a new one. Synced across the account's devices. */
+@Composable
+private fun FolderPage(id: String?, back: () -> Unit) {
+    val model = LocalModel.current
+    val folder = id?.let { fid -> model.chatFolders.firstOrNull { it.id == fid } }
+    var name by remember(id) { mutableStateOf(folder?.name ?: "") }
+    var picked by remember(id) { mutableStateOf(folder?.vaultIds?.toSet() ?: emptySet()) }
+    fun save() {
+        val clean = name.trim().take(40)
+        if (clean.isEmpty() || picked.isEmpty()) return
+        val ids = picked.toList()
+        if (folder != null) {
+            model.saveChatFolders(model.chatFolders.map { if (it.id == folder.id) dev.notesapp.core.ChatFolder(it.id, clean, ids) else it })
+            model.say("Updated “$clean”")
+        } else {
+            val fid = "f-${java.util.UUID.randomUUID().toString().take(8)}"
+            model.saveChatFolders(model.chatFolders + dev.notesapp.core.ChatFolder(fid, clean, ids))
+            model.say("Created folder “$clean”")
+        }
+        back()
+    }
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar(folder?.name ?: "New folder", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            FormSection { FormField(name, { name = it.take(40) }, "Folder name (e.g. Work, Family)…") }
+            FormSection("Spaces in it") {
+                model.shownVaults.forEachIndexed { i, v ->
+                    if (i > 0) FormDivider()
+                    SwitchRow(v.name + if ((v.members ?: 1) > 1) " (${v.members} members)" else "", v.id in picked) { on -> picked = if (on) picked + v.id else picked - v.id }
+                }
+            }
+            FormSection {
+                FormButton(if (folder != null) "Save" else "Add folder", enabled = name.isNotBlank() && picked.isNotEmpty(), onClick = ::save)
+                if (folder != null) {
+                    FormDivider()
+                    FormButton("Delete folder", color = Theme.alert) {
+                        model.saveChatFolders(model.chatFolders.filter { it.id != folder.id })
+                        model.say("Deleted “${folder.name}”")
+                        back()
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -269,7 +385,8 @@ fun VaultDetail(id: String, back: () -> Unit) {
     val context = LocalContext.current
     var deviceOn by remember(id) { mutableStateOf(DeviceUnlock.isOn(context, model.accountId, id)) }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(vault?.name ?: "Not found", null) { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Theme.text) } }
+        // One way back, to the list it was opened from (not the phone's own, to the list of spaces).
+        TopBar(vault?.name ?: "Not found", null, filters = false, eye = false, back = back)
         vault ?: return@Column
         val owner = vault.isOwner
         val admin = vault.isAdmin

@@ -149,9 +149,9 @@ struct PageStatus: View {
 }
 
 #if os(iOS)
-/// The phone, as the web app's there: no tab bar. It opens on the list of spaces, its only way around (Spaces, Views and
-/// Tags), with search and New note (into Quick notes) at its foot, as Apple's Mail and Notes have them. A page picked from
-/// it, a space or a view, slides over it with the back arrow to it.
+/// The phone, as the web app's there: it opens on the list of spaces, whose switch between Spaces, Views and Tags is its
+/// tabs, at the foot, with search pulled down from under the title and New note (into Quick notes) in the title bar. A
+/// page picked from it, a space or a view, slides over it, without the tabs, with the back arrow to it.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
     /// What shows over the list: the page the app shows, whichever it is.
@@ -177,11 +177,10 @@ struct PhoneFrame: View {
                 }
             }
             .phoneSidebarButton(filters: false, eye: false)
-            .searchable(text: $query, prompt: "Search notes, todos and tags")
+            // Pulled down from under the title, as Apple's apps search a list with tabs below it.
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search notes, todos and tags")
             .toolbar {
-                DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                ToolbarSpacer(.flexible, placement: .bottomBar)
-                ToolbarItem(placement: .bottomBar) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button(action: model.newNote) { Label("New note", systemImage: "square.and.pencil") }
                 }
             }
@@ -349,8 +348,8 @@ struct Sidebar: View {
     /// On a phone, as the web's Tags and spaces sheet: only the pages, groups, tags and spaces (New note, Search, the
     /// settings and the account are at the list's foot and in the account button there).
     var phone = false
-    /// The phone's first page, its list of spaces, as the web's `SpacesHome`: the switch between Spaces, Views and Tags
-    /// at the top, under the title, and no Done.
+    /// The phone's first page, its list of spaces, as the web's `SpacesHome`: no Done, and a swipe across the list of
+    /// spaces moves between its folders.
     var home = false
 
     private func go(_ page: Page) {
@@ -424,55 +423,47 @@ struct Sidebar: View {
         let archived = index.live.filter { $0.isEntry && $0.archived }.count
         let tab = activeTab
         let totalUnread = model.shownVaults.reduce(0) { $0 + model.unreadCount(for: $1) }
-        List {
-            if tab == "views" {
-                Section {
-                    ForEach(Page.destinations.filter(\.listed), id: \.key) { d in
-                        row(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
+        // On the phone's list of spaces, a page for each folder, as a chat app's folders: a swipe across the list goes
+        // to the next folder or the one before, following the finger, as the web's `useFolderSwipe` does.
+        let pages = home && tab == "vaults" && model.folderTabs.count > 1
+        Group {
+            if pages {
+                #if os(iOS)
+                TabView(selection: Binding(get: { model.pickedFolder.id }, set: { id in withAnimation { model.pickedFolderId = id } })) {
+                    ForEach(model.folderTabs) { f in
+                        List { spacesSection(f.id) }.tag(f.id)
                     }
                 }
-            } else if tab == "tags" {
-                ForEach(index.tagGroups.groups) { group in
-                    let id = "group:\(group.id)"
-                    Section {
-                        ForEach(group.members.filter { !folded(id) || model.page.filter?.tagId == $0.id }) { tag in tagRow(tag) }
-                    } header: { foldHeader(id, group.title) }
-                }
-                // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
-                Section {
-                    let filtered = model.page.filter?.tagId
-                    let pinned = index.pinnedTags.filter { index.tagGroups.groupOf[$0.id] == nil }
-                    let shown = pinned.contains { $0.id == filtered } || filtered.map { index.tagGroups.groupOf[$0] != nil } == true ? pinned : pinned + index.tags.filter { $0.id == filtered }
-                    ForEach(shown.filter { !folded("tags") || $0.id == filtered }) { tag in tagRow(tag) }
-                    if !folded("tags") || model.page == .tags { row(Page.destination("tags"), quiet: true) }
-                } header: { foldHeader("tags", "Tags") }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                // The lists' own ground, under the tabs too.
+                .background(Color(uiColor: .systemGroupedBackground))
+                #endif
             } else {
-                Section {
-                    let previews = model.vaultPreviews()
-                    let sortedVaults = model.shownVaults.sorted { a, b in
-                        let pa = a.pinned_at ?? 0
-                        let pb = b.pinned_at ?? 0
-                        if (pa > 0) != (pb > 0) { return pa > 0 }
-                        if pa > 0 && pb > 0 && pa != pb { return pa > pb }
-                        let ta = previews[a.id]?.lastAt ?? 0
-                        let tb = previews[b.id]?.lastAt ?? 0
-                        if ta != tb { return ta > tb }
-                        return false
-                    }
-                    // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
-                    let filteredVaults = FolderTab.spaces(in: model.pickedFolder.id, sortedVaults, model.chatFolders)
-                    ForEach(filteredVaults) { vault in
-                        let selected = model.page.filter?.vaultId == vault.id
-                        // Opens the space as it is, in the order the journal has: no stream mixes every space, so
-                        // picking it again leaves it open.
-                        chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
-                            go(.journal(StreamFilter(sort: model.page.filter?.sort ?? .written, vaultId: vault.id)))
+                List {
+                    if tab == "views" {
+                        Section {
+                            ForEach(Page.destinations.filter(\.listed), id: \.key) { d in
+                                row(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
+                            }
                         }
+                    } else if tab == "tags" {
+                        ForEach(index.tagGroups.groups) { group in
+                            let id = "group:\(group.id)"
+                            Section {
+                                ForEach(group.members.filter { !folded(id) || model.page.filter?.tagId == $0.id }) { tag in tagRow(tag) }
+                            } header: { foldHeader(id, group.title) }
+                        }
+                        // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
+                        Section {
+                            let filtered = model.page.filter?.tagId
+                            let pinned = index.pinnedTags.filter { index.tagGroups.groupOf[$0.id] == nil }
+                            let shown = pinned.contains { $0.id == filtered } || filtered.map { index.tagGroups.groupOf[$0] != nil } == true ? pinned : pinned + index.tags.filter { $0.id == filtered }
+                            ForEach(shown.filter { !folded("tags") || $0.id == filtered }) { tag in tagRow(tag) }
+                            if !folded("tags") || model.page == .tags { row(Page.destination("tags"), quiet: true) }
+                        } header: { foldHeader("tags", "Tags") }
+                    } else {
+                        spacesSection(model.pickedFolder.id)
                     }
-                    if filteredVaults.isEmpty {
-                        Text("No spaces in this folder.").font(.caption).foregroundStyle(Theme.muted)
-                    }
-                    row(Page.destination("vaults"), quiet: true)
                 }
             }
         }
@@ -485,14 +476,9 @@ struct Sidebar: View {
         .toolbar {
             if phone && !home { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onPick) } }
         }
-        // The folder tabs stay pinned above the list of spaces as it scrolls, so another folder is a press away; on the
-        // phone's list of spaces, under the switch between Spaces, Views and Tags.
+        // The folder tabs stay pinned above the list of spaces as it scrolls, so another folder is a press away.
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if home {
-                    sidebarTabs(tab: tab, totalUnread: totalUnread)
-                    Divider()
-                }
                 if !phone { newNoteAndSearch }
                 if tab == "vaults" && model.shownVaults.count > 1 { folderTabs }
             }
@@ -500,10 +486,9 @@ struct Sidebar: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
-                if !home {
-                    Divider()
-                    sidebarTabs(tab: tab, totalUnread: totalUnread)
-                }
+                // At the foot everywhere: on the phone's list of spaces, its tabs.
+                Divider()
+                sidebarTabs(tab: tab, totalUnread: totalUnread)
                 if !phone {
                     Divider()
                     HStack(spacing: 4) {
@@ -525,6 +510,38 @@ struct Sidebar: View {
                 }
             }
             .background(.bar)
+        }
+    }
+
+    /// The spaces in a folder, newest activity first with the pinned ones on top, and Manage spaces.
+    @ViewBuilder
+    private func spacesSection(_ folderId: String) -> some View {
+        Section {
+            let previews = model.vaultPreviews()
+            let sortedVaults = model.shownVaults.sorted { a, b in
+                let pa = a.pinned_at ?? 0
+                let pb = b.pinned_at ?? 0
+                if (pa > 0) != (pb > 0) { return pa > 0 }
+                if pa > 0 && pb > 0 && pa != pb { return pa > pb }
+                let ta = previews[a.id]?.lastAt ?? 0
+                let tb = previews[b.id]?.lastAt ?? 0
+                if ta != tb { return ta > tb }
+                return false
+            }
+            // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
+            let filteredVaults = FolderTab.spaces(in: folderId, sortedVaults, model.chatFolders)
+            ForEach(filteredVaults) { vault in
+                let selected = model.page.filter?.vaultId == vault.id
+                // Opens the space as it is, in the order the journal has: no stream mixes every space, so picking it
+                // again leaves it open.
+                chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
+                    go(.journal(StreamFilter(sort: model.page.filter?.sort ?? .written, vaultId: vault.id)))
+                }
+            }
+            if filteredVaults.isEmpty {
+                Text("No spaces in this folder.").font(.caption).foregroundStyle(Theme.muted)
+            }
+            row(Page.destination("vaults"), quiet: true)
         }
     }
 
@@ -710,10 +727,13 @@ struct Sidebar: View {
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button(action: togglePin) {
-                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+            // Not on the phone's list of spaces, where a swipe goes to another folder.
+            if !home {
+                Button(action: togglePin) {
+                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                }
+                .tint(Theme.accent)
             }
-            .tint(Theme.accent)
         }
         .listRowBackground(selected ? Theme.accentSoft.clipShape(RoundedRectangle(cornerRadius: 8)) : nil)
     }

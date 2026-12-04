@@ -1,9 +1,9 @@
 import type { CardIndex } from './cardIndex';
-import { fileAttachments, hasPhoto, linkUrls } from './content';
+import { checklistProgress, fileAttachments, hasPhoto, isAudio, isVideo, linkedCardIds, linkUrls, walk } from './content';
 import { addDays, formatRange, isDateKey, relativeDay, toDateKey } from './dates';
 import { isStack } from './stacks';
 import { rankIn, type TagGroup } from './tagGroups';
-import type { Card, NoteCard, TodoCard } from './types';
+import type { Card, JSONNode, NoteCard, TodoCard } from './types';
 
 /**
  * One bubble in the journal stream. `day` is the date it's grouped under: the day it was written, or with other
@@ -26,8 +26,12 @@ export type TodoStatus = 'open' | 'done' | 'today' | 'upcoming' | 'undated' | 'w
 /** A preset, one day (a date key), or a range of days written `from..to` (`2026-11-03..2026-11-09`). */
 export type When = 'today' | 'week' | 'month' | string;
 
-/** Entries holding something besides text: web links, photos or files. */
-export type Contains = 'link' | 'photo' | 'file';
+/**
+ * Entries holding something besides plain text: web links, photos, videos, sounds (voice messages most often), files
+ * of any kind (videos and sounds too, as the Files page has them), checklists, code, links to other entries, a place,
+ * or hidden text.
+ */
+export type Contains = 'link' | 'photo' | 'video' | 'audio' | 'file' | 'checklist' | 'code' | 'entry' | 'location' | 'hidden';
 
 /**
  * Oldest first like a chat (the default), newest first, most recently edited last, by due date, or by an ordered
@@ -65,7 +69,7 @@ const TYPES: EntryType[] = ['note', 'todo', 'stack'];
 const STATUSES: TodoStatus[] = ['open', 'done', 'today', 'upcoming', 'undated', 'waiting'];
 const WHENS = ['today', 'week', 'month'];
 const SORTS: BaseSort[] = ['written', 'newest', 'edited', 'due'];
-const CONTAINS: Contains[] = ['link', 'photo', 'file'];
+const CONTAINS: Contains[] = ['link', 'photo', 'video', 'audio', 'file', 'checklist', 'code', 'entry', 'location', 'hidden'];
 
 export function parseFilter(params: URLSearchParams): StreamFilter {
   const pick = <T extends string>(key: string, allowed: readonly string[]) => {
@@ -205,7 +209,54 @@ function rangeLabel([from, to]: [string, string], today: string, locale?: string
   return formatRange(from, to, today, locale);
 }
 
-export const CONTAINS_LABEL: Record<Contains, string> = { link: 'With links', photo: 'With photos', file: 'With files' };
+export const CONTAINS_LABEL: Record<Contains, string> = {
+  link: 'With links',
+  photo: 'With photos',
+  video: 'With videos',
+  audio: 'With voice or sound',
+  file: 'With files',
+  checklist: 'With checklists',
+  code: 'With code',
+  entry: 'With links to entries',
+  location: 'With a place',
+  hidden: 'With hidden text',
+};
+
+/** Whether the body holds a node of this type, or a text with this mark. */
+function holds(content: JSONNode, type: string, mark = false): boolean {
+  let found = false;
+  walk(content, (n) => {
+    if (!found && (mark ? !!n.marks?.some((m) => m.type === type) : n.type === type)) found = true;
+  });
+  return found;
+}
+
+/** Whether an entry holds what a Contains filter asks for. */
+export function contains(card: Card, has: Contains): boolean {
+  const content = card.content;
+  switch (has) {
+    case 'link':
+      return linkUrls(content).length > 0;
+    case 'photo':
+      return hasPhoto(content);
+    case 'video':
+      return fileAttachments(content).some(isVideo);
+    case 'audio':
+      return fileAttachments(content).some(isAudio);
+    case 'file':
+      return fileAttachments(content).length > 0;
+    case 'checklist':
+      return !!checklistProgress(content);
+    case 'code':
+      return holds(content, 'codeBlock') || holds(content, 'code', true);
+    case 'entry':
+      return linkedCardIds(content).length > 0;
+    case 'location':
+      return !!card.location;
+    case 'hidden':
+      return holds(content, 'hidden', true);
+  }
+}
 export const SORT_LABEL: Record<BaseSort, string> = { written: 'Oldest first', newest: 'Newest first', edited: 'Recently edited', due: 'Due date' };
 export const STATUS_LABEL: Record<TodoStatus, string> = { open: 'Open', done: 'Done', today: 'Due today', upcoming: 'Upcoming', undated: 'No date', waiting: 'Waiting' };
 export const TYPE_LABEL: Record<EntryType, string> = { note: 'Notes', todo: 'Todos', stack: 'Stacks' };
@@ -267,7 +318,7 @@ export function entryMatcher(filter: StreamFilter, today: string, sharedInto?: S
     (!vaultId || card.vaultId === vaultId || !!sharedInto?.get(card.id)?.includes(vaultId)) &&
     (!within || within.has(card.vaultId) || !!sharedInto?.get(card.id)?.some((v) => within.has(v))) &&
     (!status || (card.type === 'todo' && matchesStatus(card, status, today))) &&
-    (!has || (has === 'link' ? linkUrls(card.content).length > 0 : has === 'file' ? fileAttachments(card.content).length > 0 : hasPhoto(card.content))) &&
+    (!has || contains(card, has)) &&
     (!archived || !!card.archived) &&
     (!template || !!card.template) &&
     day >= from &&

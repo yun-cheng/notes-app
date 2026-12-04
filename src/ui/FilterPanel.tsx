@@ -25,7 +25,6 @@ import {
   sortLabel,
   STATUS_LABEL,
   TYPE_LABEL,
-  WHEN_LABEL,
   whenLabel,
   type BaseSort,
   type Contains,
@@ -33,6 +32,7 @@ import {
   type StreamFilter,
   type StreamSort,
   type TodoStatus,
+  type When,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
 import { unreadBySpace, useVaultSeen } from './vaultSeen';
@@ -89,21 +89,71 @@ interface FilterOption {
   icon?: IconName;
   next: StreamFilter;
   checked: boolean;
+  /** Set apart from the choices above it by a line. */
+  apart?: boolean;
 }
 
-/** Each Contains choice as its menu names it. */
-const CONTAINS_CHOICE: Record<Contains, string> = { link: 'Links', photo: 'Photos', file: 'Files' };
-const CONTAINS_ICON: Record<Contains, IconName> = { link: 'link', photo: 'image', file: 'file' };
+/** Each Contains choice as its menu names it, in the menu's order. */
+const CONTAINS_CHOICE: Record<Contains, string> = {
+  link: 'Links',
+  photo: 'Photos',
+  video: 'Videos',
+  audio: 'Voice and sound',
+  file: 'Files',
+  checklist: 'Checklists',
+  code: 'Code',
+  entry: 'Links to entries',
+  location: 'A place',
+  hidden: 'Hidden text',
+};
+export const CONTAINS_ICON: Record<Contains, IconName> = {
+  link: 'link',
+  photo: 'image',
+  video: 'video',
+  audio: 'mic',
+  file: 'attach',
+  checklist: 'checklist',
+  code: 'code',
+  entry: 'notes',
+  location: 'location',
+  hidden: 'hide',
+};
 const TYPE_ICON: Record<'note' | 'todo' | 'stack', IconName> = { note: 'note', todo: 'todo', stack: 'stack' };
 
 /**
- * The filters, in the title bar's second row on the journal, the Archive and the history: a switch between All,
- * Notes, Todos and Stacks, then Todos, Written and Contains, each a chip that opens its choices. A chip in use names
- * its choice, like "Due today", with an × that takes it off. On the history, Archived narrows it to archived
- * entries' changes (the journal's archived entries are the Archive, a page of their own). A tag or vault picked in
- * the sidebar shows here too, with its ×, and Clear all takes every filter off when there are several. The order is
- * kept throughout. On the calendar and the timeline, which show todos with dates, only Todos is offered; on Photos, Links
- * and Files neither the switch nor Todos is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
+ * The date picker for a page's filter: a day's heading opens it at that day, and the filter bar's dates chip at the
+ * days picked. It shows what was written on the days picked, there or in one of its quick choices (today, the past
+ * week or month), or every day again.
+ */
+export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => void; dialog: ReactNode } {
+  const [from, setFrom] = useState<When | null>(null);
+  const navigate = useNavigate();
+  const path = useFilterPath();
+  const dialog =
+    from !== null ? (
+      <DatesDialog
+        when={from || undefined}
+        filtered={!!filter.when}
+        onClose={() => setFrom(null)}
+        onPick={(when) => {
+          setFrom(null);
+          void navigate(path({ ...filter, when }), { replace: true });
+        }}
+      />
+    ) : null;
+  return { open: (when) => setFrom(when ?? ''), dialog };
+}
+
+/**
+ * The filters, in the title bar's second row on the journal, the Archive and the history, each a chip naming what it
+ * narrows by over a menu of its choices: the kind of entry (All entries, Notes, Todos, Stacks, or the Templates kept
+ * apart from them), the todos' Status once Todos is picked, and what an entry Contains. A chip in use names its
+ * choice, like "Due today", with an × that takes it off. On the history, Archived narrows it to archived entries'
+ * changes (the journal's archived entries are the Archive, a page of their own). Dates are picked from a day's
+ * heading (`useDatesPicker`); once picked they show here too, pressed to change them. A tag or space picked in the
+ * sidebar shows here too, with its ×, and Clear all takes every filter off when there are several. The order is kept
+ * throughout. On the calendar and the timeline, which show todos with dates, only Status is offered; on Photos, Links
+ * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
  * Photos and Videos.
  */
 export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: ReactNode }) {
@@ -111,8 +161,8 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   const { index, vaults } = useCards();
   const today = useToday();
   const path = useFilterPath();
-  const navigate = useNavigate();
   const { pathname } = useLocation();
+  const dates = useDatesPicker(filter);
   const dated = isDatedPage(pathname);
   const onHistory = pathname === '/history';
   // On the Archive, Archived is the page, not a filter on it.
@@ -121,131 +171,95 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   // Every entry on the Photos, Links or Files page holds one, and templates aren't on it. Nor are the type and the
   // todo status: a photo, link or file isn't looked for by the kind of entry it's in.
   const onLibrary = isLibraryPage(pathname);
-  const [picking, setPicking] = useState(false);
   const parts = filterParts(filter);
   const without = (part: FilterPart) => parts.find((p) => p.part === part)!.without;
+  // A space's own journal is that space, not a filter on it: Clear all keeps to it.
+  const inSpace = pathname === '/journal' && !!filter.vaultId;
   // The calendar's todos are all todos, so its status is no second chip.
-  const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived'));
+  const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived') && !(inSpace && p.part === 'vaultId'));
   const option = <K extends keyof StreamFilter>(key: K, value: NonNullable<StreamFilter[K]>, label: string, also: StreamFilter = {}, icon?: IconName): FilterOption => {
     const checked = filter[key] === value;
     return { key: String(value), label, icon, checked, next: { ...filter, ...also, [key]: checked ? undefined : value } };
   };
 
-  // A todo status means todos, so Type says Todos with it, and taking Todos off (or picking Notes) takes the status off too.
+  // A todo status means todos, so the kind says Todos with it, and taking Todos off (or picking Notes) takes the status off too.
   const type = effectiveType(filter);
-  const pickedDay = filter.when && !WHEN_LABEL[filter.when] ? filter.when : undefined;
+  // Templates are entries too, kept apart: the journal swaps to them, filtered by the rest as usual.
+  const offerTemplates = !onArchive && !onTrash;
+  const kinds: FilterOption[] = [
+    { key: 'all', label: 'All entries', icon: 'notes', checked: !type && !filter.template, next: { ...filter, type: undefined, status: undefined, template: undefined } },
+    ...(['note', 'todo', 'stack'] as const).map((t) => ({
+      key: t,
+      label: TYPE_LABEL[t],
+      icon: TYPE_ICON[t],
+      checked: type === t && !filter.template,
+      next: type === t && !filter.template ? { ...filter, type: undefined, status: undefined } : { ...filter, type: t, status: t === 'todo' ? filter.status : undefined, template: undefined },
+    })),
+    ...(offerTemplates
+      ? [{ key: 'template', label: 'Templates', icon: 'template' as const, checked: !!filter.template, apart: true, next: { ...filter, type: undefined, status: undefined, template: filter.template ? undefined : true } }]
+      : []),
+  ];
+  const kind = filter.template ? 'Templates' : type ? TYPE_LABEL[type] : undefined;
   const tag = index.tags.find((t) => t.id === filter.tagId);
   const group = index.tagGroups.groupOf.get(filter.tagId ?? '');
   const tagTitle = group ? `${group.title}: ${tag?.title ?? 'tag'}` : `#${tag?.title ?? 'tag'}`;
   // A todo's status narrows Todos, so it's offered once Todos is picked (on the calendar, where everything is a todo, always).
-  const showTodoStatus = !onLibrary && (dated || type === 'todo');
+  const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template));
 
   return (
     <div className="filter-bar" role="group" aria-label="Filters">
       {lead}
       {!dated && !onLibrary && (
-        // Compact type switch: All plus icon buttons for Notes, Todos and Stacks (expanding the active type's label).
-        <span className="segmented filter-switch" role="group" aria-label="Type">
-          {([undefined, 'note', 'todo', 'stack'] as const).map((t) => {
-            const active = type === t;
-            const label = t ? TYPE_LABEL[t] : 'All';
-            const next =
-              !t || active
-                ? { ...filter, type: undefined, status: undefined }
-                : { ...filter, type: t, status: t === 'todo' ? filter.status : undefined };
-            return (
-              <button
-                key={t ?? 'all'}
-                type="button"
-                aria-pressed={active}
-                aria-label={label}
-                title={label}
-                onClick={() => void navigate(path(next), { replace: true })}
-              >
-                {t && <Icon name={TYPE_ICON[t]} size={14} />}
-                {(!t || active) && <span>{label}</span>}
-              </button>
-            );
-          })}
-        </span>
+        <FilterMenu
+          name="All entries"
+          label="Kind of entry"
+          value={kind}
+          clear={kind ? path({ ...filter, type: undefined, status: undefined, template: undefined }) : undefined}
+          options={kinds}
+        />
       )}
       {showTodoStatus && (
         <FilterMenu
           name="Status"
-          icon="checklist"
+          label="Todo status"
           value={filter.status && STATUS_LABEL[filter.status]}
           clear={filter.status ? path(without('status')) : undefined}
           // Every todo on the calendar has a date.
           options={STATUSES.filter((s) => !dated || s !== 'undated').map((s) => option('status', s, STATUS_LABEL[s], { type: 'todo' }))}
         />
       )}
-      {!dated && (
-        <FilterMenu
-          name="Written"
-          hint="Filter by when it was written"
-          icon="calendar"
-          value={filter.when && whenLabel(filter.when, today)}
-          clear={filter.when ? path(without('when')) : undefined}
-          options={[
-            ...['today', 'week', 'month'].map((w) => option('when', w, WHEN_LABEL[w])),
-            ...(pickedDay ? [option('when', pickedDay, whenLabel(pickedDay, today))] : []),
-          ]}
-          more={{ label: 'Pick dates…', run: () => setPicking(true) }}
-        />
-      )}
       {!dated && !onLibrary && (
         <FilterMenu
           name="Contains"
-          hint="Filter by what it holds: links, photos or files"
-          icon={filter.has ? CONTAINS_ICON[filter.has] : 'attach'}
+          label="What it holds"
           value={filter.has && CONTAINS_LABEL[filter.has]}
           clear={filter.has ? path(without('has')) : undefined}
-          options={(Object.keys(CONTAINS_LABEL) as Contains[]).map((h) => option('has', h, CONTAINS_CHOICE[h], {}, CONTAINS_ICON[h]))}
+          options={(Object.keys(CONTAINS_CHOICE) as Contains[]).map((h) => option('has', h, CONTAINS_CHOICE[h], {}, CONTAINS_ICON[h]))}
         />
+      )}
+      {/* Dates are picked from a day's heading; once they are, they show here, pressed to change them. */}
+      {!dated && filter.when && (
+        <span className="chip filter-chip is-set">
+          <button type="button" className="filter-chip__open" title="Change the dates" onClick={() => dates.open(filter.when)}>
+            <Icon name="calendar" size={14} />
+            <span className="filter-chip__value">{whenLabel(filter.when, today)}</span>
+          </button>
+          <Link replace className="filter-chip__clear" to={path(without('when'))} aria-label={`Remove filter: ${whenLabel(filter.when, today)}`} title="Show every day">
+            ×
+          </Link>
+        </span>
       )}
       {onHistory &&
         (filter.archived ? (
           <span className="chip filter-chip is-set">
-            <span className="filter-chip__value">
-              <Icon name="archive" size={14} />
-              Archived
-            </span>
+            <span className="filter-chip__value">Archived</span>
             <Link replace className="filter-chip__clear" to={path(without('archived'))} aria-label="Remove filter: Archived" title="Back to changes to entries not archived">
               ×
             </Link>
           </span>
         ) : (
-          <Link
-            replace
-            className="chip filter-chip filter-chip--toggle filter-chip--icon"
-            to={path({ ...filter, archived: true })}
-            aria-label="Archived"
-            title="Show changes to archived entries instead"
-          >
-            <Icon name="archive" size={14} />
-          </Link>
-        ))}
-      {/* Templates are entries too, kept apart: the journal swaps to them, filtered by the rest as usual. */}
-      {!dated && !onArchive && !onTrash && !onLibrary &&
-        (filter.template ? (
-          <span className="chip filter-chip is-set">
-            <span className="filter-chip__value">
-              <Icon name="template" size={14} />
-              Templates
-            </span>
-            <Link replace className="filter-chip__clear" to={path(without('template'))} aria-label="Remove filter: Templates" title="Back to entries">
-              ×
-            </Link>
-          </span>
-        ) : (
-          <Link
-            replace
-            className="chip filter-chip filter-chip--toggle filter-chip--icon"
-            to={path({ ...filter, template: true })}
-            aria-label="Templates"
-            title="Show templates: entries kept to start new ones from"
-          >
-            <Icon name="template" size={14} />
+          <Link replace className="chip filter-chip filter-chip--toggle" to={path({ ...filter, archived: true })} title="Show changes to archived entries instead">
+            Archived
           </Link>
         ))}
       {filter.tagId && (
@@ -284,28 +298,15 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
         </span>
       )}
       {chips.length > 1 && (
-        <Link replace className="chip filter-chip filter-chip--clear-all" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined })}>
+        <Link replace className="chip filter-chip filter-chip--clear-all" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined })}>
           Clear all
         </Link>
       )}
-      {picking && (
-        <DatesDialog
-          when={filter.when}
-          onClose={() => setPicking(false)}
-          onPick={(when) => {
-            setPicking(false);
-            void navigate(path({ ...filter, when }), { replace: true });
-          }}
-        />
-      )}
+      {dates.dialog}
     </div>
   );
 }
 
-/**
- * A filter chip: a compact icon button when unset (expanding to name its choice when set, with an × to take it off)
- * over a menu of its choices. The menu sits fixed, so the row's sideways scroll doesn't clip it.
- */
 let lastActivity: { args: unknown[]; activity: Map<string, VaultActivity> } | null = null;
 
 /**
@@ -326,41 +327,41 @@ function spaceActivity(
   return lastActivity.activity;
 }
 
+/**
+ * A filter chip: what it narrows by, or its choice once picked (with an × to take it off), over a menu of its
+ * choices. The menu sits fixed, so the row's sideways scroll doesn't clip it.
+ */
 function FilterMenu({
   name,
-  hint,
-  icon,
+  label,
   value,
   clear,
   options,
-  more,
 }: {
+  /** What the chip says while it's not in use. */
   name: string;
-  /** What it filters by, as its tooltip says while it shows only its icon. */
-  hint?: string;
-  icon: IconName;
+  /** What it narrows by, for its menu and screen readers. */
+  label: string;
   value: string | undefined;
   clear: string | undefined;
   options: FilterOption[];
-  more?: { label: string; run: () => void };
 }) {
   const { open, root, toggle, close, fixedStyle } = usePopover<HTMLSpanElement>();
   const navigate = useNavigate();
   const path = useFilterPath();
   return (
-    <span ref={root} className={`chip filter-chip${value ? ' is-set' : ' filter-chip--icon'}`}>
+    <span ref={root} className={`chip filter-chip${value ? ' is-set' : ''}`}>
       <button
         type="button"
         className="filter-chip__open"
         aria-haspopup="menu"
         aria-expanded={!!open}
-        aria-label={value ? `${name}: ${value}` : name}
+        aria-label={value ? `${label}: ${value}` : label}
         onClick={toggle}
-        title={value ? `${name}: ${value}` : (hint ?? `Filter by ${name.toLowerCase()}`)}
+        title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
       >
-        <Icon name={icon} size={15} />
-        {value && <span className="filter-chip__value">{value}</span>}
-        {value && <Icon name="down" size={11} />}
+        <span className="filter-chip__value">{value ?? name}</span>
+        <Icon name="down" size={11} />
       </button>
       {clear && (
         <Link replace className="filter-chip__clear" to={clear} aria-label={`Remove filter: ${value}`} title="Remove this filter">
@@ -368,7 +369,7 @@ function FilterMenu({
         </Link>
       )}
       {open && (
-        <span className="style-menu filter-chip__menu" style={fixedStyle(200)} role="menu" aria-label={name}>
+        <span className="style-menu filter-chip__menu" style={fixedStyle(220)} role="menu" aria-label={label}>
           <span className="style-menu__group">
             {options.map((o) => (
               <button
@@ -376,6 +377,7 @@ function FilterMenu({
                 type="button"
                 role="menuitemradio"
                 aria-checked={o.checked}
+                className={o.apart ? 'is-apart' : undefined}
                 onClick={() => {
                   close();
                   void navigate(path(o.next), { replace: true });
@@ -385,19 +387,6 @@ function FilterMenu({
                 {o.label}
               </button>
             ))}
-            {more && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  close();
-                  more.run();
-                }}
-              >
-                <Icon name="calendar" size={14} />
-                {more.label}
-              </button>
-            )}
           </span>
         </span>
       )}

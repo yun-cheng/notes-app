@@ -113,18 +113,24 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .segmented.filter-switch button:has(> svg:only-child) { padding: 0 8px; }
 .segmented.filter-switch button svg { flex: none; }
 /* A filter not in use is a round icon (its tooltip names it); in use it names its choice, with an × to take it off. */
-.chip.filter-chip--icon { padding: 0; }
-.filter-chip--icon .filter-chip__open, a.filter-chip--icon { justify-content: center; width: 28px; min-height: 28px; padding: 0; }
-a.filter-chip--icon { display: inline-flex; align-items: center; }
-.filter-chip--icon .filter-chip__open svg { opacity: 1; }
 .filter-chip.is-set .filter-chip__open { padding-left: 9px; }
 .filter-chip > .filter-chip__value:has(> svg) { display: inline-flex; align-items: center; gap: 5px; padding-left: 9px; }
 .filter-chip--clear-all { padding: 0 10px; border: 1px dashed var(--line); background: none; text-decoration: none; }
 .filter-chip--toggle { padding: 0 10px; text-decoration: none; }
 .filter-chip--toggle:hover { color: var(--text); }
 .filter-chip--clear-all:hover { color: var(--text); }
-.style-menu.filter-chip__menu { width: 200px; font-weight: 400; }
-.filter-chip__menu svg { position: absolute; left: 8px; color: var(--muted); }
+.style-menu.filter-chip__menu { width: 220px; font-weight: 400; }
+/* A chip's own words and its caret: what it narrows by, or the choice picked. */
+.filter-chip__open > .filter-chip__value { padding: 0; }
+.filter-chip__open > svg:last-child { opacity: 0.6; }
+/* Each choice with its icon in line, and the one picked ticked at the end. */
+.filter-chip__menu .style-menu__group > button { gap: 10px; padding: 0 30px 0 10px; }
+.filter-chip__menu .style-menu__group > button > svg { flex: none; color: var(--muted); }
+.filter-chip__menu .style-menu__group > button[aria-checked="true"] { font-weight: 600; }
+.filter-chip__menu .style-menu__group > button[aria-checked="true"] > svg { color: var(--accent); }
+.filter-chip__menu .style-menu__group > button[aria-checked="true"]::before { left: auto; right: 12px; }
+.filter-chip__menu .style-menu__group > button.is-apart { margin-top: 5px; }
+.filter-chip__menu .style-menu__group > button.is-apart::after { content: ''; position: absolute; top: -3px; left: 6px; right: 6px; border-top: 1px solid var(--line); }
 .avatar { object-fit: cover; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font: 600 13px/1 var(--sans); }
 .avatar.is-demo { background: var(--alert); color: var(--on-accent); }
 /* The demo account is marked wherever it shows, so it isn't taken for your own. */
@@ -409,6 +415,11 @@ a.filter-chip--icon { display: inline-flex; align-items: center; }
 .dates__day.is-anchor .dates__num { box-shadow: inset 0 0 0 2px var(--accent); font-weight: 600; }
 .dates__day.is-anchor:is(.is-start, .is-end) .dates__num { box-shadow: inset 0 0 0 2px var(--on-accent); }
 .dates__summary { min-height: 20px; color: var(--muted); font-size: 14px; }
+/* Today, the past week and month, above the month: each shows at once. */
+.dates__quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.dates__quick .chip { min-height: 30px; padding: 0 12px; border: 0; font: inherit; font-size: 14px; cursor: pointer; }
+.dates__quick .chip:hover { color: var(--text); }
+.dates__quick .chip.is-set { background: var(--accent-soft); color: var(--text); font-weight: 500; }
 .dates[hidden] { display: none; }
 /* "2 weeks ending Nov 9": a length from the picked day, muted until one of its parts is changed. */
 .dates__span { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; padding: 6px 8px; border-radius: 12px; background: var(--sunken); font-size: 14px; color: var(--muted); }
@@ -1258,6 +1269,9 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .photos__canvas { position: relative; }
 .photos__day { position: absolute; box-sizing: border-box; display: flex; align-items: center; margin: 0; padding-top: 16px; line-height: 20px; overflow: hidden; font-size: 15px; font-weight: 600; white-space: nowrap; }
 .photos__day-name { overflow: hidden; text-overflow: ellipsis; }
+/* A day's heading on Photos, Links and Files picks the days to show, as the journal's day badge does. */
+.photos__day-pick, .held__head-pick { padding: 2px 6px; margin-left: -6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.photos__day-pick:hover, .held__head-pick:hover { background: var(--accent-soft); }
 .photo-tile { position: absolute; overflow: hidden; border-radius: 4px; background: var(--sunken); color: var(--muted); -webkit-touch-callout: none; user-select: none; }
 .photo-tile__open { display: grid; place-items: center; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: none; color: inherit; cursor: pointer; }
 .photo-tile img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity 0.15s, transform 0.15s, border-radius 0.15s; }

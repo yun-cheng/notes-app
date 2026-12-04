@@ -12,7 +12,7 @@ import { Empty, Page } from '../components';
 import { DriveLinkItems } from '../driveLink';
 import { ContextMenu, Item, LinkItems, Shield, type Point } from '../EntryMenu';
 import { FileChip, showsInTab, useFileActions } from '../files';
-import { FilterBar, FilterSheetButton, useJournalFilter } from '../FilterPanel';
+import { FilterBar, FilterSheetButton, useDatesPicker, useJournalFilter } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { cardPath, FILES_PATH, libraryPath, sheetState } from '../paths';
 import { useShowInJournal } from '../showInJournal';
@@ -133,6 +133,8 @@ function HeldList<T extends { id: string }>(props: ListProps<T>) {
 function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun, text, empty, emptyFiltered, lead, render, menu, menuLabel, placeKey }: ListProps<T> & { placeKey: string }) {
   const today = useToday();
   const filter = useJournalFilter();
+  // A day's heading picks the days to show, as in the journal.
+  const dates = useDatesPicker(filter);
   const entry = useEntryActions();
   const [menuFor, setMenuFor] = useState<{ item: DayItem<T>; at: Point } | null>(null);
   // The title bar's search keeps those whose entry has its words, or that have them themselves (a link's address, a file's name).
@@ -198,7 +200,11 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
             if (start + items.length <= from || start >= to) return null;
             return (
             <section key={day} className="held__day" aria-label={relativeDay(day, today)}>
-              <h2 className="held__head">{relativeDay(day, today)}</h2>
+              <h2 className="held__head">
+                <button type="button" className="held__head-pick" title="Pick dates" onClick={() => dates.open(day)}>
+                  {relativeDay(day, today)}
+                </button>
+              </h2>
               <ul className="held__items">
                 {items.map((item, i) => start + i < from || start + i >= to ? null : (
                   <li key={`${item.card.id} ${item.id}`} className="held__item" data-rail-at={start + i} onContextMenu={menuAt((at) => setMenuFor({ item, at }))}>
@@ -215,6 +221,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
           })}
           {after}
           <ScrollRail keys={keys} name={(day) => relativeDay(day, today)} root={list} reveal={reveal} />
+          {dates.dialog}
         </div>
       )}
       {menuFor && (

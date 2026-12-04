@@ -43,12 +43,30 @@ function shortDay(day: string, today: string): string {
   return parseDateKey(day).toLocaleDateString(undefined, opts);
 }
 
+/** The quick choices above the month, each shown at once. */
+const QUICK: { when: When; label: string }[] = [
+  { when: 'today', label: 'Today' },
+  { when: 'week', label: 'Past 7 days' },
+  { when: 'month', label: 'Past 30 days' },
+];
+
 /**
  * Picks one day, or a first and last day, to show what was written then. The first press picks a day; the next
  * picks the other end of a range, in either direction. Show applies it, so one day is a press and Show. Opened at
- * one day (from a day's badge in the journal, or a day already picked), a press picks the range's other end.
+ * one day (from a day's badge in the journal, or a day already picked), a press picks the range's other end. Above
+ * the month, Today, Past 7 days and Past 30 days show at once; while dates are `filtered`, Every day takes them off.
  */
-export function DatesDialog({ when, onPick, onClose }: { when?: When; onPick: (when: When) => void; onClose: () => void }) {
+export function DatesDialog({
+  when,
+  filtered = false,
+  onPick,
+  onClose,
+}: {
+  when?: When;
+  filtered?: boolean;
+  onPick: (when: When | undefined) => void;
+  onClose: () => void;
+}) {
   useBackToClose(onClose);
   const { index } = useCards();
   const today = useToday();
@@ -148,6 +166,13 @@ export function DatesDialog({ when, onPick, onClose }: { when?: When; onPick: (w
   return createPortal(
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog dates-dialog" role="dialog" aria-modal="true" aria-label="Pick dates">
+        <div className="dates__quick" role="group" aria-label="Quick choices">
+          {QUICK.map((q) => (
+            <button key={q.when} type="button" className={`chip${when === q.when ? ' is-set' : ''}`} aria-pressed={when === q.when} onClick={() => onPick(q.when)}>
+              {q.label}
+            </button>
+          ))}
+        </div>
         <div className="dialog__head">
           <h2>
             {head.up ? (
@@ -301,6 +326,11 @@ export function DatesDialog({ when, onPick, onClose }: { when?: When; onPick: (w
           {summary}
         </p>
         <div className="note-sheet__bar">
+          {filtered && (
+            <button type="button" className="btn btn--quiet" title="Take the dates off: show every day" onClick={() => onPick(undefined)}>
+              Every day
+            </button>
+          )}
           {start && (
             <button
               type="button"

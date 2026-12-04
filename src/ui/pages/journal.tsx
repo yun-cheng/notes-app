@@ -12,7 +12,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { FilterBar, FilterPanel, FilterSheetButton, shownTab, sidebarTabLabel, SortMenu, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { FilterBar, FilterPanel, FilterSheetButton, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -31,7 +31,6 @@ import { BatchBar } from '../BatchBar';
 import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelectionState } from '../selection';
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
-import { DatesDialog } from '../DatesDialog';
 import { Board, BoardSetup, lastBoard, useBoardKind } from './board';
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import type { ShowState } from '../showInJournal';
@@ -561,8 +560,7 @@ export function Stream({
   }, [items]);
   // In the orders grouped by the day written, a day's badge opens the date picker at that day.
   const pickable = sort === 'written' || sort === 'newest';
-  const [pickFrom, setPickFrom] = useState<string | null>(null);
-  const filter = useJournalFilter();
+  const dates = useDatesPicker(useJournalFilter());
 
   // Each day's entries sit together under its badge, which stays pinned under the title bar while they scroll past.
   const days: { day: string; items: StreamItem[] }[] = [];
@@ -580,7 +578,7 @@ export function Stream({
       {days.map(({ day, items: dayItems }) => (
         <section key={`day:${day}`} className="stream__group" aria-label={label(day)}>
           {pickable ? (
-            <button type="button" className="stream__day stream__day--pick" title="Pick dates" onClick={() => setPickFrom(day)}>
+            <button type="button" className="stream__day stream__day--pick" title="Pick dates" onClick={() => dates.open(day)}>
               {label(day)}
             </button>
           ) : (
@@ -608,16 +606,7 @@ export function Stream({
       {after}
       {box}
       <ScrollRail keys={keys} name={label} root={root} reveal={reveal} />
-      {pickFrom && (
-        <DatesDialog
-          when={pickFrom}
-          onClose={() => setPickFrom(null)}
-          onPick={(when) => {
-            setPickFrom(null);
-            void navigate(journalPath({ ...filter, when }), { replace: true });
-          }}
-        />
-      )}
+      {dates.dialog}
     </div>
   );
 }

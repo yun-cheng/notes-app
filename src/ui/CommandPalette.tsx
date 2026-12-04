@@ -13,7 +13,7 @@ import { useCards, useToday } from '../state/CardsContext';
 import { useNewNote } from './components';
 import { LINK_STYLES, PHOTO_STYLES, RAIL_SPACINGS, setDisplayPrefs, type LinkStyle, type PhotoStyle } from './displayPrefs';
 import type { RailSpacingChoice } from '../domain/rail';
-import { useFilterPath, useJournalFilter } from './FilterPanel';
+import { CONTAINS_ICON, useFilterPath, useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
 import { ARCHIVE_PATH, cardPath, FILES_PATH, historyPath, journalPath, libraryPath, LINKS_PATH, photosPath, sheetState, TRASH_PATH } from './paths';
 import { MOD, REDO_KEYS } from './Shortcuts';
@@ -110,7 +110,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: `status-${status}`, group: 'Filter', label: `Todos: ${STATUS_LABEL[status].toLowerCase()}`, icon: 'todo', keywords: 'todo task status due', run: narrow({ status, type: undefined }) });
     }
     for (const has of Object.keys(CONTAINS_LABEL) as Contains[]) {
-      all.push({ id: `has-${has}`, group: 'Filter', label: `Show entries ${CONTAINS_LABEL[has].toLowerCase()}`, icon: has === 'link' ? 'link' : has === 'file' ? 'attach' : 'image', keywords: 'contains url web pictures images files attachments documents', run: narrow({ has }) });
+      all.push({ id: `has-${has}`, group: 'Filter', label: `Show entries ${CONTAINS_LABEL[has].toLowerCase()}`, icon: CONTAINS_ICON[has], keywords: 'contains holds url web pictures images videos voice audio sound files attachments documents checklist code links place location hidden', run: narrow({ has }) });
     }
     for (const t of index.live.filter(isTemplate)) {
       all.push({ id: `template-${t.id}`, group: 'Write', label: `New from template: ${displayTitle(t)}`, icon: 'template', keywords: 'template copy start reuse', run: () => void startFrom(t) });

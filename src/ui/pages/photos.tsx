@@ -10,7 +10,7 @@ import { mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
-import { FilterBar, FilterSheetButton } from '../FilterPanel';
+import { FilterBar, FilterSheetButton, useDatesPicker } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { useCopyPhoto } from '../copyPhoto';
 import { canSharePhotos, usePhotoActions } from '../photoActions';
@@ -69,6 +69,8 @@ const sizes = (width: number) =>
 export function PhotosPage() {
   const today = useToday();
   const { filter, days: found } = useLibrary(photoDays);
+  // A day's heading picks the days to show, as in the journal.
+  const dates = useDatesPicker(filter);
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const show = mediaShownIn(params);
@@ -307,7 +309,13 @@ export function PhotosPage() {
                       >
                         <Icon name="check" size={12} />
                       </button>
-                      <span className="photos__day-name">{label}</span>
+                      {selecting ? (
+                        <span className="photos__day-name">{label}</span>
+                      ) : (
+                        <button type="button" className="photos__day-name photos__day-pick" title="Pick dates" onClick={() => dates.open(day)}>
+                          {label}
+                        </button>
+                      )}
                     </h2>
                     {items.map((item, i) => (
                       boxes[i].y + boxes[i].h < near[0] || boxes[i].y > near[1] ? null : <Tile
@@ -328,6 +336,7 @@ export function PhotosPage() {
               })}
           </div>
           <ScrollRail keys={railKeys} name={(day) => relativeDay(day, today)} root={canvas} reveal={reveal} />
+          {dates.dialog}
         </div>
       )}
       {viewing !== null && (

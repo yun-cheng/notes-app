@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
 import { parseDateKey } from './dates';
-import { datedFilter, daysWhen, entryMatcher, filterParams, filterParts, isFiltered, missingFromFilter, parseFilter, spanRange, spanSide, streamItems, whenLabel, type TodoStatus } from './stream';
+import { CONTAINS_LABEL, datedFilter, daysWhen, entryMatcher, filterParams, filterParts, isFiltered, missingFromFilter, parseFilter, spanRange, spanSide, streamItems, whenLabel, type Contains, type TodoStatus } from './stream';
 import { doc, note, p, tag, text, todo } from './testFixtures';
 
 const TODAY = '2026-11-12';
@@ -144,6 +144,39 @@ describe('entries with links, photos or files', () => {
   it("keeps entries with a photo, or a link straight to a picture, but not a page's link that only previews with one", () =>
     expect(ids('photo')).toEqual(['photo', 'picture']));
   it('keeps entries with a file attached', () => expect(ids('file')).toEqual(['attached']));
+});
+
+describe('entries holding other kinds of things', () => {
+  const file = (id: string, mime: string) => ({ type: 'file', attrs: { id, name: id, mime, size: 10 } });
+  const cards = [
+    note('video', 'V', { createdAt: 1, content: doc(file('v-1', 'video/mp4')) }),
+    note('voice', 'A', { createdAt: 2, content: doc(file('a-1', 'audio/webm')) }),
+    note('list', 'C', { createdAt: 3, content: doc({ type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: false }, content: [p(text('milk'))] }] }) }),
+    note('block', 'B', { createdAt: 4, content: doc({ type: 'codeBlock', content: [text('x = 1')] }) }),
+    note('inline', 'I', { createdAt: 5, content: doc(p(text('run', [{ type: 'code' }]))) }),
+    note('linking', 'E', { createdAt: 6, content: doc(p({ type: 'cardLink', attrs: { id: 'video', label: 'V' } })) }),
+    note('placed', 'P', { createdAt: 7, location: { lat: 1, lng: 2 } }),
+    note('secret', 'S', { createdAt: 8, content: doc(p(text('pin', [{ type: 'hidden' }]))) }),
+    note('plain', 'N', { createdAt: 9 }),
+  ];
+  const ids = (has: Contains) => streamItems(buildIndex(cards), { has }, TODAY).map((i) => i.card.id);
+  it('tells videos and sounds apart, and counts both as files', () => {
+    expect(ids('video')).toEqual(['video']);
+    expect(ids('audio')).toEqual(['voice']);
+    expect(ids('file')).toEqual(['video', 'voice']);
+  });
+  it('keeps entries with a checklist, code in a block or a line, or a link to another entry', () => {
+    expect(ids('checklist')).toEqual(['list']);
+    expect(ids('code')).toEqual(['block', 'inline']);
+    expect(ids('entry')).toEqual(['linking']);
+  });
+  it('keeps entries with a place or hidden text', () => {
+    expect(ids('location')).toEqual(['placed']);
+    expect(ids('hidden')).toEqual(['secret']);
+  });
+  it('reads every kind from the address', () => {
+    for (const has of Object.keys(CONTAINS_LABEL) as Contains[]) expect(parseFilter(new URLSearchParams(`has=${has}`)).has).toBe(has);
+  });
 });
 
 describe('sorting', () => {

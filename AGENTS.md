@@ -25,6 +25,10 @@ TipTap JSON without losing fields they don't know.
   the web alone first. Bring it to the Mac, iPhone and Android only once the owner has tried it and said it's final:
   the design often changes a few times on the way, and building it four times over meanwhile is wasted. Until then
   its PARITY.md row marks the native apps ❌ (waiting for the web's to be final).
+- **Refine the whole, not only what's named.** Asked to refine or polish something, or told of one flaw in it, go
+  over all of it against common UI and UX practice (platform menus and sheets, filter chips as Gmail or GitHub have
+  them, and the like): naming, states, sizes and alignment, order, what each control shows, keyboard and back, phone
+  and computer. Fix what's found, and say what was found beyond what was named.
 - **Work on `main`.** No feature branches unless asked.
 - **Finish every task unasked:** small commits, one idea each, each one typechecking, passing its tests and building.
   Update README.md and PLAN.md in the same commit as what they describe, and PARITY.md with every feature or behavior

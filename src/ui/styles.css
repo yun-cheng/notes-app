@@ -89,7 +89,9 @@ h1, h2, p { margin: 0; }
 .page-search input::-webkit-search-cancel-button { display: none; }
 .page-search__close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 7px; color: var(--muted); }
 .page-search__close:hover { background: var(--sunken); color: var(--text); }
-.filter-bar { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 0 16px; scrollbar-width: none; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 16px; }
+/* On a computer the chips wrap, as a mouse can't easily scroll sideways; on a phone they scroll, as a finger can. */
+@media (max-width: 859px) { .filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } }
 .filter-bar::-webkit-scrollbar { display: none; }
 /* A filter not in use is quiet; one in use is tinted and names its choice. */
 .filter-chip { flex: none; gap: 0; padding: 0; color: var(--muted); }
@@ -115,10 +117,12 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 /* A filter not in use is a round icon (its tooltip names it); in use it names its choice, with an × to take it off. */
 .filter-chip.is-set .filter-chip__open { padding-left: 9px; }
 .filter-chip > .filter-chip__value:has(> svg) { display: inline-flex; align-items: center; gap: 5px; padding-left: 9px; }
-.filter-chip--clear-all { padding: 0 10px; border: 1px dashed var(--line); background: none; text-decoration: none; }
+.filter-bar__clear { flex: none; padding: 4px 6px; color: var(--muted); font-size: 13px; text-decoration: none; white-space: nowrap; }
+.filter-bar__clear:hover { color: var(--text); text-decoration: underline; }
+/* A long choice, like a tag's group and name, is cut short in its chip; its menu says it whole. */
+.filter-chip__open > .filter-chip__value { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-chip--toggle { padding: 0 10px; text-decoration: none; }
 .filter-chip--toggle:hover { color: var(--text); }
-.filter-chip--clear-all:hover { color: var(--text); }
 .style-menu.filter-chip__menu { font-weight: 400; }
 /* A chip's own words and its caret: what it narrows by, or the choice picked. */
 .filter-chip__open > .filter-chip__value { padding: 0; }
@@ -160,7 +164,8 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .pick-menu .pick-menu__back { flex: none; display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: var(--row-font); font-weight: 600; text-align: left; cursor: pointer; }
 .pick-menu .pick-menu__back:hover { background: var(--sunken); }
 .dialog.pick-sheet { max-height: 80dvh; overflow: hidden; gap: 6px; padding-top: 14px; }
-.pick-sheet__title { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
+.pick-sheet__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px -6px 2px 0; }
+.pick-sheet__title { margin: 0; font-size: 17px; font-weight: 600; }
 .pick-sheet .pick-menu__list { flex: 1; }
 .pick-sheet .pick-menu__head, .pick-sheet .pick-menu .pick-menu__open { font-size: 13px; }
 .avatar { object-fit: cover; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font: 600 13px/1 var(--sans); }

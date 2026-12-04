@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type PointerEvent } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useBackToClose } from './backStack';
 import { useBackdropClose } from './useBackdrop';
@@ -85,7 +85,7 @@ export function useFilterPath(): (filter: StreamFilter) => string {
 const STATUSES: TodoStatus[] = ['open', 'today', 'upcoming', 'undated', 'waiting', 'done'];
 
 /** Each todo status's icon in its menu. */
-const STATUS_ICON: Record<TodoStatus, IconName> = { open: 'todo', today: 'today', upcoming: 'upcoming', undated: 'calendar', waiting: 'hourglass', done: 'check' };
+const STATUS_ICON: Record<TodoStatus, IconName> = { open: 'todo', today: 'today', upcoming: 'upcoming', undated: 'calendar', waiting: 'hourglass', done: 'checklist' };
 
 /** Each Contains choice as its menu names it, in the menu's order. */
 const CONTAINS_CHOICE: Record<Contains, string> = {
@@ -127,7 +127,7 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
     from !== null ? (
       <DatesDialog
         when={from || undefined}
-        filtered={!!filter.when}
+        current={filter.when}
         onClose={() => setFrom(null)}
         onPick={(when) => {
           setFrom(null);
@@ -193,7 +193,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   // Templates are entries too, kept out of the rest: the journal swaps to them, filtered by the rest as usual.
   const offerTemplates = !onArchive && !onTrash;
   const kinds: PickItem[] = [
-    { key: 'all', label: 'All entries', checked: !type && !filter.template, next: { ...filter, type: undefined, status: undefined, template: undefined } },
+    { key: 'all', label: 'Any type', checked: !type && !filter.template, next: { ...filter, type: undefined, status: undefined, template: undefined } },
     ...(['note', 'todo', 'stack'] as const).map((t) => ({
       key: t,
       label: TYPE_LABEL[t],
@@ -261,7 +261,7 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
   };
   // The spaces to narrow a view across spaces to: those in the folder picked, as the list of spaces shows them.
   const spaceItems = (): PickItem[] => [
-    any('vaultId', 'All spaces'),
+    any('vaultId', 'Any space'),
     ...sortVaults(vaults)
       .filter((v) => !(v.hidden && locked.has(v.id)) && (!scope || scope.ids.includes(v.id) || v.id === filter.vaultId))
       .map(
@@ -282,9 +282,9 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
       {lead}
       {!dated && !onLibrary && (
         <PickMenu
-          name="All entries"
-          label="Kind of entry"
-          title="Entries"
+          name="Type"
+          label="Type of entry"
+          title="Type"
           value={kind}
           items={() => kinds}
         />
@@ -308,16 +308,6 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
           items={() => [any('has', 'Anything'), ...(Object.keys(CONTAINS_CHOICE) as Contains[]).map((h) => option('has', h, CONTAINS_CHOICE[h], CONTAINS_ICON[h]))]}
         />
       )}
-      {/* Dates are picked from a day's heading; once they are, they show here, pressed to change them or show every day. */}
-      {!dated && filter.when && (
-        <span className="chip filter-chip is-set">
-          <button type="button" className="filter-chip__open" aria-haspopup="dialog" title="Change the dates" onClick={() => dates.open(filter.when)}>
-            <Icon name="calendar" size={13} />
-            <span className="filter-chip__value">{whenLabel(filter.when, today)}</span>
-            <Icon name="down" size={11} />
-          </button>
-        </span>
-      )}
       {/* A switch: pressed again, it's off. */}
       {onHistory && (
         <Link
@@ -333,43 +323,48 @@ export function FilterBar({ filter, lead }: { filter: StreamFilter; lead?: React
         </Link>
       )}
       <PickMenu
-        name="Tags"
+        name="Tag"
         label="Tag"
-        title="Tags"
+        title="Tag"
         noun="tags"
-        icon="tag"
         tint={tag ? colorClass(tag) : ''}
         value={filter.tagId ? tagTitle : undefined}
         items={tagItems}
         empty="No entries shown here have tags."
       />
-      {/* A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing. */}
-      {filter.vaultIds && scope && (
-        <span className="chip filter-chip is-set">
-          <span className="filter-chip__value">
-            <Icon name="vault" size={13} />
-            In {scope.folder.label}
-          </span>
-          <button type="button" className="filter-chip__clear" aria-label={`Show every space, not only ${scope.folder.label}`} title="Show every space" onClick={() => pickFolder(BUILTIN_ALL)}>
-            ×
-          </button>
-        </span>
-      )}
       {/* A space's own journal is that space, named in the title: only on the views across spaces is it a filter. */}
       {pathname !== '/journal' && (
         <PickMenu
-          name="All spaces"
+          name="Space"
           label="Space"
-          title="Spaces"
+          title="Space"
           noun="spaces"
-          icon={vault && (vault.members ?? 1) > 1 ? 'comment' : 'vault'}
           value={filter.vaultId ? (vault?.name ?? 'Space') : undefined}
           items={spaceItems}
           empty="No spaces."
         />
       )}
+      {/* Shown only once applied, so after the filters that are always there, which then don't move. */}
+      {/* Dates are picked from a day's heading; once they are, they show here, pressed to change them or show every day. */}
+      {!dated && filter.when && (
+        <span className="chip filter-chip is-set">
+          <button type="button" className="filter-chip__open" aria-haspopup="dialog" title="Change the dates" onClick={() => dates.open(filter.when)}>
+            <span className="filter-chip__value">{whenLabel(filter.when, today)}</span>
+            <Icon name="down" size={11} />
+          </button>
+        </span>
+      )}
+      {/* A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing. */}
+      {filter.vaultIds && scope && (
+        <span className="chip filter-chip is-set">
+          <span className="filter-chip__value">In {scope.folder.label}</span>
+          <button type="button" className="filter-chip__clear" aria-label={`Show every space, not only ${scope.folder.label}`} title="Show every space" onClick={() => pickFolder(BUILTIN_ALL)}>
+            ×
+          </button>
+        </span>
+      )}
       {chips.length > 1 && (
-        <Link replace className="chip filter-chip filter-chip--clear-all" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined })}>
+        <Link replace className="filter-bar__clear" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined })}>
           Clear all
         </Link>
       )}
@@ -447,7 +442,6 @@ function PickMenu({
   label,
   title,
   noun,
-  icon,
   tint = '',
   value,
   items,
@@ -461,8 +455,6 @@ function PickMenu({
   title: string;
   /** What the search looks for, plural; without it, there's no search. */
   noun?: string;
-  /** Beside the choice picked, in the chip. */
-  icon?: IconName;
   tint?: string;
   value: string | undefined;
   items: () => PickItem[];
@@ -508,6 +500,36 @@ function PickMenu({
     items: brief && g.items.some((i) => i.top !== undefined) ? g.items.filter((i) => i.top !== undefined) : g.items,
   }));
 
+  const choose = (o: PickItem) => {
+    close();
+    // The one in use again changes nothing.
+    if (!o.checked) void navigate(path(o.next), { replace: true });
+  };
+  /**
+   * The keys a menu takes: Up and Down move between its rows (from the search too), Home and End to the first and
+   * last, and Enter in the search picks the first found, as a list with a search does elsewhere.
+   */
+  const onKeys = (e: KeyboardEvent<HTMLElement>) => {
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__back, .pick-menu__list button')];
+    const search = e.currentTarget.querySelector<HTMLInputElement>('.pick-menu__search');
+    const at = rows.indexOf(document.activeElement as HTMLElement);
+    const go = (i: number) => {
+      e.preventDefault();
+      if (i < 0 && search) search.focus();
+      else rows[Math.max(0, Math.min(rows.length - 1, i))]?.focus();
+    };
+    if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp') go(at - 1);
+    else if (e.key === 'Home' && at >= 0) go(0);
+    else if (e.key === 'End' && at >= 0) go(rows.length - 1);
+    else if (e.key === 'Enter' && document.activeElement === search) {
+      const first = groups.flatMap((g) => g.items)[0];
+      if (first) {
+        e.preventDefault();
+        choose(first);
+      }
+    }
+  };
   const pick = (o: PickItem) => (
     <button
       key={o.key}
@@ -515,11 +537,9 @@ function PickMenu({
       role="menuitemradio"
       aria-checked={o.checked}
       className={o.tint?.trim() || undefined}
-      onClick={() => {
-        close();
-        // The one in use again changes nothing.
-        if (!o.checked) void navigate(path(o.next), { replace: true });
-      }}
+      // With no search, the choice in use takes the focus as the menu opens, so the keys start from it.
+      autoFocus={o.checked && !(noun && all.length >= SEARCH_FROM) && window.matchMedia('(pointer: fine)').matches}
+      onClick={() => choose(o)}
     >
       {o.icon ? <Icon name={o.icon} size={14} /> : <span className="pick-menu__no-icon" />}
       <span className="pick-menu__name">{o.label}</span>
@@ -601,18 +621,23 @@ function PickMenu({
         }}
         title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
       >
-        {value && icon && <Icon name={icon} size={13} />}
         <span className="filter-chip__value">{value ?? name}</span>
         <Icon name="down" size={11} />
       </button>
       {popover.open && (
         // A menu with a search keeps one width as what it shows changes; the others are as wide as their words.
-        <span className={`style-menu filter-chip__menu pick-menu${noun ? ' pick-menu--search' : ''}`} style={popover.fixedStyle(noun ? 280 : 200)} role="menu" aria-label={label}>
+        <span
+          className={`style-menu filter-chip__menu pick-menu${noun ? ' pick-menu--search' : ''}`}
+          style={popover.fixedStyle(noun ? 280 : 200)}
+          role="menu"
+          aria-label={label}
+          onKeyDown={onKeys}
+        >
           {body}
         </span>
       )}
       {sheet && (
-        <PickSheet title={title} label={label} onClose={close} onEscape={() => (openedRef.current ? leaveSection() : close())}>
+        <PickSheet title={title} label={label} onClose={close} onKeys={onKeys} onEscape={() => (openedRef.current ? leaveSection() : close())}>
           {body}
         </PickSheet>
       )}
@@ -623,14 +648,28 @@ function PickMenu({
 /** Where a filter's long menu opens as a sheet instead: a phone's width, as the app lays out for one. */
 const PHONE = '(max-width: 859px)';
 
-/** A phone's sheet for `PickMenu`, from the foot of the screen: back, Escape or a press outside closes it. */
-function PickSheet({ title, label, onClose, onEscape, children }: { title: string; label: string; onClose: () => void; onEscape: () => void; children: ReactNode }) {
+/** A phone's sheet for `PickMenu`, from the foot of the screen: its ×, back, Escape or a press outside closes it. */
+function PickSheet({
+  title,
+  label,
+  onClose,
+  onEscape,
+  onKeys,
+  children,
+}: {
+  title: string;
+  label: string;
+  onClose: () => void;
+  onEscape: () => void;
+  onKeys: (e: KeyboardEvent<HTMLElement>) => void;
+  children: ReactNode;
+}) {
   useBackToClose(onClose);
   const backdrop = useBackdropClose(onClose);
   const escape = useRef(onEscape);
   escape.current = onEscape;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -641,8 +680,13 @@ function PickSheet({ title, label, onClose, onEscape, children }: { title: strin
   }, []);
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog filter-chip__menu pick-menu pick-sheet" role="menu" aria-label={label}>
-        <h2 className="pick-sheet__title">{title}</h2>
+      <div className="dialog filter-chip__menu pick-menu pick-sheet" role="menu" aria-label={label} onKeyDown={onKeys}>
+        <div className="pick-sheet__top">
+          <h2 className="pick-sheet__title">{title}</h2>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
         {children}
       </div>
     </div>,

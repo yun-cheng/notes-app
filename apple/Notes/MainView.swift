@@ -3,7 +3,7 @@ import QuickLook
 import SwiftUI
 
 /// The app's frame, as the web app's: a sidebar of spaces, pages and tags beside the page on a wide screen, and on a
-/// phone a tab bar (Spaces, Today, Calendar, Search), a space opening over the whole screen.
+/// phone the list of spaces, with no tab bar, a space or a view opening over it.
 struct MainView: View {
     @Environment(AppModel.self) private var model
     #if DEBUG
@@ -149,58 +149,49 @@ struct PageStatus: View {
 }
 
 #if os(iOS)
-/// The phone's tabs, as the web app's tab bar: Spaces first, as a chat app opens on its chats.
+/// The phone, as the web app's there: no tab bar. It opens on the list of spaces, its only way around (Spaces, Views and
+/// Tags), with search and New note (into Quick notes) at its foot, as Apple's Mail and Notes have them. A page picked from
+/// it, a space or a view, slides over it with the back arrow to it.
 struct PhoneFrame: View {
     @Environment(AppModel.self) private var model
-    enum Tab: Hashable { case spaces, today, calendar, search }
-    /// What the Spaces tab shows over its list: the page the app shows, whichever it is.
+    /// What shows over the list: the page the app shows, whichever it is.
     enum Over: Hashable { case page }
-    @State private var tab: Tab = .spaces
-    @State private var shown: Date?
+    @State private var query = ""
 
-    /// The list of spaces shows for the bare journal (no stream mixes every space) and while the calendar has its tab.
-    static func onList(_ page: Page) -> Bool { page == .calendar || page.filter?.mixesSpaces == true }
+    /// The list of spaces shows for the bare journal: no stream mixes every space.
+    static func onList(_ page: Page) -> Bool { page.filter?.mixesSpaces == true }
 
     var body: some View {
-        // As the web's tabs, which are links: Spaces goes back to the list of spaces, pressed again too; a page picked
-        // from the list shows over it in the Spaces tab, and the calendar in its own.
-        let selection = Binding<Tab>(get: { tab }, set: { next in
-            // Not as the tabs first appear, which keeps a page the app was opened on (`-page`).
-            if next == .spaces, let shown, Date().timeIntervalSince(shown) > 0.5 { model.page = .journal(StreamFilter()) }
-            tab = next
-        })
         // Read here, in the body, so a change shows: a binding's own closures aren't watched.
         let shownOver: [Over] = Self.onList(model.page) ? [] : [.page]
         let over = Binding<[Over]>(get: { shownOver }, set: { path in
             if path.isEmpty, !Self.onList(model.page) { model.page = .journal(StreamFilter(sort: model.page.filter?.sort ?? .written)) }
         })
-        TabView(selection: selection) {
-            SwiftUI.Tab("Spaces", systemImage: "square.stack.3d.up", value: .spaces) {
-                NavigationStack(path: over) {
+        NavigationStack(path: over) {
+            Group {
+                // Words typed in the search field show what they find in the list's place.
+                if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     Sidebar(phone: true, home: true)
-                        .phoneSidebarButton(filters: false, eye: false)
-                        // A space fills the screen, as a chat does: no tabs while one is open over the list.
-                        .toolbar(shownOver.isEmpty || model.page.filter?.vaultId == nil ? .visible : .hidden, for: .tabBar)
-                        .navigationDestination(for: Over.self) { _ in OverSpaces() }
+                } else {
+                    SearchResults(query: query).navigationTitle("Spaces")
                 }
             }
-            SwiftUI.Tab("Today", systemImage: "sun.max", value: .today) {
-                NavigationStack { JournalView(filter: StreamFilter(status: .today), isPage: false).phoneSidebarButton() }
+            .phoneSidebarButton(filters: false, eye: false)
+            .searchable(text: $query, prompt: "Search notes, todos and tags")
+            .toolbar {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button(action: model.newNote) { Label("New note", systemImage: "square.and.pencil") }
+                }
             }
-            SwiftUI.Tab("Calendar", systemImage: "calendar", value: .calendar) {
-                NavigationStack { CalendarPage().phoneSidebarButton() }
-            }
-            SwiftUI.Tab("Search", systemImage: "magnifyingglass", value: .search) {
-                NavigationStack { SearchPage().phoneSidebarButton(filters: false) }
-            }
+            .navigationDestination(for: Over.self) { _ in OverSpaces() }
         }
-        .onChange(of: model.page) { _, page in tab = page == .calendar ? .calendar : .spaces }
-        .onAppear { shown = Date() }
     }
 }
 
-/// A page over the list of spaces on a phone, with the back arrow to it. A space fills the screen, as a chat does: no
-/// tabs, and no Tags and spaces or account's picture in its title bar, which has room for its name.
+/// A page over the list of spaces on a phone, with the back arrow to it. The account's picture is on the list only, as
+/// the web's, leaving the title bar room; a space, which fills the screen as a chat does, has no Tags and spaces either.
 private struct OverSpaces: View {
     @Environment(AppModel.self) private var model
 
@@ -213,7 +204,7 @@ private struct OverSpaces: View {
             Theme.bg.ignoresSafeArea()
         } else {
             PageView(page: page)
-                .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page), account: !space)
+                .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page), account: false)
         }
     }
 }
@@ -356,7 +347,7 @@ struct Sidebar: View {
     @Environment(AppModel.self) private var model
     var onPick: () -> Void = {}
     /// On a phone, as the web's Tags and spaces sheet: only the pages, groups, tags and spaces (New note, Search, the
-    /// settings and the account are in the tabs and the account button there).
+    /// settings and the account are at the list's foot and in the account button there).
     var phone = false
     /// The phone's first page, its list of spaces, as the web's `SpacesHome`: the switch between Spaces, Views and Tags
     /// at the top, under the title, and no Done.

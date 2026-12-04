@@ -46,9 +46,6 @@ struct JournalView: View {
     /// Briefly rings an entry scrolled to from a quoted reply.
     @State private var highlightedEntry: String?
 
-    /// Whether its filter is the page the app shows, kept as the page changes; the phone's Today tab keeps its own.
-    let isPage: Bool
-
     static let pageSize = 150
 
     /**
@@ -61,9 +58,8 @@ struct JournalView: View {
         if let keep { DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) } }
     }
 
-    init(filter: StreamFilter, isPage: Bool = true) {
+    init(filter: StreamFilter) {
         _filter = State(initialValue: filter)
-        self.isPage = isPage
     }
 
     private var title: String {
@@ -492,7 +488,7 @@ struct JournalView: View {
         }
         .onChange(of: filter) { _, f in
             shown = Self.pageSize
-            if isPage { model.page = .journal(f) }
+            model.page = .journal(f)
         }
         // Mark the open shared vault read up to its newest entry.
         .task(id: "\(liveSharedVault?.id ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {

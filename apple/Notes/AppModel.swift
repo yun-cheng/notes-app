@@ -894,7 +894,8 @@ enum Page: Hashable {
     static let destinations: [Destination] = [
         // No longer a view of its own (no stream mixes every space): it opens the space last open, or Quick notes.
         .init(key: "journal", title: "Journal", icon: "doc.text", page: .journal(StreamFilter()), listed: false),
-        .init(key: "today", title: "Today", icon: "sun.max", page: .journal(StreamFilter(status: .today)), listed: false),
+        // First of Views, as the web's: open todos due by today, across the spaces in the folder picked.
+        .init(key: "today", title: "Today", icon: "sun.max", page: .journal(StreamFilter(status: .today))),
         .init(key: "upcoming", title: "Upcoming", icon: "calendar.badge.clock", page: .journal(StreamFilter(status: .upcoming)), listed: false),
         .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history),
         .init(key: "calendar", title: "Calendar", icon: "calendar", page: .calendar),

@@ -335,8 +335,19 @@ enum FileKind: String, CaseIterable, Hashable {
 /// Search over everything, as on the phone's Search tab and the web's Search page: notes, todos and tags, each with
 /// its icon, its name and where the words are.
 struct SearchPage: View {
-    @Environment(AppModel.self) private var model
     @State private var query = ""
+
+    var body: some View {
+        SearchResults(query: query)
+            .searchable(text: $query, prompt: "Search notes, todos and tags")
+            .navigationTitle("Search")
+    }
+}
+
+/// What words find, for Search and, on a phone, the search field under the list of spaces.
+struct SearchResults: View {
+    @Environment(AppModel.self) private var model
+    let query: String
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -373,8 +384,6 @@ struct SearchPage: View {
         }
         .scrollContentBackground(.hidden)
         .pageBackground()
-        .searchable(text: $query, prompt: "Search notes, todos and tags")
-        .navigationTitle("Search")
     }
 }
 

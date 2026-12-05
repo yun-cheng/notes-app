@@ -11,7 +11,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenu, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenu, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -253,6 +253,7 @@ function JournalStream() {
     </>
   );
   const archiveTitle = useSpacePlaceTitle(filter, 'Archive');
+  const spaceBack = useSpaceBack(filter);
   const actions = (
     <>
       {search.button}
@@ -277,6 +278,8 @@ function JournalStream() {
       <Page
         ownPlace={streamShown}
         className={vault ? 'page--space' : undefined}
+        // A space's own Archive has an arrow back to the space, on a computer too.
+        back={filter.archived ? spaceBack : undefined}
         title={
           <>
             {selecting

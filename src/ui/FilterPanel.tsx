@@ -780,6 +780,34 @@ export function useSpaceTitle(filter: StreamFilter, own: string): string {
   return name ?? own;
 }
 
+/**
+ * The arrow back to the space before the title of its own Archive, Trash or History, on a computer too, where the
+ * sidebar has no way back to it from there. Opened from the space's ⋯, it steps back, as a phone's back does;
+ * reached any other way (a link, a reload), it goes to the space in this page's place. Nothing on the same places
+ * across spaces, which the sidebar's More holds.
+ */
+export function useSpaceBack(filter: StreamFilter): ReactNode | undefined {
+  const name = useSpaceTitle(filter, '');
+  return name && filter.vaultId ? <SpaceBack name={name} vaultId={filter.vaultId} /> : undefined;
+}
+
+function SpaceBack({ name, vaultId }: { name: string; vaultId: string }) {
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
+  return (
+    <button
+      type="button"
+      className="icon-btn page__back"
+      aria-label={`Back to ${name}`}
+      title={`Back to ${name}`}
+      onClick={() => void (fromSpace ? navigate(-1) : navigate(journalPath({ vaultId }), { replace: true }))}
+    >
+      <Icon name="left" />
+    </button>
+  );
+}
+
 /** A place's title: "Work · Archive" for a space's own, opened from its ⋯ menu, and the place's name across spaces. */
 export function useSpacePlaceTitle(filter: StreamFilter, place: string): string {
   const name = useSpaceTitle(filter, '');
@@ -804,7 +832,8 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
   };
   const go = (to: string) => {
     close();
-    void navigate(to);
+    // Marked as opened from the space, so its back arrow can step back rather than add a step (`SpaceBack`).
+    void navigate(to, { state: { fromSpace: true } });
   };
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {
     const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__list button')];

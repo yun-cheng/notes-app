@@ -6,7 +6,7 @@ import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { entries, useEntryActions } from '../entryActions';
-import { FilterBar, useJournalFilter, useSpacePlaceTitle } from '../FilterPanel';
+import { FilterBar, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { SelectionProvider, useSelectionState, type Selection } from '../selection';
 import { MOD } from '../Shortcuts';
@@ -29,6 +29,7 @@ export function TrashPage() {
   const today = useToday();
   const filter = useJournalFilter();
   const title = useSpacePlaceTitle(filter, 'Trash');
+  const back = useSpaceBack(filter);
   const canRestore = useCanRestore();
   const { restore, copy } = useEntryActions();
 
@@ -52,6 +53,7 @@ export function TrashPage() {
       <SelectionProvider value={selection}>
         <Page
           ownPlace={items.length > 0}
+          back={back}
           title={
             <>
               {selection.selecting ? `${selection.ids.length} selected` : title}

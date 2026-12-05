@@ -7,6 +7,7 @@ import { NodeSelection } from '@tiptap/pm/state';
 import type { JSONNode } from '../../domain/types';
 import { picturesInHtml } from '../../photos/pasted';
 import { isHeicFile } from '../../photos/heic';
+import { isRawFile, RAW_ACCEPT } from '../../photos/raw';
 import { isVideoFile } from '../../photos/video';
 import { isAudioFile, probeAudio } from '../../photos/audio';
 import { fileProblem } from '../../photos/service';
@@ -19,7 +20,7 @@ import { fetchWebPicture } from '../../sync/http';
 import { clipboardPrefs } from '../clipboardPrefs';
 import { useToast } from '../Toast';
 
-const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f);
+const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
 
 /** A picture pasted as an address: a `data:` one is read here, a web one fetched by the server. */
 async function pictureAt(src: string): Promise<Blob> {
@@ -184,7 +185,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     <input
       ref={picker}
       type="file"
-      accept="image/*,.heic,.heif,video/*"
+      accept={`image/*,.heic,.heif,${RAW_ACCEPT},video/*`}
       multiple
       hidden
       onChange={(e) => {

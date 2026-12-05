@@ -156,7 +156,7 @@ async function sealedDiaryFiles(owner: string, vaultId: string, key: CryptoKey) 
 }
 
 /** What the demo's files are, by their ending. */
-const DEMO_MIME: Record<string, string> = { jpg: 'image/jpeg', heic: 'image/heic', mp4: 'video/mp4', m4a: 'audio/mp4', pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain' };
+const DEMO_MIME: Record<string, string> = { jpg: 'image/jpeg', heic: 'image/heic', raf: 'image/x-fuji-raf', mp4: 'video/mp4', m4a: 'audio/mp4', pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain' };
 
 /**
  * The demo's other photos, videos and files have a record too, as each would once uploaded, with no Drive file, so
@@ -167,7 +167,7 @@ const DEMO_MIME: Record<string, string> = { jpg: 'image/jpeg', heic: 'image/heic
 const DEMO_ORIGINALS: Record<string, { name: string; file: string; mime: string }> = {
   torii: { name: 'IMG_4127.HEIC', file: 'torii-original.heic', mime: 'image/heic' },
   station: { name: 'IMG_4089.JPG', file: 'station.jpg', mime: 'image/jpeg' },
-  'coast-sunset': { name: 'DSCF2231.JPG', file: 'coast-sunset.jpg', mime: 'image/jpeg' },
+  'coast-sunset': { name: 'DSCF2231.RAF', file: 'coast-sunset-original.raf', mime: 'image/x-fuji-raf' },
   'coast-lighthouse': { name: 'DSCF2207.JPG', file: 'coast-lighthouse.jpg', mime: 'image/jpeg' },
   'coast-pier': { name: 'DSCF2260.JPG', file: 'coast-pier.jpg', mime: 'image/jpeg' },
 };

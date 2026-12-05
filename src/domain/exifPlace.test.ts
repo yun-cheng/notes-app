@@ -44,4 +44,12 @@ describe('taking where a photo was taken out of its file', () => {
     const text = new TextDecoder('latin1').decode(stripPlace(file)!.bytes);
     expect(text).toContain('exif:GPSLatitude="        "');
   });
+
+  it('strips GPS directly from a TIFF-based RAW file (DNG/NEF/ARW) and restores it', () => {
+    const file = new Uint8Array(TIFF);
+    expect(saysPlace(file)).toBe(true);
+    const out = stripPlace(file)!;
+    expect(saysPlace(out.bytes)).toBe(false);
+    expect(applyPatch(out.bytes, out.patch)).toEqual(file);
+  });
 });

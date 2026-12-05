@@ -209,10 +209,11 @@ function regionsOf(b: Uint8Array): Regions {
 const isTiff = (b: Uint8Array, at: number) =>
   at >= 0 && at + 8 <= b.length && ((b[at] === 0x49 && b[at + 1] === 0x49 && b[at + 2] === 0x2a && b[at + 3] === 0) || (b[at] === 0x4d && b[at + 1] === 0x4d && b[at + 2] === 0 && b[at + 3] === 0x2a));
 
-/** Where each EXIF block's TIFF starts: after "Exif\0\0" (JPEG, HEIC, AVIF, some WebP), in PNG's eXIf chunk, in WebP's EXIF chunk. */
+/** Where each EXIF block's TIFF starts: at 0 for a TIFF/RAW file itself, after "Exif\0\0" (JPEG, HEIC, AVIF, some WebP), in PNG's eXIf chunk, in WebP's EXIF chunk. */
 function tiffStarts(bytes: Uint8Array, regions: Regions): number[] {
   const starts = new Set<number>();
   for (const [from, to] of regions) {
+    if (from === 0 && isTiff(bytes, 0)) starts.add(0);
     for (let i = find(bytes, EXIF_HEADER, from, to); i !== -1; i = find(bytes, EXIF_HEADER, i + 1, to)) if (isTiff(bytes, i + 6)) starts.add(i + 6);
     for (const [tag, skip] of [['eXIf', 4], ['EXIF', 8]] as const)
       for (let i = find(bytes, ascii(tag), from, to); i !== -1; i = find(bytes, ascii(tag), i + 1, to)) if (isTiff(bytes, i + skip)) starts.add(i + skip);

@@ -74,12 +74,14 @@ function demoSignIn(): Plugin {
       // alike; every other photo goes on to the API.
       server.middlewares.use((req, res, next) => {
         const name = /^\/api\/(?:attachments|public\/[^/]+\/photos)\/demo-photo-([a-z-]+?)(?:--\d+)?$/.exec(req.url?.split('?')[0] ?? '')?.[1];
-        // A photo's original (`demo-photo-<name>-original`) may have its own file (like a HEIC), else the same JPEG.
-        const heic = name && `scripts/demoPhotos/${name}.heic`;
-        if (req.method === 'GET' && heic && existsSync(heic)) {
-          res.setHeader('content-type', 'image/heic');
-          res.setHeader('cache-control', 'private, max-age=31536000, immutable');
-          return res.end(readFileSync(heic));
+        // A photo's original (`demo-photo-<name>-original`) may have its own file (HEIC, RAW), else the same JPEG.
+        for (const [ext, type] of [['heic', 'image/heic'], ['raf', 'image/x-fuji-raf']] as const) {
+          const own = name && `scripts/demoPhotos/${name}.${ext}`;
+          if (req.method === 'GET' && own && existsSync(own)) {
+            res.setHeader('content-type', type);
+            res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+            return res.end(readFileSync(own));
+          }
         }
         const file = name && `scripts/demoPhotos/${name.replace(/-original$/, '')}.jpg`;
         if (req.method !== 'GET' || !file || !existsSync(file)) return next();

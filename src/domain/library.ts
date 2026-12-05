@@ -87,7 +87,7 @@ for (const [kind, extensions] of [
   ['spreadsheet', 'csv tsv xls xlsx xlsm ods numbers'],
   ['slides', 'ppt pptx odp key'],
   ['audio', 'mp3 m4a wav aac oga ogg opus flac aif aiff weba'],
-  ['image', 'jpg jpeg png gif webp heic heif avif svg tif tiff bmp'],
+  ['image', 'jpg jpeg png gif webp heic heif avif svg tif tiff bmp dng cr2 cr3 nef nrw arw raf orf rw2 pef srw'],
   ['video', 'mp4 m4v mov webm mkv avi'],
   ['archive', 'zip gz tgz tar 7z rar bz2 xz'],
 ] as [FileKind, string][]) {

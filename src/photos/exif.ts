@@ -1,5 +1,6 @@
 import type { PhotoCamera, PhotoFacts } from '../domain/content';
 import { stripPlace, type PlacePatch } from '../domain/exifPlace';
+import { extractRawPreview, isRawBytes, isRawFile } from './raw';
 
 /**
  * What a photo's file says of itself, and taking where it was taken out of it (since 2026-12-05). The reader
@@ -35,11 +36,19 @@ export function cameraName(camera: Pick<PhotoCamera, 'make' | 'model'>): string 
  * only when the file holds a real one (not 0, 0, which a camera without a fix can write).
  */
 export async function readPhotoFacts(blob: Blob): Promise<PhotoFacts> {
+  const opts = { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false, ifd1: false, reviveValues: false, translateValues: false };
+  const bytes = await bytesOf(blob);
+  const reader = await exifr();
   let raw: Raw | undefined;
   try {
-    raw = (await (await exifr()).parse(await bytesOf(blob), { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false, ifd1: false, reviveValues: false, translateValues: false })) as Raw | undefined;
+    raw = (await reader.parse(bytes, opts)) as Raw | undefined;
   } catch {
-    return {};
+    raw = undefined;
+  }
+  // Formats exifr can't parse directly (Fujifilm RAF, Canon CR3) carry full EXIF on their embedded JPEG preview.
+  if (!raw && (isRawFile(blob) || isRawBytes(bytes, blob))) {
+    const preview = extractRawPreview(bytes);
+    if (preview) raw = (await reader.parse(preview.jpeg, opts).catch(() => undefined)) as Raw | undefined;
   }
   if (!raw) return {};
   const facts: PhotoFacts = {};

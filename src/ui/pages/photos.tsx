@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEven
 import { rangeBetween } from '../../domain/batch';
 import { displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
 import { isFiltered } from '../../domain/stream';
 import { useToday } from '../../state/CardsContext';
@@ -10,8 +10,8 @@ import { mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
-import { FilterBar, LayoutMenu, useDatesPicker, useSpaceTitle } from '../FilterPanel';
-import { Icon } from '../Icon';
+import { FilterBar, LayoutMenu, PickMenu, useDatesPicker, useSpaceTitle } from '../FilterPanel';
+import { Icon, type IconName } from '../Icon';
 import { useCopyPhoto } from '../copyPhoto';
 import { canSharePhotos, usePhotoActions } from '../photoActions';
 import { LONG_PRESS_MS } from '../selection';
@@ -73,7 +73,6 @@ export function PhotosPage() {
   const dates = useDatesPicker(filter);
   const spaceTitle = useSpaceTitle(filter, 'Photos');
   const [params] = useSearchParams();
-  const navigate = useNavigate();
   const show = mediaShownIn(params);
   const days = useMemo(() => mediaShowing(found, show), [found, show]);
   const all = useMemo(() => days.flatMap((d) => d.items), [days]);
@@ -263,15 +262,25 @@ export function PhotosPage() {
       below={
         <FilterBar
           filter={filter}
+          // Photos or videos alone, a chip like the others (since 2026-12-05; before, a switch of All, Photos and Videos).
           lead={
-            <span className="segmented filter-switch" role="group" aria-label="Show">
-              {SHOWN.map(([value, label]) => (
-                <button key={label} type="button" aria-pressed={show === value} onClick={() => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, value), { replace: true })}>
-                  {label}
-                </button>
-              ))}
-            </span>
+            <PickMenu
+              name="Type"
+              label="Photos or videos"
+              title="Type"
+              value={SHOWN.find(([value]) => value && value === show)?.[1]}
+              items={() =>
+                SHOWN.map(([value, label, icon]) => ({
+                  key: value ?? 'any',
+                  label,
+                  icon,
+                  checked: show === value,
+                  to: libraryPath(PHOTOS_PATH, filter, undefined, value),
+                }))
+              }
+            />
           }
+          leadOn={!!show}
           end={<LayoutMenu filter={filter} />}
         />
       }
@@ -384,10 +393,10 @@ export function PhotosPage() {
  * picks it. A right-click with a mouse opens its menu.
  */
 /** The switch first in the filter row: everything, or photos alone, or videos alone. */
-const SHOWN: [MediaShown, string][] = [
-  [undefined, 'All'],
-  ['photos', 'Photos'],
-  ['videos', 'Videos'],
+const SHOWN: [MediaShown, string, IconName | undefined][] = [
+  [undefined, 'Any type', undefined],
+  ['photos', 'Photos', 'image'],
+  ['videos', 'Videos', 'video'],
 ];
 
 function emptyText(show: MediaShown, filtered: boolean): string {

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { displayTitle, isAudio, type FileInfo } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
-import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type ItemDay, type LinkInfo } from '../../domain/library';
+import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
 import { entryMatcher, filterParams, isFiltered } from '../../domain/stream';
 import type { Card } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
@@ -12,8 +12,8 @@ import { Empty, Page } from '../components';
 import { DriveLinkItems } from '../driveLink';
 import { ContextMenu, Item, LinkItems, Shield, type Point } from '../EntryMenu';
 import { FileChip, showsInTab, useFileActions } from '../files';
-import { FilterBar, LayoutMenu, useDatesPicker, useJournalFilter, useSpaceTitle } from '../FilterPanel';
-import { Icon } from '../Icon';
+import { FilterBar, LayoutMenu, PickMenu, useDatesPicker, useJournalFilter, useSpaceTitle } from '../FilterPanel';
+import { Icon, type IconName } from '../Icon';
 import { cardPath, FILES_PATH, libraryPath, sheetState } from '../paths';
 import { useShowInJournal } from '../showInJournal';
 import { ScrollRail } from '../ScrollRail';
@@ -113,6 +113,8 @@ interface ListProps<T extends { id: string }> {
   emptyFiltered: string;
   /** What goes first in the filter row, like the Files page's kinds of file. */
   lead?: ReactNode;
+  /** Whether `lead` is a filter in use, which Clear all takes off too. */
+  leadOn?: boolean;
   render: (item: DayItem<T>) => ReactNode;
   menu: (item: DayItem<T>, close: () => void) => ReactNode;
   menuLabel: string;
@@ -130,7 +132,7 @@ function HeldList<T extends { id: string }>(props: ListProps<T>) {
   return <HeldDays key={search} placeKey={`${accountId} ${pathname}${search}`} {...props} />;
 }
 
-function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun, text, empty, emptyFiltered, lead, render, menu, menuLabel, placeKey }: ListProps<T> & { placeKey: string }) {
+function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun, text, empty, emptyFiltered, lead, leadOn, render, menu, menuLabel, placeKey }: ListProps<T> & { placeKey: string }) {
   const today = useToday();
   const filter = useJournalFilter();
   // A day's heading picks the days to show, as in the journal.
@@ -184,7 +186,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
       below={
         <>
           {search.field}
-          <FilterBar filter={filter} lead={lead} end={<LayoutMenu filter={filter} />} />
+          <FilterBar filter={filter} lead={lead} leadOn={leadOn} end={<LayoutMenu filter={filter} />} />
         </>
       }
     >
@@ -304,9 +306,21 @@ function LinkRow({ url, card }: { url: string; card: Card }) {
  * Every file attached to the journal's entries, as chips that open the file or download it, and a voice message (a
  * sound) as it plays in its entry, with its transcript. A file in two entries (a template's copy) shows once, with the newer.
  */
+/** Each kind of file's icon in the Type menu. */
+const FILE_KIND_ICON: Record<FileKind, IconName> = {
+  pdf: 'file',
+  document: 'note',
+  spreadsheet: 'checklist',
+  slides: 'pages',
+  audio: 'volume',
+  image: 'image',
+  video: 'video',
+  archive: 'archive',
+  other: 'attach',
+};
+
 export function FilesPage() {
   const { days: every, filter } = useLibrary<FileInfo>(fileDays);
-  const navigate = useNavigate();
   const [params] = useSearchParams();
   const kind = fileKindIn(params);
   // The switch names the kinds the filters leave, and the one picked even when they leave none of it.
@@ -324,19 +338,29 @@ export function FilesPage() {
       noun={['file', 'files']}
       text={fileText}
       empty="No files yet. Attach one to an entry with the paperclip, /file, or by dropping it in."
-      emptyFiltered={ofKind ? `No ${ofKind === 'Audio' || ofKind === 'Video' ? `${ofKind.toLowerCase()} files` : ofKind.toLowerCase()} here. Pick All above, or take a filter off.` : 'No files here match. Take a filter off above, or pick another.'}
+      emptyFiltered={ofKind ? `No ${ofKind === 'Audio' || ofKind === 'Video' ? `${ofKind.toLowerCase()} files` : ofKind.toLowerCase()} here. Pick Any type above, or take a filter off.` : 'No files here match. Take a filter off above, or pick another.'}
+      // One kind of file, a chip like the others (since 2026-12-05; before, a switch), only worth showing when there's
+      // more than one kind to tell apart.
       lead={
-        // Only worth a switch when there's more than one kind to tell apart.
         (kinds.length > 1 || kind) && (
-          <span className="segmented filter-switch" role="group" aria-label="Kind of file">
-            {[[undefined, 'All'] as const, ...kinds].map(([k, label]) => (
-              <button key={label} type="button" aria-pressed={kind === k} onClick={() => void navigate(libraryPath(FILES_PATH, filter, undefined, k), { replace: true })}>
-                {label}
-              </button>
-            ))}
-          </span>
+          <PickMenu
+            name="Type"
+            label="Kind of file"
+            title="Type"
+            value={ofKind}
+            items={() =>
+              [[undefined, 'Any type'] as const, ...kinds].map(([k, label]) => ({
+                key: k ?? 'any',
+                label,
+                icon: k && FILE_KIND_ICON[k],
+                checked: kind === k,
+                to: libraryPath(FILES_PATH, filter, undefined, k),
+              }))
+            }
+          />
         )
       }
+      leadOn={!!kind}
       render={(item) => (
         <span className="held__thing">
           {isAudio(item) ? <VoiceMessage file={item} vaultId={item.card.vaultId} /> : <FileChip file={item} vaultId={item.card.vaultId} />}

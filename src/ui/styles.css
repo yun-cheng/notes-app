@@ -124,14 +124,6 @@ h1, h2, p { margin: 0; }
 .chip > .filter-chip__value + .filter-chip__clear { margin-left: 2px; }
 button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: pointer; }
 .chip .filter-chip__clear:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
-/* The type switch: a chip-high segmented control, so it sits in the row like the chips around it. */
-.segmented.filter-switch { flex: none; padding: 2px; border: 0; border-radius: 999px; }
-.segmented.filter-switch button { min-height: 24px; padding: 0 10px; border-radius: 999px; font-size: 13px; font-weight: 400; }
-.segmented.filter-switch button[aria-pressed="true"] { font-weight: 500; }
-.segmented.filter-switch button { display: inline-flex; align-items: center; gap: 5px; }
-/* Notes, Todos and Stacks are icons, the one picked named too. */
-.segmented.filter-switch button:has(> svg:only-child) { padding: 0 8px; }
-.segmented.filter-switch button svg { flex: none; }
 /* A filter not in use is a round icon (its tooltip names it); in use it names its choice, with an × to take it off. */
 .filter-chip.is-set .filter-chip__open { padding-left: 9px; }
 .filter-chip > .filter-chip__value:has(> svg) { display: inline-flex; align-items: center; gap: 5px; padding-left: 9px; }

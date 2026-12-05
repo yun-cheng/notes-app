@@ -153,7 +153,7 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
  * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
  * Photos and Videos.
  */
-export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: ReactNode; end?: ReactNode }) {
+export function FilterBar({ filter, lead, leadOn = false, end }: { filter: StreamFilter; lead?: ReactNode; /** Whether `lead` is a filter in use, which Clear all takes off too. */ leadOn?: boolean; end?: ReactNode }) {
   const scope = useFolderScope();
   const { index, vaults, sharedInto, locked } = useCards();
   const today = useToday();
@@ -278,6 +278,9 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
         }),
       ),
   ];
+  // Everything off but what the page is: its space, the Archive, how it's shown. On Photos or Files, their Type too.
+  const cleared: StreamFilter = { sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined, across: filter.across };
+  const clearTo = onLibrary ? libraryPath(pathname, cleared) : path(cleared);
   // A todo's status narrows Todos, so it's offered once Todos is picked (on the calendar, where everything is a todo, always).
   const showTodoStatus = !onLibrary && (dated || (type === 'todo' && !filter.template));
 
@@ -376,8 +379,8 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
         </span>
       )}
       {/* As soon as any filter is on, a press takes them all off (a single one too, as its chip has no ×). */}
-      {chips.length > 0 && (
-        <Link replace className="filter-bar__clear" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined, across: filter.across })}>
+      {(chips.length > 0 || leadOn) && (
+        <Link replace className="filter-bar__clear" to={clearTo}>
           Clear all
         </Link>
       )}
@@ -411,7 +414,7 @@ function spaceActivity(
 }
 
 /** One choice in a filter chip's menu (`PickMenu`): a kind of entry, a status, a tag, a space… */
-interface PickItem {
+export interface PickItem {
   key: string;
   label: string;
   /** None for the Any… that takes the filter off; its words still line up with the rest. */
@@ -457,7 +460,7 @@ function sections(items: PickItem[]): { id: string; title?: string; items: PickI
  * On a computer it's a menu under the chip; on a phone, a sheet from the foot of the screen, with room for a long
  * list. The choices are worked out only while it's open (`items`), as it reads every entry.
  */
-function PickMenu({
+export function PickMenu({
   name,
   label,
   title,

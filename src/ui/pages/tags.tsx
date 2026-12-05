@@ -98,7 +98,7 @@ export function TagsPage() {
   };
 
   return (
-    <Page title="Tags">
+    <Page title="Tags" up="/settings">
       <Section title="Groups">
         <p className="prose-note">
           A group gathers tags under a name. In a group of one choice, like Priority, an entry takes one of its tags, and adding another swaps it. An ordered group can sort the journal.

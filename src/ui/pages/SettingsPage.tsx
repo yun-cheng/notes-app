@@ -115,7 +115,7 @@ export function SettingsGroupPage() {
     );
   }
   return (
-    <Page title={page.title} viewOnly={false}>
+    <Page title={page.title} up="/settings" viewOnly={false}>
       {page.body()}
     </Page>
   );

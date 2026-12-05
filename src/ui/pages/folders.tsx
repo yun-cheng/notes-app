@@ -32,7 +32,7 @@ export function FoldersPage() {
       .catch(() => toast("Couldn't save folders."));
   };
   return (
-    <Page title="Folders" viewOnly={false}>
+    <Page title="Folders" up="/vaults" viewOnly={false}>
       <div className="list">
         <Link className="row row--link row--add" to="/folders/new">
           <span className="row__icon">
@@ -124,7 +124,7 @@ export function FolderPage() {
   };
 
   return (
-    <Page title={folder ? folder.name : 'New folder'} viewOnly={false}>
+    <Page title={folder ? folder.name : 'New folder'} up="/folders" viewOnly={false}>
       <form className="folder-dialog" onSubmit={submit}>
         <input
           className="text-input"

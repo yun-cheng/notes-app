@@ -145,7 +145,7 @@ export function VaultsPage() {
   const { vaults, locked, chatFolders } = useCards();
   const spaces = vaults.filter((v) => !(v.hidden && locked.has(v.id))).length;
   return (
-    <Page title="Spaces and folders" viewOnly={false}>
+    <Page title="Spaces and folders" up="/settings" viewOnly={false}>
       <div className="list">
         <Link className="row row--link" to="/vaults/spaces">
           <span className="row__icon">
@@ -177,7 +177,7 @@ export function SpacesListPage() {
   const words = query.trim().toLowerCase();
   const shown = vaults.filter((v) => !(v.hidden && locked.has(v.id)) && (!words || v.name.toLowerCase().includes(words)));
   return (
-    <Page title="Spaces" viewOnly={false}>
+    <Page title="Spaces" up="/vaults" viewOnly={false}>
       <input className="text-input list-search" type="search" value={query} placeholder="Search spaces" aria-label="Search spaces" onChange={(e) => setQuery(e.target.value)} />
       <div className="list">
         {!words && (
@@ -230,7 +230,7 @@ export function SpacesListPage() {
 /** A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. */
 export function NewSpacePage() {
   return (
-    <Page title="New space" viewOnly={false}>
+    <Page title="New space" up="/vaults/spaces" viewOnly={false}>
       <CreateVaultForm />
     </Page>
   );
@@ -239,7 +239,7 @@ export function NewSpacePage() {
 /** A hidden space, out of the app until its PIN is typed here. */
 export function HiddenSpacePage() {
   return (
-    <Page title="Open a hidden space" viewOnly={false}>
+    <Page title="Open a hidden space" up="/vaults/spaces" viewOnly={false}>
       <p className="prose-note">A hidden space stays out of the app until its PIN is entered here.</p>
       <UnlockHiddenForm />
     </Page>
@@ -796,6 +796,7 @@ export function VaultPage() {
   return (
     <Page
       back={fromSpace ? spaceBack : undefined}
+      up="/vaults/spaces"
       // Named as the space's other pages are: "Work · Archive", "Work · Settings".
       title={`${vault.name} · Settings`}
       actions={

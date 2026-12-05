@@ -1045,6 +1045,10 @@ button.tag-scope { max-width: 12em; overflow: hidden; text-overflow: ellipsis; w
   background: var(--surface); border-top: 1px solid var(--line);
 }
 .page--spaces .filters .nav-item { padding: 8px 10px; font-size: 15px; }
+/* More's places, a list of their own here: rows a finger's height, as the spaces' and Settings' are, in the text's
+   colour rather than the sidebar's grey. */
+.page--spaces .filters nav[aria-label="More"] .nav-item { min-height: 52px; gap: 14px; padding: 10px 12px; font-size: 17px; color: var(--text); border-radius: 10px; }
+.page--spaces .filters nav[aria-label="More"] .nav-item__count { font-size: 15px; }
 /* The phone's Account tab: who's signed in and the others to switch to, then the settings, as their page has them. */
 .settings-groups { margin-top: 12px; }
 .row--danger .row__title, .row--danger .row__icon { color: var(--alert); }

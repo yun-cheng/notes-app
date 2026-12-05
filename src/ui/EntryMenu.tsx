@@ -13,6 +13,7 @@ import { ColorSwatches } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
 import { useSelection } from './selection';
 import { ShareDialog } from './ShareDialog';
+import { PlacePicker } from './PlacePicker';
 import { DuePanel } from './TodoDue';
 import { TagPicker } from './components';
 import { useCanRestore, useInTrash, usePermissions, useViewOnly } from './viewOnly';
@@ -71,6 +72,9 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
   const [link, setLink] = useState<string | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [placing, setPlacing] = useState(false);
+  const { repo } = useCards();
+  const { said } = useUndo();
 
   const onContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
     if (e.shiftKey || (e.target instanceof Element && e.target.closest('input, textarea, select'))) return;
@@ -105,7 +109,7 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
             ) : words ? (
               <TextMenu card={card} words={words.text} end={words.end} at={at} onClose={() => setAt(null)} />
             ) : (
-              <EntryMenu card={card} at={at} extras={extras} onShare={() => setSharing(true)} onClose={() => setAt(null)} />
+              <EntryMenu card={card} at={at} extras={extras} onShare={() => setSharing(true)} onPlace={() => setPlacing(true)} onClose={() => setAt(null)} />
             )}
           </Shield>,
           document.body,
@@ -117,6 +121,17 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
           </Shield>,
           document.body,
         )}
+      {placing && (
+        <PlacePicker
+          initial={card.location}
+          onSave={(location) => {
+            const action = repo.action();
+            void repo.update(card.id, { location });
+            said(location ? 'Location saved' : 'Location removed', action);
+          }}
+          onClose={() => setPlacing(false)}
+        />
+      )}
     </>
   );
   return { onContextMenu, view };
@@ -127,6 +142,8 @@ interface MenuProps {
   at: Point;
   extras: MenuExtras;
   onShare: () => void;
+  /** Where it was written, set or moved on a map (`PlacePicker`). */
+  onPlace: () => void;
   onClose: () => void;
 }
 
@@ -274,7 +291,7 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 }
 
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
-function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
+function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const { repo, index } = useCards();
   const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | null>(null);
   const movable = useCanChangeVaults(card);
@@ -495,6 +512,9 @@ function EntryMenu({ card, at, extras, onShare, onClose }: MenuProps) {
                   Due date…
                 </Item>
               )}
+              <Item icon="location" onClick={run(onPlace)}>
+                {card.location ? 'Location…' : 'Add location…'}
+              </Item>
               <Item icon={to} onClick={run(() => actions.retype(card.id, to))}>
                 {to === 'todo' ? 'Make it a todo' : 'Make it a note'}
               </Item>

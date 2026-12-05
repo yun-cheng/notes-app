@@ -2093,3 +2093,19 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .map-pin:hover, .map-pin:focus-visible { z-index: 2; transform: scale(1.08); }
 .map-pin.is-ringed { z-index: 3; outline: 3px solid var(--accent); outline-offset: 2px; }
 .maplibregl-ctrl-attrib { font-size: 11px; }
+
+/* Where an entry was written, set or moved by hand on a map (since 2026-12-05). The chip's name opens it. */
+.location-chip__edit { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.location-chip__edit:hover span { text-decoration: underline; }
+.location-chip__out { display: inline-grid; place-items: center; margin-left: 2px; color: var(--muted); }
+.place-picker { max-width: 640px; }
+.place-picker__find { position: relative; }
+.place-picker__find input { width: 100%; box-sizing: border-box; }
+.place-picker__found { position: absolute; z-index: 3; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
+.place-picker__found button { width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.place-picker__found button:hover, .place-picker__found button:focus-visible { background: var(--sunken); }
+.place-picker__stage { position: relative; height: min(52dvh, 420px); overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: light-dark(#eceae4, #1b1f1e); }
+.place-picker__stage > .place-picker__map { position: absolute; inset: 0; }
+.place-picker__name { margin: 0; }
+.place-picker__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.map-pin--picked { cursor: grab; }

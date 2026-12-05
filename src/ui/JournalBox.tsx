@@ -17,6 +17,8 @@ import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation } from '../domain/content';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
+import { PlacePicker } from './PlacePicker';
+import { usePlaceName } from './placeNames';
 import { useCards, useToday } from '../state/CardsContext';
 import { linkTitle } from '../domain/cardIndex';
 import { clipboardProps, titleResolver } from './editor/clipboardStyle';
@@ -102,6 +104,9 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const [saving, setSaving] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
+  // Where it's written, picked on a map instead of where the device is (`PlacePicker`).
+  const [placing, setPlacing] = useState(false);
+  const placeName = usePlaceName(location);
   const [locating, setLocating] = useState(false);
   const [slowUntil, setSlowUntil] = useState<number>(0);
   const [nowSec, setNowSec] = useState(() => Date.now());
@@ -394,8 +399,10 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       {(locating || location) && (
         <div className="composer__chips">
           <span className="location-chip">
-            <Icon name="location" size={14} />
-            <span>{locating ? 'Getting location…' : formatLocation(location!)}</span>
+            <button type="button" className="location-chip__edit" title="Change where it's written" disabled={locating} onClick={() => setPlacing(true)}>
+              <Icon name="location" size={14} />
+              <span>{locating ? 'Getting location…' : (location!.label?.trim() || placeName || formatLocation(location!))}</span>
+            </button>
             {location && !locating && (
               <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => setLocation(null)}>
                 <Icon name="close" size={12} />
@@ -404,6 +411,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
           </span>
         </div>
       )}
+      {placing && <PlacePicker initial={location} onSave={setLocation} onClose={() => setPlacing(false)} />}
       {slowSeconds > 0 && (
         <div className="composer__slow" role="status">
           {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatDuration(slowSeconds)}`}
@@ -485,6 +493,19 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
                 >
                   <Icon name="location" size={18} />
                   <span>{location ? 'Update location' : 'Current location'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="composer__menu-item"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPlusOpen(false);
+                    setPlacing(true);
+                  }}
+                >
+                  <Icon name="map" size={18} />
+                  <span>Choose on map</span>
                 </button>
               </div>
             </div>

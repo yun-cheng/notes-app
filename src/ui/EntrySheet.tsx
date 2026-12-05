@@ -7,6 +7,7 @@ import { useCards } from '../state/CardsContext';
 import { useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { Comments } from './Comments';
 import { usePlaceName } from './placeNames';
+import { PlacePicker } from './PlacePicker';
 import { ReactionsRow } from './Reactions';
 import { Backlinks, Empty, TagChips, TagPicker, TitleField, useDeleteCard, VaultField } from './components';
 import { NotHere } from './NotHere';
@@ -90,6 +91,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
   const can = may(card);
   // Where it was written, named on the device when it has no name of its own.
   const placeName = usePlaceName(card.location && !card.location.label?.trim() ? card.location : null);
+  const [placing, setPlacing] = useState(false);
   const remove = useDeleteCard();
   const { copy, archive } = useEntryActions();
   const saveAsTemplate = useSaveAsTemplate();
@@ -211,10 +213,22 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       {card.location && (
         <div className="note-sheet__location">
           <span className="location-chip">
-            <a href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" title="Open in Maps">
-              <Icon name="location" size={14} />
-              <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
-            </a>
+            {can.edit ? (
+              <>
+                <button type="button" className="location-chip__edit" title="Change where it was written" onClick={() => setPlacing(true)}>
+                  <Icon name="location" size={14} />
+                  <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
+                </button>
+                <a className="location-chip__out" href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" aria-label="Open in Maps" title="Open in Maps">
+                  <Icon name="open" size={12} />
+                </a>
+              </>
+            ) : (
+              <a href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" title="Open in Maps">
+                <Icon name="location" size={14} />
+                <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
+              </a>
+            )}
             {can.edit && (
               <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => void repo.update(card.id, { location: null })}>
                 <Icon name="close" size={12} />
@@ -223,6 +237,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
           </span>
         </div>
       )}
+      {placing && <PlacePicker initial={card.location} onSave={(location) => void repo.update(card.id, { location })} onClose={() => setPlacing(false)} />}
       <ReactionsRow card={card} look="sheet" />
       {isStack(card) && !onBack && <StackList stack={card} />}
       <Comments card={card} focus={comments} />

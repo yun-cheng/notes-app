@@ -6,6 +6,7 @@ import { toMarkdown } from './markdown';
 import { modernCard } from './payload';
 import { isRepeat, repeatWord } from './repeat';
 import { isDateKey, isTimeKey } from './dates';
+import { isMediaKind } from './mediaEntry';
 import { CARD_TYPES, isCardColor, type Card, type NoteCard, type Vault } from './types';
 
 export interface MarkdownFile {
@@ -103,6 +104,8 @@ function isCard(value: unknown): value is Card {
     !optional(c.reactions, (r) => r === null || (typeof r === 'object' && !Array.isArray(r) && Object.values(r).every(isStrings))) ||
     !optional(c.position, (n) => typeof n === 'number' && Number.isFinite(n)) ||
     !optional((c as Partial<NoteCard>).stack, (s) => c.type === 'note' && isStrings(s)) ||
+    !optional((c as Partial<NoteCard>).media, (m) => c.type === 'note' && (m === null || isMediaKind(m))) ||
+    !optional((c as Partial<NoteCard>).batch, (b) => c.type === 'note' && (b === null || typeof b === 'string')) ||
     !optional(c.back, (b) => b === null || isDocNode(b)) ||
     !optional(c.pages, (pages) => pages === null || (Array.isArray(pages) && pages.every(isDocNode))) ||
     !CARD_TYPES.includes(c.type as Card['type'])

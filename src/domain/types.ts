@@ -106,6 +106,9 @@ interface CardCommon extends CardEnvelope {
   pinnedAt?: number | null;
 }
 
+/** The kind of a pure media entry (one photo, video, voice message or file, with optional caption). */
+export type MediaKind = 'photo' | 'video' | 'audio' | 'file';
+
 export interface NoteCard extends CardCommon {
   type: 'note';
   /**
@@ -113,6 +116,16 @@ export interface NoteCard extends CardCommon {
    * See `stacks.ts`.
    */
   stack?: string[];
+  /**
+   * Set on a pure photo, video, voice or file entry (since 2026-12-06): shown as a frameless media bubble in the
+   * stream, opened straight in its viewer, and managed as its own item. See `mediaEntry.ts`.
+   */
+  media?: MediaKind | null;
+  /**
+   * Shared ID across pure photo/video entries sent together in one batch, so the stream groups consecutive ones into
+   * a single collage bubble while each stays its own independent entry.
+   */
+  batch?: string | null;
 }
 /** How a todo comes back: every N days, weeks, months or years, or every weekday (Monday to Friday, `every` 1). */
 export type RepeatUnit = 'day' | 'week' | 'month' | 'year' | 'weekday';

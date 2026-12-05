@@ -33,9 +33,19 @@ export function plainText(content: JSONNode, titleOf?: (id: string, label: strin
   return parts.join('').replace(/\s+/g, ' ').trim();
 }
 
-/** The title, or for a card without one, its first line of text; a stack with neither is a Stack. */
+/** The title, or for a card without one, its first line of text; a pure media entry names itself, a stack is Stack. */
 export function displayTitle(card: Card): string {
-  return card.title.trim() || firstLine(card.content) || (card.type === 'note' && Array.isArray(card.stack) ? 'Stack' : 'Untitled');
+  const title = card.title.trim() || firstLine(card.content);
+  if (title) return title;
+  if (card.type === 'note' && Array.isArray(card.stack)) return 'Stack';
+  if (card.type === 'note' && card.media) {
+    if (card.media === 'photo') return 'Photo';
+    if (card.media === 'audio') return 'Voice message';
+    const file = fileAttachments(card.content)[0];
+    if (file?.name && file.name !== 'Untitled') return file.name;
+    return card.media === 'video' ? 'Video' : 'File';
+  }
+  return 'Untitled';
 }
 
 const FIRST_LINE_MAX = 80;

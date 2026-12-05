@@ -1,0 +1,232 @@
+import { cardPages, fileAttachments, isAudio, isVideo, mediaItems, plainText, type FileInfo, type Media } from './content';
+import type { Entry } from './entry';
+import type { StreamItem } from './stream';
+import type { Card, JSONNode, MediaKind, NoteCard } from './types';
+
+export const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio', 'file'];
+export const isMediaKind = (v: unknown): v is MediaKind => typeof v === 'string' && (MEDIA_KINDS as readonly string[]).includes(v);
+
+/** Plain caption limit for a pure media entry; longer prose stays a regular note with inline attachments. */
+const MAX_CAPTION_CHARS = 280;
+const MAX_CAPTION_PARAGRAPHS = 2;
+
+function nodeMediaKind(node: JSONNode): MediaKind | null {
+  if (node.type === 'photo' && typeof node.attrs?.id === 'string') return 'photo';
+  if (node.type === 'file' && typeof node.attrs?.id === 'string') {
+    const mime = typeof node.attrs.mime === 'string' ? node.attrs.mime : null;
+    if (isVideo({ mime })) return 'video';
+    if (isAudio({ mime })) return 'audio';
+    return 'file';
+  }
+  return null;
+}
+
+function paragraphText(node: JSONNode): string {
+  const parts: string[] = [];
+  const visit = (n: JSONNode) => {
+    if (n.type === 'text' && n.text) parts.push(n.text);
+    else if (n.type === 'hardBreak') parts.push('\n');
+    n.content?.forEach(visit);
+  };
+  visit(node);
+  return parts.join('').trim();
+}
+
+function hasCardLink(node: JSONNode): boolean {
+  if (node.type === 'cardLink') return true;
+  return !!node.content?.some(hasCardLink);
+}
+
+/**
+ * Inspects a note's blocks to see if it fits the pure media entry shape (1 attachment plus an optional short plain
+ * caption, with no rich note blocks or extra pages). Returns its media kind, or null for a normal note.
+ */
+export function detectPureMediaKind(content: JSONNode, title = '', pages?: readonly JSONNode[] | null): MediaKind | null {
+  if (title.trim() || pages?.length) return null;
+  const blocks = content.content ?? [];
+  let kind: MediaKind | null = null;
+  let attachments = 0;
+  let captionParas = 0;
+  let captionChars = 0;
+  for (const block of blocks) {
+    const k = nodeMediaKind(block);
+    if (k) {
+      attachments++;
+      if (attachments > 1) return null;
+      kind = k;
+      continue;
+    }
+    if (block.type !== 'paragraph' || hasCardLink(block)) return null;
+    const text = paragraphText(block);
+    if (!text) continue;
+    captionParas++;
+    captionChars += text.length;
+    if (captionParas > MAX_CAPTION_PARAGRAPHS || captionChars > MAX_CAPTION_CHARS) return null;
+  }
+  return attachments === 1 ? kind : null;
+}
+
+/**
+ * The kind of a pure photo, video, voice or file entry, or null for a regular note, todo, stack, template or tag.
+ * Also falls back to null if a pure media entry was edited into a richer note (headings, extra pages, more attachments).
+ */
+export function mediaKindOf(card: Card | undefined): MediaKind | null {
+  if (!card || card.type !== 'note' || !isMediaKind(card.media) || Array.isArray(card.stack) || card.template) return null;
+  return detectPureMediaKind(card.content, card.title, cardPages(card));
+}
+
+export const isPureMedia = (card: Card | undefined): card is NoteCard => mediaKindOf(card) !== null;
+
+/** The caption text of a pure media entry (excluding any voice transcript), or empty string if none. */
+export function mediaCaption(card: Card): string {
+  const lines = (card.content.content ?? [])
+    .filter((b) => b.type === 'paragraph')
+    .map(paragraphText)
+    .filter(Boolean);
+  return lines.join('\n');
+}
+
+export type PureMediaPayload =
+  | { kind: 'photo'; media: Media }
+  | { kind: 'video'; media: Media; file: FileInfo }
+  | { kind: 'audio' | 'file'; file: FileInfo };
+
+/** The single attachment held by a pure media entry, or null if `card` isn't one. */
+export function pureMediaPayload(card: Card): PureMediaPayload | null {
+  const kind = mediaKindOf(card);
+  if (!kind) return null;
+  if (kind === 'photo') {
+    const media = mediaItems(card.content)[0];
+    return media && !media.video ? { kind: 'photo', media } : null;
+  }
+  const file = fileAttachments(card.content)[0];
+  if (!file) return null;
+  if (kind === 'video') {
+    const media = mediaItems(card.content)[0];
+    return media?.video ? { kind: 'video', media, file } : null;
+  }
+  return { kind, file };
+}
+
+/** A sensible label for a pure media entry when it has no caption ("Photo", "Video", "Voice message", or file name). */
+export function mediaDefaultTitle(card: Card): string | null {
+  const kind = mediaKindOf(card);
+  if (!kind) return null;
+  if (kind === 'photo') return 'Photo';
+  if (kind === 'audio') return 'Voice message';
+  const file = fileAttachments(card.content)[0];
+  if (file?.name && file.name !== 'Untitled') return file.name;
+  return kind === 'video' ? 'Video' : 'File';
+}
+
+/**
+ * Turns media-only composer entries into pure photo, video, voice or file entries. Sending several photos/videos at
+ * once splits into one entry per photo/video sharing a `batch` ID (so the stream groups them into a single collage
+ * bubble while each photo stays independently editable, movable and deletable); rich notes stay notes as written.
+ */
+export function splitPureMediaEntries(entries: readonly Entry[], newBatchId: () => string): Entry[] {
+  const out: Entry[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== 'note' || entry.title.trim() || entry.pages?.length || entry.template) {
+      out.push(entry);
+      continue;
+    }
+    const blocks = entry.content.content ?? [];
+    const attachments: { node: JSONNode; kind: MediaKind }[] = [];
+    const caption: JSONNode[] = [];
+    let rich = false;
+    let captionChars = 0;
+    for (const block of blocks) {
+      const k = nodeMediaKind(block);
+      if (k) {
+        attachments.push({ node: block, kind: k });
+        continue;
+      }
+      if (block.type !== 'paragraph' || hasCardLink(block)) {
+        rich = true;
+        break;
+      }
+      const text = paragraphText(block);
+      if (!text) continue;
+      caption.push(block);
+      captionChars += text.length;
+      if (caption.length > MAX_CAPTION_PARAGRAPHS || captionChars > MAX_CAPTION_CHARS) {
+        rich = true;
+        break;
+      }
+    }
+    if (rich || attachments.length === 0) {
+      out.push(entry);
+      continue;
+    }
+    if (attachments.length === 1) {
+      const { node, kind } = attachments[0];
+      out.push({ ...entry, media: kind, content: { type: 'doc', content: [node, ...caption] } });
+      continue;
+    }
+    const allVisual = attachments.every((a) => a.kind === 'photo' || a.kind === 'video');
+    const batch = allVisual ? newBatchId() : undefined;
+    attachments.forEach(({ node, kind }, i) => {
+      out.push({
+        ...entry,
+        id: i === 0 ? entry.id : undefined,
+        media: kind,
+        ...(batch ? { batch } : {}),
+        content: { type: 'doc', content: i === 0 ? [node, ...caption] : [node] },
+      });
+    });
+  }
+  return out;
+}
+
+export type StreamUnit =
+  | { kind: 'single'; item: StreamItem; start: number }
+  | { kind: 'batch'; batch: string; items: StreamItem[]; start: number };
+
+/**
+ * Groups consecutive stream items on the same day that are pure photo/video entries sharing a `batch` ID (same space
+ * and author) into a single collage unit. A batch left with only one item shows as a normal single photo/video.
+ */
+export function groupMediaBatches(items: readonly StreamItem[], firstIndex = 0): StreamUnit[] {
+  const units: StreamUnit[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const item = items[i];
+    const kind = mediaKindOf(item.card);
+    const batch = item.card.type === 'note' ? item.card.batch : undefined;
+    if (batch && (kind === 'photo' || kind === 'video')) {
+      const run: StreamItem[] = [item];
+      let j = i + 1;
+      while (j < items.length) {
+        const next = items[j];
+        const nextKind = mediaKindOf(next.card);
+        if (
+          next.card.type === 'note' &&
+          next.card.batch === batch &&
+          (nextKind === 'photo' || nextKind === 'video') &&
+          next.card.vaultId === item.card.vaultId &&
+          next.card.author?.id === item.card.author?.id
+        ) {
+          run.push(next);
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (run.length > 1) {
+        units.push({ kind: 'batch', batch, items: run, start: firstIndex + i });
+        i = j;
+        continue;
+      }
+    }
+    units.push({ kind: 'single', item, start: firstIndex + i });
+    i++;
+  }
+  return units;
+}
+
+/** Whether a pure media entry's body has any caption text besides its attachment. */
+export const hasMediaCaption = (card: Card) => mediaCaption(card).length > 0;
+
+/** Plain text search fallback: caption text (already indexed by `plainText`). */
+export const hasPureText = (card: Card) => plainText(card.content).length > 0;

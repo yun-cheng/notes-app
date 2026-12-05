@@ -11,6 +11,7 @@ import { diaryVault, quickNotesVault } from '../domain/access';
 import { formatDuration, isVaultAdmin } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
+import { splitPureMediaEntries } from '../domain/mediaEntry';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
@@ -190,7 +191,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       return;
     }
     const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
-    let entries = entriesFromDoc(editor.getJSON() as JSONNode, day);
+    let entries = splitPureMediaEntries(entriesFromDoc(editor.getJSON() as JSONNode, day), () => crypto.randomUUID());
     if (!entries.length && loc) {
       entries = [
         editor.isActive('taskList')

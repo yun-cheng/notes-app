@@ -1,7 +1,7 @@
 import { addDays, isDateKey, parseDateKey, parseTime } from './dates';
 import { fileAttachments, inlineText, photoIds, textToDoc } from './content';
 import { firstDue, parseRepeat } from './repeat';
-import type { JSONNode, Repeat } from './types';
+import type { JSONNode, MediaKind, Repeat } from './types';
 
 /**
  * What the composer turns typed text into. Everything is written in one stream, and markers in the text decide
@@ -36,6 +36,10 @@ export interface Entry {
   createdAt?: number;
   /** An imported template. */
   template?: boolean;
+  /** A pure photo, video, voice or file entry (`mediaEntry.ts`). */
+  media?: MediaKind;
+  /** Shared batch ID across pure photo/video entries sent together so the stream groups them into a collage. */
+  batch?: string;
 }
 
 /** `[] `, `[ ] `, `[x] ` or `TODO ` at the start of a line. A space after the brackets is optional. */

@@ -137,7 +137,7 @@ export function useSaveEntries() {
         author,
         replyTo: i === 0 ? opts.replyTo : undefined,
       };
-      if (entry.kind === 'note') return repo.createNote(common);
+      if (entry.kind === 'note') return repo.createNote({ ...common, media: entry.media, batch: entry.batch });
       const due = entry.due ?? opts.due ?? null;
       return repo.createTodo({ ...common, due, start: entry.start, dueTime: entry.dueTime, repeat: entry.repeat, done: entry.done, waiting: opts.waiting });
     });

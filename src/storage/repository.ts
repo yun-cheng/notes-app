@@ -1,5 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
-import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
+import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type MediaKind, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
 import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, spaceName, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
@@ -412,7 +412,9 @@ export class CardRepository {
 
   /** `createdAt` writes it on another day than today. */
   /** With `stack`, a stack of those entries; with `template`, a template. */
-  createNote(init: { id?: string; title?: string; content?: JSONNode; pages?: JSONNode[]; stack?: string[]; tags?: string[]; vaultId?: string; createdAt?: number } & EntryExtras = {}): Promise<Card> {
+  createNote(
+    init: { id?: string; title?: string; content?: JSONNode; pages?: JSONNode[]; stack?: string[]; media?: MediaKind | null; batch?: string | null; tags?: string[]; vaultId?: string; createdAt?: number } & EntryExtras = {},
+  ): Promise<Card> {
     const id = init.id ?? this.newId();
     const action = this.acting();
     return this.enqueue(async () =>
@@ -425,6 +427,8 @@ export class CardRepository {
           tags: init.tags ?? [],
           ...(init.pages?.length ? { pages: init.pages } : {}),
           ...(init.stack ? { stack: init.stack } : {}),
+          ...(init.media ? { media: init.media } : {}),
+          ...(init.batch ? { batch: init.batch } : {}),
           ...extras(init),
         },
         action,

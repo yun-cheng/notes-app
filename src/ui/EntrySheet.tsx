@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import { displayTitle, formatLocation, locationMapUrl, storedPages, withoutPage, withPage } from '../domain/content';
+import { cardPages, displayTitle, formatLocation, locationMapUrl, storedPages, withoutPage, withPage } from '../domain/content';
+import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
 import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -162,7 +163,12 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
               />
             </label>
           )}
-          <TitleField value={card.title} autoFocus={focusTitle} readOnly={!can.edit} onSave={(title) => void repo.update(card.id, { title })} />
+          <TitleField
+            value={card.title}
+            autoFocus={focusTitle}
+            readOnly={!can.edit}
+            onSave={(title) => void repo.update(card.id, { title, ...(card.type === 'note' && card.media && title.trim() ? { media: null, batch: null } : {}) })}
+          />
         </div>
       )}
       {behind > 0 && (
@@ -198,7 +204,16 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
           autofocus={onBack ? can.edit : focusBody}
           placeholder={onBack ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
           // A blank page is skipped in the bubble, and one at the end is taken off.
-          onChange={(content) => void repo.update(card.id, onBack ? withPage(card, page - 1, content) : { content })}
+          onChange={(content) => {
+            if (onBack) {
+              const patch = withPage(card, page - 1, content);
+              void repo.update(card.id, { ...patch, ...(card.type === 'note' && card.media && patch.pages?.length ? { media: null, batch: null } : {}) });
+              return;
+            }
+            const prevMedia = card.type === 'note' ? card.media : undefined;
+            const nextMedia = prevMedia ? detectPureMediaKind(content, card.title, cardPages(card)) : undefined;
+            void repo.update(card.id, { content, ...(nextMedia !== undefined && nextMedia !== prevMedia ? { media: nextMedia, ...(nextMedia ? {} : { batch: null }) } : {}) });
+          }}
         />
       </div>
       {tagging && can.edit ? (

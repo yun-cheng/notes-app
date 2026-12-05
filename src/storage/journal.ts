@@ -1,4 +1,4 @@
-import type { CardColor, CardLocation, JSONNode, PreviewStyle, Repeat } from '../domain/types';
+import type { CardColor, CardLocation, JSONNode, MediaKind, PreviewStyle, Repeat } from '../domain/types';
 
 export interface CardPatch {
   /** Turns a note into a todo or back. See `retype.ts`. */
@@ -32,6 +32,10 @@ export interface CardPatch {
   back?: JSONNode | null;
   /** A stack's entries, in order. */
   stack?: string[];
+  /** A pure media entry's kind; null promotes it back to a regular note. */
+  media?: MediaKind | null;
+  /** Shared batch ID across grouped pure photo/video entries; null ungroups it. */
+  batch?: string | null;
   template?: boolean;
   /** Every reaction, as `toggleReaction` leaves them; null takes the last off. */
   reactions?: Record<string, string[]> | null;

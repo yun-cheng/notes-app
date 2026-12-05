@@ -160,7 +160,8 @@ function JournalStream() {
       .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
   }, [vault, vaultLocked, filter.archived, filter.template, filter.board, index.live, sharedInto]);
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
-  const search = usePageSearch({ placeholder: 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
+  // The field takes the title's place, so it names the space it searches.
+  const search = usePageSearch({ placeholder: vault && !filter.archived && !filter.template ? `Search ${vault.name}` : 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
   const { words, found } = search;
   // Worked out again only when the cards, the filter, the day or what's found change: not on every redraw, a
   // keystroke in the search field that finds the same entries or a pick included.
@@ -307,9 +308,9 @@ function JournalStream() {
           </>
         }
         actions={selecting ? pickingActions : actions}
+        search={search.field}
         below={
           <>
-            {search.field}
             <FilterBar
               filter={filter}
               end={

@@ -184,9 +184,9 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
           <SpaceMenuFor filter={filter} />
         </>
       }
+      search={search.field}
       below={
         <>
-          {search.field}
           <FilterBar filter={filter} lead={lead} leadOn={leadOn} end={<LayoutMenu filter={filter} />} />
         </>
       }

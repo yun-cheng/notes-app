@@ -271,9 +271,9 @@ export function PhotosPage() {
           </>
         )
       }
+      search={search.field}
       below={
         <>
-        {search.field}
         <FilterBar
           filter={filter}
           // Photos or videos alone, a chip like the others (since 2026-12-05; before, a switch of All, Photos and Videos).

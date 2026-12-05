@@ -32,6 +32,7 @@ export function Page({
   title,
   back,
   up,
+  search,
   className,
   actions,
   below,
@@ -48,6 +49,11 @@ export function Page({
    * nothing else leads back, and goes there when the page wasn't opened from inside the app.
    */
   up?: string;
+  /**
+   * The page's search field while it's open (`usePageSearch`): in the title's place, as a phone's apps put it, so
+   * nothing under the bar moves (since 2026-12-05; before, a row of its own under the title).
+   */
+  search?: ReactNode;
   /** The phone's first page, the list of spaces, which has no way back. */
   home?: boolean;
   /** Added to the page's own, for what it is (a space). */
@@ -71,9 +77,9 @@ export function Page({
   }, []);
   return (
     <div className={`page page--headed${className ? ` ${className}` : ''}`} ref={page}>
-      <header className={`page__head${below ? ' page__head--below' : ''}`} ref={head}>
+      <header className={`page__head${below ? ' page__head--below' : ''}${search ? ' is-searching' : ''}`} ref={head}>
         {back ?? (!home && <PhoneBack up={up} />)}
-        <h1>{title}</h1>
+        {search || <h1>{title}</h1>}
         <DemoTag />
         <SyncBadge />
         {viewOnly && <ViewOnlyToggle />}

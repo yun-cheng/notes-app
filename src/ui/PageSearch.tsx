@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 
 /**
  * Searching in place on a page (the journal, Links, Files): a button for its title bar, which `/` presses too when
- * nothing's being typed into, and a field under the title. What's typed narrows the page as it's typed; `found` is
+ * nothing's being typed into, and a field that takes the title's place while it's open (`Page`'s `search`). What's typed narrows the page as it's typed; `found` is
  * the entries with all its words (as the Search page finds them), null while there are none to look for. Each
  * change of words shows the page from where it starts: the foot (`fromFoot`, the journal in written order) or the top.
  */
@@ -44,7 +44,8 @@ export function usePageSearch({ placeholder, fromFoot = false, off = false }: { 
   }, [words]);
 
   const shown = query !== null && !off;
-  const button = off ? null : (
+  // While the field is open, in the title's place, its × closes it: the button would say the same twice.
+  const button = off || shown ? null : (
     <button
       type="button"
       className={`icon-btn${shown ? ' is-active' : ''}`}

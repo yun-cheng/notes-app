@@ -140,9 +140,9 @@ export function TimelinePage() {
           <SpaceMenuFor filter={filter} />
         </>
       }
+      search={search.field}
       below={
         <>
-          {search.field}
           <FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />
         </>
       }

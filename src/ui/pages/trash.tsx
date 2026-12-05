@@ -87,9 +87,9 @@ export function TrashPage() {
               </>
             )
           }
+          search={search.field}
           below={
             <>
-              {search.field}
               <FilterBar filter={filter} />
             </>
           }

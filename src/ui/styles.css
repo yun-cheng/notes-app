@@ -85,6 +85,10 @@ h1, h2, p { margin: 0; }
 /* A page's search (`PageSearch.tsx`), a row of the title bar above the filters. */
 .page-search { display: flex; align-items: center; gap: 8px; margin: 0 16px 8px; padding: 0 4px 0 12px; min-height: 40px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; color: var(--muted); }
 .page-search:focus-within { border-color: var(--accent); }
+/* In the title bar, in the title's place: as tall as the bar's buttons. */
+.page__head > .page-search { flex: 1; min-width: 0; margin: 0; min-height: 40px; }
+/* On a phone, searching has the bar to itself, but for the way back and the field's ×, as a phone's apps do. */
+@media (max-width: 859px) { .page__head.is-searching > :is(.demo-tag, .sync-menu, .view-only-toggle, .page__actions) { display: none; } }
 .page-search input { flex: 1; min-width: 0; min-height: 38px; border: 0; background: none; outline: none; color: var(--text); font: inherit; }
 .page-search input::-webkit-search-cancel-button { display: none; }
 .page-search__close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 7px; color: var(--muted); }

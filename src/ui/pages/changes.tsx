@@ -173,9 +173,9 @@ export function ChangesPage() {
       back={back}
       title={title}
       actions={actions}
+      search={search.field}
       below={
         <>
-          {search.field}
           <FilterBar filter={filter} />
         </>
       }

@@ -28,6 +28,7 @@ import { Drafts, forgetDrafts } from './drafts';
 import { sealComments } from './sealedComments';
 import { finishEncrypting } from './encrypting';
 import { Unsynced } from './unsynced';
+import { setNotifyDefaultLocal } from './notifyDefault';
 
 /** Each account has its own database and journal, so accounts on one browser stay apart. */
 export function openAccountStorage(accountId: string) {
@@ -65,6 +66,7 @@ function openAccount(accountId: string) {
   const { store, repo, keyring } = openAccountStorage(accountId);
   const engine = new SyncEngine(repo, httpTransport(() => repo.deviceId()));
   repo.onChange = () => engine.schedule();
+  engine.onNotifyDefault = (mode) => setNotifyDefaultLocal(accountId, mode);
   const keys: VaultKeyHooks = {
     unlock: async (vault, pin) => {
       const key = vault.encryption && (await unlockWithPin(vault.encryption, pin, vault.id));

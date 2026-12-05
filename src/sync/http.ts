@@ -8,6 +8,7 @@ import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
 import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
+import type { NotifyMode } from '../domain/notifications';
 export type { VaultPeople } from './protocol';
 
 let requestAccount: string | null = null;
@@ -139,6 +140,9 @@ export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; def
   const res = await request<AiAppsResponse>('/ai/apps');
   return { apps: res.apps, default_access: res.default_access ?? 'off' };
 };
+
+/** The account's default for its shared spaces' notifications. */
+export const updateNotifyDefault = (mode: NotifyMode) => request<{ mode: NotifyMode }>('/notify-default', { method: 'PUT', body: JSON.stringify({ mode }) });
 
 export const updateAiDefaultAccess = (default_access: AiAccess) =>
   request<{ default_access: AiAccess; vaults: Vault[] }>('/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access }) });

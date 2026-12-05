@@ -597,10 +597,11 @@ export function useNewNote() {
   const quick = quickNotesVault(vaults, accountId)?.id;
   return async (tags: string[] = [], vaultId?: string) => {
     if (viewOnly) return toast(VIEW_ONLY_NOTE);
-    // With Add location on, where the device is: known already, or added once found, so the note opens at once.
-    const place = placeNow();
-    const card = await repo.createNote({ tags, vaultId: vaultId ?? here ?? quick, location: place });
+    // With Add location on for its space, where the device is: known already, or added once found, so the note opens at once.
+    const space = vaultId ?? here ?? quick;
+    const place = placeNow(space);
+    const card = await repo.createNote({ tags, vaultId: space, location: place });
     void navigate(entryPath(card.id), { state: sheetState(location, card, { fresh: true }) });
-    if (!place) void placeSoon().then((found) => found && repo.update(card.id, { location: found }));
+    if (!place) void placeSoon(space).then((found) => found && repo.update(card.id, { location: found }));
   };
 }

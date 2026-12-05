@@ -15,7 +15,8 @@ import { quickNotesId } from '../domain/access';
 import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
-import { deviceTimeZone, isMutedNow } from '../domain/notifications';
+import { deviceTimeZone, effectiveNotify, isMutedNow } from '../domain/notifications';
+import { useNotifyDefault } from '../state/notifyDefault';
 import { folderTabs, pickFolder, useFolder, useFolderScope } from './folderScope';
 import {
   CONTAINS_LABEL,
@@ -1082,6 +1083,7 @@ export const FilterPanel = memo(function FilterPanel({
   // every row).
   const [spaceMenu, setSpaceMenu] = useState<{ vault: Vault; at: Point } | null>(null);
   const hold = useHoldForMenu<Vault>((vault, at) => setSpaceMenu({ vault, at }));
+  const notifyDefault = useNotifyDefault();
   const now = Date.now();
   const tz = deviceTimeZone();
 
@@ -1140,7 +1142,7 @@ export const FilterPanel = memo(function FilterPanel({
               const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault';
               const active = filter.vaultId === v.id;
               const badge = unread.get(v.id) ?? 0;
-              const muted = shared && isMutedNow(v.notify, now, tz);
+              const muted = shared && isMutedNow(effectiveNotify(v.notify, notifyDefault), now, tz);
               const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
               return (

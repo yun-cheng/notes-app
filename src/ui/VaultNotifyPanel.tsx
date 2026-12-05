@@ -13,12 +13,15 @@ import {
   type NotifyMode,
   type QuietSchedule,
   type VaultNotify,
+  effectiveNotify,
+  NOTIFY_MODES,
 } from '../domain/notifications';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useNotifyDefault } from '../state/notifyDefault';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
@@ -47,7 +50,10 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
   const [now, setNow] = useState(() => Date.now());
   const tz = deviceTimeZone();
   const current: VaultNotify = vault.notify ?? {};
-  const mode: NotifyMode = current.mode ?? 'all';
+  // A space follows the account's default (Settings, Notifications) until it's given its own (since 2026-12-05).
+  const fallback = useNotifyDefault();
+  const own = current.mode;
+  const mode: NotifyMode = own ?? fallback;
   const encrypted = !!vault.encryption;
   const tempMuted = !!(current.mutedUntil && current.mutedUntil > now);
   const quiet = current.quiet ?? null;
@@ -72,7 +78,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
       .catch(() => toast("That change couldn't be saved."));
   };
 
-  const setMode = (nextMode: NotifyMode) => {
+  const setMode = (nextMode: NotifyMode | undefined) => {
     update({ mode: nextMode, ...(nextMode === 'off' ? { mutedUntil: null } : {}) });
   };
 
@@ -102,7 +108,8 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
     changeQuiet({ days: set.size > 0 && set.size < 7 ? [...set].sort((a, b) => a - b) : undefined });
   };
 
-  const modes: { value: NotifyMode; label: string; disabled?: boolean }[] = [
+  const modes: { value: NotifyMode | undefined; label: string; disabled?: boolean }[] = [
+    { value: undefined, label: `Default (${NOTIFY_MODES[fallback]})` },
     { value: 'all', label: 'All messages' },
     { value: 'replies', label: 'Replies to me', disabled: encrypted },
     { value: 'off', label: 'Off' },
@@ -115,18 +122,21 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
         <div className="notify-pills" role="radiogroup" aria-label="Notification mode">
           {modes.map((m) => (
             <button
-              key={m.value}
+              key={m.value ?? 'default'}
               type="button"
               role="radio"
-              aria-checked={mode === m.value}
+              aria-checked={own === m.value}
               disabled={m.disabled}
-              className={`notify-pill${mode === m.value ? ' is-active' : ''}`}
+              className={`notify-pill${own === m.value ? ' is-active' : ''}`}
               onClick={() => setMode(m.value)}
             >
               {m.label}
             </button>
           ))}
         </div>
+        <p className="prose-note">
+          {own ? 'This space’s own, whatever the default.' : 'As your default for shared spaces.'} <Link to="/settings/notifications">Change the default</Link>
+        </p>
         {encrypted && (
           <p className="prose-note">End-to-end encrypted spaces notify as “New encrypted message”, so replies-only isn’t available on the server.</p>
         )}
@@ -237,8 +247,9 @@ export function VaultNotifyButton({ vault }: { vault: Vault }) {
   useBackToClose(() => setOpen(false), open);
   const now = Date.now();
   const tz = deviceTimeZone();
-  const silenced = isMutedNow(vault.notify, now, tz);
-  const summary = describeNotify(vault.notify, now, tz);
+  const fallback = useNotifyDefault();
+  const silenced = isMutedNow(effectiveNotify(vault.notify, fallback), now, tz);
+  const summary = describeNotify(effectiveNotify(vault.notify, fallback), now, tz);
 
   useEffect(() => {
     if (!open) return;

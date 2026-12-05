@@ -1,5 +1,5 @@
 import { displayTitle } from '../src/domain/content';
-import { parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
+import { effectiveNotify, parseNotifyMode, parseVaultNotify, shouldNotifyVault } from '../src/domain/notifications';
 import { parsePayload } from '../src/domain/payload';
 import type { Account } from '../src/sync/protocol';
 import { jsonColumn, type Bindings, type Database } from './db';
@@ -21,6 +21,7 @@ interface RecipientRow extends PushTarget {
   user_id: string;
   time_zone: string;
   notify: string | null;
+  notify_default: string | null;
   last_notified_at: number | null;
 }
 
@@ -73,9 +74,10 @@ async function dispatchVaultPush(
   // Query recipients who currently have access to the vault (not withheld) and at least one push subscription.
   const { results } = await db
     .prepare(
-      `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, m.last_notified_at
+      `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, u.notify_default, m.last_notified_at
        FROM vault_access a
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
+       JOIN users u ON u.id = a.user_id
        JOIN push_subscriptions s ON s.user_id = a.user_id
        WHERE a.vault_id = ? AND a.user_id != ?`,
     )
@@ -97,7 +99,8 @@ async function dispatchVaultPush(
   const notifiedUsers: string[] = [];
 
   for (const [userId, subs] of byUser) {
-    const notify = jsonColumn(subs[0].notify, parseVaultNotify);
+    // The space's own, or the account's default for its spaces.
+    const notify = effectiveNotify(jsonColumn(subs[0].notify, parseVaultNotify), parseNotifyMode(subs[0].notify_default));
     const lastNotifiedAt = subs[0].last_notified_at ?? null;
     const isReplyToMe = msg.repliedToUserIds.has(userId);
     const url = `/journal?vault=${encodeURIComponent(msg.vault.id)}`;

@@ -187,5 +187,38 @@ describe('chat push notifications & per-vault notification settings', () => {
     ]);
     expect(sent.map((s) => s.endpoint)).toEqual(['https://push.example/ann']);
   });
-});
 
+  it('follows the account default for a space with no mode of its own, and the space’s own over it', async () => {
+    const sent: string[] = [];
+    const sendPush: SendPush = async (target, message) => {
+      if (!(message instanceof Uint8Array)) sent.push(target.endpoint);
+      return 'sent';
+    };
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({ sendPush, startAt });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+    await send(ben.cookie, 'PUT', '/api/push/subscription', {
+      endpoint: 'https://push.example/ben',
+      keys: { p256dh: 'B'.repeat(80), auth: 'A'.repeat(22) },
+      timeZone: 'UTC',
+      locale: 'en-US',
+      remindAt: '09:00',
+      lead: 0,
+    });
+    const family = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: ben.user.email, role: 'editor' });
+    // Ben's default is off: nothing comes.
+    expect((await send(ben.cookie, 'PUT', '/api/notify-default', { mode: 'off' })).status).toBe(200);
+    expect(((await (await send(ben.cookie, 'GET', '/api/shared')).json()) as { notify_default: string }).notify_default).toBe('off');
+    await t.push(ann.cookie, [rec(family.id, 'm1', { updated_at: startAt, payload: notePayload('Dinner?', { id: ann.user.id, name: 'Ann' }) })]);
+    expect(sent).toEqual([]);
+    // Family's own, every message, wins over it.
+    await send(ben.cookie, 'PATCH', `/api/vaults/${family.id}`, { notify: { mode: 'all' } });
+    await t.push(ann.cookie, [rec(family.id, 'm2', { updated_at: startAt + 1000, payload: notePayload('Now?', { id: ann.user.id, name: 'Ann' }) })]);
+    expect(sent).toEqual(['https://push.example/ben']);
+    expect((await send(ben.cookie, 'PUT', '/api/notify-default', { mode: 'loud' })).status).toBe(400);
+  });
+});

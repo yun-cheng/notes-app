@@ -2,7 +2,7 @@ import { parseChatFolders } from '../src/domain/chatFolders';
 import type { VaultChatSettings, VaultRole } from '../src/domain/chatSettings';
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
 import type { VaultNotify } from '../src/domain/notifications';
-import { parseVaultNotify } from '../src/domain/notifications';
+import { parseNotifyMode, parseVaultNotify } from '../src/domain/notifications';
 import type { VaultPin } from '../src/domain/pin';
 import type { AnyEncryption, MemberKey, VaultEncryption } from '../src/crypto/vaultKeys';
 import type { AiAccess, AiAccessSetting, Vault } from '../src/domain/types';
@@ -428,6 +428,15 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
       .bind(vault.id)
       .run();
     return c.json({ ok: true });
+  });
+
+  /** Sets this account's default for being told of what's new in its shared spaces: every message, replies, or off. */
+  app.put('/notify-default', async (c) => {
+    const body = await c.req.json<{ mode?: unknown }>().catch(() => null);
+    const mode = parseNotifyMode(body?.mode ?? null);
+    if (mode === undefined) return c.json({ error: 'Choose all, replies or off' }, 400);
+    await c.env.DB.prepare(`UPDATE users SET notify_default = ? WHERE id = ?`).bind(mode === 'all' ? null : mode, c.get('user').id).run();
+    return c.json({ mode: mode ?? 'all' });
   });
 
   /** Saves this account's custom chat folders grouping vaults. */

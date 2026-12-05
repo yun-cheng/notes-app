@@ -1,4 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
+import type { NotifyMode } from '../domain/notifications';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
 import type { AiAccess, CardRecord, Vault } from '../domain/types';
 
@@ -69,6 +70,8 @@ export interface SharedResponse {
   comments?: CommentCount[];
   /** User's custom chat folders grouping vaults. Missing from older servers. */
   folders?: ChatFolder[];
+  /** The account's default for being told of what's new in its shared spaces; null is every message. Missing from older servers. */
+  notify_default?: NotifyMode | null;
 }
 
 /** How many comments on a card are still open (not resolved). */

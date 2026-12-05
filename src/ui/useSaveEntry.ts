@@ -10,7 +10,7 @@ import { useOptionalAccount } from '../auth/AuthContext';
 import { useToday, useServices } from '../state/CardsContext';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
-import { placeForNewEntry } from './location';
+import { placeForNewEntry, placeWanted } from './location';
 
 /** How many entries were saved, or the vault to unlock first when it's locked. Unsaved text stays in the box. */
 export interface SaveResult {
@@ -86,8 +86,11 @@ export function useSaveEntries() {
     // Nothing is saved if part of it can't be, so the whole text stays in the box.
     const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));
     if (lockedIn) return { saved: 0, ids: [], unlock: lockedIn };
-    // Where they're written, with Add location on: asked for before the writes, which go together as one action.
-    const location = opts.location ?? (opts.writtenHere === false ? undefined : await placeForNewEntry());
+    // Where they're written, for the spaces with Add location on: asked for before the writes, which go together as
+    // one action, and only when one of them wants it.
+    const wants = (entry: Entry) => opts.writtenHere !== false && placeWanted(vaultOf(entry));
+    const found = !opts.location && entries.some(wants) ? await placeForNewEntry() : undefined;
+    const placeOf = (entry: Entry) => opts.location ?? (wants(entry) ? found : undefined);
 
     // Tags typed in several entries are made once. Their saves are waited for with the entries', so a failed one is told.
     const made = new Map<string, string>();
@@ -130,7 +133,7 @@ export function useSaveEntries() {
         vaultId: vaultOf(entry),
         createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i),
         template: opts.template || entry.template,
-        location,
+        location: placeOf(entry),
         author,
         replyTo: i === 0 ? opts.replyTo : undefined,
       };

@@ -7,13 +7,15 @@ import { filesFromZip, IMPORT_LIMIT, IMPORTABLE, readImport, type TextFile } fro
 import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
-import { deviceTimeZone, describeNotify } from '../../domain/notifications';
+import { deviceTimeZone, describeNotify, effectiveNotify, NOTIFY_MODES, type NotifyMode } from '../../domain/notifications';
+import { setNotifyDefaultLocal, useNotifyDefault } from '../../state/notifyDefault';
+import { updateNotifyDefault } from '../../sync/http';
 import { describeSync } from '../../sync/engine';
 import { Page, Section } from '../components';
 import { AccountSwitcher } from '../AccountBadge';
 import { ClipboardSection } from '../ClipboardSection';
 import { LocationSection } from '../LocationSection';
-import { LookSection, PrivacyDeviceSection } from '../DisplaySection';
+import { Choice, LookSection, PrivacyDeviceSection } from '../DisplaySection';
 import { Icon, type IconName } from '../Icon';
 import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
@@ -161,16 +163,33 @@ function AccountSettings() {
   );
 }
 
-/** Reminders on this device, then each shared space's own notifications, opened from here rather than from each space. */
+/**
+ * Reminders on this device, then the default for shared spaces, which each follows unless given its own, and each of
+ * them, saying which follow it, opened from here to set its own.
+ */
 function NotificationSettings() {
-  const { vaults, locked } = useCards();
+  const { vaults, locked, accountId } = useCards();
+  const toast = useToast();
+  const fallback = useNotifyDefault();
   const shared = vaults.filter((v) => (v.members ?? 1) > 1 && !(v.hidden && locked.has(v.id)));
   const now = Date.now();
   const tz = deviceTimeZone();
+  const pick = async (mode: NotifyMode) => {
+    const was = fallback;
+    setNotifyDefaultLocal(accountId, mode);
+    try {
+      await updateNotifyDefault(mode);
+    } catch {
+      setNotifyDefaultLocal(accountId, was);
+      toast('Connect to the internet to change the default.');
+    }
+  };
   return (
     <>
       <RemindersSection />
       <Section title="Shared spaces">
+        <Choice label="Notify me of" options={NOTIFY_MODES} value={fallback} onPick={(mode: NotifyMode) => void pick(mode)} />
+        <p className="prose-note">The default for every shared space. A space can have its own instead, from its settings.</p>
         {shared.length ? (
           <div className="list">
             {shared.map((v) => (
@@ -180,7 +199,10 @@ function NotificationSettings() {
                 </span>
                 <span className="row__body">
                   <span className="row__title">{v.name}</span>
-                  <span className="row__preview">{describeNotify(v.notify, now, tz)}</span>
+                  <span className="row__preview">
+                    {v.notify?.mode ? 'Its own: ' : 'Default: '}
+                    {describeNotify(effectiveNotify(v.notify, fallback), now, tz)}
+                  </span>
                 </span>
               </Link>
             ))}

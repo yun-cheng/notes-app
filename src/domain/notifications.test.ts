@@ -1,13 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { isMutedNow, isQuietNow, parseVaultNotify, shouldNotifyVault, type VaultNotify } from './notifications';
+import { effectiveNotify, isMutedNow, isQuietNow, parseNotifyMode, parseVaultNotify, shouldNotifyVault, type VaultNotify } from './notifications';
 
 const utc = (iso: string) => new Date(iso).getTime();
+
+describe('the account default for shared spaces', () => {
+  it('stands for a space with no mode of its own, and every message without one', () => {
+    expect(effectiveNotify(null, 'replies').mode).toBe('replies');
+    expect(effectiveNotify({ throttleSeconds: 60 }, 'off')).toEqual({ throttleSeconds: 60, mode: 'off' });
+    expect(effectiveNotify({ mode: 'all' }, 'off').mode).toBe('all');
+    expect(effectiveNotify(undefined, null).mode).toBe('all');
+    expect(shouldNotifyVault(effectiveNotify(null, 'replies'), { isReplyToMe: false, lastNotifiedAt: null, now: 0, timeZone: 'UTC' })).toBe(false);
+  });
+  it('reads only the three modes', () => {
+    expect(parseNotifyMode('replies')).toBe('replies');
+    expect(parseNotifyMode(null)).toBeNull();
+    expect(parseNotifyMode('loud')).toBeUndefined();
+  });
+});
 
 describe('vault notification rules', () => {
   it('validates and normalizes notification settings', () => {
     expect(parseVaultNotify(null)).toBeNull();
     expect(parseVaultNotify({})).toBeNull();
-    expect(parseVaultNotify({ mode: 'all', throttleSeconds: 0 })).toBeNull();
+    // Every message, said outright, is kept: missing means the account's default, which may be another.
+    expect(parseVaultNotify({ mode: 'all', throttleSeconds: 0 })).toEqual({ mode: 'all' });
     expect(parseVaultNotify({ mode: 'replies', throttleSeconds: 300, quiet: { start: '22:00', end: '08:00', days: [5, 1, 1] }, timeZone: 'Asia/Taipei' })).toEqual({
       mode: 'replies',
       throttleSeconds: 300,

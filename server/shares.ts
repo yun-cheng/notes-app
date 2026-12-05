@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { openCommentCounts } from './comments';
 import { parseChatFolders } from '../src/domain/chatFolders';
+import { parseNotifyMode } from '../src/domain/notifications';
 import { cardPages, fileAttachments, photoIds, walk } from '../src/domain/content';
 import { DAY, isTimeKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
@@ -150,10 +151,11 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
       sharedWith(c.env.DB, me),
       sharedIntoVaults(c.env.DB, me),
       openCommentCounts(c.env.DB, me),
-      c.env.DB.prepare(`SELECT chat_folders FROM users WHERE id = ?`).bind(me).first<{ chat_folders: string | null }>(),
+      c.env.DB.prepare(`SELECT chat_folders, notify_default FROM users WHERE id = ?`).bind(me).first<{ chat_folders: string | null; notify_default: string | null }>(),
     ]);
     const folders = jsonColumn(folderRow?.chat_folders, parseChatFolders) ?? [];
-    return c.json({ cards, vaults, comments, folders } satisfies SharedResponse);
+    const notify_default = parseNotifyMode(folderRow?.notify_default ?? null) ?? null;
+    return c.json({ cards, vaults, comments, folders, notify_default } satisfies SharedResponse);
   });
 
   app.get('/cards/:id/shares', async (c) => {

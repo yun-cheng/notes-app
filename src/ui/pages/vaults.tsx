@@ -23,6 +23,8 @@ import { RecoveryKeyDialog } from '../RecoveryKeyDialog';
 import { VaultNotifyEditor } from '../VaultNotifyPanel';
 import { NeedsPin, SealedOutOfReach, useVaultEncryption } from '../useVaultEncryption';
 import { VaultPeopleSection } from './people';
+import { askForPlace, setPlaceChoice, usePlaceChoices } from '../location';
+import { useDisplayPrefs } from '../displayPrefs';
 
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
 
@@ -313,8 +315,9 @@ export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault;
         {isPrivate
           ? `Private spaces default to off and don't follow your account default. ${AI_HINT[vault.ai_access]}`
           : value === 'default'
-            ? `Following your account default in Settings, Privacy and security. ${AI_HINT[vault.ai_access]}`
-            : AI_HINT[vault.ai_access]}
+            ? `As your default for open spaces. ${AI_HINT[vault.ai_access]}`
+            : `This space's own, whatever the default. ${AI_HINT[vault.ai_access]}`}{' '}
+        {!isPrivate && <Link to="/settings/privacy">Change the default</Link>}
       </p>
     </div>
   );
@@ -324,15 +327,13 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const { repo } = useCards();
   const save = useVaultSaver();
   const toast = useToast();
-  const [name, setName] = useState(vault.name);
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [canUseFingerprint, setCanUseFingerprint] = useState(false);
   const [fingerprintOn, setFingerprintOn] = useState(false);
   const change = (changes: VaultChanges, done: string) => save(vault.id, changes, done);
-  // Each member's lock is their own; owners and admins can rename; only the owner changes encryption & AI access.
+  // Each member's lock is their own; only the owner changes encryption & AI access. Renaming is in This space.
   const owner = (vault.role ?? 'owner') === 'owner';
-  const admin = isVaultAdmin(vault.role);
   const alone = (vault.members ?? 1) <= 1;
   const isPrivate = vault.lock === 'pin';
   const encrypted = !!vault.encryption;
@@ -406,21 +407,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
   };
 
   return (
-    <Section title={admin ? 'Settings' : 'Your lock'}>
-      {admin && (
-        <form
-          className="lock-panel__row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (name.trim() && name.trim() !== vault.name) void change({ name: name.trim() }, 'Space renamed');
-          }}
-        >
-          <input className="text-input" value={name} aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
-          <button type="submit" className="btn" disabled={!name.trim() || name.trim() === vault.name}>
-            Rename
-          </button>
-        </form>
-      )}
+    // Who can see it and how it's locked: the owner's to change, but each member's lock their own.
+    <Section title="Privacy">
 
       {!owner && (
         <p className="prose-note">
@@ -644,23 +632,19 @@ const archiveAfter = (days: number) => ARCHIVE_DONE_OPTIONS.find((o) => o.days =
  * Archiving done todos on their own, a setting of the space's, as everyone in it sees the same Archive: owners and
  * admins set it; the others are told what it is, when it's on.
  */
-function VaultTodosSection({ vault }: { vault: Vault }) {
+function ArchiveDoneField({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
   const days = vault.chat?.archiveDoneDays ?? 0;
   if (!isVaultAdmin(vault.role)) {
     if (!days) return null;
-    return (
-      <Section title="Todos">
-        <p className="prose-note">Done todos left unchanged move to the Archive {archiveAfter(days)}.</p>
-      </Section>
-    );
+    return <p className="prose-note">Done todos left unchanged move to the Archive {archiveAfter(days)}.</p>;
   }
   const set = (next: number) => {
     const chat = parseVaultChatSettings({ ...vault.chat, archiveDoneDays: next });
     if (chat !== undefined) void save(vault.id, { chat }, next ? `Done todos archived ${archiveAfter(next)}` : 'Done todos stay where they are');
   };
   return (
-    <Section title="Todos">
+    <>
       <label className="field-row">
         <span className="field-row__label">Archive done todos</span>
         <select aria-label="Archive done todos" value={days} onChange={(e) => set(Number(e.target.value))}>
@@ -675,11 +659,12 @@ function VaultTodosSection({ vault }: { vault: Vault }) {
       <p className="prose-note">
         A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.
       </p>
-    </Section>
+    </>
   );
 }
 
-function VaultAdminSection({ vault }: { vault: Vault }) {
+/** A shared space's description and room rules: admins set them, the others read them. */
+function RoomFields({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
   const admin = isVaultAdmin(vault.role);
   const chat = vault.chat ?? {};
@@ -702,15 +687,15 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
     if (chat.slowModeSeconds) rules.push(`Slow mode: ${formatDuration(chat.slowModeSeconds)}`);
     if (!chat.description && !rules.length) return null;
     return (
-      <Section title="About this space">
+      <>
         {chat.description && <p className="prose-note">{chat.description}</p>}
         {rules.length > 0 && <p className="prose-note">{rules.join(' · ')}</p>}
-      </Section>
+      </>
     );
   }
 
   return (
-    <Section title="Admin settings">
+    <div className="vault-gap">
       <form
         className="lock-panel__row"
         onSubmit={(e) => {
@@ -765,7 +750,85 @@ function VaultAdminSection({ vault }: { vault: Vault }) {
           </select>
         </label>
       </div>
+    </div>
+  );
+}
+
+/**
+ * What the space is, the same for everyone in it, which its owner and admins change: its name, a shared space's
+ * description and rules, archiving done todos. The others read it, when there's something to read.
+ */
+function ThisSpaceSection({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const admin = isVaultAdmin(vault.role);
+  const [name, setName] = useState(vault.name);
+  const room = (vault.members ?? 1) > 1 || hasRoomSettings(vault.chat);
+  if (!admin && !vault.chat?.description && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays) return null;
+  return (
+    <Section title="This space">
+      {admin && (
+        <form
+          className="lock-panel__row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim() && name.trim() !== vault.name) void save(vault.id, { name: name.trim() }, 'Space renamed');
+          }}
+        >
+          <input className="text-input" value={name} aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
+          <button type="submit" className="btn" disabled={!name.trim() || name.trim() === vault.name}>
+            Rename
+          </button>
+        </form>
+      )}
+      {room && <RoomFields vault={vault} />}
+      <div className="vault-gap">
+        <ArchiveDoneField vault={vault} />
+      </div>
     </Section>
+  );
+}
+
+/**
+ * What's this member's alone, on their devices: being told of what's new (a shared space's), and whether entries
+ * written here get where they were written. Each starts as the default, with a way to it.
+ */
+function JustForYouSection({ vault }: { vault: Vault }) {
+  const shared = (vault.members ?? 1) > 1;
+  return (
+    <Section title="Just for you">
+      {shared && <VaultNotifyEditor vault={vault} />}
+      <div className={shared ? 'vault-gap' : undefined}>
+        <PlaceChoiceField vault={vault} />
+      </div>
+    </Section>
+  );
+}
+
+/** Add location to new entries for this space, on this device: as the default, or on or off whatever it is. */
+function PlaceChoiceField({ vault }: { vault: Vault }) {
+  const choices = usePlaceChoices();
+  const prefs = useDisplayPrefs();
+  const toast = useToast();
+  const own = choices[vault.id];
+  const pick = async (value: string) => {
+    if (value === 'on' && !(await askForPlace())) return toast('Location access was refused. Allow it for this site in the browser, then try again.');
+    setPlaceChoice(vault.id, value === 'on' || value === 'off' ? value : null);
+  };
+  return (
+    <>
+      <label className="field-row">
+        <span className="field-row__label">Add location to new entries</span>
+        <select aria-label="Add location to new entries" value={own ?? 'default'} onChange={(e) => void pick(e.target.value)}>
+          <option value="default">Default ({prefs.addPlace === 'on' ? 'On' : 'Off'})</option>
+          <option value="on">On</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <p className="prose-note">
+        {own ? 'This space’s own, on this device, whatever the default.' : 'As your default on this device.'} <Link to="/settings/writing">Change the default</Link>
+        {(own ?? prefs.addPlace) === 'on' && (vault.members ?? 1) > 1 ? ' Everyone in this space sees where entries were written.' : ''}
+      </p>
+    </>
   );
 }
 
@@ -811,16 +874,11 @@ export function VaultPage() {
       }
     >
       {vault.withheld && <SetOwnPin vault={vault} />}
-      {/* A member's own lock; admins also rename and manage room controls. */}
-      {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
-      {!vault.withheld && <VaultTodosSection vault={vault} />}
-      {!vault.withheld && ((vault.members ?? 1) > 1 || hasRoomSettings(vault.chat)) && <VaultAdminSection key={`admin-${vault.id}`} vault={vault} />}
-      {!vault.withheld && (vault.members ?? 1) > 1 && (
-        <Section title="Notifications">
-          <VaultNotifyEditor vault={vault} />
-        </Section>
-      )}
+      {/* By who it affects (since 2026-12-05): the space, for everyone; its people; who can see it; then this member's own. */}
+      {!vault.withheld && <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />}
       <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
+      {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
+      {!vault.withheld && <JustForYouSection vault={vault} />}
     </Page>
   );
 }

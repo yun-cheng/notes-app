@@ -14,6 +14,7 @@ export interface QuietSchedule {
 
 /** One member's notification settings for a single vault. */
 export interface VaultNotify {
+  /** Missing: as the account's default (`effectiveNotify`), every message unless set otherwise there. */
   mode?: NotifyMode;
   /** Minimum seconds between notifications for this vault (0 = every message). */
   throttleSeconds?: number;
@@ -64,7 +65,8 @@ export function parseVaultNotify(raw: unknown): VaultNotify | null | undefined {
 
   if (obj.mode !== undefined) {
     if (obj.mode !== 'all' && obj.mode !== 'replies' && obj.mode !== 'off') return undefined;
-    if (obj.mode !== 'all') out.mode = obj.mode;
+    // Kept when it's every message too: missing means the account's default, which may be another (since 2026-12-05).
+    out.mode = obj.mode;
   }
 
   if (obj.throttleSeconds !== undefined && obj.throttleSeconds !== null) {
@@ -196,4 +198,15 @@ export function describeNotify(notify: VaultNotify | null | undefined, now: numb
     parts.push(isQuietNow(notify.quiet, now, notify.timeZone || timeZone) ? `Quiet until ${notify.quiet.end}` : `Quiet ${notify.quiet.start}–${notify.quiet.end}`);
   }
   return parts.join(' · ');
+}
+
+/** The account's default for its shared spaces, as stored: null is every message. */
+export const parseNotifyMode = (raw: unknown): NotifyMode | null | undefined =>
+  raw === null ? null : raw === 'all' || raw === 'replies' || raw === 'off' ? raw : undefined;
+
+export const NOTIFY_MODES: Record<NotifyMode, string> = { all: 'All messages', replies: 'Replies to me', off: 'Off' };
+
+/** A space's settings with its mode as it stands: its own, or else the account's default, or every message. */
+export function effectiveNotify(notify: VaultNotify | null | undefined, fallback: NotifyMode | null | undefined): VaultNotify {
+  return { ...(notify ?? {}), mode: notify?.mode ?? fallback ?? 'all' };
 }

@@ -1,4 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
+import type { NotifyMode } from '../domain/notifications';
 import type { AiAccess, CardRecord, Vault } from '../domain/types';
 import { count } from '../domain/plural';
 import type { CardRepository } from '../storage/repository';
@@ -45,6 +46,8 @@ export class SyncEngine {
   private running: Promise<void> | null = null;
   private again = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Told the account's default for its shared spaces' notifications, with each sync that brings it. */
+  onNotifyDefault?: (mode: NotifyMode) => void;
 
   constructor(
     private repo: CardRepository,
@@ -107,6 +110,7 @@ export class SyncEngine {
       if (await this.repo.applyAccess(vaults, shared.cards, shared.vaults ?? [])) await this.repo.setCursor(0);
       await this.repo.putCommentCounts(shared.comments ?? []);
       if (shared.folders) await this.repo.putChatFolders(shared.folders);
+      if (shared.notify_default !== undefined) this.onNotifyDefault?.(shared.notify_default ?? 'all');
       await this.pull();
       if (failed) state = 'error';
       else this.publish({ lastSyncedAt: this.now() });

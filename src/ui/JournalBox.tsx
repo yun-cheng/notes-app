@@ -301,7 +301,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     content: draft ?? start,
     onUpdate: ({ editor: e }) => keepDraft(e.getJSON() as JSONNode),
     // With Add location on, where the device is is found as writing starts, so saving has it at once.
-    onFocus: () => warmPlace(),
+    onFocus: () => warmPlace(latest.current.photoVault),
     editorProps: {
       attributes: { class: 'composer__prose', 'aria-label': 'Write in the journal', role: 'textbox', 'aria-multiline': 'true' },
       handleKeyDown: (_view, event) => {

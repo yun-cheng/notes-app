@@ -195,6 +195,7 @@ _Last checked 2026-12-03._
 | A todo has a due date and maybe a time, a start date shown until the day it starts, and a repeat; ticking a repeating one moves it on | ✅ | ✅ | ✅ | C |
 | Waiting: a todo leaves what's due without being done | ✅ | ✅ | ✅ | C |
 | Archive puts any entry away without trashing it; the Archive page holds them | ✅ | ✅ | ✅ | C |
+| The Trash has no Restore all: press to pick, Select all, then Restore in the bar (since 2026-12-05; before, Restore all in the title bar) | ❌ waiting for the web's to be final | ❌ waiting for the web's to be final | ❌ waiting for the web's to be final | T |
 | A space archives its done todos on its own, a day, a week or 30 days after they're left unchanged (its settings' Todos section, set by owners and admins, shown to the others when on), with an Undo in a toast and Archived automatically in History (since 2026-12-05) | ❌ waiting for the web's to be final (keeps the setting) | ❌ waiting for the web's to be final (keeps the setting) | ❌ waiting for the web's to be final (keeps the setting) | T |
 | Save as template saves a copy among the templates (the Templates filter), where Use it starts a new entry from it | ✅ | ✅ | ✅ | C |
 | Stack: picked entries become one, in an order of their own; Add entry inline inside an open stack or stack sheet; Add to stack… / Take out of the stack from an entry's menu | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | ✅ (since 2026-12-03) | C |

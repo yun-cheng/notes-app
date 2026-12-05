@@ -20,7 +20,8 @@ const isEntry = (c: Card): c is NoteCard | TodoCard => c.type === 'note' || c.ty
  * What's been moved to the Trash, as the journal shows entries: bubbles under the day each was trashed, newest
  * first, narrowed by the journal's filters, its tags and vaults. They can be read and copied but not changed: each
  * has Restore where its pencil would be, and in its menu. A press picks one, and the bar for those picked restores
- * them all; Restore all, in the title bar, everything shown. Trashed tags are listed after the entries, unfiltered.
+ * them all, Select all or Cmd+A picking everything shown (a Restore all in the title bar until 2026-12-05, one press
+ * away from bringing back hundreds, the owner's call). Trashed tags are listed after the entries, unfiltered.
  * A page of its own since 2026-11-18, a list at the foot of Settings before, then a plain list here.
  */
 export function TrashPage() {
@@ -42,7 +43,6 @@ export function TrashPage() {
   useTrashKeys(selection, copy);
 
   const shown = [...items.map((i) => i.card), ...tags];
-  const restorable = shown.filter(canRestore);
   const picked = selection.ids.filter((id) => {
     const c = index.byId.get(id);
     return !!c && canRestore(c);
@@ -74,23 +74,7 @@ export function TrashPage() {
                   Done
                 </button>
               </>
-            ) : (
-              <>
-                {restorable.length > 1 && (
-                  // On a narrow phone only its icon, so the title keeps its room, as the journal's sort does.
-                  <button
-                    type="button"
-                    className="btn btn--quiet restore-all"
-                    aria-label="Restore all"
-                    onClick={() => void restore(restorable.map((c) => c.id))}
-                    title="Restore everything shown here"
-                  >
-                    <Icon name="undo" size={16} />
-                    <span className="restore-all__label">Restore all</span>
-                  </button>
-                )}
-              </>
-            )
+            ) : undefined
           }
           below={<FilterBar filter={filter} />}
         >

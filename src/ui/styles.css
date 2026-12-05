@@ -1091,8 +1091,6 @@ body:has(.fab) .toast-slot { bottom: calc(148px + env(safe-area-inset-bottom)); 
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--accent);
 }
-.restore-all { gap: 6px; }
-@media (max-width: 520px) { .restore-all__label { display: none; } }
 .composer__unlock { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 2px 10px rgb(0 0 0 / 6%); }
 .composer__unlock > p { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 

@@ -3,7 +3,7 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
-import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
+import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
@@ -11,7 +11,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { BoardMenu, FilterBar, FilterPanel, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -30,7 +30,7 @@ import { BatchBar } from '../BatchBar';
 import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelectionState } from '../selection';
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
-import { Board, BoardSetup, lastBoard, useBoardKind } from './board';
+import { Board, BoardSetup, useBoardKind } from './board';
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import type { ShowState } from '../showInJournal';
 import { EntryBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
@@ -96,7 +96,7 @@ function SpacesHome() {
   // Counted as the panel counts them: a hidden space stays out until it's unlocked.
   const spaces = useCardsSelect((v) => v.vaults.filter((x) => !(x.hidden && v.locked.has(x.id))).length);
   const tab = shownTab(picked, spaces, true);
-  // Back from another tab goes to the first one (Spaces, or Views with a single space) before it leaves the app, as a
+  // Back from another tab goes to the first one (Spaces, or More with a single space) before it leaves the app, as a
   // phone's apps with tabs do.
   const first = shownTab(null, spaces, true);
   useBackToClose(() => pickTab(first), tab !== first);
@@ -310,7 +310,7 @@ function JournalStream() {
                 !vaultLocked && (
                   <>
                     {filter.board ? <BoardMenu filter={filter} /> : <SortMenu filter={filter} />}
-                    <ViewSwitch filter={filter} />
+                    <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />
                   </>
                 )
               }
@@ -405,25 +405,6 @@ export function FloatDock({ open, children }: { open: boolean; children: ReactNo
     <div className={`journal-dock journal-dock--bare${open ? '' : ' is-idle'}`} aria-hidden={!open} inert={!open}>
       <Fragment key={open ? 'open' : 'idle'}>{children}</Fragment>
     </div>
-  );
-}
-
-/**
- * Switches the journal between the list and the board, at the right of its filter row: both shown, the one in use
- * pressed, as a view switch is elsewhere. The board opens as this device showed it last.
- */
-function ViewSwitch({ filter }: { filter: StreamFilter }) {
-  const { index } = useCards();
-  const board = !!filter.board;
-  return (
-    <span className="view-switch" role="group" aria-label="Show as">
-      <Link replace className={`icon-btn${board ? '' : ' is-active'}`} to={journalPath({ ...filter, board: undefined })} aria-label="List" aria-current={!board} title="Show as a list">
-        <Icon name="list" size={16} />
-      </Link>
-      <Link replace className={`icon-btn${board ? ' is-active' : ''}`} to={journalPath({ ...filter, board: board ? filter.board : lastBoard(index.tagGroups.groups) })} aria-label="Board" aria-current={board} title="Show as a board">
-        <Icon name="board" size={16} />
-      </Link>
-    </span>
   );
 }
 

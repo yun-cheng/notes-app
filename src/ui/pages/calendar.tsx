@@ -11,9 +11,9 @@ import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
-import { FilterBar, useJournalFilter } from '../FilterPanel';
+import { FilterBar, LayoutMenu, useJournalFilter } from '../FilterPanel';
 import { Icon } from '../Icon';
-import { cardPath, datedParams, datedPath, journalPath, sheetState, type DatedPage } from '../paths';
+import { cardPath, datedParams, journalPath, sheetState } from '../paths';
 import { useTickTodo } from '../TodoDue';
 import { useToast } from '../Toast';
 import { useSaveEntries } from '../useSaveEntry';
@@ -109,27 +109,6 @@ export function dateNav({ label, earlier, later, onEarlier, onLater, onToday }: 
 }
 
 /**
- * The calendar's and the timeline's own buttons in the title bar: the switch to the other page, taking the filter
- * along, and on a phone, where there's no sidebar, the sheet of tags and vaults (which lists both pages too).
- */
-export function DatedActions({ filter, to }: { filter: StreamFilter; to: DatedPage }) {
-  const toCalendar = to === '/calendar';
-  return (
-    <>
-      {/* On a phone, the sheet below lists the calendar and the timeline. */}
-      <Link
-        className="icon-btn only-desktop"
-        to={datedPath(to, filter)}
-        aria-label={toCalendar ? 'Month calendar' : 'Timeline'}
-        title={toCalendar ? 'Month calendar' : 'Timeline: todos as bars from start to due'}
-      >
-        <Icon name={toCalendar ? 'calendar' : 'timeline'} />
-      </Link>
-    </>
-  );
-}
-
-/**
  * The month as a calendar with the todos on it: each on its due date, or from its start date to its due date
  * across the days between, in rows that keep a span on one line through its week. A todo opens from it, and is
  * dragged to another day to move its dates. A day is picked by pressing it: its todos, and a box to add one due
@@ -182,13 +161,8 @@ export function CalendarPage() {
           <span className="title--narrow">Calendar</span>
         </>
       }
-      actions={
-        <>
-          {nav.head}
-          <DatedActions filter={filter} to="/timeline" />
-        </>
-      }
-      below={<FilterBar filter={filter} />}
+      actions={nav.head}
+      below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
     >
       {nav.row}
       <div className="month" role="grid" aria-label={formatMonth(month)}>

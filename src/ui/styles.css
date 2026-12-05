@@ -106,9 +106,6 @@ h1, h2, p { margin: 0; }
 .filter-bar__end .icon-btn { width: 28px; height: 28px; border-radius: 7px; }
 .filter-bar__end .icon-btn:hover { background: var(--sunken); color: var(--text); }
 /* List or board: a chip-high segmented switch, as Photos' Photos and Videos is in its row. */
-.view-switch { display: inline-flex; margin-left: 4px; padding: 2px; border-radius: 999px; background: var(--sunken); }
-.filter-bar__end .view-switch .icon-btn { width: 30px; height: 24px; border-radius: 999px; }
-.view-switch .icon-btn.is-active { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
 .filter-display { display: inline-flex; }
 .btn.filter-display__open { gap: 5px; min-height: 28px; padding: 0 6px; border-radius: 7px; font-size: 13px; font-weight: 400; }
 .btn.filter-display__open:hover, .btn.filter-display__open[aria-expanded="true"] { border-color: transparent; background: var(--sunken); color: var(--text); }
@@ -1045,7 +1042,7 @@ button.tag-scope { max-width: 12em; overflow: hidden; text-overflow: ellipsis; w
 }
 /*
  * A phone's first page, the list of spaces (`SpacesHome`): the sidebar's panel as a page, its switch between Spaces,
- * Views and Tags at the foot, where a thumb is, as a tab bar, and rows the size of a finger.
+ * More and Account at the foot, where a thumb is, as a tab bar, and rows the size of a finger.
  */
 .page--spaces .filters__body { overflow: visible; }
 .page--spaces .sidebar-tabs {

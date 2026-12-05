@@ -12,7 +12,7 @@ import { Empty, Page } from '../components';
 import { DriveLinkItems } from '../driveLink';
 import { ContextMenu, Item, LinkItems, Shield, type Point } from '../EntryMenu';
 import { FileChip, showsInTab, useFileActions } from '../files';
-import { FilterBar, useDatesPicker, useJournalFilter } from '../FilterPanel';
+import { FilterBar, LayoutMenu, useDatesPicker, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { cardPath, FILES_PATH, libraryPath, sheetState } from '../paths';
 import { useShowInJournal } from '../showInJournal';
@@ -135,6 +135,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
   const filter = useJournalFilter();
   // A day's heading picks the days to show, as in the journal.
   const dates = useDatesPicker(filter);
+  const shownTitle = useSpaceTitle(filter, title);
   const entry = useEntryActions();
   const [menuFor, setMenuFor] = useState<{ item: DayItem<T>; at: Point } | null>(null);
   // The title bar's search keeps those whose entry has its words, or that have them themselves (a link's address, a file's name).
@@ -174,7 +175,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
     <Page
       viewOnly={false}
       ownPlace={all.length > 0}
-      title={title}
+      title={shownTitle}
       actions={
         <>
           {search.button}
@@ -183,7 +184,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
       below={
         <>
           {search.field}
-          <FilterBar filter={filter} lead={lead} />
+          <FilterBar filter={filter} lead={lead} end={<LayoutMenu filter={filter} />} />
         </>
       }
     >

@@ -10,7 +10,7 @@ import { mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
-import { FilterBar, useDatesPicker } from '../FilterPanel';
+import { FilterBar, LayoutMenu, useDatesPicker, useSpaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { useCopyPhoto } from '../copyPhoto';
 import { canSharePhotos, usePhotoActions } from '../photoActions';
@@ -71,6 +71,7 @@ export function PhotosPage() {
   const { filter, days: found } = useLibrary(photoDays);
   // A day's heading picks the days to show, as in the journal.
   const dates = useDatesPicker(filter);
+  const spaceTitle = useSpaceTitle(filter, 'Photos');
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const show = mediaShownIn(params);
@@ -237,7 +238,7 @@ export function PhotosPage() {
             {chosen.length} selected
           </span>
         ) : (
-          'Photos'
+          spaceTitle
         )
       }
       actions={
@@ -271,6 +272,7 @@ export function PhotosPage() {
               ))}
             </span>
           }
+          end={<LayoutMenu filter={filter} />}
         />
       }
     >

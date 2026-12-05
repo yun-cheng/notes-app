@@ -8,11 +8,11 @@ import { useCards, useToday } from '../../state/CardsContext';
 import { Empty, Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
-import { FilterBar, useJournalFilter } from '../FilterPanel';
+import { FilterBar, LayoutMenu, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { datedParams, datedPath } from '../paths';
 import { useUndo } from '../useUndo';
 import { usePermissions } from '../viewOnly';
-import { DatedActions, dateNav, useDatedTodos, useMoveTodo, useOpenCard } from './calendar';
+import { dateNav, useDatedTodos, useMoveTodo, useOpenCard } from './calendar';
 
 /** How wide a day is, in pixels. */
 const DAY = 34;
@@ -130,14 +130,9 @@ export function TimelinePage() {
 
   return (
     <Page
-      title="Timeline"
-      actions={
-        <>
-          {nav.head}
-          <DatedActions filter={filter} to="/calendar" />
-        </>
-      }
-      below={<FilterBar filter={filter} />}
+      title={useSpaceTitle(filter, 'Timeline')}
+      actions={nav.head}
+      below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
     >
       {nav.row}
       <div ref={scroller} className="timeline" style={{ '--day': `${DAY}px` } as CSSProperties}>

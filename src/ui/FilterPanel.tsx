@@ -43,7 +43,8 @@ import { unreadBySpace, useVaultSeen } from './vaultSeen';
 import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
-import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage, type LibraryPage } from './paths';
+import { lastBoard } from './pages/board';
+import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
 import { usePopover } from './usePopover';
 
 /**
@@ -421,7 +422,9 @@ interface PickItem {
    */
   top?: number;
   checked: boolean;
-  next: StreamFilter;
+  /** The filter it puts in place, on the page it's on; or `to`, another page, for a menu of layouts. */
+  next?: StreamFilter;
+  to?: string;
 }
 
 /** From this many choices, the menu has a search at its top. */
@@ -522,7 +525,7 @@ function PickMenu({
   const choose = (o: PickItem) => {
     close();
     // The one in use again changes nothing.
-    if (!o.checked) void navigate(path(o.next), { replace: true });
+    if (!o.checked) void navigate(o.to ?? path(o.next ?? {}), { replace: true });
   };
   /**
    * The keys a menu takes: Up and Down move between its rows (from the search too), Home and End to the first and
@@ -746,6 +749,94 @@ export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilte
   );
 });
 
+/** The ways to lay out a list, at the right of its filter row (`LayoutMenu`). */
+export type Layout = 'list' | 'board' | 'calendar' | 'timeline' | 'photos' | 'links' | 'files';
+
+const LAYOUTS: { id: Layout; label: string; icon: IconName; held?: boolean }[] = [
+  { id: 'list', label: 'List', icon: 'list' },
+  { id: 'board', label: 'Board', icon: 'board' },
+  { id: 'calendar', label: 'Calendar', icon: 'calendar' },
+  { id: 'timeline', label: 'Timeline', icon: 'timeline' },
+  { id: 'photos', label: 'Photos', icon: 'image', held: true },
+  { id: 'links', label: 'Links', icon: 'link', held: true },
+  { id: 'files', label: 'Files', icon: 'file', held: true },
+];
+
+/**
+ * A layout's title: the space's name when it shows one space, so a space's photos or timeline still say whose they
+ * are, and its own name across spaces.
+ */
+export function useSpaceTitle(filter: StreamFilter, own: string): string {
+  const name = useCardsSelect((v) => (filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined));
+  return name ?? own;
+}
+
+/** The layout a page is, from its address. */
+export function layoutOf(pathname: string, filter: StreamFilter): Layout {
+  if (pathname === '/calendar' || pathname === '/timeline') return pathname === '/calendar' ? 'calendar' : 'timeline';
+  if (pathname === PHOTOS_PATH) return 'photos';
+  if (pathname === LINKS_PATH) return 'links';
+  if (pathname === FILES_PATH) return 'files';
+  return filter.board ? 'board' : 'list';
+}
+
+/**
+ * How the list in sight is laid out, at the right of its filter row, over a menu like the filters' (a sheet on a
+ * phone): List and Board, Calendar and Timeline for its todos by their dates, then Photos, Links and Files, what its
+ * entries hold. The same entries each way: a space's calendar is that space's, and Today's every space's. Each keeps
+ * what of the filter it takes; the space and the tag always. The Archive and Templates are lists or boards only.
+ * Calendar, Timeline, Photos, Links and Files were pages in the sidebar's Views until 2026-12-05.
+ */
+export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lists' }) {
+  const { pathname } = useLocation();
+  const [params] = useSearchParams();
+  const groups = useCardsSelect((v) => v.index.tagGroups.groups);
+  const current = layoutOf(pathname, filter);
+  const kept: StreamFilter = { tagId: filter.tagId, vaultId: filter.vaultId };
+  // No list mixes every space (PLAN.md), so a list of what's across them all, as from Today's calendar, is Today.
+  const listed: StreamFilter = filter.vaultId || filter.tagId || filter.status || filter.archived || filter.template ? filter : { ...filter, status: 'today' };
+  const to = (id: Layout): string => {
+    switch (id) {
+      case 'list':
+        return journalPath({ ...listed, board: undefined });
+      case 'board':
+        return journalPath({ ...listed, board: filter.board ?? lastBoard(groups) });
+      case 'calendar':
+      case 'timeline': {
+        const page = `/${id}` as DatedPage;
+        // Due today or upcoming is a window of dates, which these show whole: Today's calendar is every space's.
+        const dated = datedFilter(filter) ?? kept;
+        const status = dated.status === 'today' || dated.status === 'upcoming' ? undefined : dated.status;
+        // Moving between the two keeps the month or weeks in sight.
+        return datedPath(page, { ...dated, status }, isDatedPage(pathname) ? params : undefined);
+      }
+      default:
+        return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, filter);
+    }
+  };
+  const shown = only === 'lists' ? LAYOUTS.filter((l) => l.id === 'list' || l.id === 'board') : LAYOUTS;
+  const at = LAYOUTS.find((l) => l.id === current)!;
+  return (
+    <PickMenu
+      name="Layout"
+      label="Layout"
+      title="Show as"
+      icon={at.icon}
+      value={at.label}
+      items={() =>
+        shown.map((l) => ({
+          key: l.id,
+          label: l.label,
+          icon: l.icon,
+          heading: l.held ? { id: 'held', title: 'What they hold' } : undefined,
+          checked: l.id === current,
+          to: to(l.id),
+        }))
+      }
+    />
+  );
+}
+
 /** On the board, in the sort's place: what its columns are, todo state or a tag group's tags, or another group set up. */
 export function BoardMenu({ filter }: { filter: StreamFilter }) {
   const groups = useCardsSelect((v) => v.index.tagGroups.groups).filter((g) => g.members.length);
@@ -820,14 +911,6 @@ export const FilterPanel = memo(function FilterPanel({
   const onDated = isDatedPage(pathname);
   const onLibrary = isLibraryPage(pathname);
   const path = useFilterPath();
-  // From another page it keeps the filter; on the page, its own link takes the filter off.
-  const libraryLink = (page: LibraryPage) => libraryPath(page, pathname === page ? {} : filter);
-  const libraryActive = (page: LibraryPage) => pathname === page && !filter.tagId && !filter.vaultId;
-  // Going to the calendar or the timeline keeps what of the filter suits them; on it, its link takes the filter off,
-  // as Journal's does, and keeps the month or weeks in sight.
-  const [params] = useSearchParams();
-  const datedLink = (page: DatedPage) => (page === pathname ? datedPath(page, {}, params) : datedPath(page, datedFilter(filter) ?? {}));
-  const datedActive = (page: DatedPage) => pathname === page && !filter.tagId && !filter.vaultId;
 
   // In the sheet over a page (`onPick`), a tag narrows the page in its place, so it's no step back of its own; a view
   // is another page.
@@ -870,16 +953,11 @@ export const FilterPanel = memo(function FilterPanel({
     <div className="filters">
       <div className="filters__body">
         {activeTab === 'views' && (
-          <nav aria-label="Views">
+          <nav aria-label="More">
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
             {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
             {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
-            {link('calendar', 'Calendar', datedLink('/calendar'), datedActive('/calendar'), 'calendar')}
-            {link('timeline', 'Timeline', datedLink('/timeline'), datedActive('/timeline'), 'timeline')}
-            {/* From the journal, the history or the calendar, it keeps the filter; on it, its link takes the filter off. */}
-            {link('photos', 'Photos', libraryLink(PHOTOS_PATH), libraryActive(PHOTOS_PATH), 'image')}
-            {link('links', 'Links', libraryLink(LINKS_PATH), libraryActive(LINKS_PATH), 'link')}
-            {link('files', 'Files', libraryLink(FILES_PATH), libraryActive(FILES_PATH), 'file')}
+            {/* The calendar, the timeline, Photos, Links and Files are layouts of a list (`LayoutMenu`) since 2026-12-05. */}
             {/* Put away, and thrown away: each a page of its own, out of the journal. */}
             {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true }), onArchive && !filter.tagId && !filter.vaultId, 'archive', archivedCount || undefined)}
             {link('trash', 'Trash', TRASH_PATH, pathname === TRASH_PATH && !filter.tagId && !filter.vaultId, 'trash', trashCount || undefined)}
@@ -1052,7 +1130,8 @@ export type SidebarTab = 'vaults' | 'views' | 'account';
 const SIDEBAR_TAB_KEY = 'notes-app:sidebar-tab';
 const SIDEBAR_TABS: readonly { id: SidebarTab; label: string; icon: IconName }[] = [
   { id: 'vaults', label: 'Spaces', icon: 'vault' },
-  { id: 'views', label: 'Views', icon: 'notes' },
+  // Its ID is still the one this device keeps from when it was Views (until 2026-12-05).
+  { id: 'views', label: 'More', icon: 'more' },
   { id: 'account', label: 'Account', icon: 'settings' },
 ];
 /** A tab's name, as a phone's list of spaces titles itself by the tab shown. */
@@ -1091,7 +1170,7 @@ export function useSidebarTab(): [SidebarTab | null, (next: SidebarTab) => void]
   return [tab, pickSidebarTab];
 }
 /**
- * The tab to show: the one picked, or Spaces when there's more than one space and Views when not. Account is the phone's
+ * The tab to show: the one picked, or Spaces when there's more than one space and More when not. Account is the phone's
  * list of spaces' only: a computer's sidebar has the account at its foot, so there it shows Spaces.
  */
 export function shownTab(picked: SidebarTab | null, spaces: number, withAccount: boolean): SidebarTab {

@@ -13,6 +13,8 @@ import { MOD } from '../Shortcuts';
 import { TrashedAttachments } from '../TrashedAttachments';
 import { InTrash, useCanRestore } from '../viewOnly';
 import { FloatDock, Stream } from './journal';
+import { holdsWords, usePageSearch } from '../PageSearch';
+import { cardText } from '../../domain/cardIndex';
 
 const isEntry = (c: Card): c is NoteCard | TodoCard => c.type === 'note' || c.type === 'todo';
 
@@ -34,10 +36,14 @@ export function TrashPage() {
   const canRestore = useCanRestore();
   const { restore, copy } = useEntryActions();
 
+  // Search, as the journal's (since 2026-12-05): what's in the Trash isn't in the search index, so its words are read here.
+  const search = usePageSearch({ placeholder: 'Search the Trash' });
+  const words = search.words;
   const keep = entryMatcher(filter, today, sharedInto);
+  const hasWords = (card: Card) => !words || holdsWords(`${card.title} ${cardText(index, card)}`, words);
   // Each under the day it was trashed, at the time it was: the last change to a card in the Trash is trashing it.
-  const items: StreamItem[] = index.trash.filter(isEntry).flatMap((card) => (keep(card) ? [{ card, day: toDateKey(new Date(card.updatedAt)), at: card.updatedAt }] : []));
-  const tags = isFiltered(filter) ? [] : index.trash.filter((c) => c.type === 'tag');
+  const items: StreamItem[] = index.trash.filter(isEntry).flatMap((card) => (keep(card) && hasWords(card) ? [{ card, day: toDateKey(new Date(card.updatedAt)), at: card.updatedAt }] : []));
+  const tags = isFiltered(filter) ? [] : index.trash.filter((c) => c.type === 'tag' && hasWords(c));
   const order = items.map((i) => i.card.id);
   const selection = useSelectionState(order);
   useTrashKeys(selection, copy);
@@ -75,13 +81,21 @@ export function TrashPage() {
                 </button>
               </>
             ) : (
-              <SpaceMenuFor filter={filter} />
+              <>
+                {search.button}
+                <SpaceMenuFor filter={filter} />
+              </>
             )
           }
-          below={<FilterBar filter={filter} />}
+          below={
+            <>
+              {search.field}
+              <FilterBar filter={filter} />
+            </>
+          }
         >
           {/* Photos and files have no tags, kind or date of their own: a vault narrows them, any other filter hides them. */}
-          {!isFiltered({ ...filter, vaultId: undefined }) && <TrashedAttachments vaultId={filter.vaultId} />}
+          {!isFiltered({ ...filter, vaultId: undefined }) && !words && <TrashedAttachments vaultId={filter.vaultId} />}
           <Stream
             key={`trash:${JSON.stringify(filter)}`}
             place={`trash:${JSON.stringify(filter)}`}
@@ -89,7 +103,9 @@ export function TrashPage() {
             // Not the written order: it opens at the top, newest first, under days that are only labels.
             sort="edited"
             empty={
-              isFiltered(filter)
+              words
+                ? `Nothing in the Trash has “${words}” in it.`
+                : isFiltered(filter)
                 ? 'Nothing in the Trash matches these filters.'
                 : tags.length || heldThere
                   ? 'No entries in the Trash.'

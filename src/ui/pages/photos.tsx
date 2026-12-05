@@ -12,6 +12,7 @@ import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useDatesPicker, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
+import { usePageSearch } from '../PageSearch';
 import { useCopyPhoto } from '../copyPhoto';
 import { canSharePhotos, usePhotoActions } from '../photoActions';
 import { LONG_PRESS_MS } from '../selection';
@@ -74,7 +75,13 @@ export function PhotosPage() {
   const spaceTitle = useSpaceTitle(filter, 'Photos');
   const [params] = useSearchParams();
   const show = mediaShownIn(params);
-  const days = useMemo(() => mediaShowing(found, show), [found, show]);
+  // Search, as the journal's: the photos of the entries with the words typed (since 2026-12-05).
+  const search = usePageSearch({ placeholder: 'Search photos' });
+  const days = useMemo(() => {
+    const shown = mediaShowing(found, show);
+    const hits = search.found;
+    return hits ? shown.map((d) => ({ ...d, items: d.items.filter((i) => hits.has(i.card.id)) })).filter((d) => d.items.length) : shown;
+  }, [found, show, search.found]);
   const all = useMemo(() => days.flatMap((d) => d.items), [days]);
   const railKeys = useMemo(() => all.map((i) => i.day), [all]);
   const [viewing, setViewing] = useState<number | null>(null);
@@ -258,10 +265,15 @@ export function PhotosPage() {
             </button>
           </>
         ) : (
-          <SpaceMenuFor filter={filter} />
+          <>
+            {search.button}
+            <SpaceMenuFor filter={filter} />
+          </>
         )
       }
       below={
+        <>
+        {search.field}
         <FilterBar
           filter={filter}
           // Photos or videos alone, a chip like the others (since 2026-12-05; before, a switch of All, Photos and Videos).
@@ -285,10 +297,11 @@ export function PhotosPage() {
           leadOn={!!show}
           end={<LayoutMenu filter={filter} />}
         />
+        </>
       }
     >
       {!all.length ? (
-        <Empty>{emptyText(show, isFiltered(filter))}</Empty>
+        <Empty>{search.words ? `No photos or videos here are in entries with “${search.words}”.` : emptyText(show, isFiltered(filter))}</Empty>
       ) : (
         <div className={`photos${selecting ? ' is-selecting' : ''}`}>
           <p className="photos__count">

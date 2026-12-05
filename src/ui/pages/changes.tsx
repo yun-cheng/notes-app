@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
-import { linkTitle } from '../../domain/cardIndex';
+import { cardText, linkTitle } from '../../domain/cardIndex';
+import { holdsWords, usePageSearch } from '../PageSearch';
 import {
   canRedo, canUndo, changeTitle, describeChange, groupChanges, inLog, madeBy, matchesChange, mergeHistory, nextRedo, nextUndo, sealLocked, type Change, type ChangeGroup,
 } from '../../domain/changes';
@@ -77,6 +78,9 @@ export function ChangesPage() {
   const filtered = isFiltered(filter);
   const title = useSpacePlaceTitle(filter, 'History');
   const back = useSpaceBack(filter);
+  // Search, as the journal's (since 2026-12-05): the changes to entries with the words typed, as they are now or were.
+  const search = usePageSearch({ placeholder: 'Search history' });
+  const words = search.words;
   const rows = useChanges();
   const synced = useSyncedChanges();
   const canRevert = useCanRevert();
@@ -94,7 +98,10 @@ export function ChangesPage() {
     // A hidden vault stays out of sight until it's unlocked from Vaults.
     const hidden = new Set(vaults.filter((v) => v.hidden && locked.has(v.id)).map((v) => v.id));
     const seen = (change: Change) =>
-      !hidden.has(change.after.vaultId) && !(change.before && hidden.has(change.before.vaultId)) && (!filtered || matchesChange(change, filter, today));
+      !hidden.has(change.after.vaultId) &&
+      !(change.before && hidden.has(change.before.vaultId)) &&
+      (!filtered || matchesChange(change, filter, today)) &&
+      (!words || [change.after, change.before].some((c) => c && holdsWords(`${c.title} ${cardText(index, c)}`, words)));
     const log = (rows ?? []).map((row) => row.change);
     // What this device did is in its log, with undo. The server's copy of it would say it twice.
     const elsewhere = (synced.changes ?? []).filter((change) => !inLog(change, log));
@@ -104,7 +111,7 @@ export function ChangesPage() {
       any: log.length + elsewhere.length > 0,
     };
     // `here` stands for the filter, which is a new object each time.
-  }, [rows, synced.changes, vaults, locked, here, today]);
+  }, [rows, synced.changes, vaults, locked, here, today, words, index]);
 
   const changes = shown.map((row) => row.change);
   // A change from elsewhere is checked against the card as it is here now.
@@ -156,6 +163,7 @@ export function ChangesPage() {
       <button type="button" className="icon-btn" disabled={!redoable} onClick={() => void redo()} aria-label="Redo" title={`Redo what was undone last${among} (${REDO_KEYS})`}>
         <Icon name="redo" />
       </button>
+      {search.button}
       <SpaceMenuFor filter={filter} />
     </>
   );
@@ -165,14 +173,19 @@ export function ChangesPage() {
       back={back}
       title={title}
       actions={actions}
-      below={<FilterBar filter={filter} />}
+      below={
+        <>
+          {search.field}
+          <FilterBar filter={filter} />
+        </>
+      }
     >
       <p className="history__subject">What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.</p>
       {ready && problem && <p className="changes__problem">{problem}</p>}
       {!ready ? (
         <Empty>Loading history…</Empty>
       ) : !days.length && !older ? (
-        <Empty>{filtered && any ? 'No changes here match. Take a filter off above, or pick another.' : 'Nothing has been changed yet.'}</Empty>
+        <Empty>{words ? `No changes here are to entries with “${words}”.` : filtered && any ? 'No changes here match. Take a filter off above, or pick another.' : 'Nothing has been changed yet.'}</Empty>
       ) : (
         <div className="changes">
           {days.map(({ day, groups }) => (

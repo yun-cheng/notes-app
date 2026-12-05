@@ -13,6 +13,7 @@ import { datedParams, datedPath } from '../paths';
 import { useUndo } from '../useUndo';
 import { usePermissions } from '../viewOnly';
 import { dateNav, useDatedTodos, useMoveTodo, useOpenCard } from './calendar';
+import { usePageSearch } from '../PageSearch';
 
 /** How wide a day is, in pixels. */
 const DAY = 34;
@@ -48,7 +49,9 @@ export function TimelinePage() {
   const move = useMoveTodo();
   const open = useOpenCard();
   const filter = useJournalFilter();
-  const all = useDatedTodos(filter);
+  // Search, as the journal's: the todos with the words typed (since 2026-12-05).
+  const search = usePageSearch({ placeholder: 'Search todos' });
+  const all = useDatedTodos(filter, search.found);
   const [params, setParams] = useSearchParams();
   const param = params.get('from');
   const from = param && isDateKey(param) ? param : addDays(weekOf(today), -7);
@@ -131,8 +134,18 @@ export function TimelinePage() {
   return (
     <Page
       title={useSpaceTitle(filter, 'Timeline')}
-      actions={<SpaceMenuFor filter={filter} />}
-      below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
+      actions={
+        <>
+          {search.button}
+          <SpaceMenuFor filter={filter} />
+        </>
+      }
+      below={
+        <>
+          {search.field}
+          <FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />
+        </>
+      }
     >
       {nav.row}
       <div ref={scroller} className="timeline" style={{ '--day': `${DAY}px` } as CSSProperties}>

@@ -13,6 +13,7 @@ import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
 import { FilterBar, LayoutMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
+import { usePageSearch } from '../PageSearch';
 import { cardPath, datedParams, journalPath, sheetState } from '../paths';
 import { useTickTodo } from '../TodoDue';
 import { useToast } from '../Toast';
@@ -59,15 +60,16 @@ export function useOpenCard() {
  * The todos the calendar and the timeline show: those with a date in a vault that's open, narrowed by the filter
  * in the title bar. Archived ones only with the Archived filter, as in the journal.
  */
-export function useDatedTodos(filter: StreamFilter): Span[] {
+export function useDatedTodos(filter: StreamFilter, found: ReadonlySet<string> | null = null): Span[] {
   const { index, sharedInto } = useCards();
   const today = useToday();
   const key = filterParams(filter).toString();
   return useMemo(() => {
     const keep = entryMatcher(filter, today, sharedInto);
-    return spans(index.todos.filter((t) => !t.deleted && !!t.archived === !!filter.archived && keep(t)));
+    // `found`: the todos with the words searched for, when there are any.
+    return spans(index.todos.filter((t) => !t.deleted && !!t.archived === !!filter.archived && keep(t) && (!found || found.has(t.id))));
     // The filter by what it says, not which object it is.
-  }, [index, key, today, sharedInto]);
+  }, [index, key, today, sharedInto, found]);
 }
 
 /**
@@ -112,7 +114,9 @@ export function CalendarPage() {
   const weeks = [0, 1, 2, 3, 4, 5].map((w) => grid.slice(w * 7, w * 7 + 7));
   const filter = useJournalFilter();
   const spaceTitle = useSpaceTitle(filter, 'Calendar');
-  const all = useDatedTodos(filter);
+  // Search, as the journal's: the todos with the words typed (since 2026-12-05).
+  const search = usePageSearch({ placeholder: 'Search todos' });
+  const all = useDatedTodos(filter, search.found);
   const move = useMoveTodo();
   const open = useOpenCard();
   const may = usePermissions();
@@ -143,8 +147,18 @@ export function CalendarPage() {
     <Page
       // Whose calendar it is, as its other layouts say; the month heads the page below.
       title={spaceTitle}
-      actions={<SpaceMenuFor filter={filter} />}
-      below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
+      actions={
+        <>
+          {search.button}
+          <SpaceMenuFor filter={filter} />
+        </>
+      }
+      below={
+        <>
+          {search.field}
+          <FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />
+        </>
+      }
     >
       {nav.row}
       <div className="month" role="grid" aria-label={formatMonth(month)}>

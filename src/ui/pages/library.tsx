@@ -12,7 +12,7 @@ import { Empty, Page } from '../components';
 import { DriveLinkItems } from '../driveLink';
 import { ContextMenu, Item, LinkItems, Shield, type Point } from '../EntryMenu';
 import { FileChip, showsInTab, useFileActions } from '../files';
-import { FilterBar, LayoutMenu, PickMenu, useDatesPicker, useJournalFilter, useSpaceTitle } from '../FilterPanel';
+import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useDatesPicker, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { cardPath, FILES_PATH, libraryPath, sheetState } from '../paths';
 import { useShowInJournal } from '../showInJournal';
@@ -181,6 +181,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
       actions={
         <>
           {search.button}
+          <SpaceMenuFor filter={filter} />
         </>
       }
       below={

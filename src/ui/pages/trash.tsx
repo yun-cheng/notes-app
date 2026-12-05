@@ -6,7 +6,7 @@ import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { entries, useEntryActions } from '../entryActions';
-import { FilterBar, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
+import { FilterBar, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { SelectionProvider, useSelectionState, type Selection } from '../selection';
 import { MOD } from '../Shortcuts';
@@ -74,7 +74,9 @@ export function TrashPage() {
                   Done
                 </button>
               </>
-            ) : undefined
+            ) : (
+              <SpaceMenuFor filter={filter} />
+            )
           }
           below={<FilterBar filter={filter} />}
         >

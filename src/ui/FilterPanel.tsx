@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { useBackToClose } from './backStack';
+import { afterClosing, useBackToClose } from './backStack';
 import { STATE_BOARD } from '../domain/board';
 import { useBackdropClose } from './useBackdrop';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -780,6 +780,12 @@ export function useSpaceTitle(filter: StreamFilter, own: string): string {
   return name ?? own;
 }
 
+/** A space's ⋯ on the pages that are its own (`SpaceMenu`): none across spaces. */
+export function SpaceMenuFor({ filter }: { filter: StreamFilter }) {
+  const vault = useCardsSelect((v) => (filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId) : undefined));
+  return vault && !vault.withheld ? <SpaceMenu vault={vault} /> : null;
+}
+
 /**
  * The arrow back to the space before the title of its own Archive, Trash or History, on a computer too, where the
  * sidebar has no way back to it from there. Opened from the space's ⋯, it steps back, as a phone's back does;
@@ -821,8 +827,11 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
  * the filters' menus are. More has the same places across every space.
  */
 export function SpaceMenu({ vault }: { vault: Vault }) {
-  const { latest } = useServices();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  // Where in the space this is: one of its places is ticked.
+  const settingsPath = `/vault/${encodeURIComponent(vault.id)}`;
+  const here = pathname === ARCHIVE_PATH ? 'archive' : pathname === TRASH_PATH ? 'trash' : pathname === '/history' ? 'history' : pathname === settingsPath ? 'settings' : null;
   const popover = usePopover<HTMLSpanElement>();
   const [sheet, setSheet] = useState(false);
   const shown = !!popover.open || sheet;
@@ -830,10 +839,12 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     popover.close();
     setSheet(false);
   };
-  const go = (to: string) => {
+  const go = (to: string, place: string) => {
     close();
-    // Marked as opened from the space, so its back arrow can step back rather than add a step (`SpaceBack`).
-    void navigate(to, { state: { fromSpace: true } });
+    if (place === here) return;
+    // From the space itself, marked so its back arrow steps back to it (`SpaceBack`); from one of its places to
+    // another, an ordinary step, whose arrow goes to the space instead.
+    afterClosing(() => void navigate(to, { state: { fromSpace: !here } }));
   };
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {
     const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__list button')];
@@ -843,28 +854,22 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     e.preventDefault();
     rows[Math.max(0, Math.min(rows.length - 1, at + step))]?.focus();
   };
-  let archived = 0;
-  let trashed = 0;
-  if (shown) {
-    const { index } = latest();
-    for (const c of index.live) if (c.vaultId === vault.id && c.archived && !c.template && (c.type === 'note' || c.type === 'todo')) archived++;
-    for (const c of index.trash) if (c.vaultId === vault.id) trashed++;
-  }
-  const row = (icon: IconName, label: string, to: string, count?: number) => (
-    <button type="button" role="menuitem" onClick={() => go(to)}>
+  // No counts (the owner's call): the pages say how many they hold.
+  const row = (place: string, icon: IconName, label: string, to: string) => (
+    <button type="button" role="menuitemradio" aria-checked={place === here} onClick={() => go(to, place)}>
       <Icon name={icon} size={14} />
       <span className="pick-menu__name">{label}</span>
-      {!!count && <span className="pick-menu__count">{count}</span>}
+      {place === here && <Icon name="check" size={14} />}
     </button>
   );
   const body = (
     <>
       <span className="style-menu__group pick-menu__list">
-        {row('archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }), archived)}
-        {row('trash', 'Trash', trashPath({ vaultId: vault.id }), trashed)}
-        {row('history', 'History', historyPath({ vaultId: vault.id }))}
+        {row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
+        {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}
+        {row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
       </span>
-      <span className="style-menu__group pick-menu__list">{row('settings', 'Space settings', `/vault/${encodeURIComponent(vault.id)}`)}</span>
+      <span className="style-menu__group pick-menu__list">{row('settings', 'settings', 'Space settings', settingsPath)}</span>
     </>
   );
   return (

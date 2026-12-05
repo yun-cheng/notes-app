@@ -8,7 +8,7 @@ import { useCards, useToday } from '../../state/CardsContext';
 import { Empty, Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
-import { FilterBar, LayoutMenu, useJournalFilter, useSpaceTitle } from '../FilterPanel';
+import { FilterBar, LayoutMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { datedParams, datedPath } from '../paths';
 import { useUndo } from '../useUndo';
 import { usePermissions } from '../viewOnly';
@@ -131,6 +131,7 @@ export function TimelinePage() {
   return (
     <Page
       title={useSpaceTitle(filter, 'Timeline')}
+      actions={<SpaceMenuFor filter={filter} />}
       below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
     >
       {nav.row}

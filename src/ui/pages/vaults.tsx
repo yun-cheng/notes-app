@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useLeave } from './folders';
 import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useParams } from 'react-router';
-import { useSpaceBack } from '../FilterPanel';
+import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
@@ -796,13 +796,17 @@ export function VaultPage() {
   return (
     <Page
       back={fromSpace ? spaceBack : undefined}
-      title={vault.name}
+      // Named as the space's other pages are: "Work · Archive", "Work · Settings".
+      title={`${vault.name} · Settings`}
       actions={
-        vault.lock === 'pin' && (
-          <button type="button" className="btn" onClick={() => locks.lock(vault.id)}>
-            Lock now
-          </button>
-        )
+        <>
+          {vault.lock === 'pin' && (
+            <button type="button" className="btn" onClick={() => locks.lock(vault.id)}>
+              Lock now
+            </button>
+          )}
+          {!vault.withheld && <SpaceMenu vault={vault} />}
+        </>
       }
     >
       {vault.withheld && <SetOwnPin vault={vault} />}

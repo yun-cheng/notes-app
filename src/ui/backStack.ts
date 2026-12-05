@@ -50,6 +50,23 @@ export function useBackToClose(close: () => void, active = true) {
   }, [active]);
 }
 
+/**
+ * Runs `go`, a step to another page from a menu or sheet just closed, once its marked entry is off and the page's
+ * own is back: the step then comes right after the page's, and back from it returns there. Going at once leaves the
+ * marked entry between them, which back passes over only as far as the page's own entry allows.
+ */
+export function afterClosing(go: () => void) {
+  if (!markedNow()) return go();
+  // The browser's back off the marked entry lands after the step is asked for, so it waits for that landing, and a
+  // turn more for the router to have read it.
+  const landed = () => {
+    if (markedNow()) return;
+    window.removeEventListener('popstate', landed);
+    setTimeout(go, 0);
+  };
+  window.addEventListener('popstate', landed);
+}
+
 /** Whether a phone's first page is one that goes back to the list of spaces: any page of the app but the list. */
 function opensOverHome(location: Location): boolean {
   if (window.matchMedia('(min-width: 860px)').matches) return false;

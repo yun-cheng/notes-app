@@ -11,7 +11,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenu, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -269,7 +269,7 @@ function JournalStream() {
       )}
       {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <VaultNotifyButton vault={vault} />}
       {/* A space's own: its Archive, Trash, History and settings. */}
-      {vault && !filter.archived && !filter.template && <SpaceMenu vault={vault} />}
+      {!selecting && <SpaceMenuFor filter={filter} />}
     </>
   );
 

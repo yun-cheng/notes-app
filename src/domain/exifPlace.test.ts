@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { applyPatch, saysPlace, stripPlace } from './exifPlace';
+
+const ascii = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
+/** A big-endian TIFF whose GPS directory has one entry: GPSLatitudeRef "N". */
+const TIFF = [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 2, 0x4e, 0, 0, 0, 0, 0, 0, 0];
+const EXIF = [...ascii('Exif\0\0'), ...TIFF];
+const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const box = (type: string, body: number[]) => [...be32(8 + body.length), ...ascii(type), ...body];
+
+describe('taking where a photo was taken out of its file', () => {
+  it('reads only a JPEG’s head, not its picture, and puts it all back', () => {
+    const app1 = [0xff, 0xe1, 0, EXIF.length + 2, ...EXIF];
+    // Picture data that happens to look like EXIF is the picture's, and isn't touched.
+    const picture = [0xff, 0xda, 0, 2, ...EXIF, 0xff, 0xd9];
+    const file = new Uint8Array([0xff, 0xd8, ...app1, ...picture]);
+    expect(saysPlace(file)).toBe(true);
+    const out = stripPlace(file)!;
+    expect(saysPlace(out.bytes)).toBe(false);
+    expect([...out.bytes.slice(file.length - picture.length)]).toEqual(picture);
+    expect(applyPatch(out.bytes, out.patch)).toEqual(file);
+  });
+
+  it('finds a HEIC’s Exif item wherever its locations put it', () => {
+    const infe = box('infe', [2, 0, 0, 0, 0, 1, 0, 0, ...ascii('Exif'), 0]);
+    const iinf = box('iinf', [0, 0, 0, 0, 0, 1, ...infe]);
+    const ftyp = box('ftyp', ascii('heicmif1'));
+    // iloc version 0: offsets and lengths of 4 bytes, no base offset; one item, one extent, its offset filled in below.
+    const ilocBody = (offset: number, length: number) => [0, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 0, 0, 1, ...be32(offset), ...be32(length)];
+    const item = [0, 0, 0, 6, ...EXIF];
+    const metaFor = (offset: number) => box('meta', [0, 0, 0, 0, ...iinf, ...box('iloc', ilocBody(offset, item.length))]);
+    const before = ftyp.length + metaFor(0).length + 8 + 4096;
+    const file = new Uint8Array([...ftyp, ...metaFor(before), ...box('mdat', [...new Array(4096).fill(7), ...item])]);
+    expect(saysPlace(file)).toBe(true);
+    const out = stripPlace(file)!;
+    expect(saysPlace(out.bytes)).toBe(false);
+    expect(applyPatch(out.bytes, out.patch)).toEqual(file);
+  });
+
+  it('blanks XMP’s GPS fields, leaving the reference letters as they say nothing', () => {
+    const xmp = ascii('<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude="34,58.0N" exif:GPSLatitudeRef="N"/></rdf:RDF></x:xmpmeta>');
+    const file = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, xmp.length + 2, ...xmp, 0xff, 0xda, 0, 2, 0xff, 0xd9]);
+    expect(saysPlace(file)).toBe(true);
+    const text = new TextDecoder('latin1').decode(stripPlace(file)!.bytes);
+    expect(text).toContain('exif:GPSLatitude="        "');
+  });
+});

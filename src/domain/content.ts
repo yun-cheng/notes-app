@@ -463,6 +463,9 @@ export interface PhotoFacts {
 /** The attachment ID of a photo's original file (`PhotoOriginal`). */
 export const originalId = (photoId: string) => `${photoId}-original`;
 
+/** The photo an original was shrunk into, by its ID. */
+export const photoOf = (originalId: string) => originalId.replace(/-original$/, '');
+
 /** Whether an attachment is a photo's original (`originalId`), which goes where its photo goes. */
 export const isOriginal = (id: string) => id.endsWith('-original');
 

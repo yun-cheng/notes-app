@@ -2,7 +2,7 @@ import { formatLocation, locationMapUrl, type PhotoFacts } from '../domain/conte
 import { exposureLine, megapixels, takenLabel } from '../domain/photoInfo';
 import { fileSize } from '../photos/service';
 import { cameraName } from '../photos/exif';
-import { useFileActions } from './files';
+import { useSaveOriginal } from './photoActions';
 import { Icon } from './Icon';
 import { usePlaceName } from './placeNames';
 import { usePhotoPlaces } from './photoPlaces';
@@ -15,7 +15,7 @@ import { pointOf } from '../domain/photoPlaces';
  * known, with who sees it), and Download original. A photo added before photos kept their details says so.
  */
 export function PhotoInfo({ id, facts, onClose }: { id: string; facts: PhotoFacts | undefined; onClose: () => void }) {
-  const save = useFileActions();
+  const saveOriginal = useSaveOriginal();
   const { photos } = useServices();
   const known = usePhotoPlaces().get(id);
   const { taken, camera, original } = facts ?? {};
@@ -81,7 +81,7 @@ export function PhotoInfo({ id, facts, onClose }: { id: string; facts: PhotoFact
       )}
       {!when && !original && !name && !place && <p className="viewer__info-sub">This photo says nothing more of itself: it was added before photos kept their details, or its file had none.</p>}
       {original && (
-        <button type="button" className="btn viewer__info-download" onClick={() => void save({ id: original.id, name: original.name, mime: original.mime, size: original.size }, true)}>
+        <button type="button" className="btn viewer__info-download" onClick={() => void saveOriginal(original)}>
           <Icon name="download" size={16} />
           Download original
         </button>

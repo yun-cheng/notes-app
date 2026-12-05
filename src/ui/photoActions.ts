@@ -1,4 +1,4 @@
-import { displayTitle } from '../domain/content';
+import { displayTitle, photoOf, type PhotoOriginal } from '../domain/content';
 import { count as plural } from '../domain/plural';
 import { photoFileNames, type PhotoItem } from '../domain/photos';
 import { zip } from '../domain/zip';
@@ -11,7 +11,7 @@ const count = (n: number) => plural(n, 'photo');
 export const canSharePhotos = () => typeof navigator.canShare === 'function' && typeof navigator.share === 'function';
 
 /** Saves a file this page made, under `name`. */
-function save(blob: Blob, name: string) {
+export function save(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   const a = document.createElement('a');
@@ -77,4 +77,21 @@ export function usePhotoActions() {
   };
 
   return { download, share };
+}
+
+/**
+ * Download original: the photo's original as it came, or, when it can't be had (offline, or one the server couldn't
+ * take where it was taken out of in time for someone it isn't theirs to see), the photo as shown, saying so.
+ */
+export function useSaveOriginal() {
+  const { photos } = useCards();
+  const toast = useToast();
+  return async (original: PhotoOriginal) => {
+    const whole = await photos.blob(original.id).catch(() => null);
+    if (whole) return save(whole, original.name);
+    const shown = await photos.blob(photoOf(original.id)).catch(() => null);
+    if (!shown) return toast('This photo isn’t available offline.');
+    save(shown, `${original.name.replace(/\.[^.]+$/, '')}.${shown.type === 'image/png' ? 'png' : shown.type === 'image/webp' ? 'webp' : 'jpg'}`);
+    toast('Saved the photo as shown: its original couldn’t be sent here.');
+  };
 }

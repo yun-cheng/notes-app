@@ -3,6 +3,7 @@ import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import type { StoredAttachment } from '../src/domain/attachments';
 import type { AppEnv } from './db';
 import { SHARES_PLACES, withoutPlaceFor } from './photoPlaces';
+import { isOriginal } from '../src/domain/content';
 import {
   deleteFile,
   disconnect,
@@ -447,11 +448,13 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     // Someone else's photo, in a space that doesn't share where photos were taken, or to someone not in it (an entry
     // shared with them): sent whole, with that taken out (since 2026-12-05). A sealed one can't be opened here: it was
     // taken out on the device before it came.
-    const hidePlace = row.mime.startsWith('image/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
+    // Only an original says where: the copy shown never does (a photo kept as it is had it taken out as it was added),
+    // so the photos everyone scrolls past stream on as they are (since 2026-12-06).
+    const hidePlace = isOriginal(row.id) && row.mime.startsWith('image/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
     try {
       if (hidePlace) {
         const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now());
-        const bytes = await withoutPlaceFor(file);
+        const bytes = await withoutPlaceFor(file).catch(() => null);
         if (!bytes) return c.json({ error: 'place_kept' }, 409);
         return new Response(bytes as BodyInit, { headers: { ...attachmentHeaders(row.mime, 'private, max-age=3600'), 'content-length': String(bytes.length) } });
       }

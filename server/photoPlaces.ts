@@ -82,5 +82,6 @@ export async function withoutPlaceFor(file: Response): Promise<Uint8Array | null
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.length > MAX_STRIPPED_BYTES) return null;
-  return stripPlace(bytes)?.bytes ?? null;
+  // Its own copy, changed in place, with nothing kept to put back: only its bytes go on.
+  return stripPlace(bytes, { inPlace: true, keepPatch: false })?.bytes ?? null;
 }

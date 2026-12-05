@@ -98,7 +98,7 @@ describe('photo facts', () => {
   });
 
   it('takes where a photo was taken out of its file, and nothing else', async () => {
-    const before = jpeg(kyoto(), '<rdf:Description exif:GPSLatitude="34,58.026N" exif:GPSLongitude="135,46.362E"/>');
+    const before = jpeg(kyoto(), '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description exif:GPSLatitude="34,58.026N" exif:GPSLongitude="135,46.362E"/></rdf:RDF></x:xmpmeta>');
     expect(await hasPlace(before)).toBe(true);
     const { blob: after, patch } = (await withoutPlace(before))!;
     expect(after.size).toBe(before.size);

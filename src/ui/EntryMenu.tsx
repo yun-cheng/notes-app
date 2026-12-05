@@ -24,6 +24,7 @@ import { useTakeOut } from './useStacking';
 import { useLocation, useNavigate } from 'react-router';
 import { displayTitle, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
 import { useFileActions } from './files';
+import { useSaveOriginal } from './photoActions';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
@@ -235,7 +236,7 @@ export const photoAt = (target: EventTarget | null): string | null =>
 /** A photo right-clicked: copy it, to paste as a picture, or share it by its Google Drive link. */
 export function PhotoItems({ id, original, onClose }: { id: string; original?: PhotoOriginal; onClose: () => void }) {
   const copyPhoto = useCopyPhoto();
-  const save = useFileActions();
+  const saveOriginal = useSaveOriginal();
   return (
     <>
       <div className="style-menu__group">
@@ -243,7 +244,7 @@ export function PhotoItems({ id, original, onClose }: { id: string; original?: P
           Copy photo
         </Item>
         {original && (
-          <Item icon="download" onClick={() => (onClose(), void save({ id: original.id, name: original.name, mime: original.mime, size: original.size }, true))}>
+          <Item icon="download" onClick={() => (onClose(), void saveOriginal(original))}>
             Download original
           </Item>
         )}

@@ -300,7 +300,7 @@ function JournalStream() {
                           : 'Journal'}
             {count}
             {!selecting && vault && !filter.archived && (vault.members ?? 1) > 1 && (
-              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared space · Manage people & notifications">
+              <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} state={{ fromSpace: true }} title="Shared space · Manage people & notifications">
                 {vault.members} members
               </Link>
             )}

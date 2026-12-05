@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useLeave } from './folders';
 import { count as plural } from '../../domain/plural';
-import { Link, useParams } from 'react-router';
+import { Link, useLocation, useParams } from 'react-router';
+import { useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
@@ -772,6 +773,10 @@ export function VaultPage() {
   const { id } = useParams();
   const { vaults, locked, locks } = useCards();
   const vault = vaults.find((v) => v.id === id);
+  // Opened from the space (its ⋯, or the members under its title), an arrow back to it, on a computer too; from
+  // Settings' Spaces and folders, a phone's usual back.
+  const fromSpace = !!(useLocation().state as { fromSpace?: boolean } | null)?.fromSpace;
+  const spaceBack = useSpaceBack({ vaultId: id });
 
   if (!vault) {
     return (
@@ -790,6 +795,7 @@ export function VaultPage() {
   // A space's settings, opened from Spaces and folders: its entries are in the space itself, as the apps have it.
   return (
     <Page
+      back={fromSpace ? spaceBack : undefined}
       title={vault.name}
       actions={
         vault.lock === 'pin' && (

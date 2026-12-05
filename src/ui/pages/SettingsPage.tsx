@@ -23,7 +23,7 @@ import { useToast } from '../Toast';
 import { useSaveEntries } from '../useSaveEntry';
 import { useUndo } from '../useUndo';
 import { AiAppsSection } from './ai';
-import { PhotosSection } from './photosSettings';
+import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
 
 /**
@@ -55,7 +55,7 @@ export function AccountTab() {
 type Group = { to: string; icon: IconName; title: string; about: string };
 
 const GROUPS: readonly Group[] = [
-  { to: '/settings/account', icon: 'settings', title: 'Account and sync', about: 'Sync now, sign out' },
+  { to: '/settings/account', icon: 'settings', title: 'Account and sync', about: 'Sync now, storage, sign out' },
   { to: '/vaults', icon: 'vault', title: 'Spaces and folders', about: 'Who can see a note, locks, people; the folder tabs and their order' },
   { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
   { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
@@ -137,29 +137,32 @@ function AccountSettings() {
   const { account, signOut } = useAccount();
   const sync = useSyncStatus();
   return (
-    <Section title="Account">
-      <p className="prose-note">
-        Signed in as {account.name} ({account.email}). {describeSync(sync)}
-        {sync.lastSyncedAt ? `, last synced at ${formatClock(sync.lastSyncedAt)}` : ''}.
-      </p>
-      {isDemoAccount(account) && (
-        <div className="banner">
-          <span>
-            This is the demo account on your local server, for trying the app. Running <code>npm run demo</code> puts its sample notes
-            back as they were and keeps anything you added, but keep notes that matter in your own account: sign out, then sign in
-            with Google.
-          </span>
+    <>
+      <Section title="Account">
+        <p className="prose-note">
+          Signed in as {account.name} ({account.email}). {describeSync(sync)}
+          {sync.lastSyncedAt ? `, last synced at ${formatClock(sync.lastSyncedAt)}` : ''}.
+        </p>
+        {isDemoAccount(account) && (
+          <div className="banner">
+            <span>
+              This is the demo account on your local server, for trying the app. Running <code>npm run demo</code> puts its sample notes
+              back as they were and keeps anything you added, but keep notes that matter in your own account: sign out, then sign in
+              with Google.
+            </span>
+          </div>
+        )}
+        <div className="button-row">
+          <button type="button" className="btn" disabled={sync.state === 'syncing'} onClick={() => void engine.sync()}>
+            Sync now
+          </button>
+          <button type="button" className="btn" onClick={() => void signOut()}>
+            Sign out
+          </button>
         </div>
-      )}
-      <div className="button-row">
-        <button type="button" className="btn" disabled={sync.state === 'syncing'} onClick={() => void engine.sync()}>
-          Sync now
-        </button>
-        <button type="button" className="btn" onClick={() => void signOut()}>
-          Sign out
-        </button>
-      </div>
-    </Section>
+      </Section>
+      <DriveStorageSection />
+    </>
   );
 }
 

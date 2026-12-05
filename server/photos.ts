@@ -13,6 +13,7 @@ import {
   DriveNotConnected,
   DriveRefused,
   driveStatus,
+  driveStorage,
   finishConnect,
   sendPiece,
   shareFile,
@@ -131,6 +132,30 @@ interface AttachmentRow {
 
 export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
   app.get('/drive', async (c) => c.json({ configured: !!driveConfig(c, fetcher), ...(await driveStatus(c.env.DB, c.get('user').id)) }));
+
+  /** How much of the user's Google Drive storage is used (`about.get`, storageQuota), plus what this app holds there. */
+  app.get('/drive/storage', async (c) => {
+    const userId = c.get('user').id;
+    const config = driveConfig(c, fetcher);
+    const status = await driveStatus(c.env.DB, userId);
+    const held = await c.env.DB.prepare(`SELECT coalesce(sum(size), 0) AS bytes FROM attachments WHERE owner_id = ? AND drive_file_id != ''`)
+      .bind(userId)
+      .first<{ bytes: number }>();
+    const appBytes = Number(held?.bytes ?? 0);
+    if (!config) return c.json({ configured: false, connected: false, email: null, storage: null, appBytes });
+    if (!status.connected) return c.json({ configured: true, connected: false, email: null, storage: null, appBytes });
+    try {
+      const storage = await driveStorage(c.env.DB, config, userId, now());
+      return c.json({ configured: true, connected: true, email: status.email, storage, appBytes });
+    } catch (err) {
+      if (err instanceof DriveNotConnected) return c.json({ configured: true, connected: false, email: null, storage: null, appBytes });
+      if (err instanceof DriveFailed) {
+        console.error(err);
+        return c.json({ configured: true, connected: true, email: status.email, storage: null, appBytes, failed: true });
+      }
+      throw err;
+    }
+  });
 
   app.post('/drive/connect', async (c) => {
     const config = driveConfig(c, fetcher);

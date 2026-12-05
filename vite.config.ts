@@ -69,6 +69,31 @@ function demoSignIn(): Plugin {
         res.setHeader('content-type', 'application/json');
         res.end('{}');
       });
+      // For the demo account on a local dev server without Google Drive OAuth, answer /api/drive/storage with a
+      // sample quota so the storage meter in Settings can be tried against the demo.
+      server.middlewares.use('/api/drive/storage', (req, res, next) => {
+        if (req.method !== 'GET') return next();
+        const demo = session();
+        const sam = session('sam');
+        const account = String(req.headers['x-account'] ?? '');
+        const cookie = /(?:^|;\s*)session=([^;]*)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+        const firstToken = cookie.split('.')[0];
+        const isDemo =
+          (demo && (account === demo.user.id || (!account && firstToken === demo.token))) ||
+          (sam && (account === sam.user.id || (!account && firstToken === sam.token)));
+        if (!isDemo) return next();
+        const email = sam && (account === sam.user.id || (!account && firstToken === sam.token)) ? 'sam@demo.local' : 'demo@demo.local';
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify({
+            configured: true,
+            connected: true,
+            email,
+            storage: { used: Math.round(4.2 * 1024 ** 3), limit: 15 * 1024 ** 3, drive: Math.round(3.1 * 1024 ** 3) },
+            appBytes: Math.round(412 * 1024 ** 2),
+          }),
+        );
+      });
       // The demo's photos (`demo-photo-<name>` in its entries, or `demo-photo-<name>--<n>` for one of the copies its
       // years of history hold) come from scripts/demoPhotos rather than a Google Drive, for the app and for a public link
       // alike; every other photo goes on to the API.

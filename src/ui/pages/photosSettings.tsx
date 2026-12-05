@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { count } from '../../domain/plural';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { usePhotoState } from '../../state/CardsContext';
-import type { PhotoProblem } from '../../photos/service';
-import { disconnectDrive, fetchDriveStatus, startDriveConnect, type DriveStatus } from '../../sync/http';
+import { fileSize, type PhotoProblem } from '../../photos/service';
+import { disconnectDrive, fetchDriveStorage, startDriveConnect, type DriveStorage, type DriveStorageStatus } from '../../sync/http';
 import { Section } from '../components';
 import { useToast } from '../Toast';
 
@@ -23,17 +23,97 @@ const WHY: Record<NonNullable<PhotoProblem>, string> = {
   error: '. Some uploads failed and will be retried.',
 };
 
+/** A Google Drive storage bar: "4.2 GB of 15 GB used" (or just "X used" for an unlimited Workspace account). */
+function DriveStorageMeter({ storage, appBytes }: { storage: DriveStorage; appBytes: number }) {
+  const pct = storage.limit ? Math.min(1, storage.used / storage.limit) : null;
+  const tone = pct !== null && pct >= 0.95 ? ' is-full' : pct !== null && pct >= 0.85 ? ' is-warn' : '';
+  return (
+    <div className="storage-meter">
+      <div className="storage-meter__head">
+        <span className="storage-meter__used">
+          {storage.limit ? `${fileSize(storage.used)} of ${fileSize(storage.limit)} used` : `${fileSize(storage.used)} used`}
+        </span>
+        {pct !== null && <span className={`storage-meter__pct${tone}`}>{Math.round(pct * 100)}%</span>}
+      </div>
+      {storage.limit !== null && (
+        <progress className={`storage-meter__bar${tone}`} value={Math.min(storage.used, storage.limit)} max={storage.limit} aria-label="Google Drive storage" />
+      )}
+      {appBytes > 0 && <p className="prose-note">About {fileSize(appBytes)} is from photos, videos and files in this app.</p>}
+    </div>
+  );
+}
+
+/** Settings, Account and sync: how full the connected Google Drive is, since originals fill it much faster. */
+export function DriveStorageSection() {
+  const [drive, setDrive] = useState<DriveStorageStatus | null>(null);
+  const [offline, setOffline] = useState(false);
+
+  const load = useCallback(() => {
+    setOffline(false);
+    fetchDriveStorage().then(setDrive, () => setOffline(true));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const pct = drive?.storage?.limit ? drive.storage.used / drive.storage.limit : 0;
+
+  return (
+    <Section title="Google Drive storage">
+      {offline ? (
+        <p className="prose-note">Connect to the internet to check Google Drive storage.</p>
+      ) : !drive ? (
+        <p className="prose-note">Checking Google Drive storage…</p>
+      ) : !drive.configured ? (
+        <p className="prose-note">Photo and file storage isn’t set up on this server yet.</p>
+      ) : !drive.connected ? (
+        <p className="prose-note">
+          Google Drive isn’t connected yet. Connect it in <Link to="/settings/data">Your data</Link> to sync photos, originals and files.
+        </p>
+      ) : drive.storage ? (
+        <>
+          <DriveStorageMeter storage={drive.storage} appBytes={drive.appBytes} />
+          <p className="prose-note vault-gap">
+            Connected{drive.email ? ` to ${drive.email}` : ''}. Originals and videos count toward your Google storage.{' '}
+            <Link to="/settings/data">Manage Drive</Link>
+            {pct >= 0.85 && (
+              <>
+                {' · '}
+                <a href="https://one.google.com/storage" target="_blank" rel="noopener noreferrer">
+                  Manage Google storage
+                </a>
+              </>
+            )}
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="prose-note">
+            Connected{drive.email ? ` to ${drive.email}` : ''}. Couldn’t check Google Drive storage right now.
+          </p>
+          <div className="button-row">
+            <button type="button" className="btn" onClick={load}>
+              Try again
+            </button>
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
 /** Settings: where photos are stored, and any waiting to upload. */
 export function PhotosSection() {
   const toast = useToast();
   const navigate = useNavigate();
   const { search, pathname } = useLocation();
   const { pending, problem } = usePhotoState();
-  const [drive, setDrive] = useState<DriveStatus | null>(null);
+  const [drive, setDrive] = useState<DriveStorageStatus | null>(null);
   const [offline, setOffline] = useState(false);
 
   useEffect(() => {
-    fetchDriveStatus().then(setDrive, () => setOffline(true));
+    fetchDriveStorage().then(setDrive, () => setOffline(true));
   }, []);
 
   // Google sends the browser back here with the result of connecting.
@@ -55,7 +135,7 @@ export function PhotosSection() {
   const disconnect = async () => {
     try {
       await disconnectDrive();
-      setDrive((d) => d && { ...d, connected: false, email: null });
+      setDrive((d) => d && { ...d, connected: false, email: null, storage: null });
       toast('Google Drive disconnected. Photos already there stay in your Drive.');
     } catch {
       toast("Couldn't disconnect. Check your connection and try again.");
@@ -74,20 +154,27 @@ export function PhotosSection() {
       {offline && <p className="prose-note vault-gap">Connect to the internet to see whether Google Drive is connected.</p>}
       {drive && !drive.configured && <p className="prose-note vault-gap">Photo and file storage isn't set up on the server yet, so they stay on the device that added them for now.</p>}
       {drive?.configured && (
-        <div className="button-row vault-gap">
-          {drive.connected ? (
-            <>
-              <span className="prose-note">Connected{drive.email ? ` to ${drive.email}` : ''}.</span>
-              <button type="button" className="btn" onClick={() => void disconnect()}>
-                Disconnect Google Drive
-              </button>
-            </>
-          ) : (
-            <button type="button" className="btn btn--primary" onClick={() => void connect()}>
-              Connect Google Drive
-            </button>
+        <>
+          {drive.connected && drive.storage && (
+            <div className="vault-gap">
+              <DriveStorageMeter storage={drive.storage} appBytes={drive.appBytes} />
+            </div>
           )}
-        </div>
+          <div className="button-row vault-gap">
+            {drive.connected ? (
+              <>
+                <span className="prose-note">Connected{drive.email ? ` to ${drive.email}` : ''}.</span>
+                <button type="button" className="btn" onClick={() => void disconnect()}>
+                  Disconnect Google Drive
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn btn--primary" onClick={() => void connect()}>
+                Connect Google Drive
+              </button>
+            )}
+          </div>
+        </>
       )}
       {waiting && <p className="prose-note vault-gap">{waiting + why}</p>}
     </Section>

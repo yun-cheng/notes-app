@@ -167,7 +167,21 @@ export interface DriveStatus {
   email: string | null;
 }
 
+export interface DriveStorage {
+  used: number;
+  limit: number | null;
+  drive: number | null;
+}
+
+export interface DriveStorageStatus extends DriveStatus {
+  storage: DriveStorage | null;
+  appBytes: number;
+  failed?: boolean;
+}
+
 export const fetchDriveStatus = () => request<DriveStatus>('/drive');
+
+export const fetchDriveStorage = () => request<DriveStorageStatus>('/drive/storage');
 
 /** Where to send the browser to approve Drive access at Google. */
 export const startDriveConnect = async () => (await request<{ url: string }>('/drive/connect', { method: 'POST', body: '{}' })).url;

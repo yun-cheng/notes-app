@@ -286,7 +286,15 @@ describe('PhotoService', () => {
     expect((await photos.addFile(huge, 'v1').catch((e: Error) => e.message))).toBe('movie.mov is 25 MB. Files can be up to 25 MB.');
   });
   it('says how big a file is', () => {
-    expect([fileSize(512), fileSize(2048), fileSize(3.45 * 1024 * 1024), fileSize(12.6 * 1024 * 1024), fileSize(1024 ** 3), fileSize(1.25 * 1024 ** 3)]).toEqual(['512 B', '2 KB', '3.5 MB', '13 MB', '1 GB', '1.3 GB']);
+    expect([fileSize(512), fileSize(2048), fileSize(3.45 * 1024 * 1024), fileSize(12.6 * 1024 * 1024), fileSize(1024 ** 3), fileSize(1.25 * 1024 ** 3), fileSize(2 * 1024 ** 4)]).toEqual([
+      '512 B',
+      '2 KB',
+      '3.5 MB',
+      '13 MB',
+      '1 GB',
+      '1.3 GB',
+      '2 TB',
+    ]);
   });
   it('keeps a video as it is with a still from it, says how far its upload is, and plays it from here', async () => {
     const still = new Blob([new Uint8Array([9])], { type: 'image/jpeg' });

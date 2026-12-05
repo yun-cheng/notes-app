@@ -83,10 +83,11 @@ export class VaultClosed extends Error {}
 /** Thrown showing a sealed one its vault's key doesn't open: damaged, or sealed with another key. Asking again won't help. */
 export class SealedUnreadable extends Error {}
 
-/** A file's size for people: "820 KB", "3.4 MB". */
+/** A file's size for people: "820 KB", "3.4 MB", "15 GB", "2 TB". */
 export function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes >= 1024 ** 4) return `${+(bytes / 1024 ** 4).toFixed(1)} TB`;
   if (bytes >= 1024 ** 3) return `${+(bytes / 1024 ** 3).toFixed(1)} GB`;
   const mb = bytes / 1024 / 1024;
   return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;

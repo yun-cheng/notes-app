@@ -106,6 +106,39 @@ export async function driveStatus(db: Database, userId: string): Promise<{ conne
   return { connected: !!row, email: row?.email ?? null };
 }
 
+/** How much of the user's Google Drive quota is used (`about.get`, storageQuota). */
+export interface DriveStorage {
+  /** Bytes used across the Google account (Drive, Gmail, Google Photos), counting toward `limit`. */
+  used: number;
+  /** Total storage quota in bytes, or null for an unlimited Workspace account. */
+  limit: number | null;
+  /** Bytes used in Google Drive itself (including Drive's trash), when reported. */
+  drive: number | null;
+}
+
+const quotaBytes = (v: unknown): number | null => {
+  const n = typeof v === 'string' && v.trim() ? Number(v) : typeof v === 'number' ? v : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+/** Reads the user's Google Drive storage quota (`about.get`). Works under `drive.file`. */
+export async function driveStorage(db: Database, config: DriveConfig, userId: string, now: number): Promise<DriveStorage> {
+  const { token } = await accessToken(db, config, userId, now);
+  const res = await config.fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    storageQuota?: { usage?: string; limit?: string; usageInDrive?: string; usageInDriveTrash?: string };
+  };
+  if (!res.ok || !body.storageQuota) throw new DriveFailed(`Reading Drive storage failed with ${res.status}`);
+  const used = quotaBytes(body.storageQuota.usage);
+  if (used === null) throw new DriveFailed('Drive returned no storage usage');
+  const limit = quotaBytes(body.storageQuota.limit);
+  const inDrive = quotaBytes(body.storageQuota.usageInDrive);
+  const inTrash = quotaBytes(body.storageQuota.usageInDriveTrash);
+  return { used, limit: limit && limit > 0 ? limit : null, drive: inDrive !== null ? inDrive + (inTrash ?? 0) : null };
+}
+
 export async function disconnect(db: Database, config: DriveConfig | null, userId: string): Promise<void> {
   const row = await db.prepare(`DELETE FROM drive_accounts WHERE user_id = ? RETURNING refresh_token`).bind(userId).first<{ refresh_token: string }>();
   if (row && config) {

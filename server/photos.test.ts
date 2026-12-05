@@ -15,6 +15,12 @@ function fakeGoogle() {
   // Files anyone may open by their link, and whether the account's Workspace forbids that.
   const shared = new Set<string>();
   let refuseSharing = false;
+  let quota: { usage?: string; limit?: string; usageInDrive?: string; usageInDriveTrash?: string } | 'fail' = {
+    usage: '5000000000',
+    limit: '16106127360',
+    usageInDrive: '3200000000',
+    usageInDriveTrash: '100000000',
+  };
   // Resumable uploads: what each session has so far, and whether Drive has dropped it.
   const sessions = new Map<string, { name: string; parent: string; size: number; bytes: number[]; dropped?: boolean }>();
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -35,6 +41,9 @@ function fakeGoogle() {
     if (url.startsWith('https://oauth2.googleapis.com/revoke')) return new Response(null, { status: 200 });
     const auth = new Headers(init.headers).get('authorization');
     if (!auth?.startsWith('Bearer a')) return json({ error: 'unauthorized' }, 401);
+    if (url.startsWith('https://www.googleapis.com/drive/v3/about?fields=storageQuota')) {
+      return quota === 'fail' ? json({ error: 'backendError' }, 500) : json({ storageQuota: quota });
+    }
     if (url.startsWith('https://www.googleapis.com/drive/v3/files?')) {
       const id = `folder-${++folders}`;
       // Slow enough that two uploads at once both make one.
@@ -106,7 +115,20 @@ function fakeGoogle() {
     }
     return json({ error: 'not found' }, 404);
   };
-  return { fetcher, files, names, calls, deleted, sessions, shared, refuseSharing: () => (refuseSharing = true), revoke: () => (revoked = true), refreshes: () => refreshes, signInAs: (address: string) => (email = address) };
+  return {
+    fetcher,
+    files,
+    names,
+    calls,
+    deleted,
+    sessions,
+    shared,
+    refuseSharing: () => (refuseSharing = true),
+    setQuota: (q: typeof quota) => (quota = q),
+    revoke: () => (revoked = true),
+    refreshes: () => refreshes,
+    signInAs: (address: string) => (email = address),
+  };
 }
 
 async function connected(secret = 'shh') {
@@ -546,5 +568,36 @@ describe('photos, videos and files shared by their Google Drive link', () => {
     );
     const demo = await share(t, t.ann.cookie, 'demo-photo-x');
     expect([demo.status, await demo.json()]).toEqual([409, { error: 'not_in_drive' }]);
+  });
+});
+
+describe('Google Drive storage meter', () => {
+  it('returns storageQuota from Drive about.get plus bytes uploaded by this app', async () => {
+    const t = await connected();
+    await upload(t, 'photo-0001', t.ann.cookie, t.ann.vault, new Uint8Array([1, 2, 3, 4, 5]));
+    const res = await t.call('/api/drive/storage', {}, t.ann.cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      configured: true,
+      connected: true,
+      email: 'ann@gmail.com',
+      storage: { used: 5000000000, limit: 16106127360, drive: 3300000000 },
+      appBytes: 5,
+    });
+  });
+
+  it('handles unlimited Workspace quotas, Drive errors, and disconnected accounts', async () => {
+    const t = await connected();
+    t.setQuota({ usage: '123456', usageInDrive: '100000' });
+    const unlimited = await (await t.call('/api/drive/storage', {}, t.ann.cookie)).json();
+    expect(unlimited).toMatchObject({ connected: true, storage: { used: 123456, limit: null, drive: 100000 } });
+
+    t.setQuota('fail');
+    const failed = await (await t.call('/api/drive/storage', {}, t.ann.cookie)).json();
+    expect(failed).toMatchObject({ connected: true, storage: null, failed: true });
+
+    const ben = await t.signIn('ben');
+    const disconnected = await (await t.call('/api/drive/storage', {}, ben.cookie)).json();
+    expect(disconnected).toEqual({ configured: true, connected: false, email: null, storage: null, appBytes: 0 });
   });
 });

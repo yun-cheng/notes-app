@@ -2109,3 +2109,27 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .place-picker__name { margin: 0; }
 .place-picker__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .map-pin--picked { cursor: grab; }
+
+/* Google Drive storage meter (Settings -> Account and sync, and Your data). */
+.storage-meter { display: flex; flex-direction: column; gap: 6px; max-width: 440px; }
+.storage-meter__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 15px; }
+.storage-meter__used { font-weight: 500; }
+.storage-meter__pct { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.storage-meter__pct.is-warn { color: var(--code-number); }
+.storage-meter__pct.is-full { color: var(--alert); font-weight: 600; }
+.storage-meter__bar {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: 8px;
+  border: 0 solid;
+  border-radius: 1e5px;
+  overflow: clip;
+  background: var(--sunken);
+  --storage-fill: var(--accent);
+}
+.storage-meter__bar.is-warn { --storage-fill: var(--code-number); }
+.storage-meter__bar.is-full { --storage-fill: var(--alert); }
+.storage-meter__bar::-webkit-progress-bar { background: transparent; }
+.storage-meter__bar::-webkit-progress-value { background: var(--storage-fill); border-radius: 1e5px; transition: inline-size 0.3s; }
+.storage-meter__bar::-moz-progress-bar { background: var(--storage-fill); border-radius: 1e5px; transition: inline-size 0.3s; }

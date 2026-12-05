@@ -8,7 +8,22 @@ export interface VaultChatSettings {
   onlyAdminsPin?: boolean;
   /** Minimum seconds between new messages for non-admin members (0 = off). */
   slowModeSeconds?: number;
+  /**
+   * Done todos left unchanged this many days are archived, by the devices of its members who can (`autoArchive`).
+   * Missing is never.
+   */
+  archiveDoneDays?: number;
 }
+
+/** How long a done todo is left before it's archived, as a space's settings offer it. */
+export const ARCHIVE_DONE_OPTIONS = [
+  { days: 0, label: 'Never' },
+  { days: 1, label: 'After a day' },
+  { days: 7, label: 'After a week' },
+  { days: 30, label: 'After 30 days' },
+] as const;
+
+const MAX_ARCHIVE_DONE_DAYS = 365;
 
 export const SLOW_MODE_OPTIONS = [
   { seconds: 0, label: 'Off' },
@@ -62,6 +77,12 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     }
     const sec = Math.floor(obj.slowModeSeconds);
     if (sec > 0) out.slowModeSeconds = sec;
+  }
+
+  if (obj.archiveDoneDays !== undefined && obj.archiveDoneDays !== null) {
+    const days = obj.archiveDoneDays;
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > MAX_ARCHIVE_DONE_DAYS) return undefined;
+    if (days > 0) out.archiveDoneDays = days;
   }
 
   return Object.keys(out).length ? out : null;

@@ -42,18 +42,21 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var onlyAdminsPost: Bool?
         public var onlyAdminsPin: Bool?
         public var slowModeSeconds: Int?
+        /// Days a done todo is left before it's archived, set on the web for now; kept here so saving the others keeps it.
+        public var archiveDoneDays: Int?
 
-        public init(description: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil, slowModeSeconds: Int? = nil) {
+        public init(description: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil, slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
             self.onlyAdminsPost = onlyAdminsPost == true ? true : nil
             self.onlyAdminsPin = onlyAdminsPin == true ? true : nil
             self.slowModeSeconds = (slowModeSeconds ?? 0) > 0 ? slowModeSeconds : nil
+            self.archiveDoneDays = (archiveDoneDays ?? 0) > 0 ? archiveDoneDays : nil
         }
 
         public var normalized: ChatSettings? {
-            let c = ChatSettings(description: description, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin, slowModeSeconds: slowModeSeconds)
-            return (c.description == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil) ? nil : c
+            let c = ChatSettings(description: description, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin, slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays)
+            return (c.description == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil) ? nil : c
         }
 
         public static let slowModeOptions: [(seconds: Int, label: String)] = [

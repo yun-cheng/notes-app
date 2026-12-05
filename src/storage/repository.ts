@@ -27,6 +27,8 @@ interface Action {
   id: string;
   /** Named by the caller with `action()`, to undo it later. Its changes stay their own, never joined to typing. */
   explicit: boolean;
+  /** Done by the app on its own, by a setting, rather than by someone's hand (`ChangeEntry.auto`). */
+  auto?: boolean;
 }
 
 // Not from `newId`, which names cards.
@@ -143,9 +145,10 @@ export class CardRepository {
    * Names the action under way, so it can be undone later by that name. Call it right before the writes, which
    * must all be asked for without waiting in between: `const action = repo.action(); await Promise.all(...)`.
    */
-  action(): string {
+  action({ auto = false } = {}): string {
     const action = this.acting();
     action.explicit = true;
+    if (auto) action.auto = true;
     return action.id;
   }
 
@@ -282,6 +285,7 @@ export class CardRepository {
 
     const entry: ChangeEntry = { at, until: at, group: action.id, cardId: card.id, before: made ? null : prior!, after: record, fields };
     if (typed) entry.joins = true;
+    if (action.auto) entry.auto = true;
     const moved = entry.before && entry.before.vault_id !== record.vault_id;
     if (moved) {
       entry.beforeVault = prior!.vault_id;

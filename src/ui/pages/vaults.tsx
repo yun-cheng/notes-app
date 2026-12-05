@@ -3,7 +3,7 @@ import { useLeave } from './folders';
 import { count as plural } from '../../domain/plural';
 import { Link, useParams } from 'react-router';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
+import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
@@ -633,6 +633,51 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
   );
 }
 
+/** Whether a space has any of the settings of a room shared with others set, which a space of one keeps showing. */
+const hasRoomSettings = (chat: VaultChatSettings | null | undefined) => !!(chat?.description || chat?.onlyAdminsPost || chat?.onlyAdminsPin || chat?.slowModeSeconds);
+
+/** How long a done todo stays before it's archived, in words: "after a week". */
+const archiveAfter = (days: number) => ARCHIVE_DONE_OPTIONS.find((o) => o.days === days)?.label.toLowerCase() ?? `after ${days} days`;
+
+/**
+ * Archiving done todos on their own, a setting of the space's, as everyone in it sees the same Archive: owners and
+ * admins set it; the others are told what it is, when it's on.
+ */
+function VaultTodosSection({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const days = vault.chat?.archiveDoneDays ?? 0;
+  if (!isVaultAdmin(vault.role)) {
+    if (!days) return null;
+    return (
+      <Section title="Todos">
+        <p className="prose-note">Done todos left unchanged move to the Archive {archiveAfter(days)}.</p>
+      </Section>
+    );
+  }
+  const set = (next: number) => {
+    const chat = parseVaultChatSettings({ ...vault.chat, archiveDoneDays: next });
+    if (chat !== undefined) void save(vault.id, { chat }, next ? `Done todos archived ${archiveAfter(next)}` : 'Done todos stay where they are');
+  };
+  return (
+    <Section title="Todos">
+      <label className="field-row">
+        <span className="field-row__label">Archive done todos</span>
+        <select aria-label="Archive done todos" value={days} onChange={(e) => set(Number(e.target.value))}>
+          {ARCHIVE_DONE_OPTIONS.map((o) => (
+            <option key={o.days} value={o.days}>
+              {o.label}
+            </option>
+          ))}
+          {!ARCHIVE_DONE_OPTIONS.some((o) => o.days === days) && <option value={days}>After {days} days</option>}
+        </select>
+      </label>
+      <p className="prose-note">
+        A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.
+      </p>
+    </Section>
+  );
+}
+
 function VaultAdminSection({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
   const admin = isVaultAdmin(vault.role);
@@ -757,7 +802,8 @@ export function VaultPage() {
       {vault.withheld && <SetOwnPin vault={vault} />}
       {/* A member's own lock; admins also rename and manage room controls. */}
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
-      {!vault.withheld && ((vault.members ?? 1) > 1 || !!vault.chat) && <VaultAdminSection key={`admin-${vault.id}`} vault={vault} />}
+      {!vault.withheld && <VaultTodosSection vault={vault} />}
+      {!vault.withheld && ((vault.members ?? 1) > 1 || hasRoomSettings(vault.chat)) && <VaultAdminSection key={`admin-${vault.id}`} vault={vault} />}
       {!vault.withheld && (vault.members ?? 1) > 1 && (
         <Section title="Notifications">
           <VaultNotifyEditor vault={vault} />

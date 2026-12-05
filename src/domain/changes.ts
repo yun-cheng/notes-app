@@ -28,6 +28,8 @@ export interface ChangeEntry {
   fields: string[];
   /** Whether saves that follow may join this change. Only typing does that. */
   joins?: boolean;
+  /** Made by the app on its own, by a setting, like archiving done todos (`autoArchive`). */
+  auto?: boolean;
   /** Set while the change is undone, to when that happened. */
   undoneAt?: number;
   /** Set once an undone change is redone, to when: that write is this change's too. */
@@ -56,6 +58,7 @@ export interface Change {
   before: Card | null;
   after: Card;
   fields: string[];
+  auto?: boolean;
   undoneAt?: number;
   redoneAt?: number;
   sealed: boolean;
@@ -80,11 +83,11 @@ export function changedFields(before: Card, after: Card): string[] {
 export const isTextChange = (fields: string[]) => fields.length > 0 && fields.every((f) => TEXT.has(f));
 
 /** A few words for what a change did. */
-export function describeChange({ before, after, fields }: Pick<Change, 'before' | 'after' | 'fields'>): string {
+export function describeChange({ before, after, fields, auto }: Pick<Change, 'before' | 'after' | 'fields' | 'auto'>): string {
   if (!before) return 'Created';
   const has = (key: string) => fields.includes(key);
   if (has('deleted')) return after.deleted ? 'Moved to Trash' : 'Restored from Trash';
-  if (has('archived')) return after.archived ? 'Archived' : 'Unarchived';
+  if (has('archived')) return after.archived ? (auto ? 'Archived automatically' : 'Archived') : 'Unarchived';
   if (has('template')) return after.template ? 'Made a template' : 'No longer a template';
   if (has('type')) return after.type === 'todo' ? 'Turned into a todo' : 'Turned into a note';
   if (has('vaultId')) return 'Moved to another space';

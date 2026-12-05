@@ -807,6 +807,9 @@ export async function seed() {
   // Sam is an admin in it: Sam can rename it, set its room rules and manage its other members.
   await call(DEMO, `/vaults/${workVault.id}/members`, { email: SAM.email, role: 'admin' });
   const projects = vaults.find((v) => v.name === 'Projects' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Projects' }));
+  // Projects archives its done todos a week after they're left: the app does it once signed in, the first time with
+  // years of them, and the History says "Archived automatically".
+  await call(DEMO, `/vaults/${projects.id}`, { chat: { archiveDoneDays: 7 } }, 'PATCH');
   const past = history(
     { personal, family: family.id, work: workVault.id, projects: projects.id, diary: diaryKey ? diaryVault : null, health: health.encryption ? null : health.id },
     { work, home, ideas, travel, reading, recipes, high, medium, low },

@@ -23,13 +23,16 @@ data class VaultChatSettings(
     val onlyAdminsPost: Boolean? = null,
     val onlyAdminsPin: Boolean? = null,
     val slowModeSeconds: Int? = null,
+    /** Days a done todo is left before it's archived, set on the web for now; kept here so saving the others keeps it. */
+    val archiveDoneDays: Int? = null,
 ) {
     fun normalized(): VaultChatSettings? {
         val desc = description?.trim()?.take(280)?.takeIf { it.isNotEmpty() }
         val post = onlyAdminsPost?.takeIf { it }
         val pin = onlyAdminsPin?.takeIf { it }
         val slow = slowModeSeconds?.takeIf { it > 0 }
-        return if (desc == null && post == null && pin == null && slow == null) null else VaultChatSettings(desc, post, pin, slow)
+        val archive = archiveDoneDays?.takeIf { it > 0 }
+        return if (desc == null && post == null && pin == null && slow == null && archive == null) null else VaultChatSettings(desc, post, pin, slow, archive)
     }
 
     companion object {

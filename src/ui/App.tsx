@@ -8,6 +8,7 @@ import { PairPage } from '../auth/PairPage';
 import { missingFromFilter } from '../domain/stream';
 import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
 import { useQuickNotes } from './quickNotes';
+import { useAutoArchive } from './autoArchive';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
 import { Icon } from './Icon';
@@ -82,6 +83,7 @@ function SessionBanner() {
 
 function Layout() {
   useQuickNotes();
+  useAutoArchive();
   useTabTitle();
   const toast = useToast();
   const [commands, setCommands] = useState(false);

@@ -137,6 +137,23 @@ describe('adding a photo', () => {
     expect((await photos.addPhoto(camera, 'diary')).facts.original).toBeUndefined();
     expect([...store.photos.keys()]).toEqual(['p1']);
   });
+
+  it('keeps the original’s inferred MIME type when the browser leaves file.type blank', async () => {
+    const store = new MemoryPhotoStore();
+    const transport: PhotoTransport = { upload: async () => 'ok', download: async () => null };
+    const shrunk = new Blob([new Uint8Array([9])], { type: 'image/jpeg' });
+    const photos = new PhotoService(
+      store,
+      transport,
+      async () => ({ blob: shrunk, mime: 'image/jpeg', width: 1000, height: 750, source: { width: 4032, height: 3024 }, sourceMime: 'image/heic' }),
+      () => 'p1',
+      () => 1000,
+    );
+    const heic = new File([new Uint8Array(4000)], 'IMG_0042.HEIC', { type: '' });
+    const added = await photos.addPhoto(heic, 'v');
+    expect(added.facts.original?.mime).toBe('image/heic');
+    expect((await store.getPhoto('p1-original'))?.mime).toBe('image/heic');
+  });
 });
 
 describe('PhotoService in an encrypted vault', () => {

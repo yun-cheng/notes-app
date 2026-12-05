@@ -42,7 +42,7 @@ const largest = (mime: string) => (mime.startsWith('video/') ? MAX_VIDEO_BYTES :
  */
 export const SEALED_SLACK = 64 * 1024;
 const SEALED = 'application/octet-stream';
-const IMAGE_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/avif': 'avif' };
+const IMAGE_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif' };
 const MIME = /^[a-z0-9][\w.+-]*\/[\w.+-]+$/;
 
 /**

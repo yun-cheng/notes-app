@@ -156,26 +156,37 @@ async function sealedDiaryFiles(owner: string, vaultId: string, key: CryptoKey) 
 }
 
 /** What the demo's files are, by their ending. */
-const DEMO_MIME: Record<string, string> = { jpg: 'image/jpeg', mp4: 'video/mp4', m4a: 'audio/mp4', pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain' };
+const DEMO_MIME: Record<string, string> = { jpg: 'image/jpeg', heic: 'image/heic', mp4: 'video/mp4', m4a: 'audio/mp4', pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain' };
 
 /**
  * The demo's other photos, videos and files have a record too, as each would once uploaded, with no Drive file, so
  * a right-click on one offers Share via public link as for a real one, and says the demo's aren't in a Google Drive. Each
  * goes with the first entry the server can read that holds it (none in the encrypted Diary); the Trash's are kept.
  */
-/** The demo's photos kept with an original, by name, with the name the camera gave it. */
-const DEMO_ORIGINALS: Record<string, string> = { torii: 'IMG_4127.JPG', station: 'IMG_4089.JPG', 'coast-sunset': 'DSCF2231.JPG', 'coast-lighthouse': 'DSCF2207.JPG', 'coast-pier': 'DSCF2260.JPG' };
+/** The demo's photos kept with an original, by name, with the name and format the camera gave it. */
+const DEMO_ORIGINALS: Record<string, { name: string; file: string; mime: string }> = {
+  torii: { name: 'IMG_4127.HEIC', file: 'torii-original.heic', mime: 'image/heic' },
+  station: { name: 'IMG_4089.JPG', file: 'station.jpg', mime: 'image/jpeg' },
+  'coast-sunset': { name: 'DSCF2231.JPG', file: 'coast-sunset.jpg', mime: 'image/jpeg' },
+  'coast-lighthouse': { name: 'DSCF2207.JPG', file: 'coast-lighthouse.jpg', mime: 'image/jpeg' },
+  'coast-pier': { name: 'DSCF2260.JPG', file: 'coast-pier.jpg', mime: 'image/jpeg' },
+};
 
 function heldAttachments() {
   const found = (dir: string, prefix: string) =>
     readdirSync(dir)
-      .filter((f) => !f.endsWith('.mjs') && !f.endsWith('.json'))
+      .filter((f) => !f.endsWith('.mjs') && !f.endsWith('.json') && !(prefix === 'demo-photo-' && /-original\./.test(f)))
       .map((f) => {
         const dot = f.lastIndexOf('.');
         return { id: `${prefix}${f.slice(0, dot)}`, mime: DEMO_MIME[f.slice(dot + 1)] ?? 'application/octet-stream', size: statSync(`${dir}/${f}`).size, name: prefix === 'demo-file-' && !f.includes('-poster.') ? f : null };
       });
-  // Photos' originals: the same picture, kept under the name a camera gave it.
-  const originals = Object.entries(DEMO_ORIGINALS).map(([name, file]) => ({ id: `demo-photo-${name}-original`, mime: 'image/jpeg', size: statSync(`scripts/demoPhotos/${name}.jpg`).size, name: file }));
+  // Photos' originals: kept under the name and format a camera gave them.
+  const originals = Object.entries(DEMO_ORIGINALS).map(([name, orig]) => ({
+    id: `demo-photo-${name}-original`,
+    mime: orig.mime,
+    size: statSync(`scripts/demoPhotos/${orig.file}`).size,
+    name: orig.name,
+  }));
   runSql(
     [...found('scripts/demoPhotos', 'demo-photo-'), ...found('scripts/demoFiles', 'demo-file-'), ...originals].map(
       ({ id, mime, size, name }) =>
@@ -464,7 +475,7 @@ export async function seed() {
         ...node.attrs,
         taken: `${toDateKey(new Date(at(facts.days, facts.hour, facts.minute)))}T${String(facts.hour).padStart(2, '0')}:${String(facts.minute).padStart(2, '0')}:00${facts.zone}`,
         camera: facts.camera,
-        ...(original ? { original: { id: `demo-photo-${name}-original`, name: original, mime: 'image/jpeg', size: statSync(`scripts/demoPhotos/${name}.jpg`).size, width, height } } : {}),
+        ...(original ? { original: { id: `demo-photo-${name}-original`, name: original.name, mime: original.mime, size: statSync(`scripts/demoPhotos/${original.file}`).size, width, height } } : {}),
       },
     };
   };

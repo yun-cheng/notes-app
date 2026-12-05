@@ -1,7 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
-import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts } from '../domain/content';
+import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
 import { PhotoInfo } from './PhotoInfo';
 import type { Card } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
@@ -204,7 +205,7 @@ export function PhotoViewer({
   const shown = facts?.get(ids[at]);
   const [info, setInfo] = useState(() => infoOpen());
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
-  const full = useOriginalWhenZoomed(ids[at], video ? undefined : shown?.original?.id, zoom.zoom.scale > 1);
+  const full = useOriginalWhenZoomed(ids[at], video ? undefined : shown?.original, zoom.zoom.scale > 1);
   const copyPhoto = useCopyPhoto();
   const [menu, setMenu] = useState<Point | null>(null);
 
@@ -365,21 +366,51 @@ function rememberInfo(open: boolean) {
 
 /**
  * The photo's original, to show in the copy's place once zoomed in, as a photo library loads the full photo then:
- * from the server as it is (the browser keeps it), or opened here when sealed. Shown only once it's loaded, and
- * never when this browser can't draw it (a HEIC outside Safari, a RAW), which leaves the copy.
+ * from the server as it is (the browser keeps it), or opened here when sealed. Shown only once it's loaded. For a
+ * HEIC on a browser that can't draw it natively (Chrome, Firefox), falls back to decoding it on the device with WASM;
+ * formats that still can't be drawn (a RAW) leave the copy.
  */
-function useOriginalWhenZoomed(id: string, originalId: string | undefined, zoomed: boolean): string | null {
+function useOriginalWhenZoomed(id: string, original: PhotoOriginal | undefined, zoomed: boolean): string | null {
   const { photos } = useServices();
   const [loaded, setLoaded] = useState<{ id: string; url: string } | null>(null);
+  const owned = useRef<string | null>(null);
+  const originalId = original?.id;
   const want = zoomed && !!originalId;
+
+  useEffect(
+    () => () => {
+      if (owned.current) URL.revokeObjectURL(owned.current);
+      owned.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
-    if (!want || !originalId || loaded?.id === originalId) return;
+    if (!want || !original || !originalId || loaded?.id === originalId) return;
     let live = true;
     void photos.playAddress(originalId).then(
       (url) => {
         if (!url || !live) return;
         const img = new Image();
         img.onload = () => live && setLoaded({ id: originalId, url });
+        img.onerror = () => {
+          if (!live || !isHeicMimeOrName(original.mime, original.name)) return;
+          void fetch(url, { credentials: 'same-origin' })
+            .then((res) => (res.ok ? res.blob() : null))
+            .then((blob) => (blob && live ? renderHeicToJpeg(blob, null, 0.92) : null))
+            .then((rendered) => {
+              if (!rendered) return;
+              const decodedUrl = URL.createObjectURL(rendered.blob);
+              if (!live) {
+                URL.revokeObjectURL(decodedUrl);
+                return;
+              }
+              if (owned.current) URL.revokeObjectURL(owned.current);
+              owned.current = decodedUrl;
+              setLoaded({ id: originalId, url: decodedUrl });
+            })
+            .catch(() => undefined);
+        };
         img.src = url;
       },
       () => undefined,
@@ -387,6 +418,6 @@ function useOriginalWhenZoomed(id: string, originalId: string | undefined, zoome
     return () => {
       live = false;
     };
-  }, [want, originalId, loaded, photos]);
+  }, [want, original, originalId, loaded, photos]);
   return loaded && loaded.id === originalId && id ? loaded.url : null;
 }

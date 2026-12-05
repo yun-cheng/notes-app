@@ -312,7 +312,7 @@ export class PhotoService {
       const clean = sealed && !sharePlaces ? await this.inspect.clean(file) : null;
       const kept = sealed && !sharePlaces ? clean?.blob : file;
       if (kept) {
-        const mime = file.type || 'application/octet-stream';
+        const mime = (file.type && file.type !== SEALED_TYPE ? file.type : prepared.sourceMime) || file.type || SEALED_TYPE;
         const name = (file instanceof File && file.name) || `Photo.${mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'}`;
         const original: PhotoOriginal = { id: originalId(id), name, mime, size: kept.size, width: prepared.source?.width ?? null, height: prepared.source?.height ?? null };
         await this.keep({ id: original.id, vaultId, file: { name }, blob: kept, mime, width: original.width, height: original.height, uploaded: 0, addedAt: added + 1 }, { mime, name, width: original.width, height: original.height });

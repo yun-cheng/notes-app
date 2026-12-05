@@ -1,3 +1,4 @@
+import { heicMime, isHeicBytes, isHeicFile, renderHeicToJpeg } from './heic';
 import type { PreparedPhoto } from './types';
 
 /** Long edge after shrinking. Plenty for a phone or laptop screen, and usually well under 1 MB. */
@@ -7,14 +8,20 @@ const KEEP_AS_IS = ['image/gif', 'image/png', 'image/webp'];
 
 /**
  * Shrinks a photo on the device before it is saved, so uploads are small and Drive fills slowly.
- * Camera photos are re-encoded as JPEG with the orientation applied. Small GIF, PNG and WebP files
- * keep their format, so animation and transparency survive.
+ * Camera photos are re-encoded as JPEG with the orientation applied; HEIC and HEIF photos that the browser can't
+ * decode itself (Chrome, Firefox) are decoded on the device with WASM. Small GIF, PNG and WebP files keep their
+ * format, so animation and transparency survive.
  */
 export async function preparePhoto(file: Blob): Promise<PreparedPhoto> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
   } catch {
+    const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    if (isHeicFile(file) || isHeicBytes(head)) {
+      const { blob, width, height, source } = await renderHeicToJpeg(file, MAX_EDGE, QUALITY);
+      return { blob, mime: 'image/jpeg', width, height, source, sourceMime: heicMime(file, head) ?? 'image/heic' };
+    }
     if (!file.type.startsWith('image/')) throw new Error("That file isn't an image this browser can read.");
     return { blob: file, mime: file.type, width: null, height: null };
   }

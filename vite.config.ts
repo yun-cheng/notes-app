@@ -74,7 +74,13 @@ function demoSignIn(): Plugin {
       // alike; every other photo goes on to the API.
       server.middlewares.use((req, res, next) => {
         const name = /^\/api\/(?:attachments|public\/[^/]+\/photos)\/demo-photo-([a-z-]+?)(?:--\d+)?$/.exec(req.url?.split('?')[0] ?? '')?.[1];
-        // A photo's original (`demo-photo-<name>-original`) is the same picture.
+        // A photo's original (`demo-photo-<name>-original`) may have its own file (like a HEIC), else the same JPEG.
+        const heic = name && `scripts/demoPhotos/${name}.heic`;
+        if (req.method === 'GET' && heic && existsSync(heic)) {
+          res.setHeader('content-type', 'image/heic');
+          res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+          return res.end(readFileSync(heic));
+        }
         const file = name && `scripts/demoPhotos/${name.replace(/-original$/, '')}.jpg`;
         if (req.method !== 'GET' || !file || !existsSync(file)) return next();
         res.setHeader('content-type', 'image/jpeg');

@@ -63,6 +63,8 @@ export interface PreparedPhoto {
   height: number | null;
   /** The size in pixels of the picture it was made from, when that was shrunk. */
   source?: { width: number; height: number };
+  /** The original's MIME type, inferred when the browser left `file.type` blank (a HEIC on Chrome, say). */
+  sourceMime?: string;
 }
 
 /** What's read from a photo's file, and how where it was taken is taken out of it (`src/photos/exif.ts`). */

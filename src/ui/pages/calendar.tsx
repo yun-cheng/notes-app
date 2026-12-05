@@ -158,7 +158,7 @@ export function CalendarPage() {
       title={
         <>
           {/* A space's calendar says whose it is, as its other layouts do. */}
-          <span className="title--wide">{filter.vaultId ? `${spaceTitle} · ${formatMonth(month)}` : formatMonth(month)}</span>
+          <span className="title--wide">{filter.vaultId && !filter.across ? `${spaceTitle} · ${formatMonth(month)}` : formatMonth(month)}</span>
           {/* The month is named in the row under the bar. */}
           <span className="title--narrow">{spaceTitle}</span>
         </>

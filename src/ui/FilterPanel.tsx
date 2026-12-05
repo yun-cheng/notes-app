@@ -173,7 +173,7 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
   // A space's own journal is that space, not a filter on it, and so are its other layouts (the calendar, the
   // timeline, Photos, Links and Files, titled by it): no Space chip, and Clear all keeps to it. Picking a space on
   // one of them across spaces goes into that space's, as picking it in the list of spaces does.
-  const inSpace = (pathname === '/journal' || dated || onLibrary) && !!filter.vaultId;
+  const inSpace = (pathname === '/journal' || ((dated || onLibrary) && !filter.across)) && !!filter.vaultId;
   // The calendar's todos are all todos, so its status is no second chip.
   const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived') && !(inSpace && p.part === 'vaultId'));
   // One choice in a chip's menu, and its first, Any…, that takes the filter off.
@@ -273,7 +273,8 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
           label: v.name,
           icon: locked.has(v.id) ? 'lock' : (v.members ?? 1) > 1 ? 'comment' : 'vault',
           checked: filter.vaultId === v.id,
-          next: { ...filter, vaultId: v.id },
+          // Picked here, it narrows the layout across spaces, which keeps its chip, rather than going into the space.
+          next: { ...filter, vaultId: v.id, across: dated || onLibrary || undefined },
         }),
       ),
   ];
@@ -376,7 +377,7 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
       )}
       {/* As soon as any filter is on, a press takes them all off (a single one too, as its chip has no ×). */}
       {chips.length > 0 && (
-        <Link replace className="filter-bar__clear" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined })}>
+        <Link replace className="filter-bar__clear" to={path({ sort: filter.sort, board: filter.board, archived: onArchive || undefined, vaultId: inSpace ? filter.vaultId : undefined, across: filter.across })}>
           Clear all
         </Link>
       )}
@@ -769,7 +770,7 @@ const LAYOUTS: { id: Layout; label: string; icon: IconName; held?: boolean }[] =
  * are, and its own name across spaces.
  */
 export function useSpaceTitle(filter: StreamFilter, own: string): string {
-  const name = useCardsSelect((v) => (filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined));
+  const name = useCardsSelect((v) => (filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined));
   return name ?? own;
 }
 
@@ -794,9 +795,12 @@ export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lis
   const [params] = useSearchParams();
   const groups = useCardsSelect((v) => v.index.tagGroups.groups);
   const current = layoutOf(pathname, filter);
-  const kept: StreamFilter = { tagId: filter.tagId, vaultId: filter.vaultId };
+  // Across spaces it stays across them, its Space chip narrowing it; in a space, it's that space's.
+  const across = filter.across || !filter.vaultId || undefined;
+  const kept: StreamFilter = { tagId: filter.tagId, vaultId: filter.vaultId, across };
   // No list mixes every space (PLAN.md), so a list of what's across them all, as from Today's calendar, is Today.
-  const listed: StreamFilter = filter.vaultId || filter.tagId || filter.status || filter.archived || filter.template ? filter : { ...filter, status: 'today' };
+  const plain = { ...filter, across: undefined };
+  const listed: StreamFilter = filter.vaultId || filter.tagId || filter.status || filter.archived || filter.template ? plain : { ...plain, status: 'today' };
   const to = (id: Layout): string => {
     switch (id) {
       case 'list':
@@ -807,13 +811,13 @@ export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lis
       case 'timeline': {
         const page = `/${id}` as DatedPage;
         // Due today or upcoming is a window of dates, which these show whole: Today's calendar is every space's.
-        const dated = datedFilter(filter) ?? kept;
+        const dated = { ...(datedFilter(filter) ?? kept), across };
         const status = dated.status === 'today' || dated.status === 'upcoming' ? undefined : dated.status;
         // Moving between the two keeps the month or weeks in sight.
         return datedPath(page, { ...dated, status }, isDatedPage(pathname) ? params : undefined);
       }
       default:
-        return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, filter);
+        return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, { ...filter, across });
     }
   };
   const shown = only === 'lists' ? LAYOUTS.filter((l) => l.id === 'list' || l.id === 'board') : LAYOUTS;
@@ -959,7 +963,13 @@ export const FilterPanel = memo(function FilterPanel({
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
             {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
             {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
-            {/* The calendar, the timeline, Photos, Links and Files are layouts of a list (`LayoutMenu`) since 2026-12-05. */}
+            {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
+                chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}
+            {link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}
+            {link('timeline', 'Timeline', datedPath('/timeline', { across: true }), pathname === '/timeline' && !!filter.across, 'timeline')}
+            {link('photos', 'Photos', libraryPath(PHOTOS_PATH, { across: true }), pathname === PHOTOS_PATH && !!filter.across, 'image')}
+            {link('links', 'Links', libraryPath(LINKS_PATH, { across: true }), pathname === LINKS_PATH && !!filter.across, 'link')}
+            {link('files', 'Files', libraryPath(FILES_PATH, { across: true }), pathname === FILES_PATH && !!filter.across, 'file')}
             {/* Put away, and thrown away: each a page of its own, out of the journal. */}
             {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true }), onArchive && !filter.tagId && !filter.vaultId, 'archive', archivedCount || undefined)}
             {link('trash', 'Trash', TRASH_PATH, pathname === TRASH_PATH && !filter.tagId && !filter.vaultId, 'trash', trashCount || undefined)}
@@ -1010,7 +1020,7 @@ export const FilterPanel = memo(function FilterPanel({
                 <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
                   {/* On the journal it opens the space as it is; elsewhere (Photos, the calendar) it narrows the page to it. */}
                   <Link
-                    to={onJournal ? journalPath({ vaultId: v.id, sort: filter.sort }) : path({ ...filter, vaultId: v.id })}
+                    to={onJournal ? journalPath({ vaultId: v.id, sort: filter.sort }) : path({ ...filter, vaultId: v.id, across: undefined })}
                     // In the sheet over a page, a space narrows it in its place; on the journal it opens the space.
                     replace={!!onPick && !onJournal}
                     className={`nav-item nav-chat${active ? ' active' : ''}`}

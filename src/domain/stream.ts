@@ -66,6 +66,11 @@ export interface StreamFilter {
    * Like the sort, it's how the entries show, not which.
    */
   board?: string;
+  /**
+   * A layout across spaces (the calendar, the timeline, Photos, Links or Files from More), which a space picked in
+   * its Space chip narrows, rather than a space's own layout, which is that space (`across=1` in the address).
+   */
+  across?: boolean;
 }
 
 const TYPES: EntryType[] = ['note', 'todo', 'stack'];
@@ -93,6 +98,7 @@ export function parseFilter(params: URLSearchParams): StreamFilter {
     archived: params.get('archived') === '1' || undefined,
     template: params.get('template') === '1' || undefined,
     board: params.get('board') || undefined,
+    across: params.get('across') === '1' || undefined,
   };
 }
 
@@ -118,6 +124,7 @@ export function filterParams(filter: StreamFilter): URLSearchParams {
   if (filter.archived) params.set('archived', '1');
   if (filter.template) params.set('template', '1');
   if (filter.board) params.set('board', filter.board);
+  if (filter.across) params.set('across', '1');
   return params;
 }
 
@@ -130,7 +137,7 @@ export const isFiltered = (f: StreamFilter) => !!(f.type || f.status || f.when |
  */
 export function datedFilter(f: StreamFilter): StreamFilter | null {
   if (f.type === 'note' || f.type === 'stack' || f.when || f.has || f.status === 'undated' || f.template || f.archived) return null;
-  return { status: f.status, tagId: f.tagId, vaultId: f.vaultId };
+  return { status: f.status, tagId: f.tagId, vaultId: f.vaultId, across: f.across };
 }
 
 /** One part of a filter, as a chip names it. */

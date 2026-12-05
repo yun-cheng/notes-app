@@ -17,6 +17,11 @@ macOS 26) and Kotlin with Jetpack Compose for Android (`android/`). Windows and 
 Tauri, Capacitor, React Native or a PWA instead. Native apps sync with the same server and must round-trip a card's
 TipTap JSON without losing fields they don't know.
 
+It's no longer only a notes app: it's also a full chat app, a full photo app, and so on for each thing it takes on.
+**A feature it includes is full-function**, measured against the apps people use for that (Telegram or WhatsApp for
+chat, Google Photos or Apple Photos for photos, Google Maps for a map), never a notes app's lighter version of it.
+Plan and build to that bar, and don't trade it away for simplicity or storage without asking the owner.
+
 ## How to work
 
 - **Build, don't ask.** Don't stop for product questions: pick a sensible default, note it in PLAN.md, and say what was

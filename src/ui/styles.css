@@ -958,9 +958,9 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .location-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .location-chip__clear { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: -3px; border-radius: 50%; color: var(--muted); }
 .location-chip__clear:hover { background: var(--line); color: var(--text); }
-.bubble__location { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 1px 6px; border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 11px; line-height: 1.5; }
+/* Where an entry was written: a pin beside its time, a finger's reach on a phone without crowding the row. */
+.bubble__location { display: inline-flex; align-items: center; justify-content: center; margin: -4px -2px; padding: 4px 2px; color: var(--muted); }
 .bubble__location:hover { color: var(--accent); }
-.bubble__location span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-sheet__location { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
 @media (min-width: 860px) {
   .page:has(> .stream) { min-height: calc(100dvh - 12px); }

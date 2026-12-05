@@ -138,21 +138,8 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
   const waiting = card.type === 'todo' && card.waiting && card.status === 'open';
   return (
     <>
-      {(tagged || dated || !!card.location) && (
+      {(tagged || dated) && (
         <span className="bubble__tags">
-          {card.location && (
-            <a
-              className="bubble__location"
-              href={locationMapUrl(card.location)}
-              target="_blank"
-              rel="noreferrer"
-              title="Open in Maps"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Icon name="location" size={11} />
-              <span>{formatLocation(card.location)}</span>
-            </a>
-          )}
           <TagChips tagIds={card.tags} />
           {dated && (
             <span className="bubble__dates">
@@ -186,6 +173,21 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
           {!dated && waiting && <WaitingMark />}
           <VaultLabel card={card} />
           <SyncMark id={card.id} />
+          {/* Where it was written: a pin beside the time, opening Maps, the place named in its tooltip rather than its
+              coordinates on the bubble (since 2026-12-05). The open entry shows it in full, to change or take off. */}
+          {card.location && (
+            <a
+              className="bubble__location"
+              href={locationMapUrl(card.location)}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Written at ${formatLocation(card.location)}: open in Maps`}
+              title={`Written at ${formatLocation(card.location)}. Open in Maps`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Icon name="location" size={12} />
+            </a>
+          )}
           <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
         </span>
       </span>

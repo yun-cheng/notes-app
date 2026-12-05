@@ -6,6 +6,7 @@ import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { Comments } from './Comments';
+import { usePlaceName } from './placeNames';
 import { ReactionsRow } from './Reactions';
 import { Backlinks, Empty, TagChips, TagPicker, TitleField, useDeleteCard, VaultField } from './components';
 import { NotHere } from './NotHere';
@@ -87,6 +88,8 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
   const may = usePermissions();
   const tick = useTickTodo();
   const can = may(card);
+  // Where it was written, named on the device when it has no name of its own.
+  const placeName = usePlaceName(card.location && !card.location.label?.trim() ? card.location : null);
   const remove = useDeleteCard();
   const { copy, archive } = useEntryActions();
   const saveAsTemplate = useSaveAsTemplate();
@@ -210,7 +213,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
           <span className="location-chip">
             <a href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" title="Open in Maps">
               <Icon name="location" size={14} />
-              <span>{formatLocation(card.location)}</span>
+              <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
             </a>
             {can.edit && (
               <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => void repo.update(card.id, { location: null })}>

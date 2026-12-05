@@ -4,6 +4,7 @@ import { fileSize } from '../photos/service';
 import { cameraName } from '../photos/exif';
 import { useFileActions } from './files';
 import { Icon } from './Icon';
+import { usePlaceName } from './placeNames';
 
 /**
  * A photo's details beside it full screen, as a photo library's Info panel (since 2026-12-05): when it was taken on
@@ -16,6 +17,7 @@ export function PhotoInfo({ facts, onClose }: { facts: PhotoFacts | undefined; o
   const when = taken ? takenLabel(taken) : null;
   const settings = camera ? exposureLine(camera) : '';
   const name = camera ? cameraName(camera) : undefined;
+  const town = usePlaceName(place);
   return (
     <aside className="viewer__info" aria-label="Details">
       <div className="viewer__info-head">
@@ -58,10 +60,13 @@ export function PhotoInfo({ facts, onClose }: { facts: PhotoFacts | undefined; o
         <div className="viewer__info-row">
           <Icon name="location" size={18} />
           <div>
-            <div>{formatLocation(place)}</div>
-            <a className="viewer__info-sub" href={locationMapUrl(place)} target="_blank" rel="noreferrer">
-              Open in Maps
-            </a>
+            <div>{town ?? formatLocation(place)}</div>
+            <div className="viewer__info-sub">
+              {town && `${formatLocation(place)} · `}
+              <a href={locationMapUrl(place)} target="_blank" rel="noreferrer">
+                Open in Maps
+              </a>
+            </div>
           </div>
         </div>
       )}

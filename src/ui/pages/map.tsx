@@ -13,6 +13,8 @@ import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { usePageSearch } from '../PageSearch';
+import { useGazetteer } from '../placeNames';
+import { findTowns, nearestTown, placesOf, townLabel, type Gazetteer, type Town } from '../../domain/placeNames';
 import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
 import { useEntryActions } from './library';
 
@@ -56,7 +58,9 @@ function useDark(): boolean {
  * Where entries were written and photos taken, on a map (since 2026-12-05): a layout of a space, in its Layout menu,
  * and across spaces from More, with a Space chip. The filter row narrows it as it does Photos, and Show picks entries
  * or photos alone. Beside the map on a computer, and in a sheet from its foot on a phone, a list of what's in view,
- * newest first, each opening its entry or photo; pointing at one rings its pin. Show all fits every point in view.
+ * newest first, each opening its entry or photo; pointing at one rings its pin; or Places, the towns written in
+ * most, each going there. The search finds towns too, to go to, named on the device (`placeNames`). Show all fits
+ * every point in view.
  */
 export function MapPage() {
   const { index, sharedInto, vaults } = useCards();
@@ -82,7 +86,16 @@ export function MapPage() {
   const [view, setView] = useState<Bounds | null>(null);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
-  const [go, setGo] = useState<{ key: number; to: 'all' } | null>(null);
+  const [go, setGo] = useState<{ key: number; to: 'all' | { lat: number; lng: number; zoom: number } } | null>(null);
+  // The list: what's in view, or the places most written in (Places, as a photo library has).
+  const [tab, setTab] = useState<'view' | 'places'>('view');
+  const towns = useGazetteer(points.length > 0 || !!search.words);
+  const places = useMemo(() => (towns && tab === 'places' ? placesOf(towns, points) : []), [towns, tab, points]);
+  const found = useMemo(() => (towns && search.words ? findTowns(towns, search.words, 4) : []), [towns, search.words]);
+  const goTo = (town: Town) => {
+    setTab('view');
+    setGo({ key: Date.now(), to: { lat: town.lat, lng: town.lng, zoom: 11 } });
+  };
   const [ringed, setRinged] = useState<string | null>(null);
   const [sheet, setSheet] = useState(false);
   const [heat, setHeat] = useState(heatKept);
@@ -111,8 +124,9 @@ export function MapPage() {
   };
   const spaceOf = (point: MapPoint) => (filter.vaultId && !filter.across ? null : vaults.find((v) => v.id === point.card.vaultId)?.name);
   const thumb = useMemo(() => (id: string) => photos.thumbUrl(id, 112), [photos]);
-  const entries = new Set(shown.map((p) => p.card.id)).size;
-  const counted = `${shown.length === 1 ? '1 place' : `${shown.length} places`}${shown.length ? `, in ${entries === 1 ? '1 entry' : `${entries} entries`}` : ''}`;
+  const photoCount = shown.filter((p) => p.kind === 'photo').length;
+  const entryCount = shown.length - photoCount;
+  const counted = !shown.length ? 'Nothing' : [entryCount && (entryCount === 1 ? '1 entry' : `${entryCount} entries`), photoCount && (photoCount === 1 ? '1 photo' : `${photoCount} photos`)].filter(Boolean).join(' and ');
 
   return (
     <Page
@@ -197,22 +211,58 @@ export function MapPage() {
         <section className="map-view__list" aria-label="What’s in view">
           <button type="button" className="map-view__head" aria-expanded={sheet} onClick={() => setSheet((s) => !s)}>
             <span className="map-view__grip" aria-hidden />
-            <span className="map-view__count">{view ? `${counted} in view` : counted}</span>
+            <span className="map-view__count">{tab === 'places' ? (places.length === 1 ? '1 place' : `${places.length} places`) : view ? `${counted} in view` : counted}</span>
             <Icon name={sheet ? 'down' : 'up'} size={16} />
           </button>
+          {points.length > 0 && (
+            <div className="map-view__tabs" role="tablist" aria-label="List">
+              <button type="button" role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'is-on' : ''} onClick={() => (setTab('view'), setSheet(true))}>
+                In view
+              </button>
+              <button type="button" role="tab" aria-selected={tab === 'places'} className={tab === 'places' ? 'is-on' : ''} onClick={() => (setTab('places'), setSheet(true))}>
+                Places
+              </button>
+            </div>
+          )}
           <ul className="map-view__rows">
-            {shown.slice(0, ROWS).map((point) => (
-              <PlaceRow
-                key={`${point.kind}:${point.id}`}
-                point={point}
-                day={relativeDay(point.day, today)}
-                space={spaceOf(point)}
-                onOpen={() => open(point)}
-                onPoint={(on) => setRinged(on ? point.id : null)}
-              />
+            {found.map((town) => (
+              <li key={`town:${town.rank}`}>
+                <button type="button" className="map-row" onClick={() => goTo(town)}>
+                  <i className="map-row__pin">
+                    <Icon name="map" size={18} />
+                  </i>
+                  <span className="map-row__body">
+                    <span className="map-row__title">{townLabel(town)}</span>
+                    <span className="map-row__meta">Go there on the map</span>
+                  </span>
+                </button>
+              </li>
             ))}
+            {tab === 'places'
+              ? places.map(({ town, count, cover }) => (
+                  <li key={`place:${town.rank}`}>
+                    <button type="button" className="map-row" onClick={() => goTo(town)}>
+                      {cover ? <RowThumb id={cover} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
+                      <span className="map-row__body">
+                        <span className="map-row__title">{townLabel(town)}</span>
+                        <span className="map-row__meta">{count === 1 ? '1 entry or photo' : `${count} entries and photos`}</span>
+                      </span>
+                    </button>
+                  </li>
+                ))
+              : shown.slice(0, ROWS).map((point) => (
+                  <PlaceRow
+                    key={`${point.kind}:${point.id}`}
+                    point={point}
+                    day={relativeDay(point.day, today)}
+                    town={townOf(towns, point)}
+                    space={spaceOf(point)}
+                    onOpen={() => open(point)}
+                    onPoint={(on) => setRinged(on ? point.id : null)}
+                  />
+                ))}
           </ul>
-          {shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
+          {tab === 'view' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
         </section>
       </div>
       {viewing && <PhotoViewer ids={viewing.ids} facts={facts} start={viewing.at} onClose={() => setViewing(null)} />}
@@ -221,7 +271,7 @@ export function MapPage() {
 }
 
 /** One place in the list: a photo's thumbnail or an entry's pin, its entry's title, its day and, across spaces, its space. */
-function PlaceRow({ point, day, space, onOpen, onPoint }: { point: MapPoint; day: string; space?: string | null; onOpen: () => void; onPoint: (on: boolean) => void }) {
+function PlaceRow({ point, day, town, space, onOpen, onPoint }: { point: MapPoint; day: string; town?: string | null; space?: string | null; onOpen: () => void; onPoint: (on: boolean) => void }) {
   const title = displayTitle(point.card) || 'Untitled';
   return (
     <li>
@@ -229,12 +279,15 @@ function PlaceRow({ point, day, space, onOpen, onPoint }: { point: MapPoint; day
         {point.kind === 'photo' ? <RowThumb id={point.id} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
         <span className="map-row__body">
           <span className="map-row__title">{title}</span>
-          <span className="map-row__meta">{[point.kind === 'photo' ? `Photo · ${day}` : day, space].filter(Boolean).join(' · ')}</span>
+          <span className="map-row__meta">{[point.kind === 'photo' ? `Photo · ${day}` : day, town, space].filter(Boolean).join(' · ')}</span>
         </span>
       </button>
     </li>
   );
 }
+
+/** The town a point is in or near, once the towns have loaded. */
+const townOf = (g: Gazetteer | null, point: MapPoint) => (g ? (nearestTown(g, point)?.name ?? null) : null);
 
 function RowThumb({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 112);

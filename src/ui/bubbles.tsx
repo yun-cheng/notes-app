@@ -4,7 +4,9 @@ import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
 import { cardPages, checklistProgress, formatLocation, linkedCardIds, locationMapUrl, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
-import { type CardAuthor, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
+import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
+import { nearestTown, townLabel } from '../domain/placeNames';
+import { loadGazetteer } from './placeNames';
 import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
 import { setViewOnly, useInTrash, usePermissions } from './viewOnly';
 import { ScrollJump } from './ScrollJump';
@@ -175,19 +177,7 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
           <SyncMark id={card.id} />
           {/* Where it was written: a pin beside the time, opening Maps, the place named in its tooltip rather than its
               coordinates on the bubble (since 2026-12-05). The open entry shows it in full, to change or take off. */}
-          {card.location && (
-            <a
-              className="bubble__location"
-              href={locationMapUrl(card.location)}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={`Written at ${formatLocation(card.location)}: open in Maps`}
-              title={`Written at ${formatLocation(card.location)}. Open in Maps`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Icon name="location" size={12} />
-            </a>
-          )}
+          {card.location && <BubblePlace location={card.location} />}
           <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
         </span>
       </span>
@@ -994,5 +984,36 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
       <BubbleCopy card={todo} />
       {menu.view}
     </div>
+  );
+}
+
+/**
+ * Where an entry was written, as a pin beside its time that opens Maps; its name, read on the device, comes as it's
+ * pointed at, so the town list loads only for someone who looks.
+ */
+function BubblePlace({ location }: { location: CardLocation }) {
+  const [named, setNamed] = useState<string | null>(location.label?.trim() || null);
+  const name = () => {
+    if (named) return;
+    void loadGazetteer().then((g) => {
+      const town = nearestTown(g, location);
+      if (town) setNamed(townLabel(town));
+    }, () => undefined);
+  };
+  const where = named ?? formatLocation(location);
+  return (
+    <a
+      className="bubble__location"
+      href={locationMapUrl(location)}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={`Written at ${where}: open in Maps`}
+      title={`Written at ${where}. Open in Maps`}
+      onPointerEnter={name}
+      onFocus={name}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <Icon name="location" size={12} />
+    </a>
   );
 }

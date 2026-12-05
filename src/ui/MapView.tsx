@@ -106,7 +106,8 @@ export default function MapView({ points, dark, keep, thumb, onView, onOpen, onP
       container: box.current,
       style: style.current,
       ...(kept ? { center: kept.center, zoom: kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
-      attributionControl: { compact: true },
+      // GeoNames names the places listed beside it (`placeNames`).
+      attributionControl: { compact: true, customAttribution: 'Place names <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>' },
       dragRotate: false,
       pitchWithRotate: false,
       touchPitch: false,
@@ -256,7 +257,7 @@ export default function MapView({ points, dark, keep, thumb, onView, onOpen, onP
       const b = boundsOf(latest.current.points);
       if (b) map.fitBounds(b, { padding: 64, maxZoom: 13 });
       else map.easeTo({ center: [10, 30], zoom: 1 });
-    } else map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom });
+    } else map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom, maxDuration: 2500 });
   }, [go]);
 
   useEffect(() => {

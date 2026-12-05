@@ -31,6 +31,7 @@ import {
   STATUS_LABEL,
   TYPE_LABEL,
   whenLabel,
+  whenRange,
   type BaseSort,
   type Contains,
   type FilterPart,
@@ -49,6 +50,7 @@ import { Icon, type IconName } from './Icon';
 import { lastBoard } from './pages/board';
 import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
 import { hasPlace } from '../domain/mapPoints';
+import { hasMediaInRange } from '../domain/photos';
 import { usePlacePoints } from './photoPlaces';
 import { usePopover } from './usePopover';
 
@@ -225,7 +227,10 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
   // The tags on the entries the page would show with the rest of its filters (the space, the kind, Contains, the
   // dates…), worked out when the menu opens, so none of them leads to an empty page.
   const tagItems = (): PickItem[] => {
-    const rest = entryMatcher({ ...filter, tagId: undefined }, today, sharedInto);
+    // Photos and the Map apply the Date filter by each photo's own day taken (`shotAt`), not the entry's day.
+    const byPhotoDay = pathname === PHOTOS_PATH || pathname === MAP_PATH;
+    const rest = entryMatcher({ ...filter, tagId: undefined, ...(byPhotoDay ? { when: undefined } : {}) }, today, sharedInto);
+    const range = byPhotoDay && filter.when ? whenRange(filter.when, today) : undefined;
     const shownHere = (c: Card) => {
       if (c.type === 'tag' || !rest(c)) return false;
       // The history and the Trash have archived entries and templates among the rest.
@@ -233,10 +238,10 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
       if (!!c.archived !== !!filter.archived || !!c.template !== !!filter.template) return false;
       // The calendar and the timeline show todos with dates; Photos, Links and Files what entries hold.
       if (dated) return c.type === 'todo' && !!c.due;
-      if (pathname === PHOTOS_PATH) return contains(c, 'photo') || contains(c, 'video');
+      if (pathname === PHOTOS_PATH) return hasMediaInRange(c, range);
       if (pathname === LINKS_PATH) return contains(c, 'link');
       if (pathname === FILES_PATH) return contains(c, 'file');
-      if (pathname === MAP_PATH) return hasPlace(c, placePoints);
+      if (pathname === MAP_PATH) return hasPlace(c, placePoints, range);
       return true;
     };
     // How many of the entries shown each tag is on: not shown, but it picks the few a section shows at first.

@@ -4,7 +4,7 @@ import { displayTitle, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
 import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
-import { entryMatcher, filterParams, isFiltered } from '../../domain/stream';
+import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { factsIn, PhotoViewer, videosIn } from '../Attachments';
 import { Page } from '../components';
@@ -78,10 +78,12 @@ export function MapPage() {
   const placePoints = usePlacePoints();
 
   const points = useMemo(() => {
-    const keep = entryMatcher(filter, today, sharedInto);
+    // Entries filter by day written, photos and videos by the day taken (`shotAt`), via `mapPoints`'s range.
+    const keep = entryMatcher({ ...filter, when: undefined }, today, sharedInto);
     const hits = search.found;
+    const range = filter.when ? whenRange(filter.when, today) : undefined;
     const cards = index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c) && (!hits || hits.has(c.id)));
-    return mapPoints(cards, show, placePoints);
+    return mapPoints(cards, show, placePoints, range);
     // The filter by what it says, not which object it is.
   }, [index, key, today, sharedInto, show, search.found, placePoints]);
 

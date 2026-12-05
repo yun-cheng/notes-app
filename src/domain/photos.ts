@@ -31,9 +31,11 @@ export function shotAt(item: Pick<Media, 'facts'>, card: Pick<Card, 'createdAt'>
  * was taken (`shotAt`): an entry's own in the order they're in it when they say no more. One in two entries, as a
  * copy of a template leaves it, shows once, with the newer.
  */
-export function photoDays(cards: readonly Card[]): PhotoDay[] {
+export function photoDays(cards: readonly Card[], range?: readonly [string, string]): PhotoDay[] {
   const found = entryDays(cards, cardMedia, true).flatMap((d) => d.items);
-  const placed = found.map((item, order) => ({ item, order, ...shotAt(item, item.card) }));
+  const placed = found
+    .map((item, order) => ({ item, order, ...shotAt(item, item.card) }))
+    .filter((p) => !range || (p.day >= range[0] && p.day <= range[1]));
   placed.sort((a, b) => (a.day === b.day ? b.at - a.at || a.order - b.order : a.day < b.day ? 1 : -1));
   const days: PhotoDay[] = [];
   for (const { item, day } of placed) {
@@ -42,6 +44,16 @@ export function photoDays(cards: readonly Card[]): PhotoDay[] {
     last.items.push({ ...item, day });
   }
   return days;
+}
+
+/** Whether an entry has at least one photo or video whose day taken (`shotAt`) falls in `range` (or any, without `range`). */
+export function hasMediaInRange(card: Card, range?: readonly [string, string]): boolean {
+  const items = cardMedia(card);
+  if (!range) return items.length > 0;
+  return items.some((m) => {
+    const { day } = shotAt(m, card);
+    return day >= range[0] && day <= range[1];
+  });
 }
 
 /** Which of them the Photos page shows: both, or only photos or only videos (its switch, `?show=` in the address). */

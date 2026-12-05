@@ -33,18 +33,20 @@ const real = (lat: unknown, lng: unknown): lat is number =>
 /**
  * The points in `cards` (the entries already narrowed to those to show), newest first, a photo's from where it was
  * taken as this account may know it (`places`). A photo in two entries (a template's copy) is one point, with the
- * newer entry.
+ * newer entry. When `range` (`[from, to]`) is given, each entry pin is filtered by its day written and each photo or
+ * video pin by the day it was taken (`shotAt`).
  */
-export function mapPoints(cards: readonly Card[], show?: MapShown, places?: ReadonlyMap<string, { lat: number; lng: number }>): MapPoint[] {
+export function mapPoints(cards: readonly Card[], show?: MapShown, places?: ReadonlyMap<string, { lat: number; lng: number }>, range?: readonly [string, string]): MapPoint[] {
   const points: MapPoint[] = [];
   const seen = new Set<string>();
+  const inRange = (day: string) => !range || (day >= range[0] && day <= range[1]);
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
   for (const card of sorted) {
     if (card.type === 'tag') continue;
     const loc = card.location;
     if (show !== 'photos' && loc && real(loc.lat, loc.lng)) {
-      const day = new Date(card.createdAt);
-      points.push({ id: card.id, kind: 'entry', card, lat: loc.lat, lng: loc.lng, at: card.createdAt, day: dayKey(day) });
+      const day = dayKey(new Date(card.createdAt));
+      if (inRange(day)) points.push({ id: card.id, kind: 'entry', card, lat: loc.lat, lng: loc.lng, at: card.createdAt, day });
     }
     if (show === 'entries') continue;
     for (const media of onEveryPage(card, mediaItems)) {
@@ -53,7 +55,9 @@ export function mapPoints(cards: readonly Card[], show?: MapShown, places?: Read
       if (!place || !real(place.lat, place.lng) || seen.has(media.id)) continue;
       seen.add(media.id);
       const shot = shotAt(media, card);
-      points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day, thumb: media.video ? (media.video.poster ?? undefined) : media.id, ...(media.video ? { video: media.video } : {}) });
+      if (inRange(shot.day)) {
+        points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day, thumb: media.video ? (media.video.poster ?? undefined) : media.id, ...(media.video ? { video: media.video } : {}) });
+      }
     }
   }
   return points.sort((a, b) => b.at - a.at);
@@ -86,5 +90,6 @@ export function boundsOf(points: readonly Pick<MapPoint, 'lat' | 'lng'>[]): Boun
   return [w, s, e, n];
 }
 
-/** Whether an entry has anything for the Map: where it was written, or a photo that says where it was taken. */
-export const hasPlace = (card: Card, places?: ReadonlyMap<string, { lat: number; lng: number }>) => mapPoints([card], undefined, places).length > 0;
+/** Whether an entry has anything for the Map: where it was written, or a photo that says where it was taken (within `range`, when given). */
+export const hasPlace = (card: Card, places?: ReadonlyMap<string, { lat: number; lng: number }>, range?: readonly [string, string]) =>
+  mapPoints([card], undefined, places, range).length > 0;

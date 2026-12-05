@@ -18,6 +18,11 @@ describe('the Map’s points', () => {
     ]);
     expect(mapPoints([kyoto], 'entries').map((pt) => pt.id)).toEqual(['kyoto']);
     expect(mapPoints([kyoto], 'photos').map((pt) => pt.id)).toEqual(['torii']);
+    // Filtering by date range checks each entry by its day written and each photo by its day taken.
+    expect(mapPoints([kyoto], undefined, undefined, ['2026-11-26', '2026-11-26']).map((pt) => [pt.kind, pt.id])).toEqual([['photo', 'torii']]);
+    expect(mapPoints([kyoto], undefined, undefined, ['2026-11-27', '2026-11-27']).map((pt) => [pt.kind, pt.id])).toEqual([['entry', 'kyoto']]);
+    expect(hasPlace(kyoto, undefined, ['2026-11-26', '2026-11-26'])).toBe(true);
+    expect(hasPlace(kyoto, undefined, ['2026-11-25', '2026-11-25'])).toBe(false);
     expect(hasPlace(home)).toBe(false);
     expect(hasPlace(copy)).toBe(true);
   });

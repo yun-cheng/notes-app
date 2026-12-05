@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { displayTitle, isAudio, type FileInfo } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
-import { entryMatcher, filterParams, isFiltered } from '../../domain/stream';
+import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import type { Card } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { LinkCard } from '../Attachments';
@@ -27,18 +27,22 @@ import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 
 /**
  * What the journal's entries hold, by day, for the Photos, Links or Files page: the notes and todos the journal's
- * filter keeps, not archived and not templates, through `days`. With the filter, to say when it's what left none.
+ * filter keeps, not archived and not templates, through `days`. When `byItemDay` is set (Photos), the Date filter
+ * applies to each item's own day (when the photo was taken, `shotAt`) rather than the entry's day.
  */
-export function useLibrary<T extends { id: string }>(days: (cards: readonly Card[]) => ItemDay<T>[]) {
+export function useLibrary<T extends { id: string }>(days: (cards: readonly Card[]) => ItemDay<T>[], { byItemDay = false } = {}) {
   const { index, sharedInto } = useCards();
   const today = useToday();
   const filter = useJournalFilter();
   const key = filterParams(filter).toString();
   const found = useMemo(() => {
-    const keep = entryMatcher(filter, today, sharedInto);
-    return days(index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c)));
+    const keep = entryMatcher(byItemDay ? { ...filter, when: undefined } : filter, today, sharedInto);
+    const all = days(index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c)));
+    if (!byItemDay || !filter.when) return all;
+    const [from, to] = whenRange(filter.when, today);
+    return all.filter((d) => d.day >= from && d.day <= to);
     // The filter by what it says, not which object it is.
-  }, [index, key, today, sharedInto, days]);
+  }, [index, key, today, sharedInto, days, byItemDay]);
   return { filter, days: found };
 }
 

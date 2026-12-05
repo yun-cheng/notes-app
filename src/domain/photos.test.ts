@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardPhotoIds, layoutPhotos, mediaShowing, photoDays, photoFileNames } from './photos';
+import { cardPhotoIds, hasMediaInRange, layoutPhotos, mediaShowing, photoDays, photoFileNames } from './photos';
 import { doc, note, p, tag, text, todo } from './testFixtures';
 import type { JSONNode } from './types';
 
@@ -37,6 +37,15 @@ describe('photoDays', () => {
       ['2026-11-20', ['today']],
       ['2024-05-03', ['late', 'kyoto', 'kyoto2']],
     ]);
+    // Filtering by a date range filters by each photo's own day taken, not its entry's day.
+    expect(photoDays([trip, later], ['2024-05-03', '2024-05-03']).map((d) => [d.day, d.items.map((i) => i.id)])).toEqual([
+      ['2024-05-03', ['late', 'kyoto', 'kyoto2']],
+    ]);
+    expect(photoDays([trip, later], ['2026-11-20', '2026-11-20']).map((d) => [d.day, d.items.map((i) => i.id)])).toEqual([
+      ['2026-11-20', ['today']],
+    ]);
+    expect(hasMediaInRange(trip, ['2024-05-03', '2024-05-03'])).toBe(true);
+    expect(hasMediaInRange(trip, ['2025-01-01', '2025-12-31'])).toBe(false);
   });
 
   it('shows videos among the photos, in the order their entry has them, and no other file', () => {

@@ -69,7 +69,7 @@ const sizes = (width: number) =>
  */
 export function PhotosPage() {
   const today = useToday();
-  const { filter, days: found } = useLibrary(photoDays);
+  const { filter, days: found } = useLibrary(photoDays, { byItemDay: true });
   // A day's heading picks the days to show, as in the journal.
   const dates = useDatesPicker(filter);
   const spaceTitle = useSpaceTitle(filter, 'Photos');

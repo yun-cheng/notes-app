@@ -174,7 +174,7 @@ export function useEntryActions() {
 
   /** Makes copied entries again, as new entries written now, in whatever the journal is narrowed to. */
   const paste = async (list: Entry[], opts: SaveOptions) => {
-    const result = await saveEntries(list, opts).catch((err: unknown) => {
+    const result = await saveEntries(list, { ...opts, writtenHere: false }).catch((err: unknown) => {
       console.error('Pasting failed', err);
       return null;
     });

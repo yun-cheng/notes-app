@@ -20,6 +20,7 @@ import { VoiceBar } from './voice';
 import { composing } from './composing';
 import { usePagePlace } from './scrollPlace';
 import { tagsFor } from '../domain/tagScope';
+import { placeNow, placeSoon } from './location';
 
 /**
  * A page under its title bar. `below` is a second row of the bar, like the journal's filter chips, and stays in it as
@@ -596,7 +597,10 @@ export function useNewNote() {
   const quick = quickNotesVault(vaults, accountId)?.id;
   return async (tags: string[] = [], vaultId?: string) => {
     if (viewOnly) return toast(VIEW_ONLY_NOTE);
-    const card = await repo.createNote({ tags, vaultId: vaultId ?? here ?? quick });
+    // With Add location on, where the device is: known already, or added once found, so the note opens at once.
+    const place = placeNow();
+    const card = await repo.createNote({ tags, vaultId: vaultId ?? here ?? quick, location: place });
     void navigate(entryPath(card.id), { state: sheetState(location, card, { fresh: true }) });
+    if (!place) void placeSoon().then((found) => found && repo.update(card.id, { location: found }));
   };
 }

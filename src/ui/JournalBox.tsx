@@ -16,7 +16,7 @@ import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation } from '../domain/content';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
-import { getCurrentLocation } from './location';
+import { getCurrentLocation, warmPlace } from './location';
 import { useCards, useToday } from '../state/CardsContext';
 import { linkTitle } from '../domain/cardIndex';
 import { clipboardProps, titleResolver } from './editor/clipboardStyle';
@@ -300,6 +300,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     ],
     content: draft ?? start,
     onUpdate: ({ editor: e }) => keepDraft(e.getJSON() as JSONNode),
+    // With Add location on, where the device is is found as writing starts, so saving has it at once.
+    onFocus: () => warmPlace(),
     editorProps: {
       attributes: { class: 'composer__prose', 'aria-label': 'Write in the journal', role: 'textbox', 'aria-multiline': 'true' },
       handleKeyDown: (_view, event) => {

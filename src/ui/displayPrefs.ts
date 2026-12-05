@@ -8,6 +8,7 @@ export type Theme = 'system' | 'light' | 'dark';
 export type TextSize = 'small' | 'default' | 'large';
 export type WeekStart = 'auto' | 'sunday' | 'monday';
 export type LockAfter = '1' | '5' | '15' | 'leave';
+export type AddPlace = 'off' | 'on';
 
 export interface DisplayPrefs {
   links: LinkStyle;
@@ -22,6 +23,8 @@ export interface DisplayPrefs {
   weekStart: WeekStart;
   /** How long private spaces stay open with nothing done, in minutes, or until leaving the app. */
   lockAfter: LockAfter;
+  /** Whether entries written on this device get where it is (`placeForNewEntry`). Off unless turned on. */
+  addPlace: AddPlace;
 }
 
 export const LINK_STYLES: Record<LinkStyle, string> = { card: 'Cards', compact: 'One line', off: 'Off' };
@@ -31,9 +34,10 @@ export const THEMES: Record<Theme, string> = { system: 'As the device', light: '
 export const TEXT_SIZES: Record<TextSize, string> = { small: 'Smaller', default: 'Default', large: 'Larger' };
 export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language', sunday: 'Sunday', monday: 'Monday' };
 export const LOCK_AFTERS: Record<LockAfter, string> = { '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
+export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
 
 const KEY = 'notes-app:display';
-const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5' };
+const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off' };
 
 /** One stored choice, if it's one of `options`, else the default. */
 function pick<T extends string>(raw: unknown, options: Record<T, string>, fallback: T): T {
@@ -52,6 +56,7 @@ function read(): DisplayPrefs {
       textSize: pick(raw.textSize, TEXT_SIZES, DEFAULTS.textSize),
       weekStart: pick(raw.weekStart, WEEK_STARTS, DEFAULTS.weekStart),
       lockAfter: pick(raw.lockAfter, LOCK_AFTERS, DEFAULTS.lockAfter),
+      addPlace: pick(raw.addPlace, ADD_PLACES, DEFAULTS.addPlace),
     };
   } catch {
     return DEFAULTS;

@@ -10,6 +10,7 @@ import { useOptionalAccount } from '../auth/AuthContext';
 import { useToday, useServices } from '../state/CardsContext';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
+import { placeForNewEntry } from './location';
 
 /** How many entries were saved, or the vault to unlock first when it's locked. Unsaved text stays in the box. */
 export interface SaveResult {
@@ -36,6 +37,11 @@ export interface SaveOptions {
   template?: boolean;
   /** Current location attached to the entry. */
   location?: CardLocation;
+  /**
+   * Whether these are written here and now, so they get where the device is when Add location is on: not for
+   * entries pasted or imported, which were written elsewhere. True unless said otherwise.
+   */
+  writtenHere?: boolean;
   /** Append created entries to this stack in the same undoable action. */
   stackId?: string;
   /** Entry this one replies to. */
@@ -80,6 +86,8 @@ export function useSaveEntries() {
     // Nothing is saved if part of it can't be, so the whole text stays in the box.
     const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));
     if (lockedIn) return { saved: 0, ids: [], unlock: lockedIn };
+    // Where they're written, with Add location on: asked for before the writes, which go together as one action.
+    const location = opts.location ?? (opts.writtenHere === false ? undefined : await placeForNewEntry());
 
     // Tags typed in several entries are made once. Their saves are waited for with the entries', so a failed one is told.
     const made = new Map<string, string>();
@@ -122,7 +130,7 @@ export function useSaveEntries() {
         vaultId: vaultOf(entry),
         createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i),
         template: opts.template || entry.template,
-        location: opts.location,
+        location,
         author,
         replyTo: i === 0 ? opts.replyTo : undefined,
       };

@@ -12,6 +12,7 @@ import { describeSync } from '../../sync/engine';
 import { Page, Section } from '../components';
 import { AccountSwitcher } from '../AccountBadge';
 import { ClipboardSection } from '../ClipboardSection';
+import { LocationSection } from '../LocationSection';
 import { LookSection, PrivacyDeviceSection } from '../DisplaySection';
 import { Icon, type IconName } from '../Icon';
 import { NotHere } from '../NotHere';
@@ -57,7 +58,7 @@ const GROUPS: readonly Group[] = [
   { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
   { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
   { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, the calendar\'s weeks' },
-  { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as' },
+  { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
   { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'When private spaces lock, hidden spaces, AI apps' },
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, export, import, Google Drive' },
 ];
@@ -97,7 +98,15 @@ const GROUP_PAGES: Record<string, { title: string; body: () => ReactNode }> = {
   account: { title: 'Account and sync', body: () => <AccountSettings /> },
   notifications: { title: 'Notifications', body: () => <NotificationSettings /> },
   appearance: { title: 'Appearance', body: () => <LookSection /> },
-  writing: { title: 'Writing', body: () => <ClipboardSection /> },
+  writing: {
+    title: 'Writing',
+    body: () => (
+      <>
+        <ClipboardSection />
+        <LocationSection />
+      </>
+    ),
+  },
   privacy: { title: 'Privacy and security', body: () => <PrivacySettings /> },
   data: { title: 'Your data', body: () => <DataSettings /> },
   delete: { title: 'Delete account', body: () => <DeleteSettings /> },
@@ -276,7 +285,7 @@ function DataSettings() {
       const plan = readImport(files, index, repo.newId);
       const left = [plan.already && `${plan.already} already here`, plan.skipped && `${plan.skipped} skipped`].filter(Boolean).join(', ');
       if (!plan.entries.length) return toast(`Nothing new to import${left ? ` (${left})` : ''}`);
-      const { saved, action } = await saveEntries(plan.entries);
+      const { saved, action } = await saveEntries(plan.entries, { writtenHere: false });
       if (!saved) return;
       toast(`Imported ${count(saved, 'entry', 'entries')}${left ? `; ${left}` : ''}`, action ? { action: undoButton(action) } : undefined);
     } catch (err) {

@@ -27,10 +27,11 @@ const real = (lat: unknown, lng: unknown): lat is number =>
   typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
 
 /**
- * The points in `cards` (the entries already narrowed to those to show), newest first. A photo in two entries (a
- * template's copy) is one point, with the newer entry.
+ * The points in `cards` (the entries already narrowed to those to show), newest first, a photo's from where it was
+ * taken as this account may know it (`places`). A photo in two entries (a template's copy) is one point, with the
+ * newer entry.
  */
-export function mapPoints(cards: readonly Card[], show?: MapShown): MapPoint[] {
+export function mapPoints(cards: readonly Card[], show?: MapShown, places?: ReadonlyMap<string, { lat: number; lng: number }>): MapPoint[] {
   const points: MapPoint[] = [];
   const seen = new Set<string>();
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
@@ -43,7 +44,8 @@ export function mapPoints(cards: readonly Card[], show?: MapShown): MapPoint[] {
     }
     if (show === 'entries') continue;
     for (const media of onEveryPage(card, mediaItems)) {
-      const place = media.facts?.place;
+      // Kept apart from the entry since 2026-12-05 (`PhotoPlaces`); in the photo's block before.
+      const place = places?.get(media.id) ?? media.facts?.place;
       if (!place || !real(place.lat, place.lng) || seen.has(media.id)) continue;
       seen.add(media.id);
       const shot = shotAt(media, card);
@@ -81,4 +83,4 @@ export function boundsOf(points: readonly Pick<MapPoint, 'lat' | 'lng'>[]): Boun
 }
 
 /** Whether an entry has anything for the Map: where it was written, or a photo that says where it was taken. */
-export const hasPlace = (card: Card) => mapPoints([card]).length > 0;
+export const hasPlace = (card: Card, places?: ReadonlyMap<string, { lat: number; lng: number }>) => mapPoints([card], undefined, places).length > 0;

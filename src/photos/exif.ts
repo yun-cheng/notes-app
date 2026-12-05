@@ -1,4 +1,5 @@
 import type { PhotoCamera, PhotoFacts } from '../domain/content';
+import { stripPlace, type PlacePatch } from '../domain/exifPlace';
 
 /**
  * What a photo's file says of itself, and taking where it was taken out of it (since 2026-12-05). The reader
@@ -97,85 +98,13 @@ export async function hasPlace(blob: Blob): Promise<boolean> {
   return look(raw, 0);
 }
 
-const ascii = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
-const EXIF_HEADER = ascii('Exif\0\0');
-
-function find(bytes: Uint8Array, pattern: number[], from = 0): number {
-  const first = pattern[0];
-  outer: for (let i = bytes.indexOf(first, from); i !== -1 && i <= bytes.length - pattern.length; i = bytes.indexOf(first, i + 1)) {
-    for (let j = 1; j < pattern.length; j++) if (bytes[i + j] !== pattern[j]) continue outer;
-    return i;
-  }
-  return -1;
-}
-
-const isTiff = (b: Uint8Array, at: number) => at >= 0 && at + 8 <= b.length && ((b[at] === 0x49 && b[at + 1] === 0x49 && b[at + 2] === 0x2a && b[at + 3] === 0) || (b[at] === 0x4d && b[at + 1] === 0x4d && b[at + 2] === 0 && b[at + 3] === 0x2a));
-
-/** Where each EXIF block's TIFF starts: after "Exif\0\0" (JPEG, HEIC, AVIF, some WebP), in PNG's eXIf chunk, in WebP's EXIF chunk. */
-function tiffStarts(bytes: Uint8Array): number[] {
-  const starts = new Set<number>();
-  for (let i = find(bytes, EXIF_HEADER); i !== -1; i = find(bytes, EXIF_HEADER, i + 1)) if (isTiff(bytes, i + 6)) starts.add(i + 6);
-  for (const [tag, skip] of [['eXIf', 4], ['EXIF', 8]] as const)
-    for (let i = find(bytes, ascii(tag)); i !== -1; i = find(bytes, ascii(tag), i + 1)) if (isTiff(bytes, i + skip)) starts.add(i + skip);
-  return [...starts];
-}
-
-const SIZES: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 };
-
 /**
- * Empties the GPS directory of the TIFF at `t`, in place, keeping every length and offset: its entries and what they
- * point to are zeroed, and it says it holds none. False when the TIFF doesn't read as one.
+ * The file without where it was taken (`stripPlace`), and what was changed, to put back for whoever took it: checked
+ * again with the reader. Null when where it was taken couldn't be taken out, so it isn't kept as it is.
  */
-function emptyGps(b: Uint8Array, t: number): boolean {
-  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  const little = b[t] === 0x49;
-  const u16 = (at: number) => view.getUint16(at, little);
-  const u32 = (at: number) => view.getUint32(at, little);
-  const inside = (at: number, length: number) => at >= 0 && at + length <= b.length;
-  const ifd0 = t + u32(t + 4);
-  if (!inside(ifd0, 2)) return false;
-  const count = u16(ifd0);
-  if (!inside(ifd0 + 2, count * 12)) return false;
-  for (let i = 0; i < count; i++) {
-    const entry = ifd0 + 2 + i * 12;
-    if (u16(entry) !== 0x8825) continue;
-    const gps = t + u32(entry + 8);
-    if (!inside(gps, 2)) return false;
-    const n = u16(gps);
-    if (!inside(gps + 2, n * 12)) return false;
-    for (let k = 0; k < n; k++) {
-      const e = gps + 2 + k * 12;
-      const size = (SIZES[u16(e + 2)] ?? 1) * u32(e + 4);
-      if (size > 4) {
-        const at = t + u32(e + 8);
-        if (inside(at, size)) b.fill(0, at, at + size);
-      }
-      b.fill(0, e, e + 12);
-    }
-    view.setUint16(gps, 0, little);
-  }
-  return true;
-}
-
-/** Blanks, in place, the values of the GPS fields in any XMP the file has (as attributes or elements), keeping their lengths. */
-function blankXmpPlace(bytes: Uint8Array) {
-  const textOf = new TextDecoder('latin1').decode(bytes);
-  const field = /GPS(?:Latitude|Longitude|Altitude|DestLatitude|DestLongitude|DestBearing|ImgDirection|Speed|TimeStamp)(?:Ref)?\s*(?:=\s*"([^"]*)"|>([^<]*)<)/g;
-  for (let m = field.exec(textOf); m; m = field.exec(textOf)) {
-    const value = m[1] ?? m[2] ?? '';
-    const at = m.index + m[0].length - 1 - value.length;
-    bytes.fill(0x20, at, at + value.length);
-  }
-}
-
-/**
- * The file without where it was taken: its EXIF GPS emptied and its XMP's blanked, nothing else changed, the image
- * itself untouched. Null when where it was taken couldn't be taken out, so it isn't kept as it is.
- */
-export async function withoutPlace(blob: Blob): Promise<Blob | null> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  for (const t of tiffStarts(bytes)) if (!emptyGps(bytes, t)) return null;
-  blankXmpPlace(bytes);
-  const out = new Blob([bytes], { type: blob.type });
-  return (await hasPlace(out)) ? null : out;
+export async function withoutPlace(blob: Blob): Promise<{ blob: Blob; patch: PlacePatch } | null> {
+  const stripped = stripPlace(new Uint8Array(await blob.arrayBuffer()));
+  if (!stripped) return null;
+  const out = new Blob([stripped.bytes as BlobPart], { type: blob.type });
+  return (await hasPlace(out)) ? null : { blob: out, patch: stripped.patch };
 }

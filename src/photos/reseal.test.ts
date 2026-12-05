@@ -71,6 +71,26 @@ describe('resealing a vault’s photos and files', () => {
     expect(t.replaced).toContainEqual({ id: 'p2-original', by: null });
   });
 
+  it('takes where a photo was taken out of its original as a space that doesn’t share it is encrypted, and moves its place', async () => {
+    const shot = { type: 'photo', attrs: { id: 'p1', original: { id: 'p1-original', name: 'IMG.HEIC', mime: 'image/heic', size: 40, width: 1, height: 1 } } };
+    const card = note('n1', 'Day', { vaultId: 'diary', content: doc(shot) });
+    const t = setup([card], [stored('p1'), stored('p1-original', { name: 'IMG.HEIC' })]);
+    const cleaned: (boolean | undefined)[] = [];
+    const moves: unknown[] = [];
+    const patch: [number, Uint8Array][] = [[3, new Uint8Array([1])]];
+    await resealVaults(
+      {
+        ...t.deps,
+        copyAs: async (id, ...rest) => (cleaned.push(rest[4]), id.endsWith('-original') ? patch : true),
+        sharesPlaces: () => false,
+        moved: async (...args) => void moves.push(args),
+      },
+      [{ vaultId: 'diary', seal: true }],
+    );
+    expect(cleaned).toEqual([undefined, true]);
+    expect(moves).toEqual([[[{ id: 'p1', by: 'new-1' }, { id: 'p1-original', by: 'new-1-original' }], 'diary', { 'new-1-original': patch }]]);
+  });
+
   it('opens sealed ones when a vault stops being encrypted, and says which it couldn’t do', async () => {
     const card = note('n1', 'Day', { vaultId: 'diary', content: doc(photo('p1'), photo('p2'), photo('p3'), photo('p4')) });
     const kept = (id: string): PhotoRecord => ({ id, vaultId: 'diary', blob: new Blob([]), mime: 'application/octet-stream', width: null, height: null, sealed: 1, uploaded: 0, addedAt: 0 });

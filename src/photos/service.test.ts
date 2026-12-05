@@ -73,7 +73,7 @@ describe('adding a photo', () => {
   });
 
   /** A camera's photo: shrunk for showing, saying when, where and on what it was taken. */
-  function shrinking(cleanable = true) {
+  async function shrinking({ cleanable = true, sealed = false } = {}) {
     const store = new MemoryPhotoStore();
     const uploads: string[] = [];
     const transport: PhotoTransport = { upload: async (p) => (uploads.push(p.id), 'ok'), download: async () => null };
@@ -86,14 +86,14 @@ describe('adding a photo', () => {
       () => 'p1',
       () => 1000,
       undefined,
-      null,
+      sealed ? (await diaryKeys()).keys : null,
       {
         read: async () => ({ taken: '2024-05-03T14:22:10+09:00', place: { lat: 34.97, lng: 135.77 }, camera: { make: 'Apple', model: 'iPhone 15 Pro' } }),
         clean: async (b) => {
           if (!cleanable) return null;
           const out = new Blob([await b.arrayBuffer()], { type: b.type });
           cleaned.push(out);
-          return out;
+          return { blob: out, patch: [[3, new Uint8Array([7])]] };
         },
       },
     );
@@ -102,7 +102,7 @@ describe('adding a photo', () => {
   }
 
   it('keeps the original beside the copy shown, and lets it go here once it’s up', async () => {
-    const { photos, store, uploads, camera } = shrinking();
+    const { photos, store, uploads, camera } = await shrinking();
     const added = await photos.addPhoto(camera, 'v');
     expect(added.facts.original).toEqual({ id: 'p1-original', name: 'IMG_0042.HEIC', mime: 'image/heic', size: 4000, width: 4032, height: 3024 });
     expect(added.facts.taken).toBe('2024-05-03T14:22:10+09:00');
@@ -113,20 +113,28 @@ describe('adding a photo', () => {
     expect([...store.photos.keys()]).toEqual(['p1']);
   });
 
-  it('keeps where it was taken only when asked, taking it out of the original otherwise', async () => {
-    const away = shrinking();
-    expect((await away.photos.addPhoto(away.camera, 'v')).facts.place).toBeUndefined();
-    expect(away.cleaned).toHaveLength(1);
-    expect((await away.store.getPhoto('p1-original'))?.blob).toBe(away.cleaned[0]);
-    const kept = shrinking();
-    expect((await kept.photos.addPhoto(kept.camera, 'v', { keepPlace: true })).facts.place).toEqual({ lat: 34.97, lng: 135.77 });
-    expect(kept.cleaned).toHaveLength(0);
-    expect((await kept.store.getPhoto('p1-original'))?.blob).toBe(kept.camera);
+  it('keeps where it was taken out of the block, for its owner, and in the original where the server can take it out', async () => {
+    const { photos, store, camera, cleaned } = await shrinking();
+    const added = await photos.addPhoto(camera, 'v');
+    expect(added.facts.place).toBeUndefined();
+    expect(added.place).toEqual({ lat: 34.97, lng: 135.77 });
+    expect(cleaned).toHaveLength(0);
+    expect((await store.getPhoto('p1-original'))?.blob).toBe(camera);
+  });
+
+  it('takes it out of the original in an encrypted space that doesn’t share it, keeping what it took to put back', async () => {
+    const hidden = await shrinking({ sealed: true });
+    const added = await hidden.photos.addPhoto(hidden.camera, 'diary');
+    expect(hidden.cleaned).toHaveLength(1);
+    expect(added.place?.patches?.['p1-original']).toEqual([[3, new Uint8Array([7])]]);
+    const shared = await shrinking({ sealed: true });
+    expect((await shared.photos.addPhoto(shared.camera, 'diary', { sharePlaces: true })).place?.patches).toBeUndefined();
+    expect(shared.cleaned).toHaveLength(0);
   });
 
   it('adds the photo without its original when where it was taken can’t be taken out', async () => {
-    const { photos, store, camera } = shrinking(false);
-    expect((await photos.addPhoto(camera, 'v')).facts.original).toBeUndefined();
+    const { photos, store, camera } = await shrinking({ cleanable: false, sealed: true });
+    expect((await photos.addPhoto(camera, 'diary')).facts.original).toBeUndefined();
     expect([...store.photos.keys()]).toEqual(['p1']);
   });
 });

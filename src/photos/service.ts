@@ -1,6 +1,9 @@
 import { HEADER_BYTES, openAttachment, readHeader, sealAttachment, sealedFacts, sealedVault, type SealedFacts } from '../crypto/attachmentSeal';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { isOriginal, originalId, posterId, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import type { PlacePatch } from '../domain/exifPlace';
+import type { PhotoPlace } from '../domain/photoPlaces';
+import type { PhotoPlaces } from './places';
 import { readPhotoFacts, withoutPlace } from './exif';
 import type { PhotoInspector, PhotoRecord, PhotoStore, PhotoTransport, PreparedPhoto, VideoFacts } from './types';
 import { videoType } from './video';
@@ -183,12 +186,16 @@ export class PhotoService {
    * says the rest itself. False when it can't be had now: not on the server yet, offline, or sealed in a vault
    * locked here.
    */
-  async copyAs(id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>): Promise<boolean> {
+  async copyAs(id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean = false): Promise<boolean | PlacePatch> {
     const local = await this.store.getPhoto(id);
     const raw = local?.blob ?? (await this.transport.download(id).catch(() => null));
     const opened = raw && (await this.open(raw, id).catch(() => null));
     if (!opened) return false;
-    const { blob } = opened;
+    // A photo's original sealed for a space that doesn't share where photos were taken: taken out first, as the
+    // server can't take it out of a sealed one, what was taken kept for its owner (`clean`).
+    const cleaned = clean ? await this.inspect.clean(opened.blob) : null;
+    if (clean && !cleaned) return false;
+    const blob = cleaned?.blob ?? opened.blob;
     const told: Partial<SealedFacts> = opened.facts ?? (local ? { mime: local.mime, name: local.file?.name, width: local.width, height: local.height, duration: local.duration } : {});
     const mime = facts.mime || told.mime || blob.type || SEALED_TYPE;
     const name = facts.name ?? told.name ?? 'Untitled';
@@ -200,7 +207,7 @@ export class PhotoService {
     );
     this.publish({ pending: this.state.pending + 1 });
     void this.upload();
-    return true;
+    return cleaned ? cleaned.patch : true;
   }
 
   /** Notes which of the server's are sealed (`GET /attachments`), so a video's start needn't be fetched to tell. */
@@ -264,38 +271,59 @@ export class PhotoService {
   /**
    * `add`, telling the size the photo is kept at too, for its block to keep, so its shape is known before it loads,
    * and what its file says of it (`PhotoFacts`). A photo shrunk for showing keeps its original beside it, as it came
-   * (since 2026-12-05), sent up after it and dropped from this device once the server has it. Where it was taken is
-   * kept only with `keepPlace` (the space keeps locations): otherwise it's taken out of every byte that leaves here,
-   * and a photo it can't be taken out of isn't added as it is.
+   * (since 2026-12-05), sent up after it and dropped from this device once the server has it.
+   *
+   * Where it was taken isn't in the block, which everyone in the space reads: it comes back as `place`, for its owner's
+   * own record (`PhotoPlace`). The copy shown never says it: a photo kept as it is has it taken out. Nor does the
+   * original in an encrypted space that doesn't share photo locations (`sharePlaces`), as the server can't take it
+   * out of a sealed one as it sends it on; elsewhere the original keeps it, and the server takes it out for others.
+   * What's taken out is in `place.patches`, to put back for the owner. A photo it can't be taken out of where it must
+   * isn't added as it is: the original is left out, or the photo, kept as it is, isn't added, saying why.
    */
-  async addPhoto(file: Blob, vaultId: string, { keepPlace = false }: { keepPlace?: boolean } = {}): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts }> {
+  async addPhoto(file: Blob, vaultId: string, { sharePlaces = false }: { sharePlaces?: boolean } = {}): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts; place?: PhotoPlace }> {
     await mustRead(file);
     const [prepared, read] = await Promise.all([this.prepare(file), this.inspect.read(file).catch((): PhotoFacts => ({}))]);
-    const facts: PhotoFacts = { ...read };
-    if (!keepPlace) delete facts.place;
+    const { place: at, ...facts }: PhotoFacts = read;
     const id = this.newId();
-    const at = this.now();
+    const added = this.now();
+    const patches: Record<string, PlacePatch> = {};
     let shown = prepared.blob;
-    if (shown === file && !keepPlace) {
+    if (shown === file) {
       const clean = await this.inspect.clean(file);
-      if (!clean) throw new Error('This photo says where it was taken, and that couldn’t be taken out of it, so it wasn’t added. With Add location on for this space, it can be added as it is.');
-      shown = clean;
+      if (!clean) throw new Error('This photo says where it was taken, and that couldn’t be taken out of it, so it wasn’t added.');
+      shown = clean.blob;
+      if (clean.patch.length) patches[id] = clean.patch;
     }
-    await this.keep({ id, vaultId, ...prepared, blob: shown, uploaded: 0, addedAt: at }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
-    let added = 1;
-    const kept = shown === prepared.blob && prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES ? await (keepPlace ? file : this.inspect.clean(file)) : null;
-    if (kept) {
-      const mime = file.type || 'application/octet-stream';
-      const name = (file instanceof File && file.name) || `Photo.${mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'}`;
-      const original: PhotoOriginal = { id: originalId(id), name, mime, size: kept.size, width: prepared.source?.width ?? null, height: prepared.source?.height ?? null };
-      await this.keep({ id: original.id, vaultId, file: { name }, blob: kept, mime, width: original.width, height: original.height, uploaded: 0, addedAt: at + 1 }, { mime, name, width: original.width, height: original.height });
-      facts.original = original;
-      added++;
+    await this.keep({ id, vaultId, ...prepared, blob: shown, uploaded: 0, addedAt: added }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
+    let count = 1;
+    if (prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES) {
+      const sealed = !!this.keys?.isEncrypted(vaultId);
+      const clean = sealed && !sharePlaces ? await this.inspect.clean(file) : null;
+      const kept = sealed && !sharePlaces ? clean?.blob : file;
+      if (kept) {
+        const mime = file.type || 'application/octet-stream';
+        const name = (file instanceof File && file.name) || `Photo.${mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'}`;
+        const original: PhotoOriginal = { id: originalId(id), name, mime, size: kept.size, width: prepared.source?.width ?? null, height: prepared.source?.height ?? null };
+        await this.keep({ id: original.id, vaultId, file: { name }, blob: kept, mime, width: original.width, height: original.height, uploaded: 0, addedAt: added + 1 }, { mime, name, width: original.width, height: original.height });
+        if (clean?.patch.length) patches[original.id] = clean.patch;
+        facts.original = original;
+        count++;
+      }
     }
-    this.publish({ pending: this.state.pending + added });
+    this.publish({ pending: this.state.pending + count });
     void this.upload();
-    return { id, width: prepared.width, height: prepared.height, facts };
+    const place: PhotoPlace = { ...(at ? { lat: at.lat, lng: at.lng } : {}), ...(Object.keys(patches).length ? { patches } : {}) };
+    return { id, width: prepared.width, height: prepared.height, facts, ...(Object.keys(place).length ? { place } : {}) };
   }
+
+  /**
+   * Puts back what was taken out of a photo's file before it left the device (`PhotoPlace.patches`), for the person
+   * who added it: set by the app (`photoPlaces`), which alone knows whose each is.
+   */
+  restore: ((id: string, blob: Blob) => Promise<Blob>) | null = null;
+
+  /** Where this account's photos were taken, and others' it may see, kept apart from the entries (`PhotoPlaces`). */
+  places: PhotoPlaces | null = null;
 
   /**
    * Saves a file of any kind for a card in `vaultId`, as it is, and returns what its block keeps: with a sound's
@@ -361,6 +389,11 @@ export class PhotoService {
    * it's bigger than `KEEP_BYTES`.
    */
   async blob(id: string): Promise<Blob | null> {
+    const got = await this.blobAsKept(id);
+    return got && this.restore ? this.restore(id, got) : got;
+  }
+
+  private async blobAsKept(id: string): Promise<Blob | null> {
     const local = await this.store.getPhoto(id);
     if (local) return local.sealed ? ((await this.open(local.blob, id))?.blob ?? null) : local.blob;
     const blob = await this.transport.download(id);

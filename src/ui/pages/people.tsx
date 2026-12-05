@@ -9,6 +9,7 @@ import type { VaultPeople } from '../../sync/protocol';
 import { canManageRole, isVaultAdmin, type MemberRole } from '../../domain/chatSettings';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
+import { SharePlacesField } from '../SharePlacesField';
 import { PinInput } from '../PinInput';
 import { useVaultEncryption } from '../useVaultEncryption';
 import { KeyCode, VaultKeyCode } from '../KeyCode';
@@ -57,7 +58,8 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
     // Their lock is their own: a vault locked by the owner's PIN alone is open to them unless the owner asks for theirs.
     const unlocked = vault.lock === 'pin' && !vault.members_need_pin && !encrypted ? ' They won’t need your PIN to see it.' : '';
     const once = encrypted ? ' once you let them in' : '';
-    if (count === 1 && !confirm(`Everything in ${vault.name} will be visible to ${address}${once}.${unlocked} Share it?`)) return;
+    const places = vault.chat?.sharePlaces ? ' They’ll see where your photos were taken.' : ' Where your photos were taken stays yours.';
+    if (count === 1 && !confirm(`Everything in ${vault.name} will be visible to ${address}${once}.${unlocked}${places} Share it?`)) return;
     if (await run(() => addVaultMember(vault.id, address, role))) setEmail('');
   };
 
@@ -137,6 +139,12 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
             Share
           </button>
         </form>
+      )}
+      {/* Asked as it's first shared, as a shared album asks (since 2026-12-05); in This space after. */}
+      {admin && people && people.members.length + people.invites.length < 2 && (
+        <div className="vault-gap">
+          <SharePlacesField vault={vault} />
+        </div>
       )}
       {encrypted && vaultKey && (people?.members.length ?? 0) > 1 && (
         <div className="vault-gap">

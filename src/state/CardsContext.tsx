@@ -13,7 +13,7 @@ import { CardRepository, isSealed } from '../storage/repository';
 import { SyncEngine, type SyncStatus } from '../sync/engine';
 import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
-import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, sendDrafts } from '../sync/http';
+import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, placesApi, sendDrafts } from '../sync/http';
 import { AttachmentKeeper } from '../photos/keeper';
 import { reminderOf } from '../domain/reminders';
 import { sealReminders } from '../reminders/sealed';
@@ -22,7 +22,8 @@ import { probeVideo } from '../photos/video';
 import { PhotoService, type PhotoState } from '../photos/service';
 import { resealVaults, type ResealLeft } from '../photos/reseal';
 import { Keyring } from '../crypto/keyring';
-import { unlockWithPin } from '../crypto/vaultKeys';
+import { decryptPayload, encryptPayload, unlockWithPin } from '../crypto/vaultKeys';
+import { PhotoPlaces } from '../photos/places';
 import { forgetTranslations, keepTranslationsIn } from '../ui/translate';
 import { Drafts, forgetDrafts } from './drafts';
 import { sealComments } from './sealedComments';
@@ -83,6 +84,21 @@ function openAccount(accountId: string) {
     forgetAll: () => keyring.forgetAll(),
   };
   const photos = new PhotoService(store, photoTransport, preparePhoto, undefined, undefined, probeVideo, keyring);
+  // Where photos were taken, apart from the entries: sealed with an encrypted space's key, opened here as it's open.
+  const places = new PhotoPlaces(placesApi, { get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) }, {
+    isEncrypted: (vaultId) => keyring.isEncrypted(vaultId),
+    seal: async (vaultId, photoId, text) => {
+      const key = keyring.key(vaultId);
+      return key ? encryptPayload(key, text, photoId, vaultId) : null;
+    },
+    open: async (vaultId, photoId, data) => {
+      const key = keyring.key(vaultId);
+      return key ? decryptPayload(key, data, photoId, vaultId) : null;
+    },
+    subscribe: (listener) => keyring.subscribe(listener),
+  });
+  photos.places = places;
+  photos.restore = places.restore;
   // The server's list says which are sealed, so a sealed video is known without fetching its start.
   const listed = async () => {
     const stored = await listAttachments();
@@ -111,6 +127,8 @@ function openAccount(accountId: string) {
           copyAs: (...args) => photos.copyAs(...args),
           rewrite: (id, change) => repo.rewrite(id, change),
           replaced: (pairs) => attachments.replaced(pairs),
+          sharesPlaces: (vaultId) => places.sharesPlaces(vaultId),
+          moved: (pairs, vaultId, patches) => places.moved(pairs, vaultId, patches),
           forget: (id) => photos.forget(id),
         },
         vaults,
@@ -267,9 +285,12 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     });
     return engine.subscribe(() => {
       const { state, pending, lastSyncedAt } = engine.getStatus();
-      if (state === 'idle' && !pending && lastSyncedAt) void attachments.sweep();
+      if (state === 'idle' && !pending && lastSyncedAt) {
+        void attachments.sweep();
+        void photos.places?.load();
+      }
     });
-  }, [attachments, engine, repo, keyring]);
+  }, [attachments, engine, repo, keyring, photos]);
 
   // Drafts are sent and fetched after each sync, as the journal comes from other devices then too; and sent as the
   // app is left, rather than a moment later.
@@ -490,6 +511,8 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     });
     const stopVaults = repo.store.subscribeVaults((list) => {
       keyring.setVaults(list);
+      // Which share where photos were taken, for photos added to them (`addPhoto`) and copied (`resealVaults`).
+      photos.places?.setShares(new Map(list.map((v) => [v.id, !!v.chat?.sharePlaces])));
       // Every sync stores the list again: the same one keeps its identity, so what reads it doesn't redraw.
       const sorted = sortVaults(list);
       setVaults((was) => (was && JSON.stringify(was) === JSON.stringify(sorted) ? was : sorted));

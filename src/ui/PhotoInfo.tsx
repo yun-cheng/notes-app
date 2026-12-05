@@ -5,15 +5,23 @@ import { cameraName } from '../photos/exif';
 import { useFileActions } from './files';
 import { Icon } from './Icon';
 import { usePlaceName } from './placeNames';
+import { usePhotoPlaces } from './photoPlaces';
+import { useServices } from '../state/CardsContext';
+import { pointOf } from '../domain/photoPlaces';
 
 /**
  * A photo's details beside it full screen, as a photo library's Info panel (since 2026-12-05): when it was taken on
  * its camera's clock, its original's name, size and pixels, the camera and how it was set, where it was taken (when
- * its space keeps that), and Download original. A photo added before photos kept their details says so.
+ * known, with who sees it), and Download original. A photo added before photos kept their details says so.
  */
-export function PhotoInfo({ facts, onClose }: { facts: PhotoFacts | undefined; onClose: () => void }) {
+export function PhotoInfo({ id, facts, onClose }: { id: string; facts: PhotoFacts | undefined; onClose: () => void }) {
   const save = useFileActions();
-  const { taken, place, camera, original } = facts ?? {};
+  const { photos } = useServices();
+  const known = usePhotoPlaces().get(id);
+  const { taken, camera, original } = facts ?? {};
+  // Kept apart from the entry (`PhotoPlaces`): its owner's, and the others' where the space shares it.
+  const place = pointOf(known?.place) ?? facts?.place;
+  const who = known?.mine ? (photos.places?.sharesPlaces(known.vaultId) ? 'Everyone in this space sees where it was taken.' : 'Only you see where it was taken.') : null;
   const when = taken ? takenLabel(taken) : null;
   const settings = camera ? exposureLine(camera) : '';
   const name = camera ? cameraName(camera) : undefined;
@@ -67,6 +75,7 @@ export function PhotoInfo({ facts, onClose }: { facts: PhotoFacts | undefined; o
                 Open in Maps
               </a>
             </div>
+            {who && <div className="viewer__info-sub">{who}</div>}
           </div>
         </div>
       )}

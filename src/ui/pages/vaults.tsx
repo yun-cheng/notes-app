@@ -23,6 +23,7 @@ import { RecoveryKeyDialog } from '../RecoveryKeyDialog';
 import { VaultNotifyEditor } from '../VaultNotifyPanel';
 import { NeedsPin, SealedOutOfReach, useVaultEncryption } from '../useVaultEncryption';
 import { VaultPeopleSection } from './people';
+import { SharePlacesField } from '../SharePlacesField';
 import { askForPlace, setPlaceChoice, usePlaceChoices } from '../location';
 import { useDisplayPrefs } from '../displayPrefs';
 
@@ -763,7 +764,7 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
   const admin = isVaultAdmin(vault.role);
   const [name, setName] = useState(vault.name);
   const room = (vault.members ?? 1) > 1 || hasRoomSettings(vault.chat);
-  if (!admin && !vault.chat?.description && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays) return null;
+  if (!admin && !vault.chat?.description && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays && (vault.members ?? 1) < 2) return null;
   return (
     <Section title="This space">
       {admin && (
@@ -783,6 +784,9 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
       {room && <RoomFields vault={vault} />}
       <div className="vault-gap">
         <ArchiveDoneField vault={vault} />
+      </div>
+      <div className="vault-gap">
+        <SharePlacesField vault={vault} />
       </div>
     </Section>
   );

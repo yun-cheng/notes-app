@@ -203,6 +203,43 @@ describe('photos in Google Drive', () => {
     t.db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${t.ann.vault}', '${ben.user.id}', 'viewer')`);
     expect((await t.call('/api/attachments/photo-0001', {}, ben.cookie)).status).toBe(200);
   });
+  it('sends a photo’s original as it is to whoever added it, and without where it was taken to the others unless the space shares that', async () => {
+    const t = await connected();
+    const ben = await t.signIn('ben');
+    t.db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${t.ann.vault}', '${ben.user.id}', 'viewer')`);
+    // A JPEG whose EXIF has a GPS directory with one entry: GPSLatitudeRef "N".
+    const tiff = [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 2, 0x4e, 0, 0, 0, 0, 0, 0, 0];
+    const app1 = [...Array.from('Exif\0\0', (ch) => ch.charCodeAt(0)), ...tiff];
+    const photo = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, app1.length + 2, ...app1, 0xff, 0xd9]);
+    await upload(t, 'photo-0009-original', t.ann.cookie, t.ann.vault, photo);
+    const get = async (cookie: string) => new Uint8Array(await (await t.call('/api/attachments/photo-0009-original', {}, cookie)).arrayBuffer());
+    expect(await get(t.ann.cookie)).toEqual(photo);
+    const toBen = await get(ben.cookie);
+    expect(toBen.length).toBe(photo.length);
+    expect(toBen).not.toEqual(photo);
+    const { saysPlace } = await import('../src/domain/exifPlace');
+    expect(saysPlace(photo)).toBe(true);
+    expect(saysPlace(toBen)).toBe(false);
+    // Once the space shares where photos were taken, Ben gets it as it is.
+    t.db.raw.exec(`UPDATE vaults SET chat_settings = '{"sharePlaces":true}' WHERE id = '${t.ann.vault}'`);
+    expect(await get(ben.cookie)).toEqual(photo);
+  });
+
+  it('keeps where a photo was taken for whoever added it, and shows it to the others only where the space shares that', async () => {
+    const t = await connected();
+    const ben = await t.signIn('ben');
+    t.db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${t.ann.vault}', '${ben.user.id}', 'editor')`);
+    const put = (cookie: string, id: string, data: string) => t.call(`/api/photo-places/${id}`, { method: 'PUT', body: JSON.stringify({ vault: t.ann.vault, data }) }, cookie);
+    const seen = async (cookie: string) => ((await (await t.call('/api/photo-places', {}, cookie)).json()) as { places: { photo_id: string; mine: boolean }[] }).places;
+    expect((await put(t.ann.cookie, 'photo-0001', '{"lat":35,"lng":135}')).status).toBe(200);
+    // Ann's is Ann's.
+    expect((await put(ben.cookie, 'photo-0001', '{"lat":0,"lng":1}')).status).toBe(403);
+    expect((await seen(t.ann.cookie)).map((p) => [p.photo_id, p.mine])).toEqual([['photo-0001', true]]);
+    expect(await seen(ben.cookie)).toEqual([]);
+    t.db.raw.exec(`UPDATE vaults SET chat_settings = '{"sharePlaces":true}' WHERE id = '${t.ann.vault}'`);
+    expect((await seen(ben.cookie)).map((p) => [p.photo_id, p.mine])).toEqual([['photo-0001', false]]);
+  });
+
   it('keeps a file of any kind under its name, and sends it back only as a download', async () => {
     const t = await connected();
     const page = new TextEncoder().encode('<script>alert(1)</script>');

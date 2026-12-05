@@ -19,6 +19,7 @@ import { aiPublicRoutes, aiSessionRoutes, wellKnown } from './aiApp';
 import type { GoogleFetch } from './drive';
 import { accountSummary, deleteAccount } from './account';
 import { driveConfig, drivePublicRoutes, photoRoutes } from './photos';
+import { photoPlaceRoutes } from './photoPlaces';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
@@ -208,6 +209,7 @@ export function createApp({
   versionRoutes(app);
   aiSessionRoutes(app, now);
   photoRoutes(app, googleFetch, now);
+  photoPlaceRoutes(app, now);
   unfurlRoutes(app, webFetch);
   imageRoutes(app, webFetch);
   translateRoutes(app, now);

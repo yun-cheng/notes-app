@@ -1,4 +1,5 @@
 import type { SealedFacts } from '../crypto/attachmentSeal';
+import type { PlacePatch } from '../domain/exifPlace';
 import type { StoredAttachment } from '../domain/attachments';
 import { fileAttachments, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoOriginal } from '../domain/content';
 import type { Card, JSONNode } from '../domain/types';
@@ -19,7 +20,11 @@ export interface ResealDeps {
   /** The server's photos and files (`GET /attachments`), to tell which are sealed without fetching each. */
   stored: () => Promise<StoredAttachment[]>;
   local: (id: string) => Promise<PhotoRecord | undefined>;
-  copyAs: (id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>) => Promise<boolean>;
+  copyAs: (id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean?: boolean) => Promise<boolean | PlacePatch>;
+  /** Whether the space shares where photos were taken: if not, a photo's original sealed for it has that taken out. */
+  sharesPlaces?: (vaultId: string) => boolean;
+  /** Moves the places of photos copied (`PhotoPlaces.moved`), with what was taken out of their originals now. */
+  moved?: (pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch>) => Promise<void>;
   /** Changes a card from what's stored at that moment, not from what was read before (`CardRepository.rewrite`). */
   rewrite: (id: string, change: (card: Card) => CardPatch | null) => Promise<unknown>;
   /** Notes the old ones, each with the copy that replaced it (null for a still dropped), to delete once the copy is up. */
@@ -119,6 +124,7 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
   };
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const renamed = new Map<string, string | null>();
+  const patches: Record<string, PlacePatch> = {};
   const left: ResealLeft = { failed: 0, unknown: 0 };
   for (const [id, file] of held) {
     const needs = await wrong(id);
@@ -137,13 +143,16 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     const original = file ? undefined : originals.get(id);
     if (original) {
       const facts = { file: true, mime: original.mime, name: original.name, width: original.width, height: original.height };
-      renamed.set(original.id, (await deps.copyAs(original.id, originalId(by), vaultId, seal, facts)) ? originalId(by) : null);
+      const got = await deps.copyAs(original.id, originalId(by), vaultId, seal, facts, seal && !deps.sharesPlaces?.(vaultId));
+      renamed.set(original.id, got ? originalId(by) : null);
+      if (Array.isArray(got) && got.length) patches[originalId(by)] = got;
     }
   }
   if (!renamed.size) return left;
   // Copying can take minutes (a long video), so each card changes from what it holds then, with any edit made meanwhile.
   for (const { id } of cards) await deps.rewrite(id, (card) => withCopiesIn(card, renamed));
   await deps.replaced([...renamed].map(([id, by]) => ({ id, by })));
+  await deps.moved?.([...renamed].map(([id, by]) => ({ id, by })), vaultId, patches);
   for (const id of renamed.keys()) if ((await deps.local(id))?.uploaded === 0) await deps.forget(id);
   return left;
 }

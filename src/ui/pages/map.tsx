@@ -14,6 +14,7 @@ import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpa
 import { Icon, type IconName } from '../Icon';
 import { usePageSearch } from '../PageSearch';
 import { useGazetteer } from '../placeNames';
+import { usePlacePoints } from '../photoPlaces';
 import { findTowns, nearestTown, placesOf, townLabel, type Gazetteer, type Town } from '../../domain/placeNames';
 import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
 import { useEntryActions } from './library';
@@ -74,14 +75,15 @@ export function MapPage() {
   const dark = useDark();
   const entry = useEntryActions();
   const key = filterParams(filter).toString();
+  const placePoints = usePlacePoints();
 
   const points = useMemo(() => {
     const keep = entryMatcher(filter, today, sharedInto);
     const hits = search.found;
     const cards = index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c) && (!hits || hits.has(c.id)));
-    return mapPoints(cards, show);
+    return mapPoints(cards, show, placePoints);
     // The filter by what it says, not which object it is.
-  }, [index, key, today, sharedInto, show, search.found]);
+  }, [index, key, today, sharedInto, show, search.found, placePoints]);
 
   const [view, setView] = useState<Bounds | null>(null);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);

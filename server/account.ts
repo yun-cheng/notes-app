@@ -35,6 +35,8 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
     [
       `DELETE FROM reminders WHERE vault_id IN ${owned}`,
       `DELETE FROM attachments WHERE owner_id = ?1 OR vault_id IN ${owned}`,
+      // Where its photos were taken, and the places others kept in its spaces.
+      `DELETE FROM photo_places WHERE user_id = ?1 OR vault_id IN ${owned}`,
       // Cards from elsewhere shared into its vaults stop being shared there.
       `DELETE FROM card_shares WHERE target_type = 'vault' AND target_id IN ${owned}`,
       // With each card go its versions, shares, invites, public links, comments and moves.

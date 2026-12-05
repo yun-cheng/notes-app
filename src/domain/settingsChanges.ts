@@ -51,6 +51,8 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
       return { what: 'Slow mode', from: b ? formatDuration(Number(b)) : 'Off', to: a ? formatDuration(Number(a)) : 'Off' };
     case 'archiveDoneDays':
       return { what: 'Archive done todos', from: archiveWords(b), to: archiveWords(a) };
+    case 'sharePlaces':
+      return { what: 'Share photo locations', from: onOff(b), to: onOff(a) };
     case 'ai_access':
       return { what: 'AI access', from: AI[String(b)] ?? String(b), to: AI[String(a)] ?? String(a) };
     case 'private':
@@ -86,4 +88,4 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
  * The settings a change can be taken back for with one press, by setting them again as they were: the plain ones.
  * Locks, encryption and people aren't: each needs its own steps, from the space's settings.
  */
-export const REVERTIBLE = new Set(['name', 'description', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'ai_access', 'notify', 'pinned', 'notify_default', 'ai_default', 'folders']);
+export const REVERTIBLE = new Set(['name', 'description', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces', 'ai_access', 'notify', 'pinned', 'notify_default', 'ai_default', 'folders']);

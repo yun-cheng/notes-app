@@ -1,0 +1,198 @@
+import { isEncryptedPayload } from '../crypto/vaultKeys';
+import { originalId } from '../domain/content';
+import { applyPatch, type PlacePatch } from '../domain/exifPlace';
+import { parsePlace, placeJson, type PhotoPlace } from '../domain/photoPlaces';
+
+/** A place as the server sends it (`GET /photo-places`). */
+export interface PlaceRow {
+  photo_id: string;
+  vault_id: string;
+  data: string;
+  mine: boolean;
+}
+
+export interface PlacesApi {
+  list(): Promise<PlaceRow[]>;
+  put(photoId: string, vaultId: string, data: string): Promise<void>;
+  remove(photoId: string): Promise<void>;
+}
+
+/** Sealing and opening a place in an encrypted space, with the space's key, bound to the photo and the space. */
+export interface PlaceSeal {
+  isEncrypted(vaultId: string): boolean;
+  seal(vaultId: string, photoId: string, text: string): Promise<string | null>;
+  open(vaultId: string, photoId: string, data: string): Promise<string | null>;
+  subscribe(listener: () => void): () => void;
+}
+
+/** A place readable here: whose it is, and where. */
+export interface KnownPlace {
+  vaultId: string;
+  mine: boolean;
+  place: PhotoPlace;
+}
+
+const CACHE = 'photoPlaces';
+const PENDING = 'photoPlacesPending';
+/** Asked of the server at most this often, after a sync. */
+const EVERY_MS = 60_000;
+
+/**
+ * Where photos were taken, as this account may know it (since 2026-12-05): its own photos', and others' in spaces
+ * that share photo locations. Kept apart from the entries, which everyone in a space reads (`PhotoPlace`). Kept on
+ * the device as the server sent it (sealed where it's sealed) to show offline, opened in memory with each space's key;
+ * one added here waits to be sent, offline too.
+ */
+export class PhotoPlaces {
+  private rows = new Map<string, PlaceRow>();
+  private pending = new Map<string, { vaultId: string; data: string } | null>();
+  private known = new Map<string, KnownPlace>();
+  private listeners = new Set<() => void>();
+  private last = 0;
+  private loading: Promise<void> | null = null;
+  private shares = new Map<string, boolean>();
+  /** What was taken out of each of this account's photos' files, by attachment ID. */
+  private patches = new Map<string, PlacePatch>();
+  /** Sealed places opened already, by what they are sealed, so each is opened once. */
+  private opened = new Map<string, string>();
+
+  constructor(
+    private api: PlacesApi,
+    private meta: { get: (key: string) => Promise<unknown>; set: (key: string, value: unknown) => Promise<void> },
+    private sealer: PlaceSeal,
+    private now: () => number = Date.now,
+  ) {
+    // A space locked or opened: what's open in memory is let go, and opened again as its key allows.
+    sealer.subscribe(() => {
+      this.opened.clear();
+      void this.decode();
+    });
+  }
+
+  getState = () => this.known;
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+
+  /** Which spaces share photo locations, from their settings, for what's added to them. */
+  setShares(shares: ReadonlyMap<string, boolean>) {
+    this.shares = new Map(shares);
+  }
+
+  sharesPlaces = (vaultId: string) => !!this.shares.get(vaultId);
+
+  /** What was kept on this device, then the server's, at most every minute unless `force`. */
+  load(force = false): Promise<void> {
+    if (this.loading) return this.loading;
+    this.loading = (async () => {
+      if (!this.rows.size) {
+        const cached = (await this.meta.get(CACHE).catch(() => null)) as PlaceRow[] | null;
+        const waiting = (await this.meta.get(PENDING).catch(() => null)) as [string, { vaultId: string; data: string } | null][] | null;
+        for (const r of cached ?? []) this.rows.set(r.photo_id, r);
+        for (const [id, p] of waiting ?? []) this.pending.set(id, p);
+        await this.decode();
+      }
+      if (!force && this.now() - this.last < EVERY_MS) return;
+      this.last = this.now();
+      await this.flush();
+      try {
+        const rows = await this.api.list();
+        this.rows = new Map(rows.map((r) => [r.photo_id, r]));
+        await this.meta.set(CACHE, rows);
+        await this.decode();
+      } catch {
+        // Offline: what was kept shows.
+      }
+    })().finally(() => (this.loading = null));
+    return this.loading;
+  }
+
+  /** Opens each place this device can read now, with what's waiting to be sent over it. */
+  private async decode() {
+    const all = new Map<string, { vaultId: string; data: string; mine: boolean }>();
+    for (const r of this.rows.values()) all.set(r.photo_id, { vaultId: r.vault_id, data: r.data, mine: r.mine });
+    for (const [id, p] of this.pending) {
+      if (p) all.set(id, { ...p, mine: true });
+      else all.delete(id);
+    }
+    const known = new Map<string, KnownPlace>();
+    const patches = new Map<string, PlacePatch>();
+    for (const [id, r] of all) {
+      const sealed = isEncryptedPayload(r.data);
+      const text = sealed ? (this.opened.get(r.data) ?? (await this.sealer.open(r.vaultId, id, r.data).catch(() => null))) : r.data;
+      if (sealed && text) this.opened.set(r.data, text);
+      const place = text && parsePlace(text);
+      if (!place) continue;
+      known.set(id, { vaultId: r.vaultId, mine: r.mine, place });
+      if (r.mine) for (const [att, patch] of Object.entries(place.patches ?? {})) patches.set(att, patch);
+    }
+    this.known = known;
+    this.patches = patches;
+    this.listeners.forEach((l) => l());
+  }
+
+  /** Keeps where a photo added here was taken, sealed in an encrypted space, and sends it. */
+  async put(photoId: string, vaultId: string, place: PhotoPlace): Promise<void> {
+    const text = placeJson(place);
+    const data = this.sealer.isEncrypted(vaultId) ? await this.sealer.seal(vaultId, photoId, text) : text;
+    if (!data) throw new Error('Open the space first.');
+    this.pending.set(photoId, { vaultId, data });
+    await this.savePending();
+    await this.decode();
+    void this.flush();
+  }
+
+  /** Forgets one of this account's photos' places, here and on the server. */
+  async remove(photoId: string): Promise<void> {
+    if (!this.known.get(photoId)?.mine && !this.pending.get(photoId)) return;
+    this.pending.set(photoId, null);
+    await this.savePending();
+    await this.decode();
+    void this.flush();
+  }
+
+  /**
+   * Moves this account's places to photos copied under new IDs (`resealVaults`), sealed or opened as the space now
+   * is, what was taken out of each original kept for the copy's, with `patches` for what was taken out now.
+   */
+  async moved(pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch> = {}): Promise<void> {
+    for (const { id, by } of pairs) {
+      const had = this.known.get(id);
+      if (!by || !had?.mine) continue;
+      const renamed: Record<string, PlacePatch> = {};
+      for (const [att, patch] of Object.entries(had.place.patches ?? {})) renamed[att === id ? by : att === originalId(id) ? originalId(by) : att] = patch;
+      for (const [att, patch] of Object.entries(patches)) if (att === by || att === originalId(by)) renamed[att] = patch;
+      await this.put(by, vaultId, { ...had.place, patches: renamed });
+      await this.remove(id);
+    }
+  }
+
+  private async savePending() {
+    await this.meta.set(PENDING, [...this.pending]).catch(() => undefined);
+  }
+
+  /** Sends what's waiting, oldest first; what can't go now waits for the next time. */
+  private async flush() {
+    for (const [id, p] of [...this.pending]) {
+      try {
+        if (p) await this.api.put(id, p.vaultId, p.data);
+        else await this.api.remove(id);
+      } catch {
+        return;
+      }
+      if (this.pending.get(id) !== p) continue;
+      this.pending.delete(id);
+      if (p) this.rows.set(id, { photo_id: id, vault_id: p.vaultId, data: p.data, mine: true });
+      else this.rows.delete(id);
+      await this.savePending();
+    }
+  }
+
+  /** The bytes of one of this account's photos' files with what was taken out put back; as they are otherwise. */
+  restore = async (attachmentId: string, blob: Blob): Promise<Blob> => {
+    const patch = this.patches.get(attachmentId);
+    return patch ? new Blob([applyPatch(new Uint8Array(await blob.arrayBuffer()), patch) as BlobPart], { type: blob.type }) : blob;
+  };
+}

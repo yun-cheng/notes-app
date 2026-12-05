@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { canWriteIn, permissions } from '../domain/access';
 import { daysLeft, isFile, TRASH_DAYS, type StoredAttachment } from '../domain/attachments';
-import { displayTitle, isOriginal, isPoster, isVideo, originalId, posterId } from '../domain/content';
+import { displayTitle, isOriginal, isPoster, isVideo, originalId, posterId, type PhotoFacts } from '../domain/content';
 import type { JSONNode } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { SyncOffline } from '../sync/engine';
@@ -156,9 +156,10 @@ function usePutBack() {
     if (viewOnly) return toast(VIEW_ONLY_NOTE);
     // A video comes back with its still, if that's in the Trash with it.
     const still = isVideoItem(a) && attachments.getState().trash?.some((t) => t.id === posterId(a.id)) ? posterId(a.id) : null;
-    // A photo comes back with its original, and what that says of when and how it was taken (where, only if it kept that).
+    // A photo comes back with its original, and what that says of when and how it was taken.
     const kept = isFile(a) ? undefined : attachments.getState().trash?.find((t) => t.id === originalId(a.id));
-    const facts = kept ? await photos.blob(kept.id).then((b) => (b ? readPhotoFacts(b) : {}), () => ({})) : {};
+    // Where it was taken isn't put in the entry: its own record (`PhotoPlaces`) keeps it, by the photo's ID.
+    const { place: _place, ...facts }: PhotoFacts = kept ? await photos.blob(kept.id).then((b): Promise<PhotoFacts> | PhotoFacts => (b ? readPhotoFacts(b) : {}), (): PhotoFacts => ({})) : {};
     const original = kept && { id: kept.id, name: kept.name ?? 'Photo', mime: kept.mime, size: kept.size, width: kept.width ?? null, height: kept.height ?? null };
     const node: JSONNode = isFile(a)
       ? { type: 'file', attrs: { id: a.id, name: a.name ?? 'Untitled', mime: a.mime, size: a.size, ...(still ? { poster: still } : {}), ...(isVideoItem(a) ? videoFacts(a) : {}) } }

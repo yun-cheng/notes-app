@@ -17,7 +17,6 @@ import { SyncOffline } from '../../sync/engine';
 import { fetchWebPicture } from '../../sync/http';
 import { clipboardPrefs } from '../clipboardPrefs';
 import { useToast } from '../Toast';
-import { placeWanted } from '../location';
 
 const isPicture = (f: File) => f.type.startsWith('image/') && f.type !== 'image/svg+xml';
 
@@ -50,8 +49,10 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
   const picker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const photo = (picture: () => Promise<Blob>): Adding => async () => {
-    // Where it was taken stays with it only where entries keep where they're written (Add location).
-    const { id, width, height, facts } = await photos.addPhoto(await picture(), vaultId()!, { keepPlace: placeWanted(vaultId()) });
+    // Where it was taken is kept apart from the entry, for whoever added it, and the others where the space shares it.
+    const vault = vaultId()!;
+    const { id, width, height, facts, place } = await photos.addPhoto(await picture(), vault, { sharePlaces: !!photos.places?.sharesPlaces(vault) });
+    if (place) await photos.places?.put(id, vault, place);
     return { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
   };
 

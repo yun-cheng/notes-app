@@ -13,6 +13,11 @@ export interface VaultChatSettings {
    * Missing is never.
    */
   archiveDoneDays?: number;
+  /**
+   * Whether everyone in it sees where photos were taken (since 2026-12-05), as a shared album's "Share photo
+   * locations" does: off, each sees only their own, and the originals the others get don't say. Missing is off.
+   */
+  sharePlaces?: boolean;
 }
 
 /** How long a done todo is left before it's archived, as a space's settings offer it. */
@@ -83,6 +88,11 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     const days = obj.archiveDoneDays;
     if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > MAX_ARCHIVE_DONE_DAYS) return undefined;
     if (days > 0) out.archiveDoneDays = days;
+  }
+
+  if (obj.sharePlaces !== undefined) {
+    if (typeof obj.sharePlaces !== 'boolean') return undefined;
+    if (obj.sharePlaces) out.sharePlaces = true;
   }
 
   return Object.keys(out).length ? out : null;

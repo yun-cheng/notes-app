@@ -1,0 +1,86 @@
+import type { Hono } from 'hono';
+import { EDITABLE_VAULTS } from './access';
+import type { AppEnv, Database } from './db';
+import { stripPlace } from '../src/domain/exifPlace';
+
+/**
+ * Where photos were taken, kept for whoever added each (`photo_places`, since 2026-12-05), and what the others in a
+ * space get of a photo's file: everything, in a space that shares photo locations (its `sharePlaces`), else no place.
+ */
+
+/** The most a place's record holds: a point and what was taken out of a photo's files, a little sealed. */
+const MAX_PLACE = 64 * 1024;
+/** The largest original the server takes where it was taken out of as it sends it on; a bigger one isn't sent to others. */
+export const MAX_STRIPPED_BYTES = 48 * 1024 * 1024;
+
+/** Whether everyone in the space sees where photos were taken. */
+export const SHARES_PLACES = (alias: string) => `coalesce(json_extract(${alias}.chat_settings, '$.sharePlaces'), 0) = 1`;
+
+export interface PlaceRow {
+  photo_id: string;
+  vault_id: string;
+  user_id: string;
+  data: string;
+  updated_at: number;
+}
+
+/** The places this account may read: its own, and the others' in spaces that share photo locations. */
+export async function visiblePlaces(db: Database, userId: string): Promise<(PlaceRow & { mine: boolean })[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT p.photo_id, p.vault_id, p.user_id, p.data, p.updated_at FROM photo_places p
+       JOIN vault_access a ON a.vault_id = p.vault_id AND a.user_id = ?1 JOIN vaults v ON v.id = p.vault_id
+       WHERE p.user_id = ?1 OR ${SHARES_PLACES('v')}`,
+    )
+    .bind(userId)
+    .all<PlaceRow>();
+  return results.map((r) => ({ ...r, mine: r.user_id === userId }));
+}
+
+export function photoPlaceRoutes(app: Hono<AppEnv>, now: () => number) {
+  app.get('/photo-places', async (c) => c.json({ places: await visiblePlaces(c.env.DB, c.get('user').id) }));
+
+  /**
+   * Keeps where a photo this account added was taken, in a space it can change: readable, or sealed on the device in
+   * an encrypted space. Another's photo's place is theirs: refused.
+   */
+  app.put('/photo-places/:id', async (c) => {
+    const userId = c.get('user').id;
+    const id = c.req.param('id');
+    const body = await c.req.json<{ vault?: unknown; data?: unknown }>().catch(() => null);
+    const vaultId = typeof body?.vault === 'string' ? body.vault : '';
+    const data = typeof body?.data === 'string' ? body.data : '';
+    if (!/^[\w-]{8,80}$/.test(id) || !data || data.length > MAX_PLACE) return c.json({ error: 'Invalid place' }, 400);
+    const can = await c.env.DB.prepare(`SELECT 1 AS yes FROM (${EDITABLE_VAULTS}) WHERE vault_id = ?`).bind(userId, vaultId).first();
+    if (!can) return c.json({ error: 'Space not found' }, 404);
+    const theirs = await c.env.DB.prepare(`SELECT user_id FROM photo_places WHERE photo_id = ?`).bind(id).first<{ user_id: string }>();
+    if (theirs && theirs.user_id !== userId) return c.json({ error: 'Not yours' }, 403);
+    await c.env.DB.prepare(
+      `INSERT INTO photo_places (photo_id, user_id, vault_id, data, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, data = excluded.data, updated_at = excluded.updated_at`,
+    )
+      .bind(id, userId, vaultId, data, now())
+      .run();
+    return c.json({ ok: true });
+  });
+
+  app.delete('/photo-places/:id', async (c) => {
+    await c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ? AND user_id = ?`).bind(c.req.param('id'), c.get('user').id).run();
+    return c.json({ ok: true });
+  });
+}
+
+/**
+ * A photo's file as someone other than who added it gets it in a space that doesn't share photo locations: where it
+ * was taken taken out (`stripPlace`). Null when that can't be done: too big to hold, or its EXIF doesn't read.
+ */
+export async function withoutPlaceFor(file: Response): Promise<Uint8Array | null> {
+  const size = Number(file.headers.get('content-length'));
+  if (Number.isFinite(size) && size > MAX_STRIPPED_BYTES) {
+    await file.body?.cancel();
+    return null;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length > MAX_STRIPPED_BYTES) return null;
+  return stripPlace(bytes)?.bytes ?? null;
+}

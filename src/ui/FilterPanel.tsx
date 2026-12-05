@@ -49,6 +49,7 @@ import { Icon, type IconName } from './Icon';
 import { lastBoard } from './pages/board';
 import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
 import { hasPlace } from '../domain/mapPoints';
+import { usePlacePoints } from './photoPlaces';
 import { usePopover } from './usePopover';
 
 /**
@@ -164,6 +165,7 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
   const path = useFilterPath();
   const { pathname } = useLocation();
   const dates = useDatesPicker(filter);
+  const placePoints = usePlacePoints();
   const dated = isDatedPage(pathname);
   const onHistory = pathname === '/history';
   // On the Archive, Archived is the page, not a filter on it.
@@ -234,7 +236,7 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
       if (pathname === PHOTOS_PATH) return contains(c, 'photo') || contains(c, 'video');
       if (pathname === LINKS_PATH) return contains(c, 'link');
       if (pathname === FILES_PATH) return contains(c, 'file');
-      if (pathname === MAP_PATH) return hasPlace(c);
+      if (pathname === MAP_PATH) return hasPlace(c, placePoints);
       return true;
     };
     // How many of the entries shown each tag is on: not shown, but it picks the few a section shows at first.

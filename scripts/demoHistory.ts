@@ -56,7 +56,18 @@ export interface History {
   earlier: HistoryDraft[];
   attachments: HistoryAttachment[];
   comments: HistoryComment[];
+  /** Where photos were taken, kept apart from the entries (`photo_places`), each by who added it. */
+  places: HistoryPlace[];
   entries: number;
+}
+
+export interface HistoryPlace {
+  photoId: string;
+  vaultId: string;
+  /** Sam's, for a photo Sam added. */
+  sam: boolean;
+  lat: number;
+  lng: number;
 }
 
 export interface HistoryVaults {
@@ -772,8 +783,8 @@ export function history(v: HistoryVaults, t: HistoryTags, people: { demo: string
     drafts.push({ id: nextId(), vaultId: v.personal, at: at(between(1, 25), between(8, 22)), phone: chance(0.4), sam: false, deleted: true, payload: { type: 'note', title, content, tags, createdAt: when } });
   }
 
-  placeEntries(drafts, v);
-  return { drafts, earlier, attachments, comments, entries: drafts.length - tagsAt };
+  const photoPlaces = placeEntries(drafts, v);
+  return { drafts, earlier, attachments, comments, places: photoPlaces, entries: drafts.length - tagsAt };
 }
 
 /** Where each trip's place tag is, and home and the office, for the Map (since 2026-12-05). */
@@ -793,9 +804,11 @@ const OFFICE: [number, number] = [51.5246, -0.0786];
 /**
  * Where the history's entries were written, by numbers of their own so nothing else changes: most on a trip, with
  * its place's tag, written there, and their photos taken there; some at home and at the office; the Diary's never
- * (it's sealed apart). Gives the Map a home city, an office and a dozen years of trips.
+ * (it's sealed apart). Gives the Map a home city, an office and a dozen years of trips. The photos' places are kept
+ * apart from the entries, as the app keeps them (`photo_places`).
  */
-function placeEntries(drafts: HistoryDraft[], v: HistoryVaults) {
+function placeEntries(drafts: HistoryDraft[], v: HistoryVaults): HistoryPlace[] {
+  const places: HistoryPlace[] = [];
   const rand = mulberry32(20261206);
   const near = ([lat, lng]: [number, number], spread: number) => ({
     lat: Math.round((lat + (rand() - 0.5) * spread) * 1e5) / 1e5,
@@ -819,8 +832,9 @@ function placeEntries(drafts: HistoryDraft[], v: HistoryVaults) {
     if (!at) continue;
     const spread = trip ? 0.09 : at === OFFICE ? 0.012 : 0.05;
     if (payload.type === 'note' || rand() < 0.5) payload.location = near(at, spread);
-    // Its photos say where they were taken: about where it was written.
+    // Its photos say where they were taken, about where it was written: kept apart, for whoever added them.
     for (const page of [payload.content, ...(payload.pages ?? [])])
-      for (const node of page?.content ?? []) if (node.type === 'photo' && node.attrs) node.attrs = { ...node.attrs, place: near(at, spread) };
+      for (const node of page?.content ?? []) if (node.type === 'photo' && typeof node.attrs?.id === 'string') places.push({ photoId: node.attrs.id, vaultId: d.vaultId, sam: d.sam, ...near(at, spread) });
   }
+  return places;
 }

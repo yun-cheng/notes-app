@@ -302,7 +302,7 @@ export function PhotoViewer({
       <button type="button" className="viewer__close" aria-label="Close" onClick={onClose}>
         ×
       </button>
-      {info && !video && <PhotoInfo facts={shown} onClose={toggleInfo} />}
+      {info && !video && <PhotoInfo id={ids[at]} facts={shown} onClose={toggleInfo} />}
       {menu && <PhotoMenu id={ids[at]} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>
   );

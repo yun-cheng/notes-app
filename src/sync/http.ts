@@ -4,6 +4,7 @@ import type { ChatFolder } from '../domain/chatFolders';
 import type { StoredAttachment } from '../domain/attachments';
 import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
+import type { PlaceRow, PlacesApi } from '../photos/places';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
 import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
@@ -249,6 +250,13 @@ export const photoTransport: PhotoTransport = {
     // A player can't send the account's header, so it goes in the address.
     return `/api/attachments/${encodeURIComponent(id)}${requestAccount ? `?account=${encodeURIComponent(requestAccount)}` : ''}`;
   },
+};
+
+/** Where photos were taken, kept apart from the entries (`PhotoPlaces`): this account's, and those others share. */
+export const placesApi: PlacesApi = {
+  list: async () => (await request<{ places: PlaceRow[] }>('/photo-places')).places,
+  put: async (photoId, vault, data) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'PUT', body: JSON.stringify({ vault, data }) })),
+  remove: async (photoId) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
 };
 
 /** Every photo and file in this account's vaults, as the server keeps them, the Trash's too. */

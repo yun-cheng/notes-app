@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cameraName, hasPlace, readPhotoFacts, takenAt, withoutPlace } from './exif';
+import { applyPatch, saysPlace } from '../domain/exifPlace';
 
 type Field = { tag: number; type: 2 | 3 | 4 | 5; values: string | number[] };
 
@@ -99,13 +100,17 @@ describe('photo facts', () => {
   it('takes where a photo was taken out of its file, and nothing else', async () => {
     const before = jpeg(kyoto(), '<rdf:Description exif:GPSLatitude="34,58.026N" exif:GPSLongitude="135,46.362E"/>');
     expect(await hasPlace(before)).toBe(true);
-    const after = (await withoutPlace(before))!;
+    const { blob: after, patch } = (await withoutPlace(before))!;
     expect(after.size).toBe(before.size);
+    // What was taken out puts it back as it was.
+    expect(applyPatch(new Uint8Array(await after.arrayBuffer()), patch)).toEqual(new Uint8Array(await before.arrayBuffer()));
     expect(await hasPlace(after)).toBe(false);
     const facts = await readPhotoFacts(after);
     expect(facts.place).toBeUndefined();
     expect(facts.taken).toBe('2024-05-03T14:22:10+09:00');
     expect(facts.camera?.model).toBe('iPhone 15 Pro');
+    expect(saysPlace(new Uint8Array(await before.arrayBuffer()))).toBe(true);
+    expect(saysPlace(new Uint8Array(await after.arrayBuffer()))).toBe(false);
   });
 
   it('writes when as the camera’s clock says', () => {

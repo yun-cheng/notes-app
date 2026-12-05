@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import type { StoredAttachment } from '../src/domain/attachments';
 import type { AppEnv } from './db';
+import { SHARES_PLACES, withoutPlaceFor } from './photoPlaces';
 import {
   deleteFile,
   disconnect,
@@ -181,11 +182,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     a: { id: string; ownerId: string; vaultId: string; fileId: string; mime: string; size: number; width: number | null; height: number | null; duration: number | null; name: string | null; sealed: boolean },
     at: number,
   ) =>
+    // Who added it, so its original goes to them as it is (`withoutPlaceFor`).
     c.env.DB.prepare(
-      `INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, width, height, duration, created_at, name, sealed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, width, height, duration, created_at, name, sealed, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO NOTHING`,
     )
-      .bind(a.id, a.ownerId, a.vaultId, a.fileId, a.mime, a.size, a.width, a.height, a.duration, at, a.name, a.sealed ? 1 : 0)
+      .bind(a.id, a.ownerId, a.vaultId, a.fileId, a.mime, a.size, a.width, a.height, a.duration, at, a.name, a.sealed ? 1 : 0, c.get('user').id)
       .run();
 
   /**
@@ -420,7 +422,7 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         return driveError(c, err);
       }
     }
-    await c.env.DB.prepare(`DELETE FROM attachments WHERE id = ?`).bind(id).run();
+    await c.env.DB.batch([c.env.DB.prepare(`DELETE FROM attachments WHERE id = ?`).bind(id), c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ?`).bind(id)]);
     return c.json({ ok: true });
   });
 
@@ -429,18 +431,30 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const userId = c.get('user').id;
     // Members of its vault see a photo, and so do people a card holding it was shared with.
     const row = await c.env.DB.prepare(
-      `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime FROM attachments a
+      `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.sealed, a.added_by,
+         (SELECT ${SHARES_PLACES('v')} FROM vaults v WHERE v.id = a.vault_id)
+           AND a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) AS shares_places FROM attachments a
        WHERE a.id = ?
          AND (a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
               OR EXISTS (SELECT 1 FROM cards c JOIN card_shares s ON s.card_id = c.id
                          WHERE c.vault_id = a.vault_id AND instr(c.payload, a.id) > 0 AND ${SHARED_WITH}))`,
     )
-      .bind(c.req.param('id'), userId, userId, userId)
-      .first<AttachmentRow>();
+      .bind(userId, c.req.param('id'), userId, userId, userId)
+      .first<AttachmentRow & { sealed: number; added_by: string | null; shares_places: number | null }>();
     if (!row) return c.json({ error: 'Photo not found' }, 404);
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);
+    // Someone else's photo, in a space that doesn't share where photos were taken, or to someone not in it (an entry
+    // shared with them): sent whole, with that taken out (since 2026-12-05). A sealed one can't be opened here: it was
+    // taken out on the device before it came.
+    const hidePlace = row.mime.startsWith('image/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
     try {
+      if (hidePlace) {
+        const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now());
+        const bytes = await withoutPlaceFor(file);
+        if (!bytes) return c.json({ error: 'place_kept' }, 409);
+        return new Response(bytes as BodyInit, { headers: { ...attachmentHeaders(row.mime, 'private, max-age=3600'), 'content-length': String(bytes.length) } });
+      }
       const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now(), c.req.header('range'));
       // A photo never changes under its ID, so devices may keep it.
       return sendAttachment(file, row.mime, 'private, max-age=31536000, immutable');

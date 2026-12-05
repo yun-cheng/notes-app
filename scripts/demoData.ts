@@ -20,7 +20,7 @@ import { addDays, toDateKey } from '../src/domain/dates';
 import { hashPin } from '../src/domain/pin';
 import type { CardColor, CardPayload, CardRecord, JSONNode, NoteCard, Repeat, Vault } from '../src/domain/types';
 import { PUSH_LIMIT, type SessionInfo } from '../src/sync/protocol';
-import { history } from './demoHistory';
+import { history, type HistoryPlace } from './demoHistory';
 import { ago, at, bullets, photoNode, checklist, code, doc, h, h3, lines, list, nested, p, quote, rule, steps, text } from './demoDoc';
 
 const API = 'http://localhost:8788/api';
@@ -451,8 +451,11 @@ export async function seed() {
    * A photo from a camera, with what its file said (since 2026-12-05): when, on what, where when its space keeps
    * that, and its original, `demo-photo-<name>-original` (`DEMO_ORIGINALS`; the dev server sends the same picture).
    */
+  const shotPlaces: HistoryPlace[] = [];
   const shot = (name: string, alt: string, facts: { days: number; hour: number; minute: number; zone: string; camera: Record<string, unknown>; place?: { lat: number; lng: number } }): JSONNode => {
     const node = photo(name, alt);
+    // Where it was taken is kept apart from the entry, for whoever added it (`photo_places`).
+    if (facts.place) shotPlaces.push({ photoId: `demo-photo-${name}`, vaultId: personal, sam: false, ...facts.place });
     const { width, height } = node.attrs as { width: number; height: number };
     const original = DEMO_ORIGINALS[name];
     return {
@@ -461,7 +464,6 @@ export async function seed() {
         ...node.attrs,
         taken: `${toDateKey(new Date(at(facts.days, facts.hour, facts.minute)))}T${String(facts.hour).padStart(2, '0')}:${String(facts.minute).padStart(2, '0')}:00${facts.zone}`,
         camera: facts.camera,
-        ...(facts.place ? { place: facts.place } : {}),
         ...(original ? { original: { id: `demo-photo-${name}-original`, name: original, mime: 'image/jpeg', size: statSync(`scripts/demoPhotos/${name}.jpg`).size, width, height } } : {}),
       },
     };
@@ -945,6 +947,17 @@ export async function seed() {
     ),
   );
   if (diaryKey) await sealedDiaryFiles(DEMO.id, diaryVault, diaryKey);
+  // Where photos were taken, each kept for whoever added it; Family shares them (Share photo locations), so Sam sees
+  // the demo's there and the demo Sam's, while Personal's stay the demo's own.
+  runSql([
+    `DELETE FROM photo_places WHERE photo_id LIKE 'demo-%'`,
+    ...[...shotPlaces, ...past.places].map(
+      (pl) =>
+        `INSERT OR REPLACE INTO photo_places (photo_id, user_id, vault_id, data, updated_at) VALUES (${[pl.photoId, pl.sam ? SAM.id : DEMO.id, pl.vaultId, JSON.stringify({ lat: pl.lat, lng: pl.lng })].map(sql).join(', ')}, ${Date.now()})`,
+    ),
+    `UPDATE attachments SET added_by = owner_id WHERE id LIKE 'demo-%' AND added_by IS NULL`,
+  ]);
+  await call(DEMO, `/vaults/${family.id}`, { chat: { ...(family.chat ?? {}), sharePlaces: true } }, 'PATCH');
 
   // Drafts, left as if typed on another device: one in the journal box when it shows #travel, and a reply under
   // Kyoto to Sam's open question. Each shows in its box until sent or emptied.

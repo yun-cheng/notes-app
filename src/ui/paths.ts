@@ -3,10 +3,48 @@ import { fileKindIn, type FileKind } from '../domain/library';
 import type { MediaShown } from '../domain/photos';
 import type { MapShown } from '../domain/mapPoints';
 import { filterParams, type StreamFilter } from '../domain/stream';
-import type { Card } from '../domain/types';
+import type { Card, Vault } from '../domain/types';
 
 /** Notes and todos open in a sheet, over whatever page they were opened from. */
 export const entryPath = (id: string) => `/journal/${id}`;
+
+/** Where the space last opened on this device is kept, by account. */
+export const lastSpaceKey = (accountId: string) => `notes-app:last-space:${accountId}`;
+
+/** Records the space most recently opened on this device so desktop reopens it on startup. */
+export function rememberSpace(accountId: string, vaultId: string) {
+  try {
+    localStorage.setItem(lastSpaceKey(accountId), vaultId);
+  } catch {
+    // Storage unavailable; desktop falls back to Quick notes.
+  }
+}
+
+/**
+ * Where a space opens by default (since 2026-12-06): its configured `defaultLayout` (e.g. Photos for a Camera roll
+ * space, Files for Documents, Map for Travel), or the journal stream (`list`) when unset.
+ */
+export function spacePath(vault: Pick<Vault, 'id' | 'chat'>, sort?: StreamFilter['sort'], board?: string): string {
+  const layout = vault.chat?.defaultLayout;
+  switch (layout) {
+    case 'photos':
+      return libraryPath(PHOTOS_PATH, { vaultId: vault.id });
+    case 'files':
+      return libraryPath(FILES_PATH, { vaultId: vault.id });
+    case 'links':
+      return libraryPath(LINKS_PATH, { vaultId: vault.id });
+    case 'map':
+      return libraryPath(MAP_PATH, { vaultId: vault.id });
+    case 'calendar':
+      return datedPath('/calendar', { vaultId: vault.id });
+    case 'timeline':
+      return datedPath('/timeline', { vaultId: vault.id });
+    case 'board':
+      return journalPath({ vaultId: vault.id, board: board ?? 'state' });
+    default:
+      return journalPath({ vaultId: vault.id, sort });
+  }
+}
 
 /** The journal, narrowed by a filter. Archived entries are a page of their own, the Archive, filtered the same way. */
 export function journalPath(filter: StreamFilter): string {

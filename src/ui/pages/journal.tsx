@@ -23,7 +23,7 @@ import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
 import { LockedVault } from '../LockedVault';
 import { SetOwnPin } from './vaults';
-import { cardPath, entryPath, journalPath, sheetState } from '../paths';
+import { cardPath, entryPath, journalPath, lastSpaceKey, rememberSpace, sheetState, spacePath } from '../paths';
 import { JournalBox } from '../JournalBox';
 import { Attachments } from '../Attachments';
 import { BatchBar } from '../BatchBar';
@@ -50,9 +50,6 @@ export function JournalPage() {
   return <SpaceOrSpaces />;
 }
 
-/** Where the space last opened on this device is kept, by account. */
-const lastSpaceKey = (accountId: string) => `notes-app:last-space:${accountId}`;
-
 /**
  * The journal is a space's (or a view across them: Today and the other todo statuses, a tag, a day, the templates);
  * no stream mixes every space. Asked for that, as the bare `/journal` does, a phone shows the list of spaces, as a
@@ -66,11 +63,11 @@ function SpaceOrSpaces() {
   const wide = useWide();
   const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.when;
   if (!mixed) return <JournalStream />;
-  const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)))?.id;
+  const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)));
   const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
   if (entryId) {
     const card = index.byId.get(entryId);
-    const space = (card && card.type !== 'tag' && open(card.vaultId)) || quickNotesVault(vaults, accountId)?.id;
+    const space = (card && card.type !== 'tag' && open(card.vaultId)?.id) || quickNotesVault(vaults, accountId)?.id;
     const background = { pathname: '/journal', search: `?${new URLSearchParams(space ? { vault: space } : {})}`, hash: '', state: null, key: 'space' };
     return <Navigate to={entryPath(entryId)} state={{ background }} replace />;
   }
@@ -81,8 +78,11 @@ function SpaceOrSpaces() {
   } catch {
     // None kept: Quick notes.
   }
-  const space = open(last) ?? quickNotesVault(vaults, accountId)?.id;
-  return <Navigate to={journalPath({ ...filter, vaultId: space })} replace />;
+  const spaceVault = open(last) ?? quickNotesVault(vaults, accountId);
+  const to = spaceVault && !locked.has(spaceVault.id)
+    ? spacePath(spaceVault, filter.sort)
+    : journalPath({ ...filter, vaultId: spaceVault?.id });
+  return <Navigate to={to} replace />;
 }
 
 /**
@@ -193,12 +193,7 @@ function JournalStream() {
   // The space open here, for the journal to open at next time (`SpaceOrSpaces`).
   const openSpace = location.pathname === '/journal' ? vault?.id : undefined;
   useEffect(() => {
-    if (!openSpace) return;
-    try {
-      localStorage.setItem(lastSpaceKey(accountId), openSpace);
-    } catch {
-      // Not kept: the journal opens at Quick notes.
-    }
+    if (openSpace) rememberSpace(accountId, openSpace);
   }, [openSpace, accountId]);
   const [pendingJump, setPendingJump] = useState<{ id: string; n: number } | null>(null);
   useEffect(() => setPendingJump(null), [filterKey]);

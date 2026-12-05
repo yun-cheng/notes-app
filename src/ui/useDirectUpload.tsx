@@ -1,0 +1,204 @@
+import { useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useNavigate } from 'react-router';
+import { canPostWithRole } from '../domain/chatSettings';
+import { count as plural } from '../domain/plural';
+import type { JSONNode, MediaKind } from '../domain/types';
+import { isAudioFile, probeAudio } from '../photos/audio';
+import { isHeicFile } from '../photos/heic';
+import { isRawFile, RAW_ACCEPT } from '../photos/raw';
+import { fileProblem } from '../photos/service';
+import { isVideoFile } from '../photos/video';
+import { useCards } from '../state/CardsContext';
+import { useToast } from './Toast';
+import { useUndo } from './useUndo';
+import { useViewOnly } from './viewOnly';
+
+const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
+const MEDIA_ACCEPT = `image/*,.heic,.heif,${RAW_ACCEPT},video/*`;
+
+export interface DirectUploadOptions {
+  vaultId?: string;
+  across?: boolean;
+  tagId?: string;
+  mode: 'media' | 'files';
+}
+
+export interface DirectUpload {
+  /** Whether the user can add photos/files straight into this space. */
+  canUpload: boolean;
+  /** True while dragging files over the page. */
+  dragging: boolean;
+  /** Active batch upload progress, if any. */
+  progress: { done: number; total: number } | null;
+  /** Opens the native file picker. */
+  pick: () => void;
+  /** Hidden `<input type="file">` to mount inside the page. */
+  input: ReactNode;
+  /** Drag-and-drop handlers to spread on the page container. */
+  dropProps: {
+    onDragEnter: (e: DragEvent) => void;
+    onDragOver: (e: DragEvent) => void;
+    onDragLeave: (e: DragEvent) => void;
+    onDrop: (e: DragEvent) => void;
+  };
+}
+
+/**
+ * Direct upload of photos/videos (on a space's Photos page) or files (on a space's Files page), creating one pure
+ * media entry per file in a single undoable action (since 2026-12-06).
+ */
+export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOptions): DirectUpload {
+  const { repo, photos, vaults, locked } = useCards();
+  const viewOnly = useViewOnly();
+  const toast = useToast();
+  const { said } = useUndo();
+  const navigate = useNavigate();
+  const picker = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const [dragging, setDragging] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const vault = vaultId && !across ? vaults.find((v) => v.id === vaultId) : undefined;
+  const canUpload = !!vault && !locked.has(vault.id) && !vault.withheld && !viewOnly && canPostWithRole(vault.role, vault.chat);
+
+  const addFiles = async (rawFiles: File[]) => {
+    if (!canUpload || !vault || !rawFiles.length) return;
+    const files = mode === 'media' ? rawFiles.filter((f) => isPicture(f) || isVideoFile(f)) : rawFiles;
+    if (!files.length) {
+      toast('Only photos and videos can be added here.');
+      return;
+    }
+
+    const sharePlaces = !!photos.places?.sharesPlaces(vault.id);
+    const visualCount = mode === 'media' ? files.length : 0;
+    const batch = visualCount > 1 ? crypto.randomUUID() : null;
+    const tagIds = tagId ? [tagId] : [];
+    const action = repo.action();
+    let saved = 0;
+    let photoCount = 0;
+    let videoCount = 0;
+    setProgress({ done: 0, total: files.length });
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        try {
+          let media: MediaKind;
+          let node: JSONNode;
+          if (mode === 'media' && isPicture(file)) {
+            const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces });
+            if (place) await photos.places?.put(id, vault.id, place);
+            media = 'photo';
+            node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
+            photoCount++;
+          } else if (mode === 'media' && isVideoFile(file)) {
+            const { place, ...attrs } = await photos.addVideo(file, vault.id, { sharePlaces });
+            if (place) await photos.places?.put(attrs.id, vault.id, place);
+            media = 'video';
+            node = { type: 'file', attrs: { ...attrs } };
+            videoCount++;
+          } else if (isAudioFile(file)) {
+            const problem = fileProblem(file);
+            if (problem) throw new Error(problem);
+            const facts = await probeAudio(file);
+            const attrs = await photos.addFile(file, vault.id, facts.duration ?? null);
+            media = 'audio';
+            node = { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
+          } else {
+            const attrs = await photos.addFile(file, vault.id);
+            media = 'file';
+            node = { type: 'file', attrs };
+          }
+          await repo.createNote({
+            title: '',
+            content: { type: 'doc', content: [node] },
+            tags: tagIds,
+            vaultId: vault.id,
+            media,
+            batch,
+          });
+          saved++;
+        } catch (err) {
+          console.error('Direct upload failed', err, (err as { inner?: unknown })?.inner);
+          toast(err instanceof Error ? err.message : `Couldn't add ${file.name}.`);
+        }
+        setProgress({ done: i + 1, total: files.length });
+      }
+    } finally {
+      setProgress(null);
+    }
+
+    if (!saved) return;
+    const label =
+      mode === 'files'
+        ? `Added ${plural(saved, 'file')}`
+        : photoCount === saved
+          ? `Added ${plural(saved, 'photo')}`
+          : videoCount === saved
+            ? `Added ${plural(saved, 'video')}`
+            : `Added ${plural(saved, 'item')}`;
+    said(label, action);
+
+    await photos.upload();
+    const { problem } = photos.getState();
+    if (problem === 'needs_drive') {
+      toast('Kept on this device until Google Drive is connected.', { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
+    } else if (problem === 'not_configured') {
+      toast("Kept on this device for now: storage isn't set up on the server yet.");
+    }
+  };
+
+  const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+
+  const dropProps = {
+    onDragEnter: (e: DragEvent) => {
+      if (!canUpload || !hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current++;
+      setDragging(true);
+    },
+    onDragOver: (e: DragEvent) => {
+      if (!canUpload || !hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!canUpload || !hasFiles(e)) return;
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (dragDepth.current === 0) setDragging(false);
+    },
+    onDrop: (e: DragEvent) => {
+      if (!canUpload) return;
+      dragDepth.current = 0;
+      setDragging(false);
+      const dropped = [...(e.dataTransfer?.files ?? [])];
+      if (!dropped.length) return;
+      e.preventDefault();
+      void addFiles(dropped);
+    },
+  };
+
+  const input = canUpload ? (
+    <input
+      ref={picker}
+      type="file"
+      accept={mode === 'media' ? MEDIA_ACCEPT : undefined}
+      multiple
+      hidden
+      onChange={(e) => {
+        const picked = [...(e.target.files ?? [])];
+        e.target.value = '';
+        if (picked.length) void addFiles(picked);
+      }}
+    />
+  ) : null;
+
+  return {
+    canUpload,
+    dragging,
+    progress,
+    pick: () => picker.current?.click(),
+    input,
+    dropProps,
+  };
+}

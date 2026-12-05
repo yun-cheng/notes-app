@@ -1,4 +1,4 @@
-import { ARCHIVE_DONE_OPTIONS, formatDuration } from './chatSettings';
+import { ARCHIVE_DONE_OPTIONS, formatDuration, SPACE_LAYOUT_OPTIONS } from './chatSettings';
 import { NOTIFY_MODES, type NotifyMode, type VaultNotify } from './notifications';
 
 export type SettingsScope = 'space' | 'member' | 'account';
@@ -30,6 +30,7 @@ const notifyWords = (v: unknown) => {
   return n?.mode ? NOTIFY_MODES[n.mode] : 'Default';
 };
 const archiveWords = (v: unknown) => (typeof v === 'number' && v > 0 ? (ARCHIVE_DONE_OPTIONS.find((o) => o.days === v)?.label ?? `After ${v} days`) : 'Never');
+const layoutWords = (v: unknown) => SPACE_LAYOUT_OPTIONS.find((o) => o.id === v)?.label ?? 'List';
 const roleWords = (v: unknown) => {
   const r = v as { who: string; role: string } | null;
   return r ? `${r.who} (${r.role})` : '';
@@ -43,6 +44,8 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
       return { what: 'Renamed the space', from: String(b ?? ''), to: String(a ?? '') };
     case 'description':
       return { what: a ? 'Changed the description' : 'Took the description off', to: a ? String(a) : undefined };
+    case 'defaultLayout':
+      return { what: 'Default layout', from: layoutWords(b), to: layoutWords(a) };
     case 'onlyAdminsPost':
       return { what: 'Only admins can post', from: onOff(b), to: onOff(a) };
     case 'onlyAdminsPin':
@@ -88,4 +91,4 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
  * The settings a change can be taken back for with one press, by setting them again as they were: the plain ones.
  * Locks, encryption and people aren't: each needs its own steps, from the space's settings.
  */
-export const REVERTIBLE = new Set(['name', 'description', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces', 'ai_access', 'notify', 'pinned', 'notify_default', 'ai_default', 'folders']);
+export const REVERTIBLE = new Set(['name', 'description', 'defaultLayout', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces', 'ai_access', 'notify', 'pinned', 'notify_default', 'ai_default', 'folders']);

@@ -1808,6 +1808,7 @@ export const TOOLS: Tool[] = [
       return [
         `${vault.name} (id: ${vault.id}), you are its ${vault.role ?? 'owner'}`,
         `Description: ${chat.description ?? '(none)'}`,
+        `Default layout: ${chat.defaultLayout ?? 'list'}`,
         `Only admins can post: ${chat.onlyAdminsPost ? 'on' : 'off'}; only admins can pin: ${chat.onlyAdminsPin ? 'on' : 'off'}; slow mode: ${chat.slowModeSeconds ? `${chat.slowModeSeconds}s` : 'off'}`,
         `Archive done todos: ${chat.archiveDoneDays ? `after ${chat.archiveDoneDays} days` : 'never'}`,
         `Your notifications: ${notify}; pinned: ${vault.pinned_at ? 'yes' : 'no'}`,
@@ -1828,6 +1829,7 @@ export const TOOLS: Tool[] = [
         vault_id: { type: 'string' },
         name: { type: 'string', maxLength: 80 },
         description: { type: 'string', maxLength: 280, description: 'Empty takes it off.' },
+        default_layout: { type: 'string', enum: ['list', 'board', 'calendar', 'timeline', 'map', 'photos', 'links', 'files'], description: 'Which layout opens first when opening this space.' },
         only_admins_post: { type: 'boolean' },
         only_admins_pin: { type: 'boolean' },
         slow_mode_seconds: { type: 'integer', minimum: 0, maximum: 3600, description: '0 is off.' },
@@ -1840,9 +1842,11 @@ export const TOOLS: Tool[] = [
       if (!isVaultAdmin(vault.role)) throw new ToolError(`Only the owner or an admin of "${vault.name}" can change its settings.`);
       const name = str(args, 'name', { optional: true, max: 80 })?.trim();
       const description = str(args, 'description', { optional: true, max: 280 });
+      const defaultLayout = str(args, 'default_layout', { optional: true });
       const num = (key: string) => (args[key] === undefined ? undefined : typeof args[key] === 'number' ? (args[key] as number) : NaN);
       const patch: Record<string, unknown> = {};
       if (description !== undefined) patch.description = description.trim() || null;
+      if (defaultLayout !== undefined) patch.defaultLayout = defaultLayout;
       if (bool(args, 'only_admins_post') !== undefined) patch.onlyAdminsPost = bool(args, 'only_admins_post');
       if (bool(args, 'only_admins_pin') !== undefined) patch.onlyAdminsPin = bool(args, 'only_admins_pin');
       if (num('slow_mode_seconds') !== undefined) patch.slowModeSeconds = num('slow_mode_seconds');

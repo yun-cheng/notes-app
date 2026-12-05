@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FILES_PATH, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH } from './paths';
+import { FILES_PATH, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH, spacePath } from './paths';
 
 describe('libraryPath', () => {
   it("leaves out the type and a todo status, which the Photos, Links and Files pages don't take", () => {
@@ -12,5 +12,19 @@ describe('libraryPath', () => {
     expect(libraryPath(PHOTOS_PATH, { type: 'todo' }, new URLSearchParams('show=videos'))).toBe('/photos?show=videos');
     expect(libraryPath(FILES_PATH, { tagId: 't1' }, new URLSearchParams('kind=pdf'))).toBe('/files?tag=t1&kind=pdf');
     expect(libraryPath(LINKS_PATH, {}, new URLSearchParams('kind=pdf&show=videos'))).toBe('/links');
+  });
+});
+
+describe('spacePath', () => {
+  it('routes a space to its configured default layout, defaulting to the journal stream', () => {
+    expect(spacePath({ id: 'v1', chat: null })).toBe('/journal?vault=v1');
+    expect(spacePath({ id: 'v1', chat: { defaultLayout: 'list' } }, 'edited')).toBe('/journal?sort=edited&vault=v1');
+    expect(spacePath({ id: 'cam', chat: { defaultLayout: 'photos' } })).toBe('/photos?vault=cam');
+    expect(spacePath({ id: 'docs', chat: { defaultLayout: 'files' } })).toBe('/files?vault=docs');
+    expect(spacePath({ id: 'trip', chat: { defaultLayout: 'map' } })).toBe('/map?vault=trip');
+    expect(spacePath({ id: 'plan', chat: { defaultLayout: 'calendar' } })).toBe('/calendar?vault=plan');
+    expect(spacePath({ id: 'road', chat: { defaultLayout: 'timeline' } })).toBe('/timeline?vault=road');
+    expect(spacePath({ id: 'read', chat: { defaultLayout: 'links' } })).toBe('/links?vault=read');
+    expect(spacePath({ id: 'work', chat: { defaultLayout: 'board' } })).toBe('/journal?vault=work&board=state');
   });
 });

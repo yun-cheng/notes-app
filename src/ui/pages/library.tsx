@@ -5,8 +5,9 @@ import { displayTitle, isAudio, type FileInfo } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
+import { isPureMedia } from '../../domain/mediaEntry';
 import type { Card } from '../../domain/types';
-import { useCards, useToday } from '../../state/CardsContext';
+import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { LinkCard } from '../Attachments';
 import { Empty, Page } from '../components';
 import { DriveLinkItems } from '../driveLink';
@@ -24,6 +25,9 @@ import { keptPreviews, shownPreview } from '../useLinkPreview';
 import type { LinkPreview } from '../../sync/protocol';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
+import { useDirectUpload, type DirectUpload } from '../useDirectUpload';
+import { useUndo } from '../useUndo';
+import { usePermissions } from '../viewOnly';
 
 /**
  * What the journal's entries hold, by day, for the Photos, Links or Files page: the notes and todos the journal's
@@ -119,6 +123,8 @@ interface ListProps<T extends { id: string }> {
   lead?: ReactNode;
   /** Whether `lead` is a filter in use, which Clear all takes off too. */
   leadOn?: boolean;
+  /** Optional direct upload controller (for writable spaces on the Files page). */
+  upload?: DirectUpload;
   render: (item: DayItem<T>) => ReactNode;
   menu: (item: DayItem<T>, close: () => void) => ReactNode;
   menuLabel: string;
@@ -136,7 +142,7 @@ function HeldList<T extends { id: string }>(props: ListProps<T>) {
   return <HeldDays key={search} placeKey={`${accountId} ${pathname}${search}`} {...props} />;
 }
 
-function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun, text, empty, emptyFiltered, lead, leadOn, render, menu, menuLabel, placeKey }: ListProps<T> & { placeKey: string }) {
+function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun, text, empty, emptyFiltered, lead, leadOn, upload, render, menu, menuLabel, placeKey }: ListProps<T> & { placeKey: string }) {
   const today = useToday();
   const filter = useJournalFilter();
   // A day's heading picks the days to show, as in the journal.
@@ -184,6 +190,11 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
       title={shownTitle}
       actions={
         <>
+          {upload?.canUpload && (
+            <button type="button" className="icon-btn" aria-label={`Add ${noun[1]}`} title={`Add ${noun[1]}`} onClick={upload.pick}>
+              <Icon name="plus" />
+            </button>
+          )}
           {search.button}
           <SpaceMenuFor filter={filter} />
         </>
@@ -195,10 +206,33 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
         </>
       }
     >
-      {!all.length ? (
-        <Empty>{words ? `No ${noun[1]} here have “${words}” in them or their entries.` : filtered ? emptyFiltered : empty}</Empty>
-      ) : (
-        <div className="held" ref={list}>
+      <div className={`upload-zone${upload?.dragging ? ' is-dragging' : ''}`} {...upload?.dropProps}>
+        {upload?.input}
+        {upload?.progress && (
+          <p className="upload-status" role="status">
+            Adding {upload.progress.done} of {upload.progress.total}…
+          </p>
+        )}
+        {!all.length ? (
+          <Empty>
+            {words ? (
+              `No ${noun[1]} here have “${words}” in them or their entries.`
+            ) : upload?.canUpload && !filtered ? (
+              <span className="upload-empty">
+                <span>No {noun[1]} in this space yet. Drop them here or add from your device.</span>
+                <button type="button" className="btn btn--primary" onClick={upload.pick}>
+                  <Icon name="plus" size={15} />
+                  Add {noun[1]}
+                </button>
+              </span>
+            ) : filtered ? (
+              emptyFiltered
+            ) : (
+              empty
+            )}
+          </Empty>
+        ) : (
+          <div className="held" ref={list}>
           <p className="photos__count">{countLine(all, ...noun)}</p>
           {before}
           {days.map(({ day, items }) => {
@@ -230,7 +264,8 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
           <ScrollRail keys={keys} name={(day) => relativeDay(day, today)} root={list} reveal={reveal} />
           {dates.dialog}
         </div>
-      )}
+        )}
+      </div>
       {menuFor && (
         <HeldMenu
           card={menuFor.item.card}
@@ -326,6 +361,10 @@ const FILE_KIND_ICON: Record<FileKind, IconName> = {
 
 export function FilesPage() {
   const { days: every, filter } = useLibrary<FileInfo>(fileDays);
+  const { repo } = useServices();
+  const may = usePermissions();
+  const { said } = useUndo();
+  const upload = useDirectUpload({ vaultId: filter.vaultId, across: filter.across, tagId: filter.tagId, mode: 'files' });
   const [params] = useSearchParams();
   const kind = fileKindIn(params);
   // The switch names the kinds the filters leave, and the one picked even when they leave none of it.
@@ -344,6 +383,7 @@ export function FilesPage() {
       text={fileText}
       empty="No files yet. Attach one to an entry with the paperclip, /file, or by dropping it in."
       emptyFiltered={ofKind ? `No ${ofKind === 'Audio' || ofKind === 'Video' ? `${ofKind.toLowerCase()} files` : ofKind.toLowerCase()} here. Pick Any type above, or take a filter off.` : 'No files here match. Take a filter off above, or pick another.'}
+      upload={upload}
       // One kind of file, a chip like the others (since 2026-12-05; before, a switch), only worth showing when there's
       // more than one kind to tell apart.
       lead={
@@ -372,7 +412,27 @@ export function FilesPage() {
         </span>
       )}
       menuLabel="File"
-      menu={(item, close) => <FileItems file={item} onClose={close} />}
+      menu={(item, close) => (
+        <>
+          <FileItems file={item} onClose={close} />
+          {isPureMedia(item.card) && may(item.card).edit && (
+            <div className="style-menu__group">
+              <Item
+                icon="trash"
+                danger
+                onClick={() => {
+                  close();
+                  const action = repo.action();
+                  void repo.setDeleted(item.card.id, true);
+                  said('Moved to Trash', action);
+                }}
+              >
+                Move to Trash
+              </Item>
+            </div>
+          )}
+        </>
+      )}
     />
   );
 }

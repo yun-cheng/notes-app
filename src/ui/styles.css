@@ -2257,3 +2257,9 @@ body:has(.viewer) .context-menu { z-index: 70; }
   grid-template-columns: repeat(3, 1fr);
   grid-template-rows: 145px 145px;
 }
+
+/* Direct upload drop zone on a writable space's Photos or Files page (since 2026-12-06). */
+.upload-zone { position: relative; min-height: 240px; border-radius: 12px; transition: background 0.15s, outline-color 0.15s; }
+.upload-zone.is-dragging { outline: 2px dashed var(--accent); outline-offset: -4px; background: var(--accent-soft); }
+.upload-status { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; }
+.upload-empty { display: inline-flex; flex-direction: column; align-items: center; gap: 12px; }

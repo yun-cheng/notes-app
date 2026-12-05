@@ -15,7 +15,7 @@ import { LINK_STYLES, PHOTO_STYLES, RAIL_SPACINGS, setDisplayPrefs, type LinkSty
 import type { RailSpacingChoice } from '../domain/rail';
 import { CONTAINS_ICON, useFilterPath, useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
-import { ARCHIVE_PATH, cardPath, FILES_PATH, historyPath, journalPath, libraryPath, LINKS_PATH, MAP_PATH, photosPath, sheetState, TRASH_PATH } from './paths';
+import { ARCHIVE_PATH, cardPath, FILES_PATH, historyPath, journalPath, libraryPath, LINKS_PATH, MAP_PATH, photosPath, sheetState, spacePath, TRASH_PATH } from './paths';
 import { MOD, REDO_KEYS } from './Shortcuts';
 import { useToast } from './Toast';
 import { useSaveEntries } from './useSaveEntry';
@@ -126,7 +126,8 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: `tag-${tag.id}`, group: 'Filter', label: g ? `${g.title}: ${tag.title}` : `#${tag.title}`, icon: 'tag', keywords: `tag folder #${tag.title}`, run: narrow({ tagId: tag.id }) });
     }
     for (const vault of sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)))) {
-      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Vault: ${vault.name}`, icon: locked.has(vault.id) ? 'lock' : undefined, keywords: 'space vault private unlock', run: narrow({ vaultId: vault.id }) });
+      const target = locked.has(vault.id) ? journalPath({ vaultId: vault.id }) : spacePath(vault, current.sort);
+      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Space: ${vault.name}`, icon: locked.has(vault.id) ? 'lock' : undefined, keywords: 'space vault private unlock', run: go(target) });
     }
     for (const links of Object.keys(LINK_STYLES) as LinkStyle[]) {
       all.push({ id: `links-${links}`, group: 'Display', label: `Link previews: ${LINK_STYLES[links].toLowerCase()}`, icon: 'link', keywords: 'url web card preview style', run: () => setDisplayPrefs({ links }) });

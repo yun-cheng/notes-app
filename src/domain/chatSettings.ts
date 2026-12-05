@@ -1,7 +1,25 @@
-/** Admin-controlled settings for a shared vault / chat room. */
+/** The layouts a space can open on by default (since 2026-12-06). */
+export const SPACE_LAYOUTS = ['list', 'board', 'calendar', 'timeline', 'map', 'photos', 'links', 'files'] as const;
+export type SpaceLayout = (typeof SPACE_LAYOUTS)[number];
+
+/** Space default layout options, in the order Space settings offers them. */
+export const SPACE_LAYOUT_OPTIONS: readonly { id: SpaceLayout; label: string }[] = [
+  { id: 'list', label: 'List' },
+  { id: 'photos', label: 'Photos' },
+  { id: 'files', label: 'Files' },
+  { id: 'map', label: 'Map' },
+  { id: 'board', label: 'Board' },
+  { id: 'calendar', label: 'Calendar' },
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'links', label: 'Links' },
+];
+
+/** Admin-controlled settings for a shared vault / chat room (and space defaults). */
 export interface VaultChatSettings {
   /** Short room description / topic / rules (max 280 chars). */
   description?: string | null;
+  /** Which layout opens first when opening this space (missing is 'list'). */
+  defaultLayout?: SpaceLayout;
   /** Announcement / broadcast mode: only owners and admins can send or edit entries. */
   onlyAdminsPost?: boolean;
   /** Only owners and admins can pin or unpin messages in this vault. */
@@ -64,6 +82,11 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     if (typeof obj.description !== 'string' || obj.description.length > MAX_DESCRIPTION) return undefined;
     const trimmed = obj.description.trim();
     if (trimmed) out.description = trimmed;
+  }
+
+  if (obj.defaultLayout !== undefined && obj.defaultLayout !== null) {
+    if (typeof obj.defaultLayout !== 'string' || !(SPACE_LAYOUTS as readonly string[]).includes(obj.defaultLayout)) return undefined;
+    if (obj.defaultLayout !== 'list') out.defaultLayout = obj.defaultLayout as SpaceLayout;
   }
 
   if (obj.onlyAdminsPost !== undefined) {

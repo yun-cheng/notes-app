@@ -4,7 +4,7 @@ import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, type VaultChatSettings } from '../../domain/chatSettings';
+import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isDefaultVault } from '../../domain/locks';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
@@ -627,6 +627,40 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
 const hasRoomSettings = (chat: VaultChatSettings | null | undefined) => !!(chat?.description || chat?.onlyAdminsPost || chat?.onlyAdminsPin || chat?.slowModeSeconds);
 
 /** How long a done todo stays before it's archived, in words: "after a week". */
+const layoutLabel = (id: SpaceLayout) => SPACE_LAYOUT_OPTIONS.find((o) => o.id === id)?.label ?? 'List';
+
+/**
+ * Which layout opens first when opening this space (since 2026-12-06): List by default, or Photos for a camera roll,
+ * Files for documents, Map for places, and so on. Owners and admins set it; other members see it when non-default.
+ */
+function DefaultLayoutField({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const current: SpaceLayout = vault.chat?.defaultLayout ?? 'list';
+  if (!isVaultAdmin(vault.role)) {
+    if (current === 'list') return null;
+    return <p className="prose-note">Opens in {layoutLabel(current)} layout by default.</p>;
+  }
+  const set = (next: SpaceLayout) => {
+    const chat = parseVaultChatSettings({ ...vault.chat, defaultLayout: next });
+    if (chat !== undefined) void save(vault.id, { chat }, `Opens in ${layoutLabel(next)} layout`);
+  };
+  return (
+    <>
+      <label className="field-row">
+        <span className="field-row__label">Default layout</span>
+        <select aria-label="Default layout" value={current} onChange={(e) => set(e.target.value as SpaceLayout)}>
+          {SPACE_LAYOUT_OPTIONS.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="prose-note">What opens first when you open this space. You can still switch layouts anytime from its filter bar.</p>
+    </>
+  );
+}
+
 const archiveAfter = (days: number) => ARCHIVE_DONE_OPTIONS.find((o) => o.days === days)?.label.toLowerCase() ?? `after ${days} days`;
 
 /**
@@ -764,7 +798,7 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
   const admin = isVaultAdmin(vault.role);
   const [name, setName] = useState(vault.name);
   const room = (vault.members ?? 1) > 1 || hasRoomSettings(vault.chat);
-  if (!admin && !vault.chat?.description && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays && (vault.members ?? 1) < 2) return null;
+  if (!admin && !vault.chat?.description && !vault.chat?.defaultLayout && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays && (vault.members ?? 1) < 2) return null;
   return (
     <Section title="This space">
       {admin && (
@@ -782,6 +816,9 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
         </form>
       )}
       {room && <RoomFields vault={vault} />}
+      <div className="vault-gap">
+        <DefaultLayoutField vault={vault} />
+      </div>
       <div className="vault-gap">
         <ArchiveDoneField vault={vault} />
       </div>

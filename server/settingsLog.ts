@@ -36,7 +36,7 @@ export async function logSettings(db: Database, actor: Actor, at: number, entrie
   );
 }
 
-const CHAT_FIELDS = ['description', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces'] as const;
+const CHAT_FIELDS = ['description', 'defaultLayout', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces'] as const;
 
 /**
  * What a change to a space changed, as `updateVault` left it: the space's own settings (its name, rules, AI access,

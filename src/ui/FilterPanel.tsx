@@ -48,7 +48,7 @@ import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
 import { lastBoard } from './pages/board';
-import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
+import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
 import { hasPlace } from '../domain/mapPoints';
 import { hasMediaInRange } from '../domain/photos';
 import { usePlacePoints } from './photoPlaces';
@@ -789,8 +789,12 @@ const LAYOUTS: { id: Layout; label: string; icon: IconName; held?: boolean }[] =
  * are, and its own name across spaces.
  */
 export function useSpaceTitle(filter: StreamFilter, own: string): string {
-  const name = useCardsSelect((v) => (filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined));
-  return name ?? own;
+  const { vaults, accountId } = useCards();
+  const vault = filter.vaultId && !filter.across ? vaults.find((x) => x.id === filter.vaultId) : undefined;
+  useEffect(() => {
+    if (own && vault) rememberSpace(accountId, vault.id);
+  }, [own, vault, accountId]);
+  return vault?.name ?? own;
 }
 
 /** A space's ⋯ on the pages that are its own (`SpaceMenu`): none across spaces. */
@@ -813,14 +817,17 @@ export function useSpaceBack(filter: StreamFilter): ReactNode | undefined {
 function SpaceBack({ name, vaultId }: { name: string; vaultId: string }) {
   const navigate = useNavigate();
   const { state } = useLocation();
+  const { vaults, locked } = useCards();
+  const vault = vaults.find((v) => v.id === vaultId);
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
+  const fallback = vault && !locked.has(vault.id) ? spacePath(vault) : journalPath({ vaultId });
   return (
     <button
       type="button"
       className="icon-btn page__back"
       aria-label={`Back to ${name}`}
       title={`Back to ${name}`}
-      onClick={() => void (fromSpace ? navigate(-1) : navigate(journalPath({ vaultId }), { replace: true }))}
+      onClick={() => void (fromSpace ? navigate(-1) : navigate(fallback, { replace: true }))}
     >
       <Icon name="left" />
     </button>
@@ -1058,6 +1065,7 @@ export const FilterPanel = memo(function FilterPanel({
   // On a place across spaces (from More), rather than a space's own (from its ⋯ menu).
   const across = !!filter.across || !filter.vaultId;
   const path = useFilterPath();
+  const tagGroups = useCardsSelect((v) => v.index.tagGroups.groups);
 
   // In the sheet over a page (`onPick`), a tag narrows the page in its place, so it's no step back of its own; a view
   // is another page.
@@ -1154,19 +1162,25 @@ export const FilterPanel = memo(function FilterPanel({
             <div key={validFolder} className={`folder-pane${swipe.from ? ` folder-pane--${swipe.from}` : ''}`}>
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
-              const icon: IconName = locked.has(v.id) ? 'lock' : shared ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault';
+              const layoutIcon = v.chat?.defaultLayout ? LAYOUTS.find((l) => l.id === v.chat?.defaultLayout)?.icon : undefined;
+              const icon: IconName = locked.has(v.id) ? 'lock' : layoutIcon ?? (shared ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault');
               const active = filter.vaultId === v.id;
               const badge = unread.get(v.id) ?? 0;
               const muted = shared && isMutedNow(effectiveNotify(v.notify, notifyDefault), now, tz);
               const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
+              const narrowSheet = !!onPick && !!filter.across;
+              const to = locked.has(v.id)
+                ? journalPath({ vaultId: v.id, sort: filter.sort })
+                : narrowSheet
+                  ? path({ ...filter, vaultId: v.id, across: undefined })
+                  : spacePath(v, filter.sort, lastBoard(tagGroups));
               return (
                 <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
-                  {/* On the journal it opens the space as it is; elsewhere (Photos, the calendar) it narrows the page to it. */}
+                  {/* Opens the space in its default layout (or its unlock box when locked); in a sheet over an across-spaces view, narrows it. */}
                   <Link
-                    to={onJournal ? journalPath({ vaultId: v.id, sort: filter.sort }) : path({ ...filter, vaultId: v.id, across: undefined })}
-                    // In the sheet over a page, a space narrows it in its place; on the journal it opens the space.
-                    replace={!!onPick && !onJournal}
+                    to={to}
+                    replace={narrowSheet}
                     className={`nav-item nav-chat${active ? ' active' : ''}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={onPick}

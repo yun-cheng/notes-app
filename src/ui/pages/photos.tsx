@@ -26,6 +26,7 @@ import { libraryPath, mediaShownIn, PHOTOS_PATH } from '../paths';
 import { ScrollRail } from '../ScrollRail';
 import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
+import { useDirectUpload } from '../useDirectUpload';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
 
@@ -80,6 +81,7 @@ export function PhotosPage() {
   // A day's heading picks the days to show, as in the journal.
   const dates = useDatesPicker(filter);
   const spaceTitle = useSpaceTitle(filter, 'Photos');
+  const upload = useDirectUpload({ vaultId: filter.vaultId, across: filter.across, tagId: filter.tagId, mode: 'media' });
   const [params] = useSearchParams();
   const show = mediaShownIn(params);
   // Search, as the journal's: the photos of the entries with the words typed (since 2026-12-05).
@@ -288,6 +290,11 @@ export function PhotosPage() {
           </>
         ) : (
           <>
+            {upload.canUpload && (
+              <button type="button" className="icon-btn" aria-label="Add photos" title="Add photos or videos" onClick={upload.pick}>
+                <Icon name="plus" />
+              </button>
+            )}
             {search.button}
             <SpaceMenuFor filter={filter} />
           </>
@@ -322,10 +329,31 @@ export function PhotosPage() {
         </>
       }
     >
-      {!all.length ? (
-        <Empty>{search.words ? `No photos or videos here are in entries with “${search.words}”.` : emptyText(show, isFiltered(filter))}</Empty>
-      ) : (
-        <div className={`photos${selecting ? ' is-selecting' : ''}`}>
+      <div className={`upload-zone${upload.dragging ? ' is-dragging' : ''}`} {...upload.dropProps}>
+        {upload.input}
+        {upload.progress && (
+          <p className="upload-status" role="status">
+            Adding {upload.progress.done} of {upload.progress.total}…
+          </p>
+        )}
+        {!all.length ? (
+          <Empty>
+            {search.words ? (
+              `No photos or videos here are in entries with “${search.words}”.`
+            ) : upload.canUpload && !isFiltered(filter) && !show ? (
+              <span className="upload-empty">
+                <span>No photos or videos in this space yet. Drop them here or add from your device.</span>
+                <button type="button" className="btn btn--primary" onClick={upload.pick}>
+                  <Icon name="plus" size={15} />
+                  Add photos
+                </button>
+              </span>
+            ) : (
+              emptyText(show, isFiltered(filter))
+            )}
+          </Empty>
+        ) : (
+          <div className={`photos${selecting ? ' is-selecting' : ''}`}>
           <p className="photos__count">
             {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
           </p>
@@ -384,7 +412,8 @@ export function PhotosPage() {
           <ScrollRail keys={railKeys} name={(day) => relativeDay(day, today)} root={canvas} reveal={reveal} />
           {dates.dialog}
         </div>
-      )}
+        )}
+      </div>
       {viewing !== null && (
         <PhotoViewer
           ids={order}
@@ -437,6 +466,21 @@ export function PhotosPage() {
                 )}
               </div>
               <DriveLinkItems id={all[menu.at].video?.id ?? all[menu.at].id} noun={all[menu.at].video ? 'video' : 'photo'} onClose={() => setMenu(null)} />
+              {isPureMedia(all[menu.at].card) && may(all[menu.at].card).edit && (
+                <div className="style-menu__group">
+                  <Item
+                    icon="trash"
+                    danger
+                    onClick={() => {
+                      const target = all[menu.at];
+                      setMenu(null);
+                      if (target) trashItems([target]);
+                    }}
+                  >
+                    Move to Trash
+                  </Item>
+                </div>
+              )}
             </>
           }
         />

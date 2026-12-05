@@ -1,4 +1,4 @@
-import { fileAttachments, photoIds } from './content';
+import { fileAttachments, photoIds, photoOriginals } from './content';
 import { onEveryPage } from './library';
 import type { Card } from './types';
 
@@ -39,10 +39,11 @@ export interface Holder {
   name: string | null;
 }
 
-/** The photos and files a card holds, on every page, each once, with a file's name, and each video's still. */
+/** The photos and files a card holds, on every page, each once, with a file's name, each video's still and each photo's original. */
 export function heldBy(card: Card): { id: string; name: string | null }[] {
   return onEveryPage(card, (page) => [
     ...photoIds(page).map((id) => ({ id, name: null })),
+    ...photoOriginals(page).map((o) => ({ id: o.id, name: o.name })),
     ...fileAttachments(page).flatMap((f) => [{ id: f.id, name: f.name }, ...(f.poster ? [{ id: f.poster, name: null }] : [])]),
   ]);
 }

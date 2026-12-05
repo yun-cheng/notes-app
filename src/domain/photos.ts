@@ -1,6 +1,7 @@
 import { mediaItems, photoIds, type Media } from './content';
 import { entryDays, onEveryPage, type DayItem, type ItemDay } from './library';
 import type { Card } from './types';
+import { toDateKey } from './dates';
 
 /** A photo or video on the Photos page: the entry it's in, and the day that entry was written. */
 export type PhotoItem = DayItem<Media>;
@@ -15,11 +16,33 @@ export const cardPhotoIds = (card: Card): string[] => onEveryPage(card, (page) =
 export const cardMedia = (card: Card): Media[] => onEveryPage(card, mediaItems);
 
 /**
- * Every photo and video in `cards` (the entries already narrowed to those to show), newest entry first and an entry's
- * own in the order they're in it, by the day the entry was written. One in two entries, as a copy of a template
- * leaves it, shows once, with the newer.
+ * When a photo was taken, to order it by: its day, and its moment. A photo that says when it was taken (`taken`,
+ * since 2026-12-05) goes by that, on the day its camera's clock said, as a photo library does; any other, and every
+ * video, by when its entry was written.
  */
-export const photoDays = (cards: readonly Card[]): PhotoDay[] => entryDays(cards, cardMedia, true);
+export function shotAt(item: Pick<Media, 'facts'>, card: Pick<Card, 'createdAt'>): { day: string; at: number } {
+  const taken = item.facts?.taken;
+  const at = taken ? Date.parse(taken) : NaN;
+  return Number.isFinite(at) ? { day: taken!.slice(0, 10), at } : { day: toDateKey(new Date(card.createdAt)), at: card.createdAt };
+}
+
+/**
+ * Every photo and video in `cards` (the entries already narrowed to those to show), newest first, by the day each
+ * was taken (`shotAt`): an entry's own in the order they're in it when they say no more. One in two entries, as a
+ * copy of a template leaves it, shows once, with the newer.
+ */
+export function photoDays(cards: readonly Card[]): PhotoDay[] {
+  const found = entryDays(cards, cardMedia, true).flatMap((d) => d.items);
+  const placed = found.map((item, order) => ({ item, order, ...shotAt(item, item.card) }));
+  placed.sort((a, b) => (a.day === b.day ? b.at - a.at || a.order - b.order : a.day < b.day ? 1 : -1));
+  const days: PhotoDay[] = [];
+  for (const { item, day } of placed) {
+    let last = days.at(-1);
+    if (last?.day !== day) days.push((last = { day, items: [] }));
+    last.items.push({ ...item, day });
+  }
+  return days;
+}
 
 /** Which of them the Photos page shows: both, or only photos or only videos (its switch, `?show=` in the address). */
 export type MediaShown = 'photos' | 'videos' | undefined;
@@ -159,15 +182,15 @@ const EXTENSIONS: Record<string, string> = {
  * "2026-11-19 Lisbon.jpg", numbered when a name comes twice, "2026-11-19 Lisbon 2.jpg". What a file name can't hold
  * is left out.
  */
-export function photoFileNames(photos: readonly { day: string; title: string; mime: string }[]): string[] {
+export function photoFileNames(photos: readonly { day: string; title: string; mime: string; ext?: string }[]): string[] {
   const used = new Set<string>();
-  return photos.map(({ day, title, mime }) => {
+  return photos.map(({ day, title, mime, ext: own }) => {
     // The title's first sentence, to a word at most 40 letters in, without the stop it ends with.
     let words = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().split(/(?<=[.!?。！？])\s/)[0];
     if (words.length > 40) words = words.slice(0, words.lastIndexOf(' ', 40) > 0 ? words.lastIndexOf(' ', 40) : 40);
     words = words.replace(/[\s.,;:!?。、！？]+$/u, '');
     const base = words ? `${day} ${words}` : day;
-    const ext = EXTENSIONS[mime] ?? 'jpg';
+    const ext = own?.toLowerCase() || (EXTENSIONS[mime] ?? 'jpg');
     let name = `${base}.${ext}`;
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} ${n}.${ext}`;
     used.add(name.toLowerCase());

@@ -30,11 +30,21 @@ export function usePhotoActions() {
   const today = useToday();
   const toast = useToast();
 
-  /** The photos' files, named by day and entry, and how many weren't here. */
+  /**
+   * The photos' files, named by day and entry, and how many weren't here: each one's original, as it came from the
+   * camera, when it has one (since 2026-12-05), else the copy shown.
+   */
   const gather = async (items: readonly PhotoItem[]) => {
-    const blobs = await Promise.all(items.map((i) => photos.blob(i.id).catch(() => null)));
+    const original = (i: PhotoItem) => i.facts?.original;
+    const blobs = await Promise.all(items.map(async (i) => (original(i) && (await photos.blob(original(i)!.id).catch(() => null))) || photos.blob(i.id).catch(() => null)));
     const here = items.flatMap((item, k) => (blobs[k] ? [{ item, blob: blobs[k] }] : []));
-    const names = photoFileNames(here.map(({ item, blob }) => ({ day: item.day, title: displayTitle(item.card), mime: blob.type })));
+    const names = photoFileNames(
+      here.map(({ item, blob }) => {
+        const o = original(item);
+        const whole = o && blob.size === o.size;
+        return { day: item.day, title: displayTitle(item.card), mime: whole ? o.mime : blob.type, ...(whole ? { ext: /\.(\w{2,5})$/.exec(o.name)?.[1] } : {}) };
+      }),
+    );
     return { files: here.map(({ item, blob }, k) => ({ name: names[k], blob, date: new Date(item.card.createdAt) })), missing: items.length - here.length };
   };
   const notHere = (n: number, of: number) =>

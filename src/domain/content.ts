@@ -421,11 +421,104 @@ export const posterId = (videoId: string) => `${videoId}-poster`;
 /** Whether an attachment is a video's still (`posterId`), which goes where its video goes. */
 export const isPoster = (id: string) => id.endsWith('-poster');
 
+/**
+ * The file a photo was made from, kept beside the copy shown when that copy was shrunk for showing (since
+ * 2026-12-05): as it came from the camera, its size in pixels and bytes as it was. An attachment of its own
+ * (`originalId`), held by the photo's block (`original`), so it goes where the photo goes.
+ */
+export interface PhotoOriginal {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+}
+
+/** What the camera said of how a photo was taken, as much as it said. */
+export interface PhotoCamera {
+  make?: string;
+  model?: string;
+  lens?: string;
+  /** The aperture's f-number, the exposure in seconds, the ISO, and the focal length in mm (and as on 35 mm film). */
+  f?: number;
+  exposure?: number;
+  iso?: number;
+  focal?: number;
+  focal35?: number;
+}
+
+/**
+ * What a photo knows of itself, read from its file when it was added (since 2026-12-05): when it was taken, on the
+ * camera's clock (`2024-05-03T14:22:10`, with `+09:00` when the camera said where on Earth that clock was); where,
+ * only where the space keeps locations; on what camera; and its original, when the copy shown was shrunk.
+ */
+export interface PhotoFacts {
+  taken?: string;
+  place?: { lat: number; lng: number };
+  camera?: PhotoCamera;
+  original?: PhotoOriginal;
+}
+
+/** The attachment ID of a photo's original file (`PhotoOriginal`). */
+export const originalId = (photoId: string) => `${photoId}-original`;
+
+/** Whether an attachment is a photo's original (`originalId`), which goes where its photo goes. */
+export const isOriginal = (id: string) => id.endsWith('-original');
+
+const TAKEN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?$/;
+const text = (v: unknown, max = 120) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+const dims = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
+
+/** A photo block's facts (`PhotoFacts`), each only when it's what it should be. */
+export function photoFacts(attrs: Record<string, unknown> | undefined): PhotoFacts {
+  if (!attrs) return {};
+  const facts: PhotoFacts = {};
+  if (typeof attrs.taken === 'string' && TAKEN.test(attrs.taken)) facts.taken = attrs.taken;
+  const place = attrs.place as { lat?: unknown; lng?: unknown } | null | undefined;
+  if (place && typeof place.lat === 'number' && typeof place.lng === 'number' && Math.abs(place.lat) <= 90 && Math.abs(place.lng) <= 180) facts.place = { lat: place.lat, lng: place.lng };
+  const cam = attrs.camera as Record<string, unknown> | null | undefined;
+  if (cam && typeof cam === 'object') {
+    const camera: PhotoCamera = {};
+    for (const key of ['make', 'model', 'lens'] as const) if (text(cam[key])) camera[key] = text(cam[key]);
+    for (const key of ['f', 'exposure', 'iso', 'focal', 'focal35'] as const) if (finite(cam[key])) camera[key] = finite(cam[key]);
+    if (Object.keys(camera).length) facts.camera = camera;
+  }
+  const o = attrs.original as Record<string, unknown> | null | undefined;
+  if (o && typeof o.id === 'string' && o.id && typeof o.size === 'number' && o.size > 0)
+    facts.original = { id: o.id, name: text(o.name, 200) ?? 'Photo', mime: text(o.mime, 100) ?? 'application/octet-stream', size: o.size, width: dims(o.width), height: dims(o.height) };
+  return facts;
+}
+
+/** The originals of the photos in the body, in order. */
+export function photoOriginals(content: JSONNode): PhotoOriginal[] {
+  const found: PhotoOriginal[] = [];
+  walk(content, (n) => {
+    if (n.type !== 'photo') return;
+    const { original } = photoFacts(n.attrs);
+    if (original) found.push(original);
+  });
+  return found;
+}
+
+/** The facts of the photo `id` in these documents (a card's pages), or none. */
+export function photoFactsIn(docs: readonly JSONNode[], id: string): PhotoFacts {
+  let facts: PhotoFacts = {};
+  for (const doc of docs)
+    walk(doc, (n) => {
+      if (n.type === 'photo' && n.attrs?.id === id) facts = photoFacts(n.attrs);
+    });
+  return facts;
+}
+
 /** A photo or a video, as they show together: under an entry, full screen and on the Photos page. */
 export interface Media {
   id: string;
   /** Set for a video. */
   video?: FileInfo;
+  /** A photo's, when it has any. */
+  facts?: PhotoFacts;
   /**
    * Its width over its height, when the entry says: a video's, and a photo's added since 2026-11-26 (its node's
    * `width` and `height`), so it can be laid out at its shape before it loads.
@@ -443,7 +536,8 @@ export function mediaItems(content: JSONNode): Media[] {
   walk(content, (n) => {
     if (n.type === 'photo' && typeof n.attrs?.id === 'string') {
       const ratio = ratioOf(n.attrs.width, n.attrs.height);
-      items.push({ id: n.attrs.id, ...(ratio ? { ratio } : {}) });
+      const facts = photoFacts(n.attrs);
+      items.push({ id: n.attrs.id, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}) });
     } else if (n.type === 'file') {
       const [file] = fileAttachments(n);
       const ratio = file && ratioOf(file.width, file.height);

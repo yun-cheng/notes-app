@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { canWriteIn, permissions } from '../domain/access';
 import { daysLeft, isFile, TRASH_DAYS, type StoredAttachment } from '../domain/attachments';
-import { displayTitle, isPoster, isVideo, posterId } from '../domain/content';
+import { displayTitle, isOriginal, isPoster, isVideo, originalId, posterId } from '../domain/content';
 import type { JSONNode } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { SyncOffline } from '../sync/engine';
@@ -9,6 +9,7 @@ import { PhotoViewer } from './Attachments';
 import { usePhotoUrl } from './editor/photo';
 import { extensionLabel, fileIcon, showsInTab, useFileActions } from './files';
 import { fileSize } from '../photos/service';
+import { readPhotoFacts } from '../photos/exif';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -30,8 +31,8 @@ export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
   const [viewing, setViewing] = useState<number | null>(null);
   useEffect(() => void attachments.sweep(true), [attachments]);
 
-  // A video's still goes where the video goes, so it isn't listed on its own.
-  const shown = (trash ?? []).filter((a) => (!vaultId || a.vault_id === vaultId) && !isPoster(a.id));
+  // A video's still goes where the video goes, and a photo's original where the photo goes, so neither is listed on its own.
+  const shown = (trash ?? []).filter((a) => (!vaultId || a.vault_id === vaultId) && !isPoster(a.id) && !isOriginal(a.id));
   if (!shown.length) return null;
   const photos = shown.filter((a) => !isFile(a));
   const writable = (a: StoredAttachment) => {
@@ -148,16 +149,20 @@ function ConfirmDelete({ what, onDelete }: { what: string; onDelete: () => void 
 
 /** Puts a photo or file back: at the end of the entry it was in, or in a new note in its vault when that can't take it. */
 function usePutBack() {
-  const { index, repo, attachments, vaults, shared } = useCards();
+  const { index, repo, attachments, vaults, shared, photos } = useCards();
   const viewOnly = useViewOnly();
   const toast = useToast();
   return async (a: StoredAttachment) => {
     if (viewOnly) return toast(VIEW_ONLY_NOTE);
     // A video comes back with its still, if that's in the Trash with it.
     const still = isVideoItem(a) && attachments.getState().trash?.some((t) => t.id === posterId(a.id)) ? posterId(a.id) : null;
+    // A photo comes back with its original, and what that says of when and how it was taken (where, only if it kept that).
+    const kept = isFile(a) ? undefined : attachments.getState().trash?.find((t) => t.id === originalId(a.id));
+    const facts = kept ? await photos.blob(kept.id).then((b) => (b ? readPhotoFacts(b) : {}), () => ({})) : {};
+    const original = kept && { id: kept.id, name: kept.name ?? 'Photo', mime: kept.mime, size: kept.size, width: kept.width ?? null, height: kept.height ?? null };
     const node: JSONNode = isFile(a)
       ? { type: 'file', attrs: { id: a.id, name: a.name ?? 'Untitled', mime: a.mime, size: a.size, ...(still ? { poster: still } : {}), ...(isVideoItem(a) ? videoFacts(a) : {}) } }
-      : { type: 'photo', attrs: { id: a.id, ...(a.width && a.height ? { width: a.width, height: a.height } : {}) } };
+      : { type: 'photo', attrs: { id: a.id, ...(a.width && a.height ? { width: a.width, height: a.height } : {}), ...facts, ...(original ? { original } : {}) } };
     const from = a.trashed_from ? index.byId.get(a.trashed_from) : undefined;
     // The entry's own permissions: everything shown in the Trash counts as read only, but the entry isn't in it.
     if (from && from.type !== 'tag' && !from.deleted && permissions(from, vaults, shared).edit) {
@@ -169,6 +174,7 @@ function usePutBack() {
     }
     await attachments.restore(a.id);
     if (still) await attachments.restore(still);
+    if (original) await attachments.restore(original.id);
   };
 }
 
@@ -181,8 +187,9 @@ function useDeleteForever() {
     const what = isVideoItem(a) ? 'video' : isFile(a) ? 'file' : 'photo';
     try {
       const result = await attachments.deleteForever(a.id);
-      // Its still with it.
-      if ((result === 'ok' || result === 'gone') && attachments.getState().trash?.some((t) => t.id === posterId(a.id))) await attachments.deleteForever(posterId(a.id)).catch(() => undefined);
+      // Its still or its original with it.
+      for (const along of [posterId(a.id), originalId(a.id)])
+        if ((result === 'ok' || result === 'gone') && attachments.getState().trash?.some((t) => t.id === along)) await attachments.deleteForever(along).catch(() => undefined);
       toast(
         result === 'ok' || result === 'gone'
           ? `Deleted the ${what} for good`

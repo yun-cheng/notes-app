@@ -9,6 +9,15 @@ type PhotoState = 'loading' | 'ready' | 'waiting' | 'offline' | 'unreadable';
 
 const RETRY_MS = 30_000;
 
+/** An attribute kept as JSON, or null for none or anything that doesn't read. */
+const json = (v: string | null): unknown => {
+  try {
+    return v ? JSON.parse(v) : null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * An object URL for a photo, retrying while the server doesn't have it yet, or can't be reached. An empty ID (no
  * photo) finds none. One sealed with a key its vault doesn't have is `unreadable`, and not asked for again.
@@ -85,6 +94,12 @@ export const Photo = Node.create({
       // Its size in pixels, when known as it was added, so its shape is known before it loads (the Photos page).
       width: { default: null, parseHTML: (el) => Number(el.getAttribute('data-width')) || null },
       height: { default: null, parseHTML: (el) => Number(el.getAttribute('data-height')) || null },
+      // What its file said of it (`PhotoFacts`, since 2026-12-05): when, where and on what it was taken, and the
+      // original it was shrunk from. Kept through copying and pasting between entries as JSON.
+      taken: { default: null, parseHTML: (el) => el.getAttribute('data-taken') },
+      place: { default: null, parseHTML: (el) => json(el.getAttribute('data-place')) },
+      camera: { default: null, parseHTML: (el) => json(el.getAttribute('data-camera')) },
+      original: { default: null, parseHTML: (el) => json(el.getAttribute('data-original')) },
     };
   },
 
@@ -93,7 +108,19 @@ export const Photo = Node.create({
   },
 
   renderHTML({ node }) {
-    return ['figure', { 'data-photo-id': String(node.attrs.id), ...(node.attrs.alt ? { 'data-alt': String(node.attrs.alt) } : {}), ...(node.attrs.width && node.attrs.height ? { 'data-width': String(node.attrs.width), 'data-height': String(node.attrs.height) } : {}) }];
+    const a = node.attrs;
+    return [
+      'figure',
+      {
+        'data-photo-id': String(a.id),
+        ...(a.alt ? { 'data-alt': String(a.alt) } : {}),
+        ...(a.width && a.height ? { 'data-width': String(a.width), 'data-height': String(a.height) } : {}),
+        ...(a.taken ? { 'data-taken': String(a.taken) } : {}),
+        ...(a.place ? { 'data-place': JSON.stringify(a.place) } : {}),
+        ...(a.camera ? { 'data-camera': JSON.stringify(a.camera) } : {}),
+        ...(a.original ? { 'data-original': JSON.stringify(a.original) } : {}),
+      },
+    ];
   },
 
   renderText() {

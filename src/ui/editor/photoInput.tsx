@@ -17,6 +17,7 @@ import { SyncOffline } from '../../sync/engine';
 import { fetchWebPicture } from '../../sync/http';
 import { clipboardPrefs } from '../clipboardPrefs';
 import { useToast } from '../Toast';
+import { placeWanted } from '../location';
 
 const isPicture = (f: File) => f.type.startsWith('image/') && f.type !== 'image/svg+xml';
 
@@ -49,8 +50,9 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
   const picker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const photo = (picture: () => Promise<Blob>): Adding => async () => {
-    const { id, width, height } = await photos.addPhoto(await picture(), vaultId()!);
-    return { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}) } };
+    // Where it was taken stays with it only where entries keep where they're written (Add location).
+    const { id, width, height, facts } = await photos.addPhoto(await picture(), vaultId()!, { keepPlace: placeWanted(vaultId()) });
+    return { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
   };
 
   /** Adds each in turn, in order: at the cursor, or from `at` on. */

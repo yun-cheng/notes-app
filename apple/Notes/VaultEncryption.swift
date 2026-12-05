@@ -192,7 +192,11 @@ struct VaultEncryption {
         guard case .object(var o) = node else { return node }
         let type = o["type"]?.stringValue
         if type == "photo" || type == "file", var attrs = o["attrs"]?.objectValue {
-            if let id = attrs["id"]?.stringValue, let by = renamed[id] ?? nil { attrs["id"] = .string(by) }
+            if let id = attrs["id"]?.stringValue, let by = renamed[id] ?? nil {
+                attrs["id"] = .string(by)
+                // Its original isn't copied here (the web copies it): let go, the old one going to the Trash.
+                if type == "photo" { attrs.removeValue(forKey: "original") }
+            }
             if type == "file", let poster = attrs["poster"]?.stringValue, let by = renamed[poster] { attrs["poster"] = by.map(JSONValue.string) ?? .null }
             o["attrs"] = .object(attrs)
         }

@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AllSelection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
-import type { FileInfo } from '../../domain/content';
+import { photoFactsIn, type FileInfo } from '../../domain/content';
+import type { JSONNode } from '../../domain/types';
 import { ContextMenu, Item, LinkItems, photoAt, PhotoItems, Shield, videoAt, VideoItems, WordItems, type Point } from '../EntryMenu';
 import { MOD } from '../Shortcuts';
 import { useToast } from '../Toast';
@@ -112,7 +113,7 @@ export function useEditorMenu({ paste, addFiles, vaultId }: EditorMenuOptions) {
     view = createPortal(
       <Shield>
         <ContextMenu at={menu.at} label="Text" onClose={close}>
-          {menu.photo && <PhotoItems id={menu.photo} onClose={close} />}
+          {menu.photo && <PhotoItems id={menu.photo} original={photoFactsIn([menu.view.state.doc.toJSON() as JSONNode], menu.photo).original} onClose={close} />}
           {menu.video && <VideoItems video={menu.video} onClose={close} />}
           {menu.href && <LinkItems href={menu.href} onClose={close} />}
           <div className="style-menu__group">

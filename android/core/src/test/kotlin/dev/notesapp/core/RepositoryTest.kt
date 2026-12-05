@@ -453,4 +453,10 @@ class AttachmentSweepTest {
         val unread = AttachmentSweep.unreadVaults(setOf("locked"), vaults, cards) { it == "keyed" }
         kotlin.test.assertEquals(setOf("locked", "noKey", "sealedCards"), unread)
     }
+
+    @Test fun aPhotosOriginalIsHeldWithIt() {
+        val photo = jobj("type" to j("photo"), "attrs" to jobj("id" to j("p1"), "original" to jobj("id" to j("p1-original"), "name" to j("IMG.HEIC"), "size" to j(40))))
+        val card = Card("c", "v1", 1, false, 0, jobj("type" to j("note"), "content" to jobj("type" to j("doc"), "content" to jarr(listOf(photo)))))
+        kotlin.test.assertEquals(listOf("p1", "p1-original"), AttachmentSweep.held(card).map { it.first })
+    }
 }

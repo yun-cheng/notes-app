@@ -232,7 +232,13 @@ fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
     val attrs0 = o["attrs"].obj
     if ((type == "photo" || type == "file") && attrs0 != null) {
         var attrs: JsonObject = attrs0
-        attrs["id"].str?.let { id -> renamed[id]?.let { attrs = attrs.with("id", j(it)) } }
+        attrs["id"].str?.let { id ->
+            renamed[id]?.let {
+                attrs = attrs.with("id", j(it))
+                // Its original isn't copied here (the web copies it): let go, the old one going to the Trash.
+                if (type == "photo") attrs = JsonObject(attrs - "original")
+            }
+        }
         if (type == "file") attrs["poster"].str?.let { p -> if (renamed.containsKey(p)) attrs = attrs.with("poster", renamed[p]?.let(::j) ?: JsonNull) }
         o = o.with("attrs", attrs)
     }

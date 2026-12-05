@@ -1,7 +1,8 @@
 import { HEADER_BYTES, openAttachment, readHeader, sealAttachment, sealedFacts, sealedVault, type SealedFacts } from '../crypto/attachmentSeal';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
-import { posterId } from '../domain/content';
-import type { PhotoRecord, PhotoStore, PhotoTransport, PreparedPhoto, VideoFacts } from './types';
+import { isOriginal, originalId, posterId, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { readPhotoFacts, withoutPlace } from './exif';
+import type { PhotoInspector, PhotoRecord, PhotoStore, PhotoTransport, PreparedPhoto, VideoFacts } from './types';
 import { videoType } from './video';
 
 export type PhotoProblem = 'needs_drive' | 'not_configured' | 'offline' | 'expired' | 'error' | null;
@@ -31,6 +32,9 @@ const RETRY_MS = 60_000;
 /** The largest file the server takes (MAX_FILE_BYTES there), and the largest video (MAX_VIDEO_BYTES). */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
+/** The largest original kept beside a shrunk photo (MAX_ORIGINAL_BYTES on the server): a camera's RAW fits. */
+export const MAX_ORIGINAL_BYTES = 200 * 1024 * 1024;
+const INSPECTOR: PhotoInspector = { read: readPhotoFacts, clean: withoutPlace };
 const NOTHING_KNOWN: VideoFacts = { poster: null, width: null, height: null, duration: null };
 const SEALED_TYPE = 'application/octet-stream';
 
@@ -114,6 +118,7 @@ export class PhotoService {
     private now: () => number = Date.now,
     private probe: (file: Blob) => Promise<VideoFacts> = async () => NOTHING_KNOWN,
     private keys: VaultKeys | null = null,
+    private inspect: PhotoInspector = INSPECTOR,
   ) {
     keys?.subscribe(() => this.dropLocked());
   }
@@ -256,14 +261,40 @@ export class PhotoService {
     return (await this.addPhoto(file, vaultId)).id;
   }
 
-  /** `add`, telling the size the photo is kept at too, for its block to keep, so its shape is known before it loads. */
-  async addPhoto(file: Blob, vaultId: string): Promise<{ id: string; width: number | null; height: number | null }> {
-    const prepared = await this.prepare(file);
+  /**
+   * `add`, telling the size the photo is kept at too, for its block to keep, so its shape is known before it loads,
+   * and what its file says of it (`PhotoFacts`). A photo shrunk for showing keeps its original beside it, as it came
+   * (since 2026-12-05), sent up after it and dropped from this device once the server has it. Where it was taken is
+   * kept only with `keepPlace` (the space keeps locations): otherwise it's taken out of every byte that leaves here,
+   * and a photo it can't be taken out of isn't added as it is.
+   */
+  async addPhoto(file: Blob, vaultId: string, { keepPlace = false }: { keepPlace?: boolean } = {}): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts }> {
+    await mustRead(file);
+    const [prepared, read] = await Promise.all([this.prepare(file), this.inspect.read(file).catch((): PhotoFacts => ({}))]);
+    const facts: PhotoFacts = { ...read };
+    if (!keepPlace) delete facts.place;
     const id = this.newId();
-    await this.keep({ id, vaultId, ...prepared, uploaded: 0, addedAt: this.now() }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
-    this.publish({ pending: this.state.pending + 1 });
+    const at = this.now();
+    let shown = prepared.blob;
+    if (shown === file && !keepPlace) {
+      const clean = await this.inspect.clean(file);
+      if (!clean) throw new Error('This photo says where it was taken, and that couldn’t be taken out of it, so it wasn’t added. With Add location on for this space, it can be added as it is.');
+      shown = clean;
+    }
+    await this.keep({ id, vaultId, ...prepared, blob: shown, uploaded: 0, addedAt: at }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
+    let added = 1;
+    const kept = shown === prepared.blob && prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES ? await (keepPlace ? file : this.inspect.clean(file)) : null;
+    if (kept) {
+      const mime = file.type || 'application/octet-stream';
+      const name = (file instanceof File && file.name) || `Photo.${mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'}`;
+      const original: PhotoOriginal = { id: originalId(id), name, mime, size: kept.size, width: prepared.source?.width ?? null, height: prepared.source?.height ?? null };
+      await this.keep({ id: original.id, vaultId, file: { name }, blob: kept, mime, width: original.width, height: original.height, uploaded: 0, addedAt: at + 1 }, { mime, name, width: original.width, height: original.height });
+      facts.original = original;
+      added++;
+    }
+    this.publish({ pending: this.state.pending + added });
     void this.upload();
-    return { id, width: prepared.width, height: prepared.height };
+    return { id, width: prepared.width, height: prepared.height, facts };
   }
 
   /**
@@ -335,7 +366,8 @@ export class PhotoService {
     const blob = await this.transport.download(id);
     if (!blob) return null;
     const vaultId = await sealedVault(blob);
-    if (blob.size <= KEEP_BYTES)
+    // Nor is an original kept once fetched: it's had for zooming in, or saving, now and then.
+    if (blob.size <= KEEP_BYTES && !isOriginal(id))
       await this.store.putPhoto({ id, vaultId: vaultId ?? '', blob, mime: vaultId ? SEALED_TYPE : blob.type, width: null, height: null, ...(vaultId ? { sealed: 1 as const } : {}), uploaded: 1, addedAt: this.now() });
     return vaultId ? ((await this.open(blob, id))?.blob ?? null) : blob;
   }
@@ -428,6 +460,8 @@ export class PhotoService {
         if (this.state.sending) this.publish({ sending: null });
         if (result === 'ok') {
           await this.store.markPhotoUploaded(photo.id);
+          // An original isn't shown here: the server keeps it, and this device lets it go.
+          if (isOriginal(photo.id)) await this.store.deletePhoto(photo.id);
           left--;
           continue;
         }

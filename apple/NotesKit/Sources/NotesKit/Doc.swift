@@ -66,6 +66,16 @@ public enum Doc {
         }
         return ids
     }
+
+    /// IDs of the originals the photos in the body were shrunk from (the web's `original`, since 2026-12-05): kept
+    /// beside them on the server, so they count as held as their photos do.
+    public static func photoOriginalIds(_ node: JSONValue) -> [String] {
+        var ids: [String] = []
+        walk(node) { n in
+            if n["type"]?.stringValue == "photo", let id = n["attrs"]?["original"]?["id"]?.stringValue { ids.append(id) }
+        }
+        return ids
+    }
 }
 
 /// Local calendar days as YYYY-MM-DD keys, never UTC instants.

@@ -85,6 +85,16 @@ object Doc {
         return ids
     }
 
+    /**
+     * IDs of the originals the photos in the body were shrunk from (the web's `original`, since 2026-12-05): kept
+     * beside them on the server, so they count as held as their photos do.
+     */
+    fun photoOriginalIds(node: JsonElement): List<String> {
+        val ids = mutableListOf<String>()
+        walk(node) { n -> if (type(n) == "photo") n["attrs"]["original"]["id"].str?.let(ids::add) }
+        return ids
+    }
+
     fun fileIds(node: JsonElement): List<String> {
         val ids = mutableListOf<String>()
         walk(node) { n -> if (type(n) == "file") n["attrs"]["id"].str?.let(ids::add) }

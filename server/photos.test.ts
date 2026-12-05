@@ -301,6 +301,10 @@ describe('photos in Google Drive', () => {
     expect((await start(5)).status).toBe(409);
     expect((await start(2 * 1024 ** 3)).status).toBe(413);
     expect((await t.call(`/api/attachments/file-00003/upload?vault=${t.ann.vault}&kind=file&size=${30 * 1024 ** 2}`, { method: 'POST', headers: { 'content-type': 'application/pdf' } }, t.ann.cookie)).status).toBe(413);
+    // A photo's original, as it came from the camera, may be far bigger than another file.
+    const original = (size: number) => t.call(`/api/attachments/photo-0009-original/upload?vault=${t.ann.vault}&kind=file&name=IMG.DNG&size=${size}`, { method: 'POST', headers: { 'content-type': 'image/x-adobe-dng' } }, t.ann.cookie);
+    expect((await original(90 * 1024 ** 2)).status).toBe(200);
+    expect((await original(300 * 1024 ** 2)).status).toBe(413);
     const ben = await t.signIn('ben');
     expect((await start(4, 'video/mp4', t.ann.vault, ben.cookie)).status).toBe(404);
     // Nor can he take Ann's upload over by starting it again in his own vault, with his own Drive connected.

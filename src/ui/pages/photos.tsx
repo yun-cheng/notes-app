@@ -6,7 +6,7 @@ import { useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
 import { isFiltered } from '../../domain/stream';
 import { useToday } from '../../state/CardsContext';
-import { mediaCount, PhotoViewer, videosIn } from '../Attachments';
+import { factsIn, mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
@@ -231,6 +231,7 @@ export function PhotosPage() {
 
   const entries = new Set(all.map((i) => i.card.id)).size;
   const videos = useMemo(() => videosIn(all), [all]);
+  const facts = useMemo(() => factsIn(all), [all]);
   let n = 0;
   return (
     <Page
@@ -364,7 +365,7 @@ export function PhotosPage() {
         </div>
       )}
       {viewing !== null && (
-        <PhotoViewer ids={order} videos={videos} start={viewing} onClose={() => setViewing(null)} caption={caption} onMenu={(at, point) => setMenu({ at, point })} />
+        <PhotoViewer ids={order} videos={videos} facts={facts} start={viewing} onClose={() => setViewing(null)} caption={caption} onMenu={(at, point) => setMenu({ at, point })} />
       )}
       {menu && all[menu.at] && (
         <HeldMenu
@@ -383,9 +384,16 @@ export function PhotosPage() {
                     Download video
                   </Item>
                 ) : (
-                  <Item icon="copy" onClick={() => (setMenu(null), copyPhoto(all[menu.at].id))}>
-                    Copy photo
-                  </Item>
+                  <>
+                    <Item icon="copy" onClick={() => (setMenu(null), copyPhoto(all[menu.at].id))}>
+                      Copy photo
+                    </Item>
+                    {all[menu.at].facts?.original && (
+                      <Item icon="download" onClick={() => (setMenu(null), void act.download([all[menu.at]]))}>
+                        Download original
+                      </Item>
+                    )}
+                  </>
                 )}
                 {viewing === null && (
                   <Item icon="check" onClick={() => (setMenu(null), pick(all[menu.at].id))}>

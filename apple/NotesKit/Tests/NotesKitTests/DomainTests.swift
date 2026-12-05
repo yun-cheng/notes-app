@@ -432,4 +432,9 @@ import Testing
         #expect(plan.keep == ["kept"] && plan.trash.map(\.id) == ["loose"] && plan.trash.first?.from == "c" && plan.remove == ["old"])
         #expect(stored("x", trashed: now - day).daysLeft(now: now) == 29)
     }
+
+    @Test func aPhotosOriginalIsHeldWithIt() {
+        let card = StreamTests.card("c", ["content": ["type": "doc", "content": [["type": "photo", "attrs": ["id": "p1", "original": ["id": "p1-original", "name": "IMG.HEIC", "size": 40]]]]]])
+        #expect(AttachmentSweep.held(card).map(\.id) == ["p1", "p1-original"])
+    }
 }

@@ -69,7 +69,65 @@ describe('a file this browser may not read', () => {
 describe('adding a photo', () => {
   it('tells the size it is kept at, for its block to keep', async () => {
     const { photos } = fixture();
-    expect(await photos.addPhoto(image(), 'v')).toEqual({ id: 'photo-0001', width: 10, height: 5 });
+    expect(await photos.addPhoto(image(), 'v')).toEqual({ id: 'photo-0001', width: 10, height: 5, facts: {} });
+  });
+
+  /** A camera's photo: shrunk for showing, saying when, where and on what it was taken. */
+  function shrinking(cleanable = true) {
+    const store = new MemoryPhotoStore();
+    const uploads: string[] = [];
+    const transport: PhotoTransport = { upload: async (p) => (uploads.push(p.id), 'ok'), download: async () => null };
+    const shrunk = new Blob([new Uint8Array([9])], { type: 'image/jpeg' });
+    const cleaned: Blob[] = [];
+    const photos = new PhotoService(
+      store,
+      transport,
+      async () => ({ blob: shrunk, mime: 'image/jpeg', width: 2048, height: 1536, source: { width: 4032, height: 3024 } }),
+      () => 'p1',
+      () => 1000,
+      undefined,
+      null,
+      {
+        read: async () => ({ taken: '2024-05-03T14:22:10+09:00', place: { lat: 34.97, lng: 135.77 }, camera: { make: 'Apple', model: 'iPhone 15 Pro' } }),
+        clean: async (b) => {
+          if (!cleanable) return null;
+          const out = new Blob([await b.arrayBuffer()], { type: b.type });
+          cleaned.push(out);
+          return out;
+        },
+      },
+    );
+    const camera = new File([new Uint8Array(4000)], 'IMG_0042.HEIC', { type: 'image/heic' });
+    return { store, uploads, photos, camera, cleaned };
+  }
+
+  it('keeps the original beside the copy shown, and lets it go here once it’s up', async () => {
+    const { photos, store, uploads, camera } = shrinking();
+    const added = await photos.addPhoto(camera, 'v');
+    expect(added.facts.original).toEqual({ id: 'p1-original', name: 'IMG_0042.HEIC', mime: 'image/heic', size: 4000, width: 4032, height: 3024 });
+    expect(added.facts.taken).toBe('2024-05-03T14:22:10+09:00');
+    expect(added.facts.camera?.model).toBe('iPhone 15 Pro');
+    await photos.upload();
+    // The copy shown goes up first; only it stays here.
+    expect(uploads).toEqual(['p1', 'p1-original']);
+    expect([...store.photos.keys()]).toEqual(['p1']);
+  });
+
+  it('keeps where it was taken only when asked, taking it out of the original otherwise', async () => {
+    const away = shrinking();
+    expect((await away.photos.addPhoto(away.camera, 'v')).facts.place).toBeUndefined();
+    expect(away.cleaned).toHaveLength(1);
+    expect((await away.store.getPhoto('p1-original'))?.blob).toBe(away.cleaned[0]);
+    const kept = shrinking();
+    expect((await kept.photos.addPhoto(kept.camera, 'v', { keepPlace: true })).facts.place).toEqual({ lat: 34.97, lng: 135.77 });
+    expect(kept.cleaned).toHaveLength(0);
+    expect((await kept.store.getPhoto('p1-original'))?.blob).toBe(kept.camera);
+  });
+
+  it('adds the photo without its original when where it was taken can’t be taken out', async () => {
+    const { photos, store, camera } = shrinking(false);
+    expect((await photos.addPhoto(camera, 'v')).facts.original).toBeUndefined();
+    expect([...store.photos.keys()]).toEqual(['p1']);
   });
 });
 

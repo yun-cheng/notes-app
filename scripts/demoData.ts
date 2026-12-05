@@ -163,6 +163,9 @@ const DEMO_MIME: Record<string, string> = { jpg: 'image/jpeg', mp4: 'video/mp4',
  * a right-click on one offers Share via public link as for a real one, and says the demo's aren't in a Google Drive. Each
  * goes with the first entry the server can read that holds it (none in the encrypted Diary); the Trash's are kept.
  */
+/** The demo's photos kept with an original, by name, with the name the camera gave it. */
+const DEMO_ORIGINALS: Record<string, string> = { torii: 'IMG_4127.JPG', station: 'IMG_4089.JPG', 'coast-sunset': 'DSCF2231.JPG', 'coast-lighthouse': 'DSCF2207.JPG', 'coast-pier': 'DSCF2260.JPG' };
+
 function heldAttachments() {
   const found = (dir: string, prefix: string) =>
     readdirSync(dir)
@@ -171,8 +174,10 @@ function heldAttachments() {
         const dot = f.lastIndexOf('.');
         return { id: `${prefix}${f.slice(0, dot)}`, mime: DEMO_MIME[f.slice(dot + 1)] ?? 'application/octet-stream', size: statSync(`${dir}/${f}`).size, name: prefix === 'demo-file-' && !f.includes('-poster.') ? f : null };
       });
+  // Photos' originals: the same picture, kept under the name a camera gave it.
+  const originals = Object.entries(DEMO_ORIGINALS).map(([name, file]) => ({ id: `demo-photo-${name}-original`, mime: 'image/jpeg', size: statSync(`scripts/demoPhotos/${name}.jpg`).size, name: file }));
   runSql(
-    [...found('scripts/demoPhotos', 'demo-photo-'), ...found('scripts/demoFiles', 'demo-file-')].map(
+    [...found('scripts/demoPhotos', 'demo-photo-'), ...found('scripts/demoFiles', 'demo-file-'), ...originals].map(
       ({ id, mime, size, name }) =>
         `INSERT OR IGNORE INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at, name)
          SELECT ${sql(id)}, v.owner_id, c.vault_id, '', ${sql(mime)}, ${size}, c.updated_at, ${name ? sql(name) : 'NULL'}
@@ -442,6 +447,27 @@ export async function seed() {
   const web = (label: string, href: string): JSONNode => ({ type: 'text', text: label, marks: [{ type: 'link', attrs: { href } }] });
   /** A photo from scripts/demoPhotos, which the dev server serves in place of Google Drive (vite.config.ts). */
   const photo = (name: string, alt: string): JSONNode => photoNode(name, `demo-photo-${name}`, alt);
+  /**
+   * A photo from a camera, with what its file said (since 2026-12-05): when, on what, where when its space keeps
+   * that, and its original, `demo-photo-<name>-original` (`DEMO_ORIGINALS`; the dev server sends the same picture).
+   */
+  const shot = (name: string, alt: string, facts: { days: number; hour: number; minute: number; zone: string; camera: Record<string, unknown>; place?: { lat: number; lng: number } }): JSONNode => {
+    const node = photo(name, alt);
+    const { width, height } = node.attrs as { width: number; height: number };
+    const original = DEMO_ORIGINALS[name];
+    return {
+      ...node,
+      attrs: {
+        ...node.attrs,
+        taken: `${toDateKey(new Date(at(facts.days, facts.hour, facts.minute)))}T${String(facts.hour).padStart(2, '0')}:${String(facts.minute).padStart(2, '0')}:00${facts.zone}`,
+        camera: facts.camera,
+        ...(facts.place ? { place: facts.place } : {}),
+        ...(original ? { original: { id: `demo-photo-${name}-original`, name: original, mime: 'image/jpeg', size: statSync(`scripts/demoPhotos/${name}.jpg`).size, width, height } } : {}),
+      },
+    };
+  };
+  const iphone = { make: 'Apple', model: 'iPhone 15 Pro', lens: 'iPhone 15 Pro back triple camera 6.765mm f/1.78', f: 1.78, iso: 50, focal: 6.77, focal35: 24 };
+  const fuji = { make: 'FUJIFILM', model: 'X-T5', lens: 'XF16-55mmF2.8 R LM WR', f: 8, iso: 125, focal: 23, focal35: 35 };
   /** A file from scripts/demoFiles, likewise served by the dev server, with the name, type and size it's shown with. */
   const file = (name: string, ext: string, mime: string): JSONNode => ({
     type: 'file',
@@ -510,7 +536,7 @@ export async function seed() {
       steps('Fushimi Inari early, before the crowds', 'Arashiyama bamboo grove', 'Nishiki market for lunch', 'Philosopher\'s Path at sunset'),
       p('Pack using the ', link(packing, 'Packing list'), '.'),
       p('Shrine guide: ', web('Fushimi Inari-taisha', 'https://en.wikipedia.org/wiki/Fushimi_Inari-taisha')),
-      photo('torii', 'Torii gates at Fushimi Inari'),
+      shot('torii', 'Torii gates at Fushimi Inari', { days: 9, hour: 7, minute: 12, zone: '+09:00', camera: { ...iphone, exposure: 1 / 120 }, place: { lat: 34.9671, lng: 135.7727 } }),
       file('itinerary', 'pdf', 'application/pdf'),
     ),
     [travel],
@@ -527,7 +553,7 @@ export async function seed() {
     pages: [doc(p(text('Thank you very much', ['bold'])), p('arigatō gozaimasu')), doc(p(text('When to say it', ['bold'])), p('To shop staff, hosts and anyone who helps. Among friends, just arigatō.'))],
   });
   note('demo-card-excuse', at(8, 21, 41), doc(p('すみません'), p('More: ', web('Etiquette in Japan', 'https://en.wikipedia.org/wiki/Etiquette_in_Japan'))), [travel], '', personal, { pages: [doc(p(text('Excuse me / sorry', ['bold'])), p('sumimasen: to get attention, or to apologise'))] });
-  note('demo-card-where', at(8, 21, 42), doc(p('駅はどこですか？'), photo('station', 'Kyoto Station platform')), [travel], '', personal, { pages: [doc(p(text('Where is the station?', ['bold'])), p('eki wa doko desu ka'), photo('map', 'The way from the hotel'))] });
+  note('demo-card-where', at(8, 21, 42), doc(p('駅はどこですか？'), shot('station', 'Kyoto Station platform', { days: 10, hour: 18, minute: 40, zone: '+09:00', camera: { ...iphone, exposure: 1 / 60, iso: 400 }, place: { lat: 34.9858, lng: 135.7588 } })), [travel], '', personal, { pages: [doc(p(text('Where is the station?', ['bold'])), p('eki wa doko desu ka'), photo('map', 'The way from the hotel'))] });
   // Five photos of every shape (4:3, a 3:1 panorama, 3:4, square, 16:9): one more than a bubble shows, so the last
   // says +1.
   note(
@@ -535,12 +561,13 @@ export async function seed() {
     at(6, 18, 0),
     doc(
       p('Weekend at the coast. Low tide at 4, and the pier lit up after dark.'),
-      photo('coast-sunset', 'Sunset over the sea'),
+      shot('coast-sunset', 'Sunset over the sea', { days: 7, hour: 19, minute: 48, zone: '+01:00', camera: { ...fuji, exposure: 1 / 250 }, place: { lat: 50.7155, lng: -1.9872 } }),
       video('waves', 960, 540),
       photo('coast-panorama', 'The beach end to end'),
-      photo('coast-lighthouse', 'The lighthouse'),
+      // Taken with no place: the camera had no fix.
+      shot('coast-lighthouse', 'The lighthouse', { days: 7, hour: 15, minute: 5, zone: '+01:00', camera: { ...fuji, exposure: 1 / 1000, f: 5.6 } }),
       photo('coast-umbrella', 'Our umbrella from the dunes'),
-      photo('coast-pier', 'The pier at night'),
+      shot('coast-pier', 'The pier at night', { days: 6, hour: 21, minute: 30, zone: '+01:00', camera: { ...fuji, exposure: 2.5, iso: 800 }, place: { lat: 50.7165, lng: -1.8749 } }),
     ),
     [travel],
   );

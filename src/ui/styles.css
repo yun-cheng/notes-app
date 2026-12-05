@@ -1325,8 +1325,38 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__caption-title { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .viewer__caption-day { flex: none; color: rgb(255 255 255 / 70%); }
 .viewer__caption svg { flex: none; }
+/* Details (since 2026-12-05): (i) beside ×, opening a panel at the right on a computer, the photo making room for it,
+   and a sheet from the foot on a phone, over the photo. */
+.viewer__info-btn { position: fixed; z-index: 1; top: calc(12px + env(safe-area-inset-top)); right: 64px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
+.viewer__info-btn:hover, .viewer__close:hover, .viewer__nav:hover { background: rgb(255 255 255 / 24%); }
+.viewer__info-btn.is-on { background: #fff; color: #111; }
+.viewer__info { position: fixed; z-index: 2; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; padding: 16px 20px calc(20px + env(safe-area-inset-bottom)); background: #1c1c1e; color: #fff; font-size: 14px; line-height: 1.4; cursor: auto; }
+.viewer__info-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: -4px; }
+.viewer__info-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.viewer__info-close { display: grid; place-items: center; width: 36px; height: 36px; margin-right: -8px; border: 0; border-radius: 50%; background: none; color: #fff; cursor: pointer; }
+.viewer__info-close:hover { background: rgb(255 255 255 / 12%); }
+.viewer__info-row { display: grid; grid-template-columns: 18px 1fr; gap: 14px; align-items: start; }
+.viewer__info-row > svg { margin-top: 1px; color: rgb(255 255 255 / 70%); }
+.viewer__info-name { overflow-wrap: anywhere; }
+.viewer__info-sub { color: rgb(255 255 255 / 65%); font-size: 13px; overflow-wrap: anywhere; }
+a.viewer__info-sub { color: #8ab4f8; text-decoration: none; }
+a.viewer__info-sub:hover { text-decoration: underline; }
+.viewer__info-download { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; }
+@media (min-width: 860px) {
+  .viewer__info { top: 0; right: 0; bottom: 0; width: 340px; border-left: 1px solid rgb(255 255 255 / 10%); }
+  .viewer--info { padding-right: 340px; box-sizing: border-box; }
+  .viewer--info .viewer__img { max-width: calc(100vw - 372px); }
+  .viewer--info .viewer__close { right: 352px; }
+  .viewer--info .viewer__info-btn { right: 404px; }
+  .viewer--info .viewer__nav--next { right: 352px; }
+  .viewer--info .viewer__strip { right: 340px; }
+  .viewer--info .viewer__count, .viewer--info .viewer__fit { left: calc(50% - 170px); }
+}
+@media (max-width: 859px) {
+  .viewer__info { left: 0; right: 0; bottom: 0; max-height: 60dvh; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px rgb(0 0 0 / 40%); }
+}
 /* On a phone the caption takes the top beside ×, and Fit goes under it. */
-@media (max-width: 599px) { .viewer__caption { max-width: calc(100vw - 80px); } .viewer:has(.viewer__caption) .viewer__fit { top: calc(56px + env(safe-area-inset-top)); } }
+@media (max-width: 599px) { .viewer__caption { max-width: calc(100vw - 132px); } .viewer:has(.viewer__caption) .viewer__fit { top: calc(56px + env(safe-area-inset-top)); } }
 
 /* The Photos page: every photo whole, placed by `layoutPhotos` in rows that fill the width. */
 .page:has(> .photos) { max-width: 1200px; }

@@ -1,0 +1,77 @@
+import { formatLocation, locationMapUrl, type PhotoFacts } from '../domain/content';
+import { exposureLine, megapixels, takenLabel } from '../domain/photoInfo';
+import { fileSize } from '../photos/service';
+import { cameraName } from '../photos/exif';
+import { useFileActions } from './files';
+import { Icon } from './Icon';
+
+/**
+ * A photo's details beside it full screen, as a photo library's Info panel (since 2026-12-05): when it was taken on
+ * its camera's clock, its original's name, size and pixels, the camera and how it was set, where it was taken (when
+ * its space keeps that), and Download original. A photo added before photos kept their details says so.
+ */
+export function PhotoInfo({ facts, onClose }: { facts: PhotoFacts | undefined; onClose: () => void }) {
+  const save = useFileActions();
+  const { taken, place, camera, original } = facts ?? {};
+  const when = taken ? takenLabel(taken) : null;
+  const settings = camera ? exposureLine(camera) : '';
+  const name = camera ? cameraName(camera) : undefined;
+  return (
+    <aside className="viewer__info" aria-label="Details">
+      <div className="viewer__info-head">
+        <h2>Details</h2>
+        <button type="button" className="viewer__info-close" aria-label="Close details" onClick={onClose}>
+          <Icon name="close" size={18} />
+        </button>
+      </div>
+      {when && (
+        <div className="viewer__info-row">
+          <Icon name="calendar" size={18} />
+          <div>
+            <div>{when.day}</div>
+            <div className="viewer__info-sub">{[when.time, when.zone].filter(Boolean).join(' · ')}</div>
+          </div>
+        </div>
+      )}
+      {original && (
+        <div className="viewer__info-row">
+          <Icon name="image" size={18} />
+          <div>
+            <div className="viewer__info-name">{original.name}</div>
+            <div className="viewer__info-sub">
+              {[original.width && original.height ? megapixels(original.width, original.height) : null, original.width && original.height ? `${original.width} × ${original.height}` : null, fileSize(original.size)].filter(Boolean).join(' · ')}
+            </div>
+          </div>
+        </div>
+      )}
+      {(name || settings || camera?.lens) && (
+        <div className="viewer__info-row">
+          <Icon name="aperture" size={18} />
+          <div>
+            {name && <div>{name}</div>}
+            {settings && <div className="viewer__info-sub">{settings}</div>}
+            {camera?.lens && <div className="viewer__info-sub">{camera.lens}</div>}
+          </div>
+        </div>
+      )}
+      {place && (
+        <div className="viewer__info-row">
+          <Icon name="location" size={18} />
+          <div>
+            <div>{formatLocation(place)}</div>
+            <a className="viewer__info-sub" href={locationMapUrl(place)} target="_blank" rel="noreferrer">
+              Open in Maps
+            </a>
+          </div>
+        </div>
+      )}
+      {!when && !original && !name && !place && <p className="viewer__info-sub">This photo says nothing more of itself: it was added before photos kept their details, or its file had none.</p>}
+      {original && (
+        <button type="button" className="btn viewer__info-download" onClick={() => void save({ id: original.id, name: original.name, mime: original.mime, size: original.size }, true)}>
+          <Icon name="download" size={16} />
+          Download original
+        </button>
+      )}
+    </aside>
+  );
+}

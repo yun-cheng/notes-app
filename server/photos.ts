@@ -31,7 +31,9 @@ export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 /** The most one piece of an upload carries. Drive takes each but the last in multiples of 256 KB. */
 export const MAX_PIECE_BYTES = 16 * 1024 * 1024;
-const largest = (mime: string) => (mime.startsWith('video/') ? MAX_VIDEO_BYTES : MAX_FILE_BYTES);
+/** A photo's original, kept as it came beside the copy shown (since 2026-12-05): a camera's RAW fits. */
+export const MAX_ORIGINAL_BYTES = 200 * 1024 * 1024;
+const largest = (mime: string) => (mime.startsWith('video/') ? MAX_VIDEO_BYTES : mime.startsWith('image/') ? MAX_ORIGINAL_BYTES : MAX_FILE_BYTES);
 /**
  * What sealing adds to a photo or file in an encrypted vault (`src/crypto/attachmentSeal.ts`): its header, and 16
  * bytes a MiB. The server can't tell a sealed video from a sealed file, so either may be as big as a video.

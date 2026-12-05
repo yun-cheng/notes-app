@@ -55,6 +55,22 @@ describe('resealing a vault’s photos and files', () => {
     ]);
   });
 
+  it('copies a photo’s original with it, and lets go of one that can’t be had', async () => {
+    const original = (id: string) => ({ id, name: 'IMG_1.HEIC', mime: 'image/heic', size: 40, width: 4032, height: 3024 });
+    const shot = (id: string) => ({ type: 'photo', attrs: { id, taken: '2024-05-03T14:22:10', original: original(`${id}-original`) } });
+    const card = note('n1', 'Day', { vaultId: 'diary', content: doc(shot('p1'), shot('p2')) });
+    const t = setup([card], [stored('p1'), stored('p1-original', { name: 'IMG_1.HEIC' }), stored('p2'), stored('p2-original')], [], ['p2-original']);
+    await resealVaults(t.deps, [{ vaultId: 'diary', seal: true }]);
+    expect(t.copies).toContainEqual(['p1-original', 'new-1-original', true, { file: true, mime: 'image/heic', name: 'IMG_1.HEIC', width: 4032, height: 3024 }]);
+    expect(t.updates[0][1].content).toEqual(
+      doc(
+        { type: 'photo', attrs: { id: 'new-1', taken: '2024-05-03T14:22:10', original: original('new-1-original') } },
+        { type: 'photo', attrs: { id: 'new-2', taken: '2024-05-03T14:22:10', original: null } },
+      ),
+    );
+    expect(t.replaced).toContainEqual({ id: 'p2-original', by: null });
+  });
+
   it('opens sealed ones when a vault stops being encrypted, and says which it couldn’t do', async () => {
     const card = note('n1', 'Day', { vaultId: 'diary', content: doc(photo('p1'), photo('p2'), photo('p3'), photo('p4')) });
     const kept = (id: string): PhotoRecord => ({ id, vaultId: 'diary', blob: new Blob([]), mime: 'application/octet-stream', width: null, height: null, sealed: 1, uploaded: 0, addedAt: 0 });

@@ -1,3 +1,5 @@
+import type { PhotoFacts } from '../domain/content';
+
 /** A photo, or a file attached as it is, kept on this device: one added here waiting to upload, or one fetched to show. */
 export interface PhotoRecord {
   id: string;
@@ -58,6 +60,15 @@ export interface PreparedPhoto {
   mime: string;
   width: number | null;
   height: number | null;
+  /** The size in pixels of the picture it was made from, when that was shrunk. */
+  source?: { width: number; height: number };
+}
+
+/** What's read from a photo's file, and how where it was taken is taken out of it (`src/photos/exif.ts`). */
+export interface PhotoInspector {
+  read(blob: Blob): Promise<PhotoFacts>;
+  /** The file without where it was taken, or null when that couldn't be taken out. */
+  clean(blob: Blob): Promise<Blob | null>;
 }
 
 export class MemoryPhotoStore implements PhotoStore {

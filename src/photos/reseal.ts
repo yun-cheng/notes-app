@@ -1,6 +1,6 @@
 import type { SealedFacts } from '../crypto/attachmentSeal';
 import type { StoredAttachment } from '../domain/attachments';
-import { fileAttachments, photoIds, posterId, storedPages, walk, type FileInfo } from '../domain/content';
+import { fileAttachments, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoOriginal } from '../domain/content';
 import type { Card, JSONNode } from '../domain/types';
 import type { CardPatch } from '../storage/journal';
 import type { PhotoRecord } from './types';
@@ -29,17 +29,25 @@ export interface ResealDeps {
   newId?: () => string;
 }
 
-/** The photos and files the vault's cards hold, each once: a file with what its block says of it, a photo with nothing. */
-function heldIn(cards: Card[]): Map<string, FileInfo | null> {
+/**
+ * The photos and files the vault's cards hold, each once: a file with what its block says of it, a photo with
+ * nothing; and each photo's original, by the photo's ID.
+ */
+function heldIn(cards: Card[]): { held: Map<string, FileInfo | null>; originals: Map<string, PhotoOriginal> } {
   const held = new Map<string, FileInfo | null>();
+  const originals = new Map<string, PhotoOriginal>();
   for (const card of cards) {
     if (card.type === 'tag') continue;
     for (const page of [card.content, ...storedPages(card)]) {
       for (const id of photoIds(page)) if (!held.has(id)) held.set(id, null);
       for (const file of fileAttachments(page)) if (!held.has(file.id)) held.set(file.id, file);
+      walk(page, (n) => {
+        const original = n.type === 'photo' && typeof n.attrs?.id === 'string' ? photoFacts(n.attrs).original : undefined;
+        if (original && !originals.has(n.attrs!.id as string)) originals.set(n.attrs!.id as string, original);
+      });
     }
   }
-  return held;
+  return { held, originals };
 }
 
 /** A document with each photo and file in `renamed` holding its copy instead; a still that couldn't be copied (null) is dropped. */
@@ -50,6 +58,11 @@ export function withCopies(doc: JSONNode, renamed: ReadonlyMap<string, string | 
     const by = typeof n.attrs.id === 'string' ? renamed.get(n.attrs.id) : undefined;
     if (by) n.attrs = { ...n.attrs, id: by };
     if (n.type === 'file' && typeof n.attrs.poster === 'string' && renamed.has(n.attrs.poster)) n.attrs = { ...n.attrs, poster: renamed.get(n.attrs.poster) ?? null };
+    const original = n.type === 'photo' ? (n.attrs.original as { id?: unknown } | null | undefined) : null;
+    if (original && typeof original.id === 'string' && renamed.has(original.id)) {
+      const to = renamed.get(original.id);
+      n.attrs = { ...n.attrs, original: to ? { ...original, id: to } : null };
+    }
   });
   return copy;
 }
@@ -83,17 +96,17 @@ export async function resealVaults(deps: ResealDeps, vaults: { vaultId: string; 
   let stored: Map<string, StoredAttachment> | null = null;
   for (const { vaultId, seal } of vaults) {
     const cards = all.filter((c) => c.vaultId === vaultId);
-    const held = heldIn(cards);
+    const { held, originals } = heldIn(cards);
     if (!held.size) continue;
     stored ??= new Map((await deps.stored()).map((a) => [a.id, a]));
-    const done = await resealOne(deps, cards, held, stored, vaultId, seal);
+    const done = await resealOne(deps, cards, held, originals, stored, vaultId, seal);
     left.failed += done.failed;
     left.unknown += done.unknown;
   }
   return left;
 }
 
-async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, FileInfo | null>, stored: ReadonlyMap<string, StoredAttachment>, vaultId: string, seal: boolean): Promise<ResealLeft> {
+async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, FileInfo | null>, originals: ReadonlyMap<string, PhotoOriginal>, stored: ReadonlyMap<string, StoredAttachment>, vaultId: string, seal: boolean): Promise<ResealLeft> {
   /** Whether it needs copying; null when that can't be told now. */
   const wrong = async (id: string): Promise<boolean | null> => {
     const local = await deps.local(id);
@@ -120,6 +133,12 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     renamed.set(id, by);
     // A video's still goes with it, under the copy's own still's ID.
     if (file?.poster) renamed.set(file.poster, (await deps.copyAs(file.poster, posterId(by), vaultId, seal, { file: false })) ? posterId(by) : null);
+    // A photo's original too, under the copy's own original's ID; one that can't be had now is let go with the old.
+    const original = file ? undefined : originals.get(id);
+    if (original) {
+      const facts = { file: true, mime: original.mime, name: original.name, width: original.width, height: original.height };
+      renamed.set(original.id, (await deps.copyAs(original.id, originalId(by), vaultId, seal, facts)) ? originalId(by) : null);
+    }
   }
   if (!renamed.size) return left;
   // Copying can take minutes (a long video), so each card changes from what it holds then, with any edit made meanwhile.

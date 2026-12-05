@@ -21,7 +21,7 @@ import { isStack, stackPlan } from '../domain/stacks';
 import { useCanChangeVaults, VaultChoices } from './VaultChoices';
 import { useTakeOut } from './useStacking';
 import { useLocation, useNavigate } from 'react-router';
-import { displayTitle, textToDoc, type FileInfo } from '../domain/content';
+import { displayTitle, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
 import { useFileActions } from './files';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';
@@ -96,7 +96,7 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
           <Shield>
             {photo ? (
               <ContextMenu at={at} label="Photo" onClose={() => setAt(null)}>
-                <PhotoItems id={photo} onClose={() => setAt(null)} />
+                <PhotoItems id={photo} original={photoFactsIn([card.content, ...storedPages(card)], photo).original} onClose={() => setAt(null)} />
               </ContextMenu>
             ) : link ? (
               <ContextMenu at={at} label="Link" onClose={() => setAt(null)}>
@@ -216,14 +216,20 @@ export const photoAt = (target: EventTarget | null): string | null =>
   (target instanceof Element ? target.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId : null) || null;
 
 /** A photo right-clicked: copy it, to paste as a picture, or share it by its Google Drive link. */
-export function PhotoItems({ id, onClose }: { id: string; onClose: () => void }) {
+export function PhotoItems({ id, original, onClose }: { id: string; original?: PhotoOriginal; onClose: () => void }) {
   const copyPhoto = useCopyPhoto();
+  const save = useFileActions();
   return (
     <>
       <div className="style-menu__group">
         <Item icon="copy" onClick={() => (onClose(), copyPhoto(id))}>
           Copy photo
         </Item>
+        {original && (
+          <Item icon="download" onClick={() => (onClose(), void save({ id: original.id, name: original.name, mime: original.mime, size: original.size }, true))}>
+            Download original
+          </Item>
+        )}
       </div>
       <DriveLinkItems id={id} noun="photo" onClose={onClose} />
     </>

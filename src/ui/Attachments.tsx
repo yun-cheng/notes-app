@@ -1,7 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
-import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media } from '../domain/content';
+import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts } from '../domain/content';
+import { PhotoInfo } from './PhotoInfo';
 import type { Card } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { usePhotoUrl } from './editor/photo';
@@ -20,6 +21,9 @@ import { withTranscript } from '../domain/voice';
 
 /** The videos among photos and videos, by ID, for the viewer to play. */
 export const videosIn = (items: readonly Media[]): ReadonlyMap<string, FileInfo> => new Map(items.flatMap((m) => (m.video ? [[m.id, m.video] as const] : [])));
+
+/** What the photos among them say of themselves, by ID, for the viewer's details. */
+export const factsIn = (items: readonly Media[]): ReadonlyMap<string, PhotoFacts> => new Map(items.flatMap((m) => (m.facts ? [[m.id, m.facts] as const] : [])));
 
 /** "3 photos", "1 video", "2 photos and 1 video". */
 export function mediaCount(items: readonly Media[]): string {
@@ -107,7 +111,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
         <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />
       ))}
       {links.length > MAX_LINKS && <span className="attachments__more">and {links.length - MAX_LINKS} more links</span>}
-      {viewing !== null && <PhotoViewer ids={photos.map((m) => m.id)} videos={videosIn(photos)} start={viewing} onClose={() => setViewing(null)} />}
+      {viewing !== null && <PhotoViewer ids={photos.map((m) => m.id)} videos={videosIn(photos)} facts={factsIn(photos)} start={viewing} onClose={() => setViewing(null)} />}
       {photoMenu && <PhotoMenu id={photoMenu.id} video={photoMenu.video} at={photoMenu.at} onClose={() => setPhotoMenu(null)} />}
     </div>
   );
@@ -174,6 +178,7 @@ export function LinkCard({ url, preview: allowed, compact = false, address = fal
 export function PhotoViewer({
   ids,
   videos,
+  facts,
   start,
   onClose,
   caption,
@@ -181,6 +186,8 @@ export function PhotoViewer({
 }: {
   ids: string[];
   videos?: ReadonlyMap<string, FileInfo>;
+  /** What each photo says of itself, for its details (Info, or I) and to zoom into its original. */
+  facts?: ReadonlyMap<string, PhotoFacts>;
   start: number;
   onClose: () => void;
   caption?: (at: number) => ReactNode;
@@ -194,6 +201,10 @@ export function PhotoViewer({
   const { url, state } = usePhotoUrl(video ? '' : ids[at]);
   const step = (d: number) => setAt((i) => (i + d + ids.length) % ids.length);
   const zoom = usePhotoZoom(ids[at]);
+  const shown = video ? undefined : facts?.get(ids[at]);
+  const [info, setInfo] = useState(() => infoOpen());
+  const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
+  const full = useOriginalWhenZoomed(ids[at], shown?.original?.id, zoom.zoom.scale > 1);
   const copyPhoto = useCopyPhoto();
   const [menu, setMenu] = useState<Point | null>(null);
 
@@ -210,6 +221,7 @@ export function PhotoViewer({
       else if (e.key === '+' || e.key === '=') zoom.zoomIn();
       else if (e.key === '-') zoom.zoomOut();
       else if (e.key === '0') zoom.fit();
+      else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleInfo();
       else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
         // The photo alone: not the entries picked under the viewer too.
         e.preventDefault();
@@ -223,7 +235,7 @@ export function PhotoViewer({
   });
 
   return (
-    <div ref={zoom.area} className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}`} role="dialog" aria-label={video ? 'Video' : 'Photo'} {...backdrop}>
+    <div ref={zoom.area} className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info && !video ? ' viewer--info' : ''}`} role="dialog" aria-label={video ? 'Video' : 'Photo'} {...backdrop}>
       {video ? (
         <span
           className="viewer__video"
@@ -241,7 +253,7 @@ export function PhotoViewer({
       ) : url ? (
         <img
           className="viewer__img"
-          src={url}
+          src={full ?? url}
           alt={`Photo ${at + 1} of ${ids.length}`}
           {...zoom.image}
           onContextMenu={(e) => {
@@ -282,20 +294,26 @@ export function PhotoViewer({
           </div>
         </>
       )}
+      {!video && (
+        <button type="button" className={`viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
+          <Icon name="info" />
+        </button>
+      )}
       <button type="button" className="viewer__close" aria-label="Close" onClick={onClose}>
         ×
       </button>
-      {menu && <PhotoMenu id={ids[at]} video={video} at={menu} onClose={() => setMenu(null)} />}
+      {info && !video && <PhotoInfo facts={shown} onClose={toggleInfo} />}
+      {menu && <PhotoMenu id={ids[at]} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
 
 /** A photo's own menu, on a right-click: copy it; or a video's, to download it. */
-function PhotoMenu({ id, video, at, onClose }: { id: string; video?: FileInfo; at: Point; onClose: () => void }) {
+function PhotoMenu({ id, video, facts, at, onClose }: { id: string; video?: FileInfo; facts?: PhotoFacts; at: Point; onClose: () => void }) {
   return createPortal(
     <Shield>
       <ContextMenu at={at} label={video ? 'Video' : 'Photo'} onClose={onClose}>
-        {video ? <VideoItems video={video} onClose={onClose} /> : <PhotoItems id={id} onClose={onClose} />}
+        {video ? <VideoItems video={video} onClose={onClose} /> : <PhotoItems id={id} original={facts?.original} onClose={onClose} />}
       </ContextMenu>
     </Shield>,
     document.body,
@@ -328,4 +346,49 @@ function StripThumb({ id, video, label, current, onPick }: { id: string; video?:
 function StripImage({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 240);
   return url ? <img src={url} alt="" draggable={false} /> : <Icon name="image" size={16} />;
+}
+
+const INFO_KEY = 'notes-app:photo-info';
+/** Whether the details were open when last shown, on this device, as a photo library keeps them. */
+function infoOpen(): boolean {
+  try {
+    return localStorage.getItem(INFO_KEY) === '1' && window.matchMedia('(min-width: 860px)').matches;
+  } catch {
+    return false;
+  }
+}
+function rememberInfo(open: boolean) {
+  try {
+    localStorage.setItem(INFO_KEY, open ? '1' : '0');
+  } catch {
+    // Not kept: it opens closed next time.
+  }
+}
+
+/**
+ * The photo's original, to show in the copy's place once zoomed in, as a photo library loads the full photo then:
+ * from the server as it is (the browser keeps it), or opened here when sealed. Shown only once it's loaded, and
+ * never when this browser can't draw it (a HEIC outside Safari, a RAW), which leaves the copy.
+ */
+function useOriginalWhenZoomed(id: string, originalId: string | undefined, zoomed: boolean): string | null {
+  const { photos } = useServices();
+  const [loaded, setLoaded] = useState<{ id: string; url: string } | null>(null);
+  const want = zoomed && !!originalId;
+  useEffect(() => {
+    if (!want || !originalId || loaded?.id === originalId) return;
+    let live = true;
+    void photos.playAddress(originalId).then(
+      (url) => {
+        if (!url || !live) return;
+        const img = new Image();
+        img.onload = () => live && setLoaded({ id: originalId, url });
+        img.src = url;
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [want, originalId, loaded, photos]);
+  return loaded && loaded.id === originalId && id ? loaded.url : null;
 }

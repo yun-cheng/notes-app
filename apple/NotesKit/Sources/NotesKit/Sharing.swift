@@ -340,11 +340,11 @@ public enum AttachmentSweep {
         public var holders: [String: Holder] = [:]
     }
 
-    /// The photos and files a card holds, on every page, a video's still too.
+    /// The photos and files a card holds, on every page, a video's still and a photo's original too.
     public static func held(_ card: Card) -> [(id: String, name: String?)] {
         guard card.isEntry else { return [] }
         return ([card.content] + card.morePages).flatMap { page in
-            Doc.photoIds(page).map { ($0, nil) } + Doc.files(page).flatMap { f in [(f.id, Optional(f.name))] + (f.poster.map { [($0, nil)] } ?? []) }
+            Doc.photoIds(page).map { ($0, nil) } + Doc.photoOriginalIds(page).map { ($0, nil) } + Doc.files(page).flatMap { f in [(f.id, Optional(f.name))] + (f.poster.map { [($0, nil)] } ?? []) }
         }
     }
 

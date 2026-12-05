@@ -33,5 +33,5 @@ export async function preparePhoto(file: Blob): Promise<PreparedPhoto> {
   bitmap.close();
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', QUALITY));
   if (!blob) throw new Error("That photo couldn't be prepared.");
-  return { blob, mime: 'image/jpeg', width: w, height: h };
+  return { blob, mime: 'image/jpeg', width: w, height: h, source: { width, height } };
 }

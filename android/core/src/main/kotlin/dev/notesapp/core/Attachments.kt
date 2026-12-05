@@ -58,11 +58,11 @@ object AttachmentSweep {
         val holders: Map<String, Holder> = emptyMap(),
     )
 
-    /** The photos and files a card holds, on every page, a video's still too. */
+    /** The photos and files a card holds, on every page, a video's still and a photo's original too. */
     fun held(card: Card): List<Pair<String, String?>> {
         if (!card.isEntry) return emptyList()
         return (listOf(card.content) + card.morePages).flatMap { page ->
-            Doc.photoIds(page).map { it to null } + Doc.files(page).flatMap { f -> listOf(f.id to f.name) + listOfNotNull(f.poster?.let { it to null }) }
+            Doc.photoIds(page).map { it to null } + Doc.photoOriginalIds(page).map { it to null } + Doc.files(page).flatMap { f -> listOf(f.id to f.name) + listOfNotNull(f.poster?.let { it to null }) }
         }
     }
 

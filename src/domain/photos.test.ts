@@ -28,6 +28,17 @@ describe('photoDays', () => {
       ['m2', 'morning'],
     ]);
   });
+  it('puts a photo that says when it was taken on that day, among the others by the moment', () => {
+    const shot = (id: string, taken: string): JSONNode => ({ type: 'photo', attrs: { id, taken } });
+    const trip = note('trip', '', { createdAt: at('2026-11-20'), content: doc(shot('kyoto', '2024-05-03T14:22:10+09:00'), photo('today'), shot('kyoto2', '2024-05-03T09:00:00+09:00')) });
+    const later = note('later', '', { createdAt: at('2024-05-03', 23), content: doc(photo('late')) });
+    const days = photoDays([trip, later]);
+    expect(days.map((d) => [d.day, d.items.map((i) => i.id)])).toEqual([
+      ['2026-11-20', ['today']],
+      ['2024-05-03', ['late', 'kyoto', 'kyoto2']],
+    ]);
+  });
+
   it('shows videos among the photos, in the order their entry has them, and no other file', () => {
     const video = { type: 'file', attrs: { id: 'v', name: 'a.mp4', mime: 'video/mp4', duration: 4 } };
     const pdf = { type: 'file', attrs: { id: 'f', name: 'a.pdf', mime: 'application/pdf' } };

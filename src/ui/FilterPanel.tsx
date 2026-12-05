@@ -828,7 +828,8 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
  */
 export function SpaceMenu({ vault }: { vault: Vault }) {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
+  const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
   // Where in the space this is: one of its places is ticked.
   const settingsPath = `/vault/${encodeURIComponent(vault.id)}`;
   const here = pathname === ARCHIVE_PATH ? 'archive' : pathname === TRASH_PATH ? 'trash' : pathname === '/history' ? 'history' : pathname === settingsPath ? 'settings' : null;
@@ -843,8 +844,9 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
     close();
     if (place === here) return;
     // From the space itself, marked so its back arrow steps back to it (`SpaceBack`); from one of its places to
-    // another, an ordinary step, whose arrow goes to the space instead.
-    afterClosing(() => void navigate(to, { state: { fromSpace: !here } }));
+    // another, in that one's place, so back (the arrow or the browser's) still goes straight to the space (the
+    // owner's call). Only once the menu's own back entry is off, or the replacing would take the space's place.
+    afterClosing(() => void navigate(to, { state: { fromSpace: here ? fromSpace : true }, replace: !!here }));
   };
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {
     const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__list button')];

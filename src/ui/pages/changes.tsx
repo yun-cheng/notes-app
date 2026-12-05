@@ -12,7 +12,7 @@ import { useCards, useToday } from '../../state/CardsContext';
 import type { ChangeRow } from '../../storage/repository';
 import { Empty, Page } from '../components';
 import { Diff } from '../Diff';
-import { FilterBar, useJournalFilter } from '../FilterPanel';
+import { FilterBar, useJournalFilter, useSpacePlaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { cardPath, historyPath, sheetState, versionsPath } from '../paths';
 import { MOD, REDO_KEYS } from '../Shortcuts';
@@ -75,6 +75,7 @@ export function ChangesPage() {
   const today = useToday();
   const filter = useJournalFilter();
   const filtered = isFiltered(filter);
+  const title = useSpacePlaceTitle(filter, 'History');
   const rows = useChanges();
   const synced = useSyncedChanges();
   const canRevert = useCanRevert();
@@ -159,7 +160,7 @@ export function ChangesPage() {
 
   return (
     <Page
-      title="History"
+      title={title}
       actions={actions}
       below={<FilterBar filter={filter} />}
     >

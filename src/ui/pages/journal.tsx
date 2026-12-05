@@ -11,7 +11,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
-import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
+import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenu, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { useAccount } from '../../auth/AuthContext';
 import { Avatar } from '../Avatar';
 import { AccountTab } from './SettingsPage';
@@ -252,6 +252,7 @@ function JournalStream() {
       </button>
     </>
   );
+  const archiveTitle = useSpacePlaceTitle(filter, 'Archive');
   const actions = (
     <>
       {search.button}
@@ -265,7 +266,9 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
-      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && <VaultNotifyButton vault={vault} />}
+      {vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && <VaultNotifyButton vault={vault} />}
+      {/* A space's own: its Archive, Trash, History and settings. */}
+      {vault && !filter.archived && !filter.template && <SpaceMenu vault={vault} />}
     </>
   );
 
@@ -279,7 +282,7 @@ function JournalStream() {
             {selecting
               ? `${selection.ids.length} selected`
               : filter.archived
-                ? 'Archive'
+                ? archiveTitle
                 : filter.template
                   ? 'Templates'
                   : vault
@@ -293,7 +296,7 @@ function JournalStream() {
                           ? whenLabel(filter.when, today)
                           : 'Journal'}
             {count}
-            {!selecting && vault && (vault.members ?? 1) > 1 && (
+            {!selecting && vault && !filter.archived && (vault.members ?? 1) > 1 && (
               <Link className="page__members" to={`/vault/${encodeURIComponent(vault.id)}`} title="Shared space · Manage people & notifications">
                 {vault.members} members
               </Link>

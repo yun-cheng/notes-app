@@ -10,8 +10,8 @@ export const entryPath = (id: string) => `/journal/${id}`;
 /** The journal, narrowed by a filter. Archived entries are a page of their own, the Archive, filtered the same way. */
 export function journalPath(filter: StreamFilter): string {
   const page = filter.archived ? ARCHIVE_PATH : '/journal';
-  // A list is a space's or across them by what it narrows to, so it has no `across`.
-  const query = filterParams({ ...filter, archived: undefined, across: undefined }).toString();
+  // A list is a space's or across them by what it narrows to, so it has no `across`; the Archive, a place, may.
+  const query = filterParams({ ...filter, archived: undefined, across: filter.archived ? filter.across : undefined }).toString();
   return query ? `${page}?${query}` : page;
 }
 
@@ -31,14 +31,14 @@ export function trashPath(filter: StreamFilter): string {
 }
 
 /** The parts of a filter the Trash takes. */
-export const trashFilter = (filter: StreamFilter): StreamFilter => ({ ...filter, sort: undefined, board: undefined, archived: undefined, template: undefined, across: undefined });
+export const trashFilter = (filter: StreamFilter): StreamFilter => ({ ...filter, sort: undefined, board: undefined, archived: undefined, template: undefined });
 
 /** The journal's Templates filter, where templates are kept, written and filtered like any entry. */
 export const TEMPLATES_PATH = '/journal?template=1';
 
 /** The history of changes, narrowed the way the journal is. */
 export function historyPath(filter: StreamFilter): string {
-  const query = filterParams({ ...filter, across: undefined }).toString();
+  const query = filterParams(filter).toString();
   return query ? `/history?${query}` : '/history';
 }
 

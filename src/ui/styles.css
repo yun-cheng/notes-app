@@ -163,6 +163,7 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .pick-menu .pick-menu__list > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
 .pick-menu .pick-menu__list > button.tint > svg { color: var(--tint); }
 .pick-menu__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-menu__count { margin-left: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* A section's heading: small grey words on a whole row; one holding more than it shows opens the whole of it, saying how many. */
 .pick-menu .pick-menu__head { display: flex; align-items: stretch; min-height: var(--row); padding: 0; }
 .pick-menu .pick-menu__head:not(:has(> button)) { align-items: center; padding: 0 10px; }

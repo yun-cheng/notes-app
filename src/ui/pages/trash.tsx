@@ -6,7 +6,7 @@ import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { entries, useEntryActions } from '../entryActions';
-import { FilterBar, useJournalFilter } from '../FilterPanel';
+import { FilterBar, useJournalFilter, useSpacePlaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { SelectionProvider, useSelectionState, type Selection } from '../selection';
 import { MOD } from '../Shortcuts';
@@ -28,6 +28,7 @@ export function TrashPage() {
   const heldThere = !!useSyncExternalStore(attachments.subscribe, attachments.getState).trash?.length;
   const today = useToday();
   const filter = useJournalFilter();
+  const title = useSpacePlaceTitle(filter, 'Trash');
   const canRestore = useCanRestore();
   const { restore, copy } = useEntryActions();
 
@@ -53,7 +54,7 @@ export function TrashPage() {
           ownPlace={items.length > 0}
           title={
             <>
-              {selection.selecting ? `${selection.ids.length} selected` : 'Trash'}
+              {selection.selecting ? `${selection.ids.length} selected` : title}
               {shown.length > 0 && (
                 <span className="page__count" title={entries(shown.length)}>
                   {selection.selecting ? `of ${items.length}` : shown.length}

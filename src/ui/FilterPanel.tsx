@@ -173,7 +173,10 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
   // A space's own journal is that space, not a filter on it, and so are its other layouts (the calendar, the
   // timeline, Photos, Links and Files, titled by it): no Space chip, and Clear all keeps to it. Picking a space on
   // one of them across spaces goes into that space's, as picking it in the list of spaces does.
-  const inSpace = (pathname === '/journal' || ((dated || onLibrary) && !filter.across)) && !!filter.vaultId;
+  // So are its Archive, Trash and History, opened from its ⋯ menu (`SpaceMenu`). The same pages from More are across
+  // spaces (`across`), their Space chip narrowing them.
+  const place = dated || onLibrary || onArchive || onTrash || onHistory;
+  const inSpace = (pathname === '/journal' || (place && !filter.across)) && !!filter.vaultId;
   // The calendar's todos are all todos, so its status is no second chip.
   const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived') && !(inSpace && p.part === 'vaultId'));
   // One choice in a chip's menu, and its first, Any…, that takes the filter off.
@@ -274,7 +277,7 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
           icon: locked.has(v.id) ? 'lock' : (v.members ?? 1) > 1 ? 'comment' : 'vault',
           checked: filter.vaultId === v.id,
           // Picked here, it narrows the layout across spaces, which keeps its chip, rather than going into the space.
-          next: { ...filter, vaultId: v.id, across: dated || onLibrary || undefined },
+          next: { ...filter, vaultId: v.id, across: place || undefined },
         }),
       ),
   ];
@@ -777,6 +780,91 @@ export function useSpaceTitle(filter: StreamFilter, own: string): string {
   return name ?? own;
 }
 
+/** A place's title: "Work · Archive" for a space's own, opened from its ⋯ menu, and the place's name across spaces. */
+export function useSpacePlaceTitle(filter: StreamFilter, place: string): string {
+  const name = useSpaceTitle(filter, '');
+  return name ? `${name} · ${place}` : place;
+}
+
+/**
+ * A space's ⋯, in its title bar: what else of the space there is, a step away (the owner's call, 2026-12-05): its
+ * Archive and Trash, with how many each holds, its History, and its settings. Each opens that space's own, titled
+ * by it and with no Space chip, and back comes back to the space. A popover on a computer, a sheet on a phone, as
+ * the filters' menus are. More has the same places across every space.
+ */
+export function SpaceMenu({ vault }: { vault: Vault }) {
+  const { latest } = useServices();
+  const navigate = useNavigate();
+  const popover = usePopover<HTMLSpanElement>();
+  const [sheet, setSheet] = useState(false);
+  const shown = !!popover.open || sheet;
+  const close = () => {
+    popover.close();
+    setSheet(false);
+  };
+  const go = (to: string) => {
+    close();
+    void navigate(to);
+  };
+  const onKeys = (e: KeyboardEvent<HTMLElement>) => {
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.pick-menu__list button')];
+    const at = rows.indexOf(document.activeElement as HTMLElement);
+    const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    rows[Math.max(0, Math.min(rows.length - 1, at + step))]?.focus();
+  };
+  let archived = 0;
+  let trashed = 0;
+  if (shown) {
+    const { index } = latest();
+    for (const c of index.live) if (c.vaultId === vault.id && c.archived && !c.template && (c.type === 'note' || c.type === 'todo')) archived++;
+    for (const c of index.trash) if (c.vaultId === vault.id) trashed++;
+  }
+  const row = (icon: IconName, label: string, to: string, count?: number) => (
+    <button type="button" role="menuitem" onClick={() => go(to)}>
+      <Icon name={icon} size={14} />
+      <span className="pick-menu__name">{label}</span>
+      {!!count && <span className="pick-menu__count">{count}</span>}
+    </button>
+  );
+  const body = (
+    <>
+      <span className="style-menu__group pick-menu__list">
+        {row('archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }), archived)}
+        {row('trash', 'Trash', trashPath({ vaultId: vault.id }), trashed)}
+        {row('history', 'History', historyPath({ vaultId: vault.id }))}
+      </span>
+      <span className="style-menu__group pick-menu__list">{row('settings', 'Space settings', `/vault/${encodeURIComponent(vault.id)}`)}</span>
+    </>
+  );
+  return (
+    <span ref={popover.root} className="space-menu">
+      <button
+        type="button"
+        className="icon-btn"
+        aria-haspopup="menu"
+        aria-expanded={shown}
+        aria-label={`More in ${vault.name}`}
+        title="Archive, Trash, History and settings"
+        onClick={(e) => (window.matchMedia(PHONE).matches ? setSheet(true) : popover.toggle(e))}
+      >
+        <Icon name="more" />
+      </button>
+      {popover.open && (
+        <span className="style-menu filter-chip__menu pick-menu" style={popover.fixedStyle(200, true)} role="menu" aria-label={vault.name} onKeyDown={onKeys}>
+          {body}
+        </span>
+      )}
+      {sheet && (
+        <PickSheet title={vault.name} label={vault.name} onClose={close} onKeys={onKeys} onEscape={close}>
+          {body}
+        </PickSheet>
+      )}
+    </span>
+  );
+}
+
 /** The layout a page is, from its address. */
 export function layoutOf(pathname: string, filter: StreamFilter): Layout {
   if (pathname === '/calendar' || pathname === '/timeline') return pathname === '/calendar' ? 'calendar' : 'timeline';
@@ -914,6 +1002,8 @@ export const FilterPanel = memo(function FilterPanel({
   const onHistory = pathname === '/history';
   const onDated = isDatedPage(pathname);
   const onLibrary = isLibraryPage(pathname);
+  // On a place across spaces (from More), rather than a space's own (from its ⋯ menu).
+  const across = !!filter.across || !filter.vaultId;
   const path = useFilterPath();
 
   // In the sheet over a page (`onPick`), a tag narrows the page in its place, so it's no step back of its own; a view
@@ -960,7 +1050,7 @@ export const FilterPanel = memo(function FilterPanel({
           <nav aria-label="More">
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
             {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
-            {link('history', 'History', historyPath(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), onHistory, 'history')}
+            {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? filter : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
             {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}
             {link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}
@@ -969,8 +1059,8 @@ export const FilterPanel = memo(function FilterPanel({
             {link('links', 'Links', libraryPath(LINKS_PATH, { across: true }), pathname === LINKS_PATH && !!filter.across, 'link')}
             {link('files', 'Files', libraryPath(FILES_PATH, { across: true }), pathname === FILES_PATH && !!filter.across, 'file')}
             {/* Put away, and thrown away: each a page of its own, out of the journal. */}
-            {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true }), onArchive && !filter.tagId && !filter.vaultId, 'archive', archivedCount || undefined)}
-            {link('trash', 'Trash', TRASH_PATH, pathname === TRASH_PATH && !filter.tagId && !filter.vaultId, 'trash', trashCount || undefined)}
+            {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true, across: true }), onArchive && across, 'archive', archivedCount || undefined)}
+            {link('trash', 'Trash', trashPath({ across: true }), pathname === TRASH_PATH && across, 'trash', trashCount || undefined)}
           </nav>
         )}
 

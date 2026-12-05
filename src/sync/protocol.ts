@@ -99,6 +99,8 @@ export interface AiAppsResponse {
   apps: ConnectedApp[];
   /** Default AI access for open vaults owned by this account. Missing on older servers. */
   default_access?: AiAccess;
+  /** Whether AI apps may change this account's settings (the few they're let). Missing on older servers. */
+  settings?: boolean;
 }
 
 export interface PullResponse {

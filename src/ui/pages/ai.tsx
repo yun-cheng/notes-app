@@ -6,7 +6,7 @@ import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards } from '../../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
-import { answerOAuth, disconnectAiApp, fetchAiApps, fetchOAuthClient } from '../../sync/http';
+import { answerOAuth, disconnectAiApp, fetchAiApps, fetchOAuthClient, updateAiSettingsAllowed } from '../../sync/http';
 import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
 import type { ConnectedApp } from '../../sync/protocol';
 import { Empty, Section } from '../components';
@@ -127,6 +127,8 @@ export function AiAppsSection() {
   const [apps, setApps] = useState<ConnectedApp[] | null>(null);
   const [defaultAccess, setDefaultAccess] = useState<AiAccess | null>(null);
   const [savingDefault, setSavingDefault] = useState(false);
+  // Whether AI apps may change settings: off unless turned on, read from the server (null until it says).
+  const [settingsAllowed, setSettingsAllowed] = useState<boolean | null>(null);
   const [filter, setFilter] = useState('');
   const [offline, setOffline] = useState(false);
 
@@ -140,6 +142,7 @@ export function AiAppsSection() {
       (res) => {
         setApps(res.apps);
         setDefaultAccess(res.default_access);
+        setSettingsAllowed(res.settings);
         void repo.setMeta(AI_DEFAULT_ACCESS_KEY, res.default_access);
       },
       () => setOffline(true),
@@ -157,6 +160,17 @@ export function AiAppsSection() {
       toast("That change couldn't be saved.");
     } finally {
       setSavingDefault(false);
+    }
+  };
+
+  const allowSettings = async (on: boolean) => {
+    setSettingsAllowed(on);
+    try {
+      await updateAiSettingsAllowed(on);
+      toast(on ? 'AI apps may change settings' : 'AI apps may no longer change settings');
+    } catch {
+      setSettingsAllowed(!on);
+      toast('Connect to the internet to change this.');
     }
   };
 
@@ -218,6 +232,19 @@ export function AiAppsSection() {
         </label>
         <p className="prose-note">
           Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.
+        </p>
+      </div>
+
+      {/* Off unless turned on (since 2026-12-05): what they may change, and what never, said where it's allowed. */}
+      <div className="ai-field vault-gap">
+        <label className="check-row">
+          <input type="checkbox" checked={!!settingsAllowed} disabled={settingsAllowed === null} onChange={(e) => void allowSettings(e.target.checked)} />
+          <span>Let AI apps change settings</span>
+        </label>
+        <p className="prose-note">
+          In spaces they may read and write: a space’s name, description, rules and archiving (where you’re its owner or an admin), your notifications for it, and
+          pinning it; and your default for shared spaces’ notifications. Never AI access, PINs, encryption, hidden spaces or people. Each change is kept in your{' '}
+          <Link to="/history?settings=1">settings history</Link>, marked with the app, and can be changed back there.
         </p>
       </div>
 

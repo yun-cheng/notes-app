@@ -137,10 +137,13 @@ export const fetchOAuthClient = (clientId: string, redirectUri: string) =>
 export const answerOAuth = async (params: Record<string, string>, approve: boolean) =>
   (await request<{ redirect: string }>('/oauth/authorize', { method: 'POST', body: JSON.stringify({ ...params, approve }) })).redirect;
 
-export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; default_access: AiAccess }> => {
+export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; default_access: AiAccess; settings: boolean }> => {
   const res = await request<AiAppsResponse>('/ai/apps');
-  return { apps: res.apps, default_access: res.default_access ?? 'off' };
+  return { apps: res.apps, default_access: res.default_access ?? 'off', settings: !!res.settings };
 };
+
+/** Whether AI apps may change this account's settings. */
+export const updateAiSettingsAllowed = (settings: boolean) => request<{ settings: boolean }>('/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings }) });
 
 /** What was changed in settings: a space's with this member's own there, or (no space) all of this account's. */
 export const fetchSettingsHistory = (vaultId?: string) =>

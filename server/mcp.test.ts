@@ -43,6 +43,34 @@ async function world(access: 'off' | 'read' | 'write' = 'write') {
 }
 
 describe('MCP server', () => {
+  it('changes only the settings it may, once the user allows it, each kept as the app’s in the settings history', async () => {
+    const { ann, tool, patch, call } = await world('write');
+    // Not until allowed.
+    const refused = await tool('update_space_settings', { vault_id: ann.vault, name: 'Home base' });
+    expect(refused.error).toBe(true);
+    expect(refused.text).toContain('Let AI apps change settings');
+    expect((await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true }) }, ann.cookie)).status).toBe(200);
+    expect((await (await call('/api/ai/apps', {}, ann.cookie)).json()) as { settings: boolean }).toMatchObject({ settings: true });
+
+    expect((await tool('update_space_settings', { vault_id: ann.vault, name: 'Home base', archive_done_days: 7 })).error).toBe(false);
+    expect((await tool('set_space_notifications', { vault_id: ann.vault, mode: 'off' })).error).toBe(false);
+    expect((await tool('pin_space', { vault_id: ann.vault })).error).toBe(false);
+    expect((await tool('set_notification_default', { mode: 'replies' })).error).toBe(false);
+    expect((await tool('get_space_settings', { vault_id: ann.vault })).text).toContain('Home base');
+    // A space open to read only isn't the app's to change, nor one closed to it.
+    await patch(ann.vault, { ai_access: 'read' });
+    expect((await tool('pin_space', { vault_id: ann.vault, pinned: false })).text).toContain('read only');
+    // No tool reaches AI access, locks or people.
+    const { result } = (await (await call('/api/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }), headers: { authorization: `Bearer ${(await connectAi(call, ann.cookie, 'Lister')).access_token}` } })).json()) as { result: { tools: { name: string; inputSchema: { properties?: object } }[] } };
+    const schemas = JSON.stringify(result.tools.map((t) => t.inputSchema));
+    for (const word of ['ai_access', '"pin"', 'encryption', 'members']) expect(schemas).not.toContain(word);
+
+    const history = ((await (await call('/api/settings-history', {}, ann.cookie)).json()) as { changes: { field: string; via: string | null }[] }).changes;
+    const byApp = history.filter((c) => c.via);
+    expect(byApp.map((c) => c.field).sort()).toEqual(['archiveDoneDays', 'name', 'notify', 'notify_default', 'pinned']);
+    expect(byApp.every((c) => c.via === 'Claude')).toBe(true);
+  });
+
   it('negotiates a protocol version and lists tools', async () => {
     const { rpc } = await world();
     const init = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'x', version: '1' } });

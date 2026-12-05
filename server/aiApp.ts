@@ -16,6 +16,7 @@ import {
   revokeGrant,
 } from './oauth';
 import { getAiDefaultAccess, setAiDefaultAccess } from './vaults';
+import { accountChange, logSettings } from './settingsLog';
 
 const origin = (c: Context) => new URL(c.req.url).origin;
 
@@ -170,15 +171,27 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
 
   app.get('/ai/apps', async (c) => {
     const userId = c.get('user').id;
-    const [apps, default_access] = await Promise.all([listGrants(c.env.DB, userId), getAiDefaultAccess(c.env.DB, userId)]);
-    return c.json({ apps, default_access });
+    const [apps, default_access, settings] = await Promise.all([
+      listGrants(c.env.DB, userId),
+      getAiDefaultAccess(c.env.DB, userId),
+      c.env.DB.prepare(`SELECT ai_settings FROM users WHERE id = ?`).bind(userId).first<{ ai_settings: number }>(),
+    ]);
+    return c.json({ apps, default_access, settings: !!settings?.ai_settings });
   });
 
+  /** The account's AI defaults: access for open spaces, and whether AI apps may change settings (off unless turned on). */
   app.patch('/ai/settings', async (c) => {
-    const body = await c.req.json<{ default_access?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ default_access?: unknown; settings?: unknown }>().catch(() => null);
+    const userId = c.get('user').id;
+    if (typeof body?.settings === 'boolean') {
+      const row = await c.env.DB.prepare(`SELECT ai_settings FROM users WHERE id = ?`).bind(userId).first<{ ai_settings: number }>();
+      await c.env.DB.prepare(`UPDATE users SET ai_settings = ? WHERE id = ?`).bind(body.settings ? 1 : 0, userId).run();
+      await logSettings(c.env.DB, { id: userId }, now(), [accountChange(userId, 'ai_settings', !!row?.ai_settings, body.settings)]);
+      if (body.default_access === undefined) return c.json({ settings: body.settings });
+    }
     const access = body?.default_access;
     if (access !== 'off' && access !== 'read' && access !== 'write') return c.json({ error: 'Choose off, read or write' }, 400);
-    const vaults = await setAiDefaultAccess(c.env.DB, c.get('user').id, access as AiAccess);
+    const vaults = await setAiDefaultAccess(c.env.DB, userId, access as AiAccess, { id: userId }, now());
     return c.json({ default_access: access, vaults });
   });
 

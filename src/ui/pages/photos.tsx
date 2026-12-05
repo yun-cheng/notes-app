@@ -5,7 +5,11 @@ import { relativeDay } from '../../domain/dates';
 import { useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
 import { isFiltered } from '../../domain/stream';
-import { useToday } from '../../state/CardsContext';
+import { isPureMedia } from '../../domain/mediaEntry';
+import { count as plural } from '../../domain/plural';
+import { useServices, useToday } from '../../state/CardsContext';
+import { usePermissions } from '../viewOnly';
+import { useUndo } from '../useUndo';
 import { factsIn, mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
@@ -68,6 +72,9 @@ const sizes = (width: number) =>
  * The bar on top then copies one, or downloads or shares all of them. Escape stops.
  */
 export function PhotosPage() {
+  const { repo } = useServices();
+  const may = usePermissions();
+  const { said } = useUndo();
   const today = useToday();
   const { filter, days: found } = useLibrary(photoDays, { byItemDay: true });
   // A day's heading picks the days to show, as in the journal.
@@ -232,6 +239,15 @@ export function PhotosPage() {
   const entries = new Set(all.map((i) => i.card.id)).size;
   const videos = useMemo(() => videosIn(all), [all]);
   const facts = useMemo(() => factsIn(all), [all]);
+  const canTrashChosen = selecting && chosen.every((item) => isPureMedia(item.card) && may(item.card).edit);
+  const trashItems = (items: readonly PhotoItem[]) => {
+    const ids = [...new Set(items.filter((i) => isPureMedia(i.card) && may(i.card).edit).map((i) => i.card.id))];
+    if (!ids.length) return;
+    const action = repo.action();
+    for (const id of ids) void repo.setDeleted(id, true);
+    clear();
+    said(ids.length === 1 ? 'Moved to Trash' : `Moved ${plural(ids.length, 'item')} to Trash`, action);
+  };
   let n = 0;
   return (
     <Page
@@ -264,6 +280,11 @@ export function PhotosPage() {
             <button type="button" className="icon-btn" aria-label="Download" title={chosen.length === 1 ? 'Download' : 'Download, in a zip'} onClick={() => void act.download(chosen)}>
               <Icon name="download" />
             </button>
+            {canTrashChosen && (
+              <button type="button" className="icon-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => trashItems(chosen)}>
+                <Icon name="trash" />
+              </button>
+            )}
           </>
         ) : (
           <>
@@ -365,7 +386,21 @@ export function PhotosPage() {
         </div>
       )}
       {viewing !== null && (
-        <PhotoViewer ids={order} videos={videos} facts={facts} start={viewing} onClose={() => setViewing(null)} caption={caption} onMenu={(at, point) => setMenu({ at, point })} />
+        <PhotoViewer
+          ids={order}
+          videos={videos}
+          facts={facts}
+          start={viewing}
+          onClose={() => setViewing(null)}
+          caption={caption}
+          onMenu={(at, point) => setMenu({ at, point })}
+          canTrash={(at) => !!all[at] && isPureMedia(all[at].card) && may(all[at].card).edit}
+          onTrash={(at) => {
+            if (!all[at]) return;
+            trashItems([all[at]]);
+            if (all.length <= 1) setViewing(null);
+          }}
+        />
       )}
       {menu && all[menu.at] && (
         <HeldMenu

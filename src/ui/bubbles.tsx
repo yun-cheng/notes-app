@@ -16,7 +16,14 @@ import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
-import { Attachments } from './Attachments';
+import { Attachments, factsIn, PhotoViewer, videosIn } from './Attachments';
+import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
+import type { StreamItem } from '../domain/stream';
+import { withTranscript } from '../domain/voice';
+import { usePhotoUrl } from './editor/photo';
+import { FileChip } from './files';
+import { VideoMark, VideoStill } from './video';
+import { VoiceMessage } from './voice';
 import { colorClass } from './EntryStyle';
 import { useSelectable, useSelection } from './selection';
 import { writeClipboard } from './entryActions';
@@ -36,10 +43,23 @@ import { openStacks } from './useStacking';
 import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
 import { UseTemplate } from './EntrySheet';
 
-/** The circle beside an entry that picks it: shown on hover, and always while picking. */
-export function PickCircle({ id }: { id: string }) {
+/** The circle beside an entry (or grouped media batch) that picks it: shown on hover, and always while picking. */
+export function PickCircle({ id }: { id: string | string[] }) {
   const selection = useSelection()!;
-  const on = selection.has(id);
+  const ids = Array.isArray(id) ? id : [id];
+  const on = ids.length > 0 && ids.every((x) => selection.has(x));
+  const toggle = (range: boolean) => {
+    if (ids.length === 1) {
+      selection.toggle(ids[0], range);
+      return;
+    }
+    if (on) {
+      for (const x of ids) if (selection.has(x)) selection.toggle(x);
+    } else {
+      if (range) selection.toggle(ids[0], true);
+      selection.setMany(ids, true);
+    }
+  };
   return (
     <button
       type="button"
@@ -47,7 +67,7 @@ export function PickCircle({ id }: { id: string }) {
       aria-pressed={on}
       aria-label={on ? 'Unselect' : 'Select'}
       title="Select (Shift-click for a range)"
-      onClick={(e) => selection.toggle(id, e.shiftKey)}
+      onClick={(e) => toggle(e.shiftKey)}
     >
       {on && <Icon name="check" size={14} />}
     </button>
@@ -127,6 +147,7 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
   if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
   if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
+  if (isPureMedia(card)) return <MediaBubble card={card} at={at} mine={mine} grouped={grouped} />;
   return <NoteBubble note={card} at={at} mine={mine} grouped={grouped} />;
 });
 
@@ -729,6 +750,313 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       {menu.view}
     </div>
   );
+}
+
+const NO_FOLD: Fold = { long: false, folded: false, toggle: () => undefined };
+const ONE_PAGE: Pager = { pages: [], count: 1, at: 0, went: '', steps: 0, step: () => undefined };
+
+function MediaPhoto({ id, ratio }: { id: string; ratio?: number }) {
+  const { url } = usePhotoUrl(id, 1200);
+  const clamped = ratio ? Math.max(0.55, Math.min(2.2, ratio)) : undefined;
+  return url ? (
+    <img src={url} alt="" loading="lazy" draggable={false} style={clamped ? { aspectRatio: String(clamped) } : undefined} />
+  ) : (
+    <span className="media-bubble__empty" style={clamped ? { aspectRatio: String(clamped) } : undefined}>
+      <Icon name="image" size={24} />
+    </span>
+  );
+}
+
+/**
+ * A pure photo, video, voice or file entry in the stream (since 2026-12-06): rendered as a frameless media bubble
+ * (like Telegram or WhatsApp) with optional caption below, opening its viewer directly on tap while right-click opens
+ * its entry menu (edit caption & tags, share, move, trash).
+ */
+function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
+  const { repo } = useServices();
+  const may = usePermissions();
+  const { said } = useUndo();
+  const trashed = useInTrash();
+  const selection = useSelection();
+  const openSheet = useOpen(card);
+  const chat = useContext(StreamChatContext);
+  const payload = useMemo(() => pureMediaPayload(card), [card]);
+  const caption = useMemo(() => mediaCaption(card), [card]);
+  const [viewing, setViewing] = useState(false);
+
+  const menu = useEntryMenu(card, {
+    open: openSheet,
+    reply: chat ? () => chat.reply(card) : undefined,
+  });
+  const selected = selection?.has(card.id) ?? false;
+
+  if (!payload) return <NoteBubble note={card} at={at} mine={mine} grouped={grouped} />;
+
+  const trashPhoto = () => {
+    const action = repo.action();
+    void repo.setDeleted(card.id, true);
+    setViewing(false);
+    said('Moved to Trash', action);
+  };
+
+  if (payload.kind === 'photo' || payload.kind === 'video') {
+    const item = payload.media;
+    const isVid = payload.kind === 'video';
+    const onActivate = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
+      if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
+        selection?.toggle(card.id, e.shiftKey);
+        return;
+      }
+      setViewing(true);
+    };
+    return (
+      <div
+        className={`bubble bubble--media bubble--media-visual${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+        role="article"
+        tabIndex={0}
+        aria-current={selected || undefined}
+        onContextMenu={menu.onContextMenu}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (trashed) selection?.toggle(card.id);
+            else setViewing(true);
+          } else if (e.key === ' ') {
+            e.preventDefault();
+            selection?.toggle(card.id);
+          }
+        }}
+      >
+        <div className="media-bubble__top">
+          <BubbleTop card={card} mine={mine} grouped={grouped} />
+        </div>
+        <button
+          type="button"
+          className={`media-bubble__frame${isVid ? ' media-bubble__frame--video' : ''}`}
+          aria-label={caption || (isVid ? `Play ${payload.file.name}` : 'Open photo')}
+          onClick={onActivate}
+        >
+          {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={item.id} ratio={item.ratio} />}
+          {isVid && <VideoMark duration={payload.file.duration} />}
+        </button>
+        <div className="media-bubble__foot">
+          {caption && (
+            <p className="media-bubble__caption">
+              <LinkedText text={caption} />
+            </p>
+          )}
+          <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
+        </div>
+        {menu.view}
+        {viewing && (
+          <PhotoViewer
+            ids={[item.id]}
+            videos={videosIn([item])}
+            facts={factsIn([item])}
+            start={0}
+            onClose={() => setViewing(false)}
+            canTrash={() => !trashed && may(card).edit}
+            onTrash={trashPhoto}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (payload.kind === 'audio') {
+    return (
+      <div
+        className={`bubble bubble--media bubble--media-audio${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+        role="article"
+        tabIndex={0}
+        aria-current={selected || undefined}
+        onClick={(e) => {
+          if (e.target instanceof Element && e.target.closest('button, a, input, [role="slider"]')) return;
+          if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) selection?.toggle(card.id, e.shiftKey);
+        }}
+        onContextMenu={menu.onContextMenu}
+      >
+        <BubbleTop card={card} mine={mine} grouped={grouped} />
+        <VoiceMessage
+          file={payload.file}
+          vaultId={card.vaultId}
+          onTranscript={(words) => void repo.update(card.id, { content: withTranscript(card.content, payload.file.id, words) })}
+        />
+        {caption && (
+          <p className="media-bubble__caption">
+            <LinkedText text={caption} />
+          </p>
+        )}
+        <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
+        {menu.view}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`bubble bubble--media bubble--media-file${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+      role="article"
+      tabIndex={0}
+      aria-current={selected || undefined}
+      onClick={(e) => {
+        if (e.target instanceof Element && e.target.closest('button, a')) return;
+        if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) selection?.toggle(card.id, e.shiftKey);
+      }}
+      onContextMenu={menu.onContextMenu}
+    >
+      <BubbleTop card={card} mine={mine} grouped={grouped} />
+      <FileChip file={payload.file} vaultId={card.vaultId} />
+      {caption && (
+        <p className="media-bubble__caption">
+          <LinkedText text={caption} />
+        </p>
+      )}
+      <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
+      {menu.view}
+    </div>
+  );
+}
+
+const MAX_COLLAGE = 6;
+
+/**
+ * Multiple pure photo/video entries sent together in one batch, rendered as a single Telegram/WhatsApp-style collage
+ * bubble in the stream while every photo remains its own independent entry (trashable, editable and movable on its own).
+ */
+export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, grouped }: { items: StreamItem[]; mine?: boolean; grouped?: boolean }) {
+  const { repo } = useServices();
+  const may = usePermissions();
+  const { said } = useUndo();
+  const trashed = useInTrash();
+  const selection = useSelection();
+  const lead = items[0].card as NoteCard;
+  const openLead = useOpen(lead);
+  const chat = useContext(StreamChatContext);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const [menuCard, setMenuCard] = useState<NoteCard>(lead);
+
+  const entries = useMemo(
+    () =>
+      items.flatMap((it) => {
+        const p = pureMediaPayload(it.card);
+        return p && (p.kind === 'photo' || p.kind === 'video') ? [{ item: it, card: it.card as NoteCard, media: p.media, video: p.kind === 'video' ? p.file : undefined }] : [];
+      }),
+    [items],
+  );
+  const allMedia = useMemo(() => entries.map((e) => e.media), [entries]);
+  const caption = useMemo(() => entries.map((e) => mediaCaption(e.card)).find(Boolean) ?? '', [entries]);
+  const openMenuCard = useOpen(menuCard);
+  const menu = useEntryMenu(menuCard, {
+    open: openMenuCard,
+    reply: chat ? () => chat.reply(lead) : undefined,
+  });
+
+  if (!entries.length) return null;
+
+  const selected = selection ? entries.every((e) => selection.has(e.card.id)) : false;
+  const toggleAll = (range = false) => {
+    if (!selection) return;
+    const ids = entries.map((e) => e.card.id);
+    if (selected) {
+      for (const id of ids) if (selection.has(id)) selection.toggle(id);
+    } else {
+      if (range && ids.length) selection.toggle(ids[0], true);
+      selection.setMany(ids, true);
+    }
+  };
+
+  const visible = entries.slice(0, MAX_COLLAGE);
+  const extra = entries.length - MAX_COLLAGE;
+  const layoutCount = Math.min(entries.length, MAX_COLLAGE);
+
+  return (
+    <div
+      className={`bubble bubble--media bubble--media-visual bubble--media-batch${mine ? ' bubble--mine' : ''}${colorClass(lead)}${selected ? ' is-selected' : ''}`}
+      role="article"
+      tabIndex={0}
+      aria-current={selected || undefined}
+      onContextMenu={(e) => {
+        setMenuCard(lead);
+        menu.onContextMenu(e);
+      }}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (trashed) toggleAll();
+          else setViewing(0);
+        } else if (e.key === ' ') {
+          e.preventDefault();
+          toggleAll();
+        }
+      }}
+    >
+      <div className="media-bubble__top">
+        <BubbleTop card={lead} mine={mine} grouped={grouped} />
+      </div>
+      <div className={`media-collage media-collage--${layoutCount}`}>
+        {visible.map((entry, i) => (
+          <button
+            key={entry.card.id}
+            type="button"
+            className={`media-collage__tile${entry.video ? ' is-video' : ''}${selection?.has(entry.card.id) ? ' is-selected' : ''}`}
+            data-entry-id={entry.card.id}
+            aria-label={entry.video ? `Play video ${i + 1} of ${entries.length}` : `Open photo ${i + 1} of ${entries.length}`}
+            onClick={(e) => {
+              if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
+                selection?.toggle(entry.card.id, e.shiftKey);
+                return;
+              }
+              setViewing(i);
+            }}
+            onContextMenu={(e) => {
+              e.stopPropagation();
+              setMenuCard(entry.card);
+              menu.onContextMenu(e);
+            }}
+          >
+            {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={entry.media.id} />}
+            {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
+            {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
+          </button>
+        ))}
+      </div>
+      <div className="media-bubble__foot">
+        {caption && (
+          <p className="media-bubble__caption" onDoubleClick={() => openLead(true)}>
+            <LinkedText text={caption} />
+          </p>
+        )}
+        <BubbleMeta card={lead} at={items[items.length - 1].at} fold={NO_FOLD} pager={ONE_PAGE} />
+      </div>
+      {menu.view}
+      {viewing !== null && (
+        <PhotoViewer
+          ids={entries.map((e) => e.media.id)}
+          videos={videosIn(allMedia)}
+          facts={factsIn(allMedia)}
+          start={viewing}
+          onClose={() => setViewing(null)}
+          canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).edit}
+          onTrash={(idx) => {
+            const target = entries[idx]?.card;
+            if (!target) return;
+            const action = repo.action();
+            void repo.setDeleted(target.id, true);
+            if (entries.length <= 1) setViewing(null);
+            said('Moved to Trash', action);
+          }}
+        />
+      )}
+    </div>
+  );
+});
+
+function CollageThumb({ id }: { id: string }) {
+  const { url } = usePhotoUrl(id, 800);
+  return url ? <img src={url} alt="" loading="lazy" draggable={false} /> : <span className="thumb__empty"><Icon name="image" size={18} /></span>;
 }
 
 type Entry = NoteCard | TodoCard;

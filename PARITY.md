@@ -57,6 +57,7 @@ _Last checked 2026-12-03._
 | Code: indents kept, syntax-colored by language, the language named, a copy button | ✅ (C) | ✅ (C) | ✅ (T) | T/C |
 | A template shows Use it | ✅ | ✅ | ✅ | C |
 | Photos under the bubble, whole, in rows; the last of five says +N | ✅ | ✅ | ✅ | T |
+| Pure photo, video, voice and file entries (since 2026-12-06): sending media directly (with optional short caption) creates frameless media bubbles (tapping opens the viewer directly; multiple photos/videos sent together split into independent entries sharing a batch ID and render as one collage bubble in the stream); individual pure photo/video entries can be trashed directly from the viewer or Photos selection bar with Undo | ❌ waiting for the web's to be final (render as regular notes with inline attachments) | ❌ waiting | ❌ waiting | C |
 | Files as chips with size and type; open, share and download | ✅ | ✅ | ✅ | C |
 | Link previews as cards, one line or off | ✅ | ✅ | ✅ | T |
 | Reactions under the entry with counts; press one to add or take off yours | ✅ | ✅ | ✅ | T |

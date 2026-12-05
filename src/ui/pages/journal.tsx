@@ -32,8 +32,9 @@ import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
 import { foldStacks, stacksOf } from '../../domain/stacks';
+import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
-import { EntryBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
+import { EntryBubble, MediaBatchBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { markVaultSeen } from '../vaultSeen';
 
 
@@ -551,23 +552,40 @@ export function Stream({
           ) : (
             <p className="stream__day">{label(day)}</p>
           )}
-          {dayItems.map((item, i) => {
-            const prev = i > 0 ? dayItems[i - 1] : undefined;
-            const mine = chatRoom && item.card.author?.id === accountId;
-            const grouped =
-              !!item.card.author &&
-              prev?.card.author?.id === item.card.author.id &&
-              Math.abs(item.at - prev.at) <= 5 * 60_000;
-            return (
-              <div key={item.card.id} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
-                <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={item.card.id} data-rail-at={at++}>
-                  {selection && <PickCircle id={item.card.id} />}
-                  <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
-                  <Attachments card={item.card} />
+          {(() => {
+            const units = groupMediaBatches(dayItems, at);
+            at += dayItems.length;
+            return units.map((unit, u) => {
+              const firstItem = unit.kind === 'batch' ? unit.items[0] : unit.item;
+              const prevUnit = u > 0 ? units[u - 1] : undefined;
+              const prev = prevUnit ? (prevUnit.kind === 'batch' ? prevUnit.items[prevUnit.items.length - 1] : prevUnit.item) : undefined;
+              const mine = chatRoom && firstItem.card.author?.id === accountId;
+              const grouped =
+                !!firstItem.card.author &&
+                prev?.card.author?.id === firstItem.card.author.id &&
+                Math.abs(firstItem.at - prev.at) <= 5 * 60_000;
+              if (unit.kind === 'batch') {
+                return (
+                  <div key={`batch:${unit.batch}:${firstItem.card.id}`} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
+                    <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={firstItem.card.id} data-rail-at={unit.start}>
+                      {selection && <PickCircle id={unit.items.map((x) => x.card.id)} />}
+                      <MediaBatchBubble items={unit.items} mine={mine} grouped={grouped} />
+                    </div>
+                  </div>
+                );
+              }
+              const item = unit.item;
+              return (
+                <div key={item.card.id} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
+                  <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
+                    {selection && <PickCircle id={item.card.id} />}
+                    <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
+                    <Attachments card={item.card} />
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            });
+          })()}
         </section>
       ))}
       {after}

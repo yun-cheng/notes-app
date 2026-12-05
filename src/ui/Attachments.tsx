@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { isPureMedia } from '../domain/mediaEntry';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
 import { PhotoInfo } from './PhotoInfo';
 import type { Card } from '../domain/types';
@@ -62,7 +63,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
   const [viewing, setViewing] = useState<number | null>(null);
   // A photo right-clicked: a menu to copy it, or a video's to download it. (The entry's own menu is the bubble's, beside these.)
   const [photoMenu, setPhotoMenu] = useState<{ id: string; video?: FileInfo; at: Point } | null>(null);
-  if (!photos.length && !voices.length && !files.length && !links.length) return null;
+  if (isPureMedia(card) || (!photos.length && !voices.length && !files.length && !links.length)) return null;
   const extra = photos.length - MAX_PHOTOS;
 
   return (
@@ -184,6 +185,8 @@ export function PhotoViewer({
   onClose,
   caption,
   onMenu,
+  canTrash,
+  onTrash,
 }: {
   ids: string[];
   videos?: ReadonlyMap<string, FileInfo>;
@@ -193,21 +196,30 @@ export function PhotoViewer({
   onClose: () => void;
   caption?: (at: number) => ReactNode;
   onMenu?: (at: number, point: Point) => void;
+  /** Whether the photo at `at` can be moved to Trash directly from the viewer (a pure media entry the user may edit). */
+  canTrash?: (at: number) => boolean;
+  onTrash?: (at: number) => void;
 }) {
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
-  const [at, setAt] = useState(start);
-  const video = videos?.get(ids[at]);
+  const [rawAt, setAt] = useState(start);
+  const at = ids.length ? Math.min(rawAt, ids.length - 1) : 0;
+  useEffect(() => {
+    if (!ids.length) onClose();
+  }, [ids.length, onClose]);
+  const currentId = ids[at] ?? '';
+  const video = videos?.get(currentId);
   // A video isn't fetched whole: it plays a range at a time.
-  const { url, state } = usePhotoUrl(video ? '' : ids[at]);
-  const step = (d: number) => setAt((i) => (i + d + ids.length) % ids.length);
-  const zoom = usePhotoZoom(ids[at]);
-  const shown = facts?.get(ids[at]);
+  const { url, state } = usePhotoUrl(video || !currentId ? '' : currentId);
+  const step = (d: number) => ids.length && setAt((i) => (Math.min(i, ids.length - 1) + d + ids.length) % ids.length);
+  const zoom = usePhotoZoom(currentId);
+  const shown = facts?.get(currentId);
   const [info, setInfo] = useState(() => infoOpen());
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
-  const full = useOriginalWhenZoomed(ids[at], video ? undefined : shown?.original, zoom.zoom.scale > 1);
+  const full = useOriginalWhenZoomed(currentId, video ? undefined : shown?.original, zoom.zoom.scale > 1);
   const copyPhoto = useCopyPhoto();
   const [menu, setMenu] = useState<Point | null>(null);
+  const trashable = !!ids.length && !!onTrash && !!canTrash?.(at);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -234,6 +246,8 @@ export function PhotoViewer({
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   });
+
+  if (!ids.length) return null;
 
   return (
     <div ref={zoom.area} className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info ? ' viewer--info' : ''}`} role="dialog" aria-label={video ? 'Video' : 'Photo'} {...backdrop}>
@@ -295,14 +309,19 @@ export function PhotoViewer({
           </div>
         </>
       )}
+      {trashable && (
+        <button type="button" className="viewer__trash-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => onTrash(at)}>
+          <Icon name="trash" />
+        </button>
+      )}
       <button type="button" className={`viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
         <Icon name="info" />
       </button>
       <button type="button" className="viewer__close" aria-label="Close" onClick={onClose}>
         ×
       </button>
-      {info && <PhotoInfo id={ids[at]} facts={shown} video={video} onClose={toggleInfo} />}
-      {menu && <PhotoMenu id={ids[at]} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
+      {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} onClose={toggleInfo} />}
+      {menu && currentId && <PhotoMenu id={currentId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }

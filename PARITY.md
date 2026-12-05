@@ -160,6 +160,7 @@ _Last checked 2026-12-03._
 |---|---|---|---|---|
 | Board: drag cards between columns and within one (a finger by the card's grip), scrolling near the sides; add a card in a column | ✅ | ✅ | ✅ | T |
 | Calendar: a month with bars for spans, a todo dragged to another day (with a mouse; the web can't drag there with a finger either), the day's list below | ✅ | ✅ | ⚠️ no dragging on a tablet | C |
+| The calendar's month (the timeline's weeks) heads the page, with Today and ‹ › at the row's end, at every width; the title bar has only the page's name, the space's or Calendar / Timeline (since 2026-12-05; before, the month in the title and Today and ‹ › in the bar) | ❌ waiting for the web's to be final | ❌ waiting for the web's to be final | ❌ waiting for the web's to be final | T |
 | Timeline: bars dragged or stretched | ✅ | ✅ | ✅ | C |
 | Calendar on a phone: counts per day, Today, the day's todos and Written this day | ➖ | ✅ | ✅ | T |
 | Search: words across notes, todos and tags | ✅ | ✅ | ✅ | T |

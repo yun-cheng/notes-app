@@ -71,38 +71,24 @@ export function useDatedTodos(filter: StreamFilter): Span[] {
 }
 
 /**
- * Paging through months or weeks, with Today. It sits in the title bar, except on a narrow phone, where the bar
- * has no room for it beside the title: there it's a row of its own under the bar, naming what's shown. Both are
- * rendered (`head` in the bar's actions, `row` at the top of the page), and the screen's width picks one.
+ * Paging through months or weeks, with Today: a row at the top of the page, naming what's shown at its start, as a
+ * calendar app heads its month, with Today and ‹ › at its end (since 2026-12-05; before, Today and ‹ › sat in the
+ * title bar, the month in its title, and only a narrow phone had the row). The title bar is left to the page's name.
  */
 export function dateNav({ label, earlier, later, onEarlier, onLater, onToday }: { label: string; earlier: string; later: string; onEarlier: () => void; onLater: () => void; onToday: () => void }) {
-  const buttons = (row: boolean) => (
-    <>
-      <button type="button" className="icon-btn" aria-label={earlier} title={earlier} onClick={onEarlier}>
-        <Icon name="left" />
-      </button>
-      {row && <span className="date-nav__label">{label}</span>}
-      <button type="button" className="icon-btn" aria-label={later} title={later} onClick={onLater}>
-        <Icon name="right" />
-      </button>
-    </>
-  );
-  const today = (
-    <button type="button" className="btn" onClick={onToday}>
-      Today
-    </button>
-  );
   return {
-    head: (
-      <span className="date-nav date-nav--head">
-        {today}
-        {buttons(false)}
-      </span>
-    ),
     row: (
-      <div className="date-nav date-nav--row" role="group" aria-label={label}>
-        {buttons(true)}
-        {today}
+      <div className="date-nav" role="group" aria-label={label}>
+        <h2 className="date-nav__label">{label}</h2>
+        <button type="button" className="btn date-nav__today" onClick={onToday}>
+          Today
+        </button>
+        <button type="button" className="icon-btn" aria-label={earlier} title={earlier} onClick={onEarlier}>
+          <Icon name="left" />
+        </button>
+        <button type="button" className="icon-btn" aria-label={later} title={later} onClick={onLater}>
+          <Icon name="right" />
+        </button>
       </div>
     ),
   };
@@ -155,15 +141,8 @@ export function CalendarPage() {
 
   return (
     <Page
-      title={
-        <>
-          {/* A space's calendar says whose it is, as its other layouts do. */}
-          <span className="title--wide">{filter.vaultId && !filter.across ? `${spaceTitle} · ${formatMonth(month)}` : formatMonth(month)}</span>
-          {/* The month is named in the row under the bar. */}
-          <span className="title--narrow">{spaceTitle}</span>
-        </>
-      }
-      actions={nav.head}
+      // Whose calendar it is, as its other layouts say; the month heads the page below.
+      title={spaceTitle}
       below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
     >
       {nav.row}

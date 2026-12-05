@@ -131,7 +131,6 @@ export function TimelinePage() {
   return (
     <Page
       title={useSpaceTitle(filter, 'Timeline')}
-      actions={nav.head}
       below={<FilterBar filter={filter} end={<LayoutMenu filter={filter} />} />}
     >
       {nav.row}

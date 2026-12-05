@@ -36,6 +36,14 @@ export const trashFilter = (filter: StreamFilter): StreamFilter => ({ ...filter,
 /** The journal's Templates filter, where templates are kept, written and filtered like any entry. */
 export const TEMPLATES_PATH = '/journal?template=1';
 
+/** The History's changes to settings: a space's, or (no space) all of this account's. */
+export function settingsHistoryPath(vaultId?: string, across?: boolean): string {
+  const params = new URLSearchParams({ settings: '1' });
+  if (vaultId) params.set('vault', vaultId);
+  if (across) params.set('across', '1');
+  return `/history?${params}`;
+}
+
 /** The history of changes, narrowed the way the journal is. */
 export function historyPath(filter: StreamFilter): string {
   const query = filterParams(filter).toString();

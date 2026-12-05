@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { cardText, linkTitle } from '../../domain/cardIndex';
 import { holdsWords, usePageSearch } from '../PageSearch';
 import {
@@ -13,9 +13,10 @@ import { useCards, useToday } from '../../state/CardsContext';
 import type { ChangeRow } from '../../storage/repository';
 import { Empty, Page } from '../components';
 import { Diff } from '../Diff';
-import { FilterBar, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
+import { FilterBar, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
+import { SettingsHistory } from './settingsHistory';
 import { Icon, type IconName } from '../Icon';
-import { cardPath, historyPath, sheetState, versionsPath } from '../paths';
+import { cardPath, historyPath, settingsHistoryPath, sheetState, versionsPath } from '../paths';
 import { MOD, REDO_KEYS } from '../Shortcuts';
 import { useToast } from '../Toast';
 import { useSyncedChanges } from '../useSyncedChanges';
@@ -76,6 +77,7 @@ export function ChangesPage() {
   const today = useToday();
   const filter = useJournalFilter();
   const filtered = isFiltered(filter);
+  const settings = useSearchParams()[0].get('settings') === '1';
   const title = useSpacePlaceTitle(filter, 'History');
   const back = useSpaceBack(filter);
   // Search, as the journal's (since 2026-12-05): the changes to entries with the words typed, as they are now or were.
@@ -168,6 +170,39 @@ export function ChangesPage() {
     </>
   );
 
+  // The History shows changes to entries, or to settings (since 2026-12-05): a chip like the filters' switches them.
+  const shows = (
+    <PickMenu
+      name="Entries"
+      label="Changes to"
+      title="Changes to"
+      value={settings ? 'Settings' : undefined}
+      items={() => [
+        { key: 'entries', label: 'Entries', icon: 'note', checked: !settings, to: historyPath(filter) },
+        { key: 'settings', label: 'Settings', icon: 'settings', checked: settings, to: settingsHistoryPath(filter.vaultId, filter.across) },
+      ]}
+    />
+  );
+  if (settings) {
+    return (
+      <Page
+        back={back}
+        title={title}
+        actions={<SpaceMenuFor filter={filter} />}
+        below={
+          <div className="filter-bar">
+            <div className="filter-bar__chips" role="group" aria-label="Filters">
+              {shows}
+            </div>
+          </div>
+        }
+      >
+        <p className="history__subject">What was changed in settings, newest first: by you, by others in shared spaces, and by AI apps.</p>
+        <SettingsHistory vaultId={filter.vaultId} />
+      </Page>
+    );
+  }
+
   return (
     <Page
       back={back}
@@ -176,7 +211,7 @@ export function ChangesPage() {
       search={search.field}
       below={
         <>
-          <FilterBar filter={filter} />
+          <FilterBar filter={filter} lead={shows} />
         </>
       }
     >

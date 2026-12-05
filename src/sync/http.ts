@@ -9,6 +9,7 @@ import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from 
 import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
+import type { SettingsChange } from '../domain/settingsChanges';
 export type { VaultPeople } from './protocol';
 
 let requestAccount: string | null = null;
@@ -140,6 +141,10 @@ export const fetchAiApps = async (): Promise<{ apps: AiAppsResponse['apps']; def
   const res = await request<AiAppsResponse>('/ai/apps');
   return { apps: res.apps, default_access: res.default_access ?? 'off' };
 };
+
+/** What was changed in settings: a space's with this member's own there, or (no space) all of this account's. */
+export const fetchSettingsHistory = (vaultId?: string) =>
+  request<{ changes: SettingsChange[] }>(`/settings-history${vaultId ? `?vault=${encodeURIComponent(vaultId)}` : ''}`);
 
 /** The account's default for its shared spaces' notifications. */
 export const updateNotifyDefault = (mode: NotifyMode) => request<{ mode: NotifyMode }>('/notify-default', { method: 'PUT', body: JSON.stringify({ mode }) });

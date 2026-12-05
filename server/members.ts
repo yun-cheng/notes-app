@@ -3,6 +3,7 @@ import { canManageRole, type MemberRole, type VaultRole } from '../src/domain/ch
 import type { Member, VaultPeople } from '../src/sync/protocol';
 import { ROLE_SQL } from './access';
 import type { AppEnv, Database } from './db';
+import { logSettings, peopleChange } from './settingsLog';
 
 
 /** A vault key sealed for one member: an ephemeral public key, a nonce, the key and its tag, in base64. */
@@ -90,6 +91,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       )
         .bind(vaultId, user.id, dbRole, isAdmin)
         .run();
+      await logSettings(c.env.DB, { id: me.id }, now(), [peopleChange(vaultId, me.id, email, targetRole ?? null, role)]);
     } else {
       if (myRole === 'admin' && (await invitedAsAdmin(c.env.DB, vaultId, email))) return c.json({ error: 'Only the owner can change an admin invite' }, 403);
       await c.env.DB.prepare(
@@ -98,6 +100,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       )
         .bind(vaultId, email, dbRole, isAdmin, me.id, now())
         .run();
+      await logSettings(c.env.DB, { id: me.id }, now(), [peopleChange(vaultId, me.id, email, null, `invited, ${role}`)]);
     }
     return c.json(await vaultPeople(c.env.DB, vaultId));
   });
@@ -132,7 +135,9 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!mine || !theirs || theirs === 'owner') return c.json({ error: 'Member not found' }, 404);
     const canRemove = target === me || canManageRole(mine, theirs);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);
+    const who = await c.env.DB.prepare(`SELECT email FROM users WHERE id = ?`).bind(target).first<{ email: string }>();
     await c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target).run();
+    await logSettings(c.env.DB, { id: me }, now(), [peopleChange(vaultId, me, who?.email ?? target, theirs, null)]);
     return c.json(target === me ? { ok: true } : await vaultPeople(c.env.DB, vaultId));
   });
 

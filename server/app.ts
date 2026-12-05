@@ -33,6 +33,7 @@ import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
+import { settingsLogRoutes } from './settingsLog';
 
 type Env = AppEnv;
 
@@ -201,6 +202,7 @@ export function createApp({
   });
 
   vaultRoutes(app, now);
+  settingsLogRoutes(app);
   syncRoutes(app, now, sendPush);
   liveRoutes(app, now);
   versionRoutes(app);

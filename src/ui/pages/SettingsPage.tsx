@@ -228,6 +228,14 @@ function PrivacySettings() {
         </div>
       </Section>
       <AiAppsSection />
+      <Section title="Settings history">
+        <p className="prose-note">What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.</p>
+        <div className="button-row">
+          <Link className="btn" to="/history?settings=1">
+            See settings history
+          </Link>
+        </div>
+      </Section>
     </>
   );
 }

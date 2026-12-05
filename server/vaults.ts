@@ -10,6 +10,9 @@ import type { Hono } from 'hono';
 import { ROLE_SQL } from './access';
 import { jsonColumn, type AppEnv, type Database } from './db';
 import { unshare } from './shares';
+import { accountChange, logSettings, vaultChanges, type Actor } from './settingsLog';
+import type { ChatFolder } from '../src/domain/chatFolders';
+import type { NotifyMode } from '../src/domain/notifications';
 
 interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'notify' | 'chat' | 'pinned_at'> {
   ai_access_override: AiAccess | null;
@@ -104,8 +107,24 @@ export async function getAiDefaultAccess(db: Database, userId: string): Promise<
   return row?.ai_default_access ?? 'off';
 }
 
+/** The account's default for its shared spaces' notifications, kept in its settings history. */
+export async function setNotifyDefault(db: Database, userId: string, mode: NotifyMode, actor: Actor, at: number): Promise<void> {
+  const row = await db.prepare(`SELECT notify_default FROM users WHERE id = ?`).bind(userId).first<{ notify_default: string | null }>();
+  await db.prepare(`UPDATE users SET notify_default = ? WHERE id = ?`).bind(mode === 'all' ? null : mode, userId).run();
+  await logSettings(db, actor, at, [accountChange(userId, 'notify_default', row?.notify_default ?? 'all', mode)]);
+}
+
+/** The account's folders of spaces, kept in its settings history. */
+export async function setChatFolders(db: Database, userId: string, folders: ChatFolder[], actor: Actor, at: number): Promise<void> {
+  const row = await db.prepare(`SELECT chat_folders FROM users WHERE id = ?`).bind(userId).first<{ chat_folders: string | null }>();
+  await db.prepare(`UPDATE users SET chat_folders = ? WHERE id = ?`).bind(folders.length ? JSON.stringify(folders) : null, userId).run();
+  await logSettings(db, actor, at, [accountChange(userId, 'folders', jsonColumn(row?.chat_folders, parseChatFolders) ?? [], folders)]);
+}
+
 /** Updates the account's default AI access for all open vaults without an explicit override, and returns the updated vaults. */
-export async function setAiDefaultAccess(db: Database, userId: string, access: AiAccess): Promise<Vault[]> {
+export async function setAiDefaultAccess(db: Database, userId: string, access: AiAccess, actor: Actor = { id: userId }, at = Date.now()): Promise<Vault[]> {
+  const before = await getAiDefaultAccess(db, userId);
+  await logSettings(db, actor, at, [accountChange(userId, 'ai_default', before, access)]);
   await db.batch([
     db.prepare(`UPDATE users SET ai_default_access = ? WHERE id = ?`).bind(access, userId),
     db
@@ -234,9 +253,17 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
  * The owner changes a vault; anyone else in it, only their own lock. A private vault never has AI access. Each
  * member's lock is their own; in an encrypted vault, so is their copy of its key, which the owner gives them.
  */
-export async function updateVault(db: Database, userId: string, id: string, update: VaultUpdate): Promise<UpdateResult> {
+export async function updateVault(db: Database, userId: string, id: string, update: VaultUpdate, actor: Actor = { id: userId }, at = Date.now()): Promise<UpdateResult> {
   const current = (await listVaults(db, userId)).find((v) => v.id === id);
   if (!current) return { error: 'not_found' };
+  const result = await changeVault(db, userId, current, update);
+  // What changed, kept for the History (settings_changes), whoever made it and through whatever.
+  if ('vault' in result) await logSettings(db, actor, at, vaultChanges(userId, current, result.vault));
+  return result;
+}
+
+async function changeVault(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
+  const id = current.id;
   if (current.owner_id !== userId) return updateOwnLock(db, userId, current, update);
   if (update.pin && id === defaultVaultId(userId)) return { error: 'default_vault' };
   if (update.encryption && 'member' in update.encryption) return { error: 'not_owner' };
@@ -435,7 +462,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
     const body = await c.req.json<{ mode?: unknown }>().catch(() => null);
     const mode = parseNotifyMode(body?.mode ?? null);
     if (mode === undefined) return c.json({ error: 'Choose all, replies or off' }, 400);
-    await c.env.DB.prepare(`UPDATE users SET notify_default = ? WHERE id = ?`).bind(mode === 'all' ? null : mode, c.get('user').id).run();
+    await setNotifyDefault(c.env.DB, c.get('user').id, mode ?? 'all', { id: c.get('user').id }, now());
     return c.json({ mode: mode ?? 'all' });
   });
 
@@ -444,9 +471,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
     const body = await c.req.json<{ folders?: unknown }>().catch(() => null);
     const folders = parseChatFolders(body?.folders);
     if (!folders) return c.json({ error: 'Invalid chat folders' }, 400);
-    await c.env.DB.prepare(`UPDATE users SET chat_folders = ? WHERE id = ?`)
-      .bind(folders.length ? JSON.stringify(folders) : null, c.get('user').id)
-      .run();
+    await setChatFolders(c.env.DB, c.get('user').id, folders, { id: c.get('user').id }, now());
     return c.json({ folders });
   });
 }

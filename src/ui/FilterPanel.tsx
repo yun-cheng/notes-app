@@ -784,43 +784,38 @@ export function layoutOf(pathname: string, filter: StreamFilter): Layout {
 }
 
 /**
- * How the list in sight is laid out, at the right of its filter row, over a menu like the filters' (a sheet on a
- * phone): List and Board, Calendar and Timeline for its todos by their dates, then Photos, Links and Files, what its
- * entries hold. The same entries each way: a space's calendar is that space's, and Today's every space's. Each keeps
- * what of the filter it takes; the space and the tag always. The Archive and Templates are lists or boards only.
- * Calendar, Timeline, Photos, Links and Files were pages in the sidebar's Views until 2026-12-05.
+ * How a space is laid out, at the right of its filter row, over a menu like the filters' (a sheet on a phone): List
+ * and Board, Calendar and Timeline for its todos by their dates, then Photos, Links and Files, what its entries hold.
+ * Each keeps what of the filter it takes; the space and the tag always. Only a space has them all (the owner's call,
+ * 2026-12-05): a list that isn't one space (Today, a tag across spaces, the Archive) or that is its templates is a
+ * list or a board, and the layouts across spaces, from More, have none, being places of their own.
  */
 export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lists' }) {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const groups = useCardsSelect((v) => v.index.tagGroups.groups);
   const current = layoutOf(pathname, filter);
-  // Across spaces it stays across them, its Space chip narrowing it; in a space, it's that space's.
-  const across = filter.across || !filter.vaultId || undefined;
-  const kept: StreamFilter = { tagId: filter.tagId, vaultId: filter.vaultId, across };
-  // No list mixes every space (PLAN.md), so a list of what's across them all, as from Today's calendar, is Today.
-  const plain = { ...filter, across: undefined };
-  const listed: StreamFilter = filter.vaultId || filter.tagId || filter.status || filter.archived || filter.template ? plain : { ...plain, status: 'today' };
+  const inSpace = !!filter.vaultId && !filter.across && pathname !== ARCHIVE_PATH;
+  if (!inSpace && (isDatedPage(pathname) || isLibraryPage(pathname))) return null;
   const to = (id: Layout): string => {
     switch (id) {
       case 'list':
-        return journalPath({ ...listed, board: undefined });
+        return journalPath({ ...filter, board: undefined });
       case 'board':
-        return journalPath({ ...listed, board: filter.board ?? lastBoard(groups) });
+        return journalPath({ ...filter, board: filter.board ?? lastBoard(groups) });
       case 'calendar':
       case 'timeline': {
-        const page = `/${id}` as DatedPage;
-        // Due today or upcoming is a window of dates, which these show whole: Today's calendar is every space's.
-        const dated = { ...(datedFilter(filter) ?? kept), across };
+        // Due today or upcoming is a window of dates, which these show whole.
+        const dated = datedFilter(filter) ?? { tagId: filter.tagId, vaultId: filter.vaultId };
         const status = dated.status === 'today' || dated.status === 'upcoming' ? undefined : dated.status;
         // Moving between the two keeps the month or weeks in sight.
-        return datedPath(page, { ...dated, status }, isDatedPage(pathname) ? params : undefined);
+        return datedPath(`/${id}` as DatedPage, { ...dated, status }, isDatedPage(pathname) ? params : undefined);
       }
       default:
-        return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, { ...filter, across });
+        return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, filter);
     }
   };
-  const shown = only === 'lists' ? LAYOUTS.filter((l) => l.id === 'list' || l.id === 'board') : LAYOUTS;
+  const shown = only === 'lists' || !inSpace ? LAYOUTS.filter((l) => l.id === 'list' || l.id === 'board') : LAYOUTS;
   const at = LAYOUTS.find((l) => l.id === current)!;
   return (
     <PickMenu

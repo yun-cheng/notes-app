@@ -39,7 +39,9 @@ import {
   type When,
 } from '../domain/stream';
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
-import { unreadBySpace, useVaultSeen } from './vaultSeen';
+import { markVaultSeen, unreadBySpace, useVaultSeen } from './vaultSeen';
+import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
+import { LONG_PRESS_MS } from './selection';
 import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
@@ -1076,6 +1078,10 @@ export const FilterPanel = memo(function FilterPanel({
   const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
   const tabsOfFolders = folderTabs(shownVaults, chatFolders);
   const swipe = useFolderSwipe(tabsOfFolders, validFolder);
+  // A space's own menu, from a right-click on its row, or a hold on a phone (since 2026-12-05; before, a pin button on
+  // every row).
+  const [spaceMenu, setSpaceMenu] = useState<{ vault: Vault; at: Point } | null>(null);
+  const hold = useHoldForMenu<Vault>((vault, at) => setSpaceMenu({ vault, at }));
   const now = Date.now();
   const tz = deviceTimeZone();
 
@@ -1137,9 +1143,6 @@ export const FilterPanel = memo(function FilterPanel({
               const muted = shared && isMutedNow(v.notify, now, tz);
               const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
-              const togglePin = () => {
-                void repo.updateVaultLocal(v.id, { pinned_at: pinned ? null : Date.now() }).then(() => void engine.sync());
-              };
               return (
                 <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
                   {/* On the journal it opens the space as it is; elsewhere (Photos, the calendar) it narrows the page to it. */}
@@ -1150,6 +1153,7 @@ export const FilterPanel = memo(function FilterPanel({
                     className={`nav-item nav-chat${active ? ' active' : ''}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={onPick}
+                    {...hold(v)}
                   >
                     <i className="nav-item__icon">
                       <Icon name={icon} />
@@ -1162,6 +1166,12 @@ export const FilterPanel = memo(function FilterPanel({
                             <Icon name="bellOff" size={12} />
                           </span>
                         )}
+                        {/* A mark, not a button: pinning is in the space's menu (a right-click, or a hold on a phone). */}
+                        {pinned && (
+                          <span className="nav-chat__pinned" title="Pinned to the top">
+                            <Icon name="pin" size={12} />
+                          </span>
+                        )}
                         {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
                       </span>
                       <span className="nav-chat__bottom">
@@ -1170,21 +1180,21 @@ export const FilterPanel = memo(function FilterPanel({
                       </span>
                     </span>
                   </Link>
-                  <button
-                    type="button"
-                    className={`nav-chat__pin${pinned ? ' is-pinned' : ''}`}
-                    aria-pressed={pinned}
-                    aria-label={pinned ? `Unpin ${v.name}` : `Pin ${v.name}`}
-                    title={pinned ? 'Unpin space' : 'Pin space to top'}
-                    onClick={togglePin}
-                  >
-                    <Icon name="pin" size={13} />
-                  </button>
                 </div>
               );
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No spaces in this folder.</div>}
             </div>
+            {spaceMenu && (
+              <SpaceRowMenu
+                vault={spaceMenu.vault}
+                at={spaceMenu.at}
+                unread={(unread.get(spaceMenu.vault.id) ?? 0) > 0}
+                onPin={(on) => void repo.updateVaultLocal(spaceMenu.vault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
+                onRead={() => markVaultSeen(accountId, spaceMenu.vault.id, Date.now())}
+                onClose={() => setSpaceMenu(null)}
+              />
+            )}
           </nav>
         )}
       </div>
@@ -1312,4 +1322,85 @@ export function useSidebarTab(): [SidebarTab | null, (next: SidebarTab) => void]
 export function shownTab(picked: SidebarTab | null, spaces: number, withAccount: boolean): SidebarTab {
   if (picked && (picked !== 'account' || withAccount)) return picked;
   return spaces > 1 || picked === 'account' ? 'vaults' : 'views';
+}
+
+/**
+ * A row's menu from a right-click, the keyboard's menu key, or holding it on a touch screen, as a phone's lists do:
+ * the hold opens it where the finger is and the press that follows doesn't open the row. Spread on the row's link.
+ */
+function useHoldForMenu<T>(open: (what: T, at: Point) => void) {
+  const timer = useRef<number | undefined>(undefined);
+  const from = useRef<Point | null>(null);
+  const held = useRef(false);
+  const stop = () => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  };
+  return (what: T) => ({
+    onPointerDown: (e: PointerEvent<HTMLElement>) => {
+      held.current = false;
+      stop();
+      if (e.pointerType === 'mouse') return;
+      const at = { x: e.clientX, y: e.clientY };
+      from.current = at;
+      timer.current = window.setTimeout(() => {
+        timer.current = undefined;
+        held.current = true;
+        navigator.vibrate?.(10);
+        open(what, at);
+      }, LONG_PRESS_MS);
+    },
+    onPointerMove: (e: PointerEvent<HTMLElement>) => {
+      if (from.current && Math.hypot(e.clientX - from.current.x, e.clientY - from.current.y) > 10) stop();
+    },
+    onPointerUp: stop,
+    onPointerCancel: stop,
+    onClickCapture: (e: MouseEvent<HTMLElement>) => {
+      if (!held.current) return;
+      held.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    onContextMenu: (e: MouseEvent<HTMLElement>) => {
+      e.preventDefault();
+      // A hold opened it already; a touch screen's own long-press menu is kept away.
+      if (held.current || timer.current !== undefined) return;
+      // From the keyboard there's no pointer: under the row.
+      const box = e.currentTarget.getBoundingClientRect();
+      open(what, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: box.left + 12, y: box.bottom });
+    },
+  });
+}
+
+/** What a space's row offers in its menu: pinning it to the top, marking it read, its settings. */
+function SpaceRowMenu({ vault, at, unread, onPin, onRead, onClose }: { vault: Vault; at: Point; unread: boolean; onPin: (on: boolean) => void; onRead: () => void; onClose: () => void }) {
+  const navigate = useNavigate();
+  const pinned = !!vault.pinned_at;
+  const run = (act: () => void) => () => {
+    onClose();
+    act();
+  };
+  // Over the page, not inside the sidebar, whose styles it would take on; events stop there before they reach the row.
+  return createPortal(
+    <Shield>
+    <ContextMenu at={at} label={vault.name} onClose={onClose}>
+      <div className="style-menu__group">
+        <Item icon="pin" onClick={run(() => onPin(!pinned))}>
+          {pinned ? 'Unpin' : 'Pin to top'}
+        </Item>
+        {unread && (
+          <Item icon="check" onClick={run(onRead)}>
+            Mark as read
+          </Item>
+        )}
+      </div>
+      <div className="style-menu__group">
+        <Item icon="settings" onClick={run(() => void navigate(`/vault/${encodeURIComponent(vault.id)}`))}>
+          Space settings
+        </Item>
+      </div>
+    </ContextMenu>
+    </Shield>,
+    document.body,
+  );
 }

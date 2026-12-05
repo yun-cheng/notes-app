@@ -1,9 +1,11 @@
 import { HEADER_BYTES, openAttachment, readHeader, sealAttachment, sealedFacts, sealedVault, type SealedFacts } from '../crypto/attachmentSeal';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
-import { isOriginal, originalId, posterId, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { isOriginal, originalId, posterId, type PhotoCamera, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import type { PlacePatch } from '../domain/exifPlace';
 import type { PhotoPlace } from '../domain/photoPlaces';
 import type { PhotoPlaces } from './places';
+import { blankVideoPlace, readVideoMeta } from './videoMeta';
+import type { VideoMeta } from '../domain/videoMeta';
 import { readPhotoFacts, withoutPlace } from './exif';
 import type { PhotoInspector, PhotoRecord, PhotoStore, PhotoTransport, PreparedPhoto, VideoFacts } from './types';
 import { videoType } from './video';
@@ -29,6 +31,9 @@ export interface VideoAttrs {
   width: number | null;
   height: number | null;
   duration: number | null;
+  /** When and on what it was shot, as its file says (since 2026-12-06). */
+  taken?: string;
+  camera?: PhotoCamera;
 }
 
 const RETRY_MS = 60_000;
@@ -186,14 +191,20 @@ export class PhotoService {
    * says the rest itself. False when it can't be had now: not on the server yet, offline, or sealed in a vault
    * locked here.
    */
-  async copyAs(id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean = false): Promise<boolean | PlacePatch> {
+  async copyAs(id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean: boolean | 'video' = false): Promise<boolean | PlacePatch> {
     const local = await this.store.getPhoto(id);
     const raw = local?.blob ?? (await this.transport.download(id).catch(() => null));
     const opened = raw && (await this.open(raw, id).catch(() => null));
     if (!opened) return false;
     // A photo's original sealed for a space that doesn't share where photos were taken: taken out first, as the
     // server can't take it out of a sealed one, what was taken kept for its owner (`clean`).
-    const cleaned = clean ? await this.inspect.clean(opened.blob) : null;
+    // A video's: the few bytes saying where it was shot blanked, found in its header (`readVideoMeta`).
+    const cleaned =
+      clean === 'video'
+        ? await readVideoMeta(opened.blob).then((said) => blankVideoPlace(opened.blob, said.placeBytes))
+        : clean
+          ? await this.inspect.clean(opened.blob)
+          : null;
     if (clean && !cleaned) return false;
     const blob = cleaned?.blob ?? opened.blob;
     const told: Partial<SealedFacts> = opened.facts ?? (local ? { mime: local.mime, name: local.file?.name, width: local.width, height: local.height, duration: local.duration } : {});
@@ -346,11 +357,15 @@ export class PhotoService {
    * Saves a video for a card in `vaultId`, as it is, with a still from it (a photo of its own, `posterId`) when this
    * browser can read it, and returns what its block keeps. Throws, saying why, for one too big to upload.
    */
-  async addVideo(file: File, vaultId: string): Promise<VideoAttrs> {
+  async addVideo(file: File, vaultId: string, { sharePlaces = false }: { sharePlaces?: boolean } = {}): Promise<VideoAttrs & { place?: PhotoPlace }> {
     const name = file.name || 'Video';
     if (file.size > MAX_VIDEO_BYTES) throw new Error(`${name} is ${fileSize(file.size)}. Videos can be up to ${fileSize(MAX_VIDEO_BYTES)}.`);
     if (!file.size) throw new Error(`${name} is empty.`);
-    const facts = await this.probe(file).catch(() => NOTHING_KNOWN);
+    const [facts, said] = await Promise.all([this.probe(file).catch(() => NOTHING_KNOWN), readVideoMeta(file).catch((): VideoMeta => ({ placeBytes: [] }))]);
+    // Where it was shot, as a photo's (since 2026-12-06): for its owner's record, not its block. In an encrypted space
+    // that doesn't share it, blanked before it's sealed, kept to put back; elsewhere the server blanks it for others.
+    const sealed = !!this.keys?.isEncrypted(vaultId);
+    const blank = sealed && !sharePlaces && said.placeBytes.length ? await blankVideoPlace(file, said.placeBytes) : null;
     const id = this.newId();
     const mime = videoType(file);
     const at = this.now();
@@ -365,12 +380,28 @@ export class PhotoService {
       }
     }
     await this.keep(
-      { id, vaultId, file: { name }, blob: file, mime, width: facts.width, height: facts.height, duration: facts.duration, uploaded: 0, addedAt: at + 1 },
+      { id, vaultId, file: { name }, blob: blank?.blob ?? file, mime, width: facts.width, height: facts.height, duration: facts.duration, uploaded: 0, addedAt: at + 1 },
       { mime, name, width: facts.width, height: facts.height, duration: facts.duration },
     );
     this.publish({ pending: this.state.pending + added });
     void this.upload();
-    return { id, name, mime, size: file.size, poster, width: facts.width, height: facts.height, duration: facts.duration };
+    const place: PhotoPlace = {
+      ...(said.place ? { lat: said.place.lat, lng: said.place.lng } : {}),
+      ...(blank?.patch.length ? { patches: { [id]: blank.patch } } : !sealed && said.placeBytes.length ? { hide: said.placeBytes } : {}),
+    };
+    return {
+      id,
+      name,
+      mime,
+      size: file.size,
+      poster,
+      width: facts.width,
+      height: facts.height,
+      duration: facts.duration,
+      ...(said.taken ? { taken: said.taken } : {}),
+      ...(said.camera ? { camera: said.camera } : {}),
+      ...(Object.keys(place).length ? { place } : {}),
+    };
   }
 
   /**

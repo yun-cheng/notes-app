@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import type { StoredAttachment } from '../src/domain/attachments';
 import type { AppEnv } from './db';
-import { SHARES_PLACES, withoutPlaceFor } from './photoPlaces';
+import { blankingStream, hiddenBytes, SHARES_PLACES, withoutPlaceFor } from './photoPlaces';
 import { isOriginal } from '../src/domain/content';
 import {
   deleteFile,
@@ -59,14 +59,14 @@ export function attachmentHeaders(mime: string, cache: string): Record<string, s
  * Sends a photo or file from Drive on: all of it, or the bytes a Range header asked for (206), as a video player asks
  * for them to start at once and to skip ahead.
  */
-export function sendAttachment(file: Response, mime: string, cache: string): Response {
+export function sendAttachment(file: Response, mime: string, cache: string, body: ReadableStream<Uint8Array> | null = file.body): Response {
   const headers = new Headers(attachmentHeaders(mime, cache));
   headers.set('accept-ranges', 'bytes');
   for (const name of ['content-length', 'content-range']) {
     const value = file.headers.get(name);
     if (value) headers.set(name, value);
   }
-  return new Response(file.body, { status: file.status === 206 ? 206 : 200, headers });
+  return new Response(body, { status: file.status === 206 ? 206 : 200, headers });
 }
 
 /** A file's name as Drive keeps it: after its ID, so each is its own, with nothing in it Drive would trip on. */
@@ -459,6 +459,14 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         return new Response(bytes as BodyInit, { headers: { ...attachmentHeaders(row.mime, 'private, max-age=3600'), 'content-length': String(bytes.length) } });
       }
       const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now(), c.req.header('range'));
+      // Someone else's video, in a space that doesn't share where it was shot, or to someone not in it: the few bytes
+      // that say where blanked in each piece as it goes by (since 2026-12-06).
+      const hiddenTo = row.mime.startsWith('video/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
+      const ranges = hiddenTo ? await hiddenBytes(c.env.DB, row.id) : [];
+      if (ranges.length && file.body) {
+        const start = file.status === 206 ? Number(/bytes (\d+)-/.exec(file.headers.get('content-range') ?? '')?.[1] ?? 0) : 0;
+        return sendAttachment(file, row.mime, 'private, max-age=3600', file.body.pipeThrough(blankingStream(start, ranges)));
+      }
       // A photo never changes under its ID, so devices may keep it.
       return sendAttachment(file, row.mime, 'private, max-age=31536000, immutable');
     } catch (err) {

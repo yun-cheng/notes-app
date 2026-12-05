@@ -225,6 +225,24 @@ describe('photos in Google Drive', () => {
     expect(await get(ben.cookie)).toEqual(photo);
   });
 
+  it('blanks the bytes that say where a video was shot in what it sends to the others, a piece at a time too', async () => {
+    const t = await connected();
+    const ben = await t.signIn('ben');
+    t.db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${t.ann.vault}', '${ben.user.id}', 'viewer')`);
+    const where = '+34.9671+135.7727/';
+    const clip = new TextEncoder().encode(`....moov....${where}....`);
+    const at = 12;
+    expect((await t.call(`/api/attachments/video-0009?vault=${t.ann.vault}&kind=file&name=Clip.mov`, { method: 'PUT', body: clip.slice().buffer, headers: { 'content-type': 'video/quicktime' } }, t.ann.cookie)).status).toBe(201);
+    await t.call(`/api/photo-places/video-0009`, { method: 'PUT', body: JSON.stringify({ vault: t.ann.vault, data: JSON.stringify({ lat: 35, lng: 135, hide: [[at, where.length]] }) }) }, t.ann.cookie);
+    const get = async (cookie: string, range?: string) => new TextDecoder().decode(await (await t.call('/api/attachments/video-0009', range ? { headers: { range } } : {}, cookie)).arrayBuffer());
+    expect(await get(t.ann.cookie)).toContain(where);
+    expect(await get(ben.cookie)).toBe(`....moov....${' '.repeat(where.length)}....`);
+    // A piece starting inside them.
+    expect(await get(ben.cookie, 'bytes=15-20')).toBe(' '.repeat(6));
+    t.db.raw.exec(`UPDATE vaults SET chat_settings = '{"sharePlaces":true}' WHERE id = '${t.ann.vault}'`);
+    expect(await get(ben.cookie)).toContain(where);
+  });
+
   it('keeps where a photo was taken for whoever added it, and shows it to the others only where the space shares that', async () => {
     const t = await connected();
     const ben = await t.signIn('ben');

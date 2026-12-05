@@ -6,7 +6,7 @@ import { onEveryPage } from '../../domain/library';
 import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
 import { entryMatcher, filterParams, isFiltered } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
-import { factsIn, PhotoViewer } from '../Attachments';
+import { factsIn, PhotoViewer, videosIn } from '../Attachments';
 import { Page } from '../components';
 import { isDark, subscribeDisplayPrefs } from '../displayPrefs';
 import { usePhotoUrl } from '../editor/photo';
@@ -112,10 +112,11 @@ export function MapPage() {
     });
   // A photo opened full screen, among the photos in view.
   const [viewing, setViewing] = useState<{ ids: string[]; at: number } | null>(null);
-  const facts = useMemo(() => {
-    if (!viewing) return new Map();
-    const cards = new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card));
-    return factsIn([...cards].flatMap((c) => onEveryPage(c, mediaItems)));
+  // What the photos and videos in view say of themselves, and which are videos, to play.
+  const held = useMemo(() => {
+    if (!viewing) return { facts: new Map(), videos: new Map() };
+    const media = [...new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card))].flatMap((c) => onEveryPage(c, mediaItems));
+    return { facts: factsIn(media), videos: videosIn(media) };
   }, [viewing, shown]);
 
   const open = (point: MapPoint) => {
@@ -267,7 +268,7 @@ export function MapPage() {
           {tab === 'view' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
         </section>
       </div>
-      {viewing && <PhotoViewer ids={viewing.ids} facts={facts} start={viewing.at} onClose={() => setViewing(null)} />}
+      {viewing && <PhotoViewer ids={viewing.ids} videos={held.videos} facts={held.facts} start={viewing.at} onClose={() => setViewing(null)} />}
     </Page>
   );
 }
@@ -278,10 +279,10 @@ function PlaceRow({ point, day, town, space, onOpen, onPoint }: { point: MapPoin
   return (
     <li>
       <button type="button" className="map-row" onClick={onOpen} onPointerEnter={() => onPoint(true)} onPointerLeave={() => onPoint(false)} onFocus={() => onPoint(true)} onBlur={() => onPoint(false)}>
-        {point.kind === 'photo' ? <RowThumb id={point.id} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
+        {point.kind === 'photo' && point.thumb ? <RowThumb id={point.thumb} /> : <i className="map-row__pin"><Icon name={point.video ? 'video' : 'location'} size={18} /></i>}
         <span className="map-row__body">
           <span className="map-row__title">{title}</span>
-          <span className="map-row__meta">{[point.kind === 'photo' ? `Photo · ${day}` : day, town, space].filter(Boolean).join(' · ')}</span>
+          <span className="map-row__meta">{[point.video ? `Video · ${day}` : point.kind === 'photo' ? `Photo · ${day}` : day, town, space].filter(Boolean).join(' · ')}</span>
         </span>
       </button>
     </li>

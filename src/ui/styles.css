@@ -1345,7 +1345,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 @media (min-width: 860px) {
   .viewer__info { top: 0; right: 0; bottom: 0; width: 340px; border-left: 1px solid rgb(255 255 255 / 10%); }
   .viewer--info { padding-right: 340px; box-sizing: border-box; }
-  .viewer--info .viewer__img { max-width: calc(100vw - 372px); }
+  .viewer--info .viewer__img, .viewer--info .viewer__video { max-width: calc(100vw - 372px); }
   .viewer--info .viewer__close { right: 352px; }
   .viewer--info .viewer__info-btn { right: 404px; }
   .viewer--info .viewer__nav--next { right: 352px; }

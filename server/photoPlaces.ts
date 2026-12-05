@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { EDITABLE_VAULTS } from './access';
 import type { AppEnv, Database } from './db';
 import { stripPlace } from '../src/domain/exifPlace';
+import { hideRanges } from '../src/domain/photoPlaces';
 
 /**
  * Where photos were taken, kept for whoever added each (`photo_places`, since 2026-12-05), and what the others in a
@@ -84,4 +85,42 @@ export async function withoutPlaceFor(file: Response): Promise<Uint8Array | null
   if (bytes.length > MAX_STRIPPED_BYTES) return null;
   // Its own copy, changed in place, with nothing kept to put back: only its bytes go on.
   return stripPlace(bytes, { inPlace: true, keepPatch: false })?.bytes ?? null;
+}
+
+/**
+ * A video's bytes that say where it was shot, for someone else in a space that doesn't share that (since 2026-12-06):
+ * from its owner's record, which says which they are (`hide`) where it's readable. None where there's no record, or
+ * it's sealed (an encrypted space's video was blanked on the device before it came).
+ */
+export async function hiddenBytes(db: Database, videoId: string): Promise<[number, number][]> {
+  const row = await db.prepare(`SELECT data FROM photo_places WHERE photo_id = ?`).bind(videoId).first<{ data: string }>();
+  if (!row || row.data.startsWith('e1:')) return [];
+  try {
+    return hideRanges((JSON.parse(row.data) as { hide?: unknown }).hide);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The bytes of a file as they stream by, from `start` in it, with those in `ranges` blanked: a piece of a video at a
+ * time, as a player asks for them, so where it was shot never goes out, and nothing is held.
+ */
+export function blankingStream(start: number, ranges: readonly [number, number][]): TransformStream<Uint8Array, Uint8Array> {
+  let at = start;
+  return new TransformStream({
+    transform(chunk, out) {
+      const end = at + chunk.length;
+      let copy: Uint8Array | null = null;
+      for (const [from, length] of ranges) {
+        const lo = Math.max(from, at);
+        const hi = Math.min(from + length, end);
+        if (lo >= hi) continue;
+        copy ??= chunk.slice();
+        copy.fill(0x20, lo - at, hi - at);
+      }
+      at = end;
+      out.enqueue(copy ?? chunk);
+    },
+  });
 }

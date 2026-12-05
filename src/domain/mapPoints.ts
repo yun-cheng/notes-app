@@ -1,4 +1,4 @@
-import { mediaItems } from './content';
+import { mediaItems, type FileInfo } from './content';
 import { onEveryPage } from './library';
 import { shotAt } from './photos';
 import type { Card } from './types';
@@ -18,6 +18,10 @@ export interface MapPoint {
   at: number;
   /** The day of `at`, as the rest of the app names days. */
   day: string;
+  /** What to show for it: a photo itself, a video's still (since 2026-12-06). */
+  thumb?: string;
+  /** Set for a video. */
+  video?: FileInfo;
 }
 
 /** Which points the Map shows: both, or entries alone, or photos alone (its Show chip, `?show=`). */
@@ -49,7 +53,7 @@ export function mapPoints(cards: readonly Card[], show?: MapShown, places?: Read
       if (!place || !real(place.lat, place.lng) || seen.has(media.id)) continue;
       seen.add(media.id);
       const shot = shotAt(media, card);
-      points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day });
+      points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day, thumb: media.video ? (media.video.poster ?? undefined) : media.id, ...(media.video ? { video: media.video } : {}) });
     }
   }
   return points.sort((a, b) => b.at - a.at);

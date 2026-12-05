@@ -127,7 +127,13 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
         isPicture(file)
           ? photo(async () => file)
           : isVideoFile(file)
-            ? async () => ({ type: 'file', attrs: { ...(await photos.addVideo(file, vaultId()!)) } })
+            ? async () => {
+                // Where it was shot goes to its owner's record, as a photo's does, not in its block.
+                const vault = vaultId()!;
+                const { place, ...attrs } = await photos.addVideo(file, vault, { sharePlaces: !!photos.places?.sharesPlaces(vault) });
+                if (place) await photos.places?.put(attrs.id, vault, place);
+                return { type: 'file', attrs: { ...attrs } };
+              }
             : isAudioFile(file)
               ? sound(file)
               : async () => ({ type: 'file', attrs: await photos.addFile(file, vaultId()!) }),

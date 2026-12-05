@@ -1,7 +1,7 @@
 import type { SealedFacts } from '../crypto/attachmentSeal';
 import type { PlacePatch } from '../domain/exifPlace';
 import type { StoredAttachment } from '../domain/attachments';
-import { fileAttachments, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoOriginal } from '../domain/content';
+import { fileAttachments, isVideo, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoOriginal } from '../domain/content';
 import type { Card, JSONNode } from '../domain/types';
 import type { CardPatch } from '../storage/journal';
 import type { PhotoRecord } from './types';
@@ -20,7 +20,7 @@ export interface ResealDeps {
   /** The server's photos and files (`GET /attachments`), to tell which are sealed without fetching each. */
   stored: () => Promise<StoredAttachment[]>;
   local: (id: string) => Promise<PhotoRecord | undefined>;
-  copyAs: (id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean?: boolean) => Promise<boolean | PlacePatch>;
+  copyAs: (id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean?: boolean | 'video') => Promise<boolean | PlacePatch>;
   /** Whether the space shares where photos were taken: if not, a photo's original sealed for it has that taken out. */
   sharesPlaces?: (vaultId: string) => boolean;
   /** Moves the places of photos copied (`PhotoPlaces.moved`), with what was taken out of their originals now. */
@@ -132,10 +132,14 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     if (!needs) continue;
     const by = newId();
     const facts = file ? { file: true, mime: file.mime ?? undefined, name: file.name, width: file.width, height: file.height, duration: file.duration } : { file: false };
-    if (!(await deps.copyAs(id, by, vaultId, seal, facts))) {
+    // A video sealed for a space that doesn't share where it was shot has that blanked first (since 2026-12-06).
+    const blankVideo = !!file && isVideo(file) && seal && !deps.sharesPlaces?.(vaultId);
+    const copied = await deps.copyAs(id, by, vaultId, seal, facts, blankVideo ? 'video' : undefined);
+    if (!copied) {
       left.failed++;
       continue;
     }
+    if (Array.isArray(copied) && copied.length) patches[by] = copied;
     renamed.set(id, by);
     // A video's still goes with it, under the copy's own still's ID.
     if (file?.poster) renamed.set(file.poster, (await deps.copyAs(file.poster, posterId(by), vaultId, seal, { file: false })) ? posterId(by) : null);

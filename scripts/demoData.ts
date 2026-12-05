@@ -468,6 +468,7 @@ export async function seed() {
       },
     };
   };
+  shotPlaces.push({ photoId: 'demo-file-waves', vaultId: personal, sam: false, lat: 50.7142, lng: -1.8803 });
   const iphone = { make: 'Apple', model: 'iPhone 15 Pro', lens: 'iPhone 15 Pro back triple camera 6.765mm f/1.78', f: 1.78, iso: 50, focal: 6.77, focal35: 24 };
   const fuji = { make: 'FUJIFILM', model: 'X-T5', lens: 'XF16-55mmF2.8 R LM WR', f: 8, iso: 125, focal: 23, focal35: 35 };
   /** A file from scripts/demoFiles, likewise served by the dev server, with the name, type and size it's shown with. */
@@ -564,7 +565,8 @@ export async function seed() {
     doc(
       p('Weekend at the coast. Low tide at 4, and the pier lit up after dark.'),
       shot('coast-sunset', 'Sunset over the sea', { days: 7, hour: 19, minute: 48, zone: '+01:00', camera: { ...fuji, exposure: 1 / 250 }, place: { lat: 50.7155, lng: -1.9872 } }),
-      video('waves', 960, 540),
+      // Shot on a phone, saying when, on what and where (since 2026-12-06), as a video added now does.
+      { ...video('waves', 960, 540), attrs: { ...(video('waves', 960, 540).attrs as object), taken: `${toDateKey(new Date(at(7, 18, 2)))}T18:02:00+01:00`, camera: { make: 'Apple', model: 'iPhone 15 Pro' } } },
       photo('coast-panorama', 'The beach end to end'),
       // Taken with no place: the camera had no fix.
       shot('coast-lighthouse', 'The lighthouse', { days: 7, hour: 15, minute: 5, zone: '+01:00', camera: { ...fuji, exposure: 1 / 1000, f: 5.6 } }),

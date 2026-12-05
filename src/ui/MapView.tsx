@@ -43,7 +43,7 @@ export interface MapViewProps {
 
 const asFeatures = (points: readonly MapPoint[]) => ({
   type: 'FeatureCollection' as const,
-  features: points.map((p) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] }, properties: { id: p.id, kind: p.kind, at: p.at } })),
+  features: points.map((p) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] }, properties: { id: p.id, kind: p.kind, at: p.at, thumb: p.thumb ?? '' } })),
 });
 
 const HEAT: ExpressionSpecification = ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(255,237,160,0)', 0.15, 'rgba(254,217,118,0.55)', 0.4, 'rgba(253,141,60,0.7)', 0.7, 'rgba(240,59,32,0.8)', 1, 'rgba(189,0,38,0.88)'];
@@ -147,8 +147,8 @@ export default function MapView({ points, dark, keep, thumb, onView, onOpen, onP
           if (props.photos) {
             // The newest photo in it on its face.
             void source.getClusterLeaves(props.cluster_id!, Math.min(count, 200), 0).then((leaves) => {
-              const newest = leaves.map((l) => l.properties as { id: string; kind: string; at: number }).filter((l) => l.kind === 'photo').sort((a, b) => b.at - a.at)[0];
-              if (newest) void latest.current.thumb(newest.id).then((url) => url && cover(el, url));
+              const newest = leaves.map((l) => l.properties as { id: string; kind: string; at: number; thumb: string }).filter((l) => l.kind === 'photo' && l.thumb).sort((a, b) => b.at - a.at)[0];
+              if (newest) void latest.current.thumb(newest.thumb).then((url) => url && cover(el, url));
             }, () => undefined);
           }
           el.addEventListener('click', (e) => {
@@ -159,8 +159,9 @@ export default function MapView({ points, dark, keep, thumb, onView, onOpen, onP
           const point = byId.current.get(props.id!);
           el.className = `map-pin map-pin--${props.kind}`;
           el.dataset.point = props.id;
-          el.setAttribute('aria-label', props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
-          if (props.kind === 'photo') void latest.current.thumb(props.id!).then((url) => url && cover(el, url));
+          el.setAttribute('aria-label', point?.video ? 'Video: open' : props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
+          const face = point?.thumb;
+          if (face) void latest.current.thumb(face).then((url) => url && cover(el, url));
           el.addEventListener('click', (e) => {
             e.stopPropagation();
             const now = byId.current.get(props.id!) ?? point;

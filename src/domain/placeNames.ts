@@ -120,13 +120,16 @@ export const townLabel = (town: Town, locale?: string) => `${town.name}, ${count
  * The places most written in, for the Map's Places: each point named by its city (`cityOf`), the cities by how many points
  * each has, most first, with the newest point's photo, if any, for its cover.
  */
-export function placesOf<P extends { lat: number; lng: number; at: number; kind: string; id: string }>(g: Gazetteer, points: readonly P[]): { town: Town; count: number; cover: string | null; points: P[] }[] {
+export function placesOf<P extends { lat: number; lng: number; at: number; kind: string; id: string; thumb?: string }>(g: Gazetteer, points: readonly P[]): { town: Town; count: number; cover: string | null; points: P[] }[] {
   const by = new Map<Town, P[]>();
   for (const p of points) {
     const town = cityOf(g, p);
     if (town) (by.get(town) ?? by.set(town, []).get(town)!).push(p);
   }
   return [...by]
-    .map(([town, ps]) => ({ town, count: ps.length, cover: [...ps].filter((p) => p.kind === 'photo').sort((a, b) => b.at - a.at)[0]?.id ?? null, points: ps }))
+    .map(([town, ps]) => {
+      const newest = [...ps].filter((p) => p.kind === 'photo' && (p.thumb ?? p.id)).sort((a, b) => b.at - a.at)[0];
+      return { town, count: ps.length, cover: newest ? (newest.thumb ?? newest.id) : null, points: ps };
+    })
     .sort((a, b) => b.count - a.count || a.town.rank - b.town.rank);
 }

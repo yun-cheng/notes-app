@@ -193,6 +193,18 @@ export class PhotoPlaces {
   /** The bytes of one of this account's photos' files with what was taken out put back; as they are otherwise. */
   restore = async (attachmentId: string, blob: Blob): Promise<Blob> => {
     const patch = this.patches.get(attachmentId);
-    return patch ? new Blob([applyPatch(new Uint8Array(await blob.arrayBuffer()), patch) as BlobPart], { type: blob.type }) : blob;
+    if (!patch) return blob;
+    // A big one (a video) is made of slices of it around what's put back, so it isn't read whole; its runs never
+    // overlap. A photo's is put back in its bytes, last written first.
+    if (blob.size <= 16 * 1024 * 1024) return new Blob([applyPatch(new Uint8Array(await blob.arrayBuffer()), patch) as BlobPart], { type: blob.type });
+    const parts: BlobPart[] = [];
+    let from = 0;
+    for (const [at, was] of [...patch].sort((a, b) => a[0] - b[0])) {
+      if (at < from || at + was.length > blob.size) continue;
+      parts.push(blob.slice(from, at), was as BlobPart);
+      from = at + was.length;
+    }
+    parts.push(blob.slice(from));
+    return new Blob(parts, { type: blob.type });
   };
 }

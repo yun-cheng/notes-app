@@ -1,4 +1,4 @@
-import { formatLocation, locationMapUrl, type PhotoFacts } from '../domain/content';
+import { clipLength, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
 import { exposureLine, megapixels, takenLabel } from '../domain/photoInfo';
 import { fileSize } from '../photos/service';
 import { cameraName } from '../photos/exif';
@@ -14,14 +14,14 @@ import { pointOf } from '../domain/photoPlaces';
  * its camera's clock, its original's name, size and pixels, the camera and how it was set, where it was taken (when
  * known, with who sees it), and Download original. A photo added before photos kept their details says so.
  */
-export function PhotoInfo({ id, facts, onClose }: { id: string; facts: PhotoFacts | undefined; onClose: () => void }) {
+export function PhotoInfo({ id, facts, video, onClose }: { id: string; facts: PhotoFacts | undefined; video?: FileInfo; onClose: () => void }) {
   const saveOriginal = useSaveOriginal();
   const { photos } = useServices();
   const known = usePhotoPlaces().get(id);
   const { taken, camera, original } = facts ?? {};
   // Kept apart from the entry (`PhotoPlaces`): its owner's, and the others' where the space shares it.
   const place = pointOf(known?.place) ?? facts?.place;
-  const who = known?.mine ? (photos.places?.sharesPlaces(known.vaultId) ? 'Everyone in this space sees where it was taken.' : 'Only you see where it was taken.') : null;
+  const who = known?.mine ? (photos.places?.sharesPlaces(known.vaultId) ? `Everyone in this space sees where it was ${video ? 'shot' : 'taken'}.` : `Only you see where it was ${video ? 'shot' : 'taken'}.`) : null;
   const when = taken ? takenLabel(taken) : null;
   const settings = camera ? exposureLine(camera) : '';
   const name = camera ? cameraName(camera) : undefined;
@@ -40,6 +40,17 @@ export function PhotoInfo({ id, facts, onClose }: { id: string; facts: PhotoFact
           <div>
             <div>{when.day}</div>
             <div className="viewer__info-sub">{[when.time, when.zone].filter(Boolean).join(' · ')}</div>
+          </div>
+        </div>
+      )}
+      {video && (
+        <div className="viewer__info-row">
+          <Icon name="video" size={18} />
+          <div>
+            <div className="viewer__info-name">{video.name}</div>
+            <div className="viewer__info-sub">
+              {[video.duration ? clipLength(video.duration) : null, video.width && video.height ? `${video.width} × ${video.height}` : null, video.size ? fileSize(video.size) : null].filter(Boolean).join(' · ')}
+            </div>
           </div>
         </div>
       )}
@@ -79,7 +90,7 @@ export function PhotoInfo({ id, facts, onClose }: { id: string; facts: PhotoFact
           </div>
         </div>
       )}
-      {!when && !original && !name && !place && <p className="viewer__info-sub">This photo says nothing more of itself: it was added before photos kept their details, or its file had none.</p>}
+      {!when && !original && !name && !place && <p className="viewer__info-sub">{video ? 'This video says nothing more of itself: it was added before videos kept their details, or its file had none.' : 'This photo says nothing more of itself: it was added before photos kept their details, or its file had none.'}</p>}
       {original && (
         <button type="button" className="btn viewer__info-download" onClick={() => void saveOriginal(original)}>
           <Icon name="download" size={16} />

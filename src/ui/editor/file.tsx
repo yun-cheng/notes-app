@@ -82,6 +82,19 @@ export const FileBlock = Node.create({
       language: { default: null, parseHTML: (el) => el.getAttribute('data-language') },
       cues: json('data-cues'),
       peaks: json('data-peaks'),
+      // A video's when and on what it was shot, as its file said (since 2026-12-06).
+      taken: { default: null, parseHTML: (el) => el.getAttribute('data-taken') },
+      camera: {
+        default: null,
+        parseHTML: (el) => {
+          try {
+            const value = JSON.parse(el.getAttribute('data-camera') ?? 'null');
+            return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+          } catch {
+            return null;
+          }
+        },
+      },
     };
   },
 
@@ -108,6 +121,8 @@ export const FileBlock = Node.create({
         ...some('data-language', language),
         ...list('data-cues', node.attrs.cues),
         ...list('data-peaks', node.attrs.peaks),
+        ...some('data-taken', (node.attrs.taken as string | null) ?? null),
+        ...(node.attrs.camera ? { 'data-camera': JSON.stringify(node.attrs.camera) } : {}),
       },
       name ?? 'File',
     ];

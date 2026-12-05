@@ -364,6 +364,9 @@ export interface FileInfo {
   cues?: Cue[];
   /** How loud a sound is along its length, as bars from 0 to 100, to draw it by. */
   peaks?: number[];
+  /** A video's when and on what it was shot, as its file said. */
+  taken?: string;
+  camera?: PhotoCamera;
 }
 
 /** A stretch of a transcript, and when in the sound it starts, in seconds. */
@@ -391,6 +394,10 @@ export function fileAttachments(content: JSONNode): FileInfo[] {
       file.width = positive(a.width);
       file.height = positive(a.height);
       file.duration = positive(a.duration);
+      // When and on what it was shot (since 2026-12-06), read as a photo's are.
+      const { taken, camera } = photoFacts({ taken: a.taken, camera: a.camera });
+      if (taken) file.taken = taken;
+      if (camera) file.camera = camera;
     }
     if (isAudio(file)) {
       file.duration = positive(a.duration);
@@ -544,7 +551,8 @@ export function mediaItems(content: JSONNode): Media[] {
     } else if (n.type === 'file') {
       const [file] = fileAttachments(n);
       const ratio = file && ratioOf(file.width, file.height);
-      if (file && isVideo(file)) items.push({ id: file.id, video: file, ...(ratio ? { ratio } : {}) });
+      const facts: PhotoFacts = { ...(file?.taken ? { taken: file.taken } : {}), ...(file?.camera ? { camera: file.camera } : {}) };
+      if (file && isVideo(file)) items.push({ id: file.id, video: file, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}) });
     }
   });
   return items;

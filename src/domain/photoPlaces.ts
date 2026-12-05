@@ -12,6 +12,11 @@ export interface PhotoPlace {
   lat?: number;
   lng?: number;
   patches?: Record<string, PlacePatch>;
+  /**
+   * A video's bytes that say where it was shot, offset and length (since 2026-12-06): readable, so the server blanks
+   * them in what it sends to those its space doesn't show where, piece by piece as a video plays.
+   */
+  hide?: [number, number][];
 }
 
 /** A place as the server keeps it, readable: what's sealed is sealed around this. */
@@ -21,6 +26,7 @@ export function placeJson(place: PhotoPlace): string {
     ...(place.patches && Object.keys(place.patches).length
       ? { patches: Object.fromEntries(Object.entries(place.patches).map(([id, patch]) => [id, patch.map(([at, was]) => [at, toBase64(was)])])) }
       : {}),
+    ...(place.hide?.length ? { hide: place.hide } : {}),
   });
 }
 
@@ -33,7 +39,7 @@ export function parsePlace(text: string): PhotoPlace | null {
     return null;
   }
   if (!raw || typeof raw !== 'object') return null;
-  const o = raw as { lat?: unknown; lng?: unknown; patches?: unknown };
+  const o = raw as { lat?: unknown; lng?: unknown; patches?: unknown; hide?: unknown };
   const place: PhotoPlace = {};
   if (typeof o.lat === 'number' && typeof o.lng === 'number' && Math.abs(o.lat) <= 90 && Math.abs(o.lng) <= 180) {
     place.lat = o.lat;
@@ -48,9 +54,19 @@ export function parsePlace(text: string): PhotoPlace | null {
     }
     if (Object.keys(patches).length) place.patches = patches;
   }
+  const hide = hideRanges(o.hide);
+  if (hide.length) place.hide = hide;
   return place;
 }
 
 /** A place's point, when it has one. */
 export const pointOf = (place: PhotoPlace | undefined): { lat: number; lng: number } | undefined =>
   place && place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng } : undefined;
+
+/** A video's bytes to blank (`PhotoPlace.hide`), each a whole, sane offset and length; none for anything else. */
+export function hideRanges(raw: unknown): [number, number][] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((r): [number, number][] =>
+    Array.isArray(r) && Number.isSafeInteger(r[0]) && Number.isSafeInteger(r[1]) && r[0] >= 0 && r[1] > 0 && r[1] <= 4096 ? [[r[0], r[1]]] : [],
+  ).slice(0, 16);
+}

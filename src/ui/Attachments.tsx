@@ -201,10 +201,10 @@ export function PhotoViewer({
   const { url, state } = usePhotoUrl(video ? '' : ids[at]);
   const step = (d: number) => setAt((i) => (i + d + ids.length) % ids.length);
   const zoom = usePhotoZoom(ids[at]);
-  const shown = video ? undefined : facts?.get(ids[at]);
+  const shown = facts?.get(ids[at]);
   const [info, setInfo] = useState(() => infoOpen());
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
-  const full = useOriginalWhenZoomed(ids[at], shown?.original?.id, zoom.zoom.scale > 1);
+  const full = useOriginalWhenZoomed(ids[at], video ? undefined : shown?.original?.id, zoom.zoom.scale > 1);
   const copyPhoto = useCopyPhoto();
   const [menu, setMenu] = useState<Point | null>(null);
 
@@ -217,11 +217,11 @@ export function PhotoViewer({
         onClose();
       } else if (e.key === 'ArrowRight') step(1);
       else if (e.key === 'ArrowLeft') step(-1);
+      else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleInfo();
       else if (video) return;
       else if (e.key === '+' || e.key === '=') zoom.zoomIn();
       else if (e.key === '-') zoom.zoomOut();
       else if (e.key === '0') zoom.fit();
-      else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleInfo();
       else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
         // The photo alone: not the entries picked under the viewer too.
         e.preventDefault();
@@ -235,7 +235,7 @@ export function PhotoViewer({
   });
 
   return (
-    <div ref={zoom.area} className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info && !video ? ' viewer--info' : ''}`} role="dialog" aria-label={video ? 'Video' : 'Photo'} {...backdrop}>
+    <div ref={zoom.area} className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info ? ' viewer--info' : ''}`} role="dialog" aria-label={video ? 'Video' : 'Photo'} {...backdrop}>
       {video ? (
         <span
           className="viewer__video"
@@ -294,15 +294,13 @@ export function PhotoViewer({
           </div>
         </>
       )}
-      {!video && (
-        <button type="button" className={`viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
-          <Icon name="info" />
-        </button>
-      )}
+      <button type="button" className={`viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
+        <Icon name="info" />
+      </button>
       <button type="button" className="viewer__close" aria-label="Close" onClick={onClose}>
         ×
       </button>
-      {info && !video && <PhotoInfo id={ids[at]} facts={shown} onClose={toggleInfo} />}
+      {info && <PhotoInfo id={ids[at]} facts={shown} video={video} onClose={toggleInfo} />}
       {menu && <PhotoMenu id={ids[at]} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>
   );

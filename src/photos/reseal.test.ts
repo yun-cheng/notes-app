@@ -75,7 +75,7 @@ describe('resealing a vault’s photos and files', () => {
     const shot = { type: 'photo', attrs: { id: 'p1', original: { id: 'p1-original', name: 'IMG.HEIC', mime: 'image/heic', size: 40, width: 1, height: 1 } } };
     const card = note('n1', 'Day', { vaultId: 'diary', content: doc(shot) });
     const t = setup([card], [stored('p1'), stored('p1-original', { name: 'IMG.HEIC' })]);
-    const cleaned: (boolean | undefined)[] = [];
+    const cleaned: (boolean | 'video' | undefined)[] = [];
     const moves: unknown[] = [];
     const patch: [number, Uint8Array][] = [[3, new Uint8Array([1])]];
     await resealVaults(

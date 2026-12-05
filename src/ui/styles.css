@@ -2035,3 +2035,58 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .settings-change__what { overflow-wrap: anywhere; }
 .settings-change__what s { color: var(--muted); }
 .settings-change__meta { font-size: 13px; color: var(--muted); }
+
+/* The Map (since 2026-12-05): the map and, beside it on a computer, what's in view; on a phone the map fills the page
+   and the list is a sheet from its foot, a bar until pressed. */
+.page:has(> .map-view) { max-width: none; }
+.main:has(.map-view) { padding-bottom: 0; }
+.map-view { position: relative; display: flex; gap: 12px; height: calc(100dvh - var(--head-height, 120px) - max(10px, env(safe-area-inset-top)) - 12px); min-height: 360px; margin-top: 4px; }
+.map-view__stage { position: relative; flex: 1; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: light-dark(#eceae4, #1b1f1e); }
+.map-view__stage > .map-view__map { position: absolute; inset: 0; }
+.map-view__loading { display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+.map-view__tools { position: absolute; z-index: 2; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px; max-width: calc(100% - 64px); }
+.map-view__tool { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; box-shadow: 0 1px 4px rgb(0 0 0 / 12%); cursor: pointer; }
+.map-view__tool:hover { border-color: var(--accent); }
+.map-view__tool.is-on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.map-view__map.is-heat .map-pin { display: none; }
+.map-view__note, .map-view__empty { position: absolute; z-index: 2; left: 50%; transform: translateX(-50%); max-width: min(420px, calc(100% - 32px)); margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.45; box-shadow: var(--shadow); }
+.map-view__note { bottom: 16px; }
+.map-view__empty { top: 50%; transform: translate(-50%, -50%); }
+.map-view__empty p { margin: 0; }
+.map-view__list { display: flex; flex-direction: column; width: 340px; min-height: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.map-view__head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--muted); font: inherit; font-size: 13px; text-align: left; cursor: default; }
+.map-view__head > svg, .map-view__grip { display: none; }
+.map-view__count { flex: 1; }
+.map-view__rows { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px; list-style: none; overscroll-behavior: contain; }
+.map-view__more { margin: 0; padding: 8px 14px 12px; color: var(--muted); font-size: 13px; }
+.map-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.map-row:hover, .map-row:focus-visible { background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 6%)); }
+.map-row__thumb, .map-row__pin { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; background: light-dark(#e7e3da, #2f3633) center / cover no-repeat; color: var(--accent); }
+.map-row__body { display: flex; flex-direction: column; min-width: 0; }
+.map-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.map-row__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
+@media (max-width: 859px) {
+  .map-view { display: block; height: calc(100dvh - var(--head-height, 120px) - max(10px, env(safe-area-inset-top)) - 4px); margin: 4px -16px 0; }
+  .map-view__stage { position: absolute; inset: 0; border: 0; border-radius: 0; }
+  .map-view__list { position: absolute; z-index: 3; left: 0; right: 0; bottom: 0; width: auto; max-height: 64px; border-width: 1px 0 0; border-radius: 16px 16px 0 0; box-shadow: 0 -6px 20px rgb(0 0 0 / 16%); transition: max-height 0.2s ease; padding-bottom: env(safe-area-inset-bottom); }
+  .map-view.is-open .map-view__list { max-height: 62%; }
+  .map-view__head { position: relative; min-height: 56px; padding-top: 8px; border-bottom-color: transparent; color: var(--text); font-size: 15px; font-weight: 600; cursor: pointer; }
+  .map-view.is-open .map-view__head { border-bottom-color: var(--line); }
+  .map-view__head > svg { display: block; color: var(--muted); }
+  .map-view__grip { display: block; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line); }
+  .map-view__note { bottom: 80px; }
+  .map-view__tools { left: 12px; }
+}
+
+/* The map's own marks: a pin for an entry, the photo itself for a photo, and a cluster as a circle with its count, or
+   its newest photo with the count on it. */
+.map-pin { box-sizing: border-box; display: grid; place-items: center; padding: 0; border: 0; color: #fff; font: 600 13px/1 var(--sans, inherit); cursor: pointer; }
+.map-pin--entry { width: 28px; height: 36px; background: none; }
+.map-pin--entry::before { content: ''; width: 24px; height: 24px; margin-top: -10px; border: 3px solid #fff; border-radius: 50% 50% 50% 0; background: var(--accent); box-shadow: 0 2px 6px rgb(0 0 0 / 30%); transform: rotate(-45deg); }
+.map-pin--photo { width: 52px; height: 52px; border: 3px solid #fff; border-radius: 10px; background: light-dark(#e7e3da, #2f3633) center / cover no-repeat; box-shadow: 0 2px 8px rgb(0 0 0 / 35%); }
+.map-pin--cluster { width: var(--size, 40px); height: var(--size, 40px); border: 3px solid #fff; border-radius: 50%; background: var(--accent) center / cover no-repeat; color: var(--on-accent); box-shadow: 0 2px 8px rgb(0 0 0 / 30%); }
+.map-pin--cluster.has-photo { width: calc(var(--size, 40px) + 16px); height: calc(var(--size, 40px) + 16px); border-radius: 12px; }
+.map-pin--cluster.has-photo .map-pin__count { position: absolute; top: -8px; right: -8px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--accent); color: var(--on-accent); line-height: 22px; font-size: 12px; box-shadow: 0 1px 3px rgb(0 0 0 / 30%); }
+.map-pin:hover, .map-pin:focus-visible { z-index: 2; transform: scale(1.08); }
+.map-pin.is-ringed { z-index: 3; outline: 3px solid var(--accent); outline-offset: 2px; }
+.maplibregl-ctrl-attrib { font-size: 11px; }

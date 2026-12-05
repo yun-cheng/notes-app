@@ -772,5 +772,55 @@ export function history(v: HistoryVaults, t: HistoryTags, people: { demo: string
     drafts.push({ id: nextId(), vaultId: v.personal, at: at(between(1, 25), between(8, 22)), phone: chance(0.4), sam: false, deleted: true, payload: { type: 'note', title, content, tags, createdAt: when } });
   }
 
+  placeEntries(drafts, v);
   return { drafts, earlier, attachments, comments, entries: drafts.length - tagsAt };
+}
+
+/** Where each trip's place tag is, and home and the office, for the Map (since 2026-12-05). */
+const TRIP_PLACES: Record<string, [number, number]> = {
+  'demo-gen-tag-place-tokyo': [35.6812, 139.7671],
+  'demo-gen-tag-place-lisbon': [38.7139, -9.1394],
+  'demo-gen-tag-place-taipei': [25.033, 121.5654],
+  'demo-gen-tag-place-paris': [48.8566, 2.3522],
+  'demo-gen-tag-place-reykjavik': [64.1466, -21.9426],
+  'demo-gen-tag-place-seoul': [37.5665, 126.978],
+  'demo-gen-tag-place-newyork': [40.7128, -74.006],
+  'demo-gen-tag-place-coast': [50.7192, -1.8808],
+};
+const HOME: [number, number] = [51.4613, -0.1156];
+const OFFICE: [number, number] = [51.5246, -0.0786];
+
+/**
+ * Where the history's entries were written, by numbers of their own so nothing else changes: most on a trip, with
+ * its place's tag, written there, and their photos taken there; some at home and at the office; the Diary's never
+ * (it's sealed apart). Gives the Map a home city, an office and a dozen years of trips.
+ */
+function placeEntries(drafts: HistoryDraft[], v: HistoryVaults) {
+  const rand = mulberry32(20261206);
+  const near = ([lat, lng]: [number, number], spread: number) => ({
+    lat: Math.round((lat + (rand() - 0.5) * spread) * 1e5) / 1e5,
+    lng: Math.round((lng + (rand() - 0.5) * spread * 1.6) * 1e5) / 1e5,
+  });
+  for (const d of drafts) {
+    const payload = d.payload as { type: string; tags?: string[]; content?: JSONNode; pages?: JSONNode[]; location?: unknown };
+    if (payload.type === 'tag' || d.vaultId === v.diary) continue;
+    const trip = payload.tags?.map((t) => TRIP_PLACES[t]).find(Boolean);
+    const at: [number, number] | null = trip
+      ? rand() < 0.85
+        ? trip
+        : null
+      : d.vaultId === v.work
+        ? rand() < 0.18
+          ? OFFICE
+          : null
+        : (d.vaultId === v.personal || d.vaultId === v.family) && rand() < 0.1
+          ? HOME
+          : null;
+    if (!at) continue;
+    const spread = trip ? 0.09 : at === OFFICE ? 0.012 : 0.05;
+    if (payload.type === 'note' || rand() < 0.5) payload.location = near(at, spread);
+    // Its photos say where they were taken: about where it was written.
+    for (const page of [payload.content, ...(payload.pages ?? [])])
+      for (const node of page?.content ?? []) if (node.type === 'photo' && node.attrs) node.attrs = { ...node.attrs, place: near(at, spread) };
+  }
 }

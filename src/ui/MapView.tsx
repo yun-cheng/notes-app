@@ -1,0 +1,280 @@
+import { useEffect, useRef } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import type { ExpressionSpecification, GeoJSONSource, Map as MapLibre, Marker } from 'maplibre-gl';
+// The package lets only its script be imported by name; its style sheet and worker are taken by path.
+import '../../node_modules/maplibre-gl/dist/maplibre-gl.css';
+import workerUrl from '../../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { boundsOf, type Bounds, type MapPoint } from '../domain/mapPoints';
+
+maplibregl.setWorkerUrl(workerUrl);
+
+/**
+ * The map itself (since 2026-12-05), MapLibre over OpenFreeMap's tiles: free, with no key or account, drawn from
+ * OpenStreetMap. Loaded only when a map is first shown, as it's most of a megabyte. Zoomed out, a heat map shows where
+ * most was written; it gives way, zooming in, to clusters, each a circle with its count, or the newest photo in it
+ * when it holds any, as a photo library's map does, and then to each entry's pin and each photo. A cluster pressed
+ * zooms into it; a pin or a photo opens it. Nothing of the entries leaves the device: the tile server learns only
+ * which part of the world is looked at.
+ */
+
+const STYLES = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
+/** Where each place's map was left, by `keep`, while the app stays open, so going back opens it there. */
+const left = new Map<string, { center: [number, number]; zoom: number }>();
+
+export interface MapViewProps {
+  points: readonly MapPoint[];
+  dark: boolean;
+  /** The place this map is of (a space's, or across spaces), to open where it was left. */
+  keep: string;
+  /** A photo's thumbnail. */
+  thumb: (photoId: string) => Promise<string | null>;
+  /** The edges of what's in view, each time it settles. */
+  onView: (bounds: Bounds) => void;
+  onOpen: (point: MapPoint) => void;
+  /** Whether the map couldn't be drawn: no connection, most likely. */
+  onProblem: (offline: boolean) => void;
+  /** A place to go to: a city searched for, or Show all (`all`). */
+  go?: { key: number; to: { lat: number; lng: number; zoom: number } | 'all' } | null;
+  /** The point to ring, as its row is pointed at in the list. */
+  ringed?: string | null;
+  /** The heat map alone, at every zoom, with no pins or clusters over it. */
+  heat?: boolean;
+}
+
+const asFeatures = (points: readonly MapPoint[]) => ({
+  type: 'FeatureCollection' as const,
+  features: points.map((p) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] }, properties: { id: p.id, kind: p.kind, at: p.at } })),
+});
+
+const HEAT: ExpressionSpecification = ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(255,237,160,0)', 0.15, 'rgba(254,217,118,0.55)', 0.4, 'rgba(253,141,60,0.7)', 0.7, 'rgba(240,59,32,0.8)', 1, 'rgba(189,0,38,0.88)'];
+
+/** The map's own sources and layers, again after each change of style (light or dark). */
+const HEAT_FADES: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 7, 0.85, 11.5, 0];
+
+/** The heat map's reach: alone, at every zoom; under the pins, only zoomed out, fading as they take over. */
+function heatShown(map: MapLibre, alone: boolean) {
+  if (!map.getLayer('heat')) return;
+  map.setLayerZoomRange('heat', 0, alone ? 24 : 12);
+  map.setPaintProperty('heat', 'heatmap-opacity', alone ? 0.9 : HEAT_FADES);
+}
+
+function addLayers(map: MapLibre, points: readonly MapPoint[]) {
+  const data = asFeatures(points);
+  if (!map.getSource('heat')) map.addSource('heat', { type: 'geojson', data });
+  if (!map.getSource('points'))
+    map.addSource('points', {
+      type: 'geojson',
+      data,
+      cluster: true,
+      clusterRadius: 56,
+      clusterMaxZoom: 17,
+      clusterProperties: { photos: ['+', ['case', ['==', ['get', 'kind'], 'photo'], 1, 0]] },
+    });
+  if (!map.getLayer('heat'))
+    map.addLayer({
+      id: 'heat',
+      type: 'heatmap',
+      source: 'heat',
+      maxzoom: 12,
+      paint: {
+        'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 0, 0.7, 11, 2],
+        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 0, 12, 5, 20, 11, 34],
+        'heatmap-opacity': HEAT_FADES,
+        'heatmap-color': HEAT,
+      },
+    });
+  // Unseen: it has the clusters' tiles loaded, for the markers drawn over them.
+  if (!map.getLayer('points')) map.addLayer({ id: 'points', type: 'circle', source: 'points', paint: { 'circle-radius': 1, 'circle-opacity': 0 } });
+}
+
+export default function MapView({ points, dark, keep, thumb, onView, onOpen, onProblem, go, ringed, heat = false }: MapViewProps) {
+  const box = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MapLibre | null>(null);
+  const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, heat });
+  latest.current = { points, thumb, onView, onOpen, onProblem, ringed, heat };
+  const byId = useRef(new Map<string, MapPoint>());
+  byId.current = new Map(points.map((p) => [p.id, p]));
+  const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
+  const style = useRef(dark ? STYLES.dark : STYLES.light);
+
+  // Made once; the style changes with the theme, the points with the filters.
+  useEffect(() => {
+    if (!box.current) return;
+    const kept = left.get(keep);
+    const around = boundsOf(latest.current.points);
+    const map = new maplibregl.Map({
+      container: box.current,
+      style: style.current,
+      ...(kept ? { center: kept.center, zoom: kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
+      attributionControl: { compact: true },
+      dragRotate: false,
+      pitchWithRotate: false,
+      touchPitch: false,
+      renderWorldCopies: true,
+    });
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+    mapRef.current = map;
+
+    const report = () => {
+      const b = map.getBounds();
+      const center = map.getCenter();
+      left.set(keep, { center: [center.lng, center.lat], zoom: map.getZoom() });
+      latest.current.onView([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
+    };
+
+    /** The markers for what's shown now: clusters and points, kept while they stay, made as they come. */
+    const drawMarkers = () => {
+      if (!map.getSource('points') || !map.isSourceLoaded('points')) return;
+      const source = map.getSource('points') as GeoJSONSource;
+      const seen = new Set<string>();
+      for (const f of map.querySourceFeatures('points')) {
+        const props = f.properties as { cluster?: boolean; cluster_id?: number; point_count?: number; photos?: number; id?: string; kind?: string };
+        const [lng, lat] = (f.geometry as { coordinates: number[] }).coordinates;
+        const key = props.cluster ? `c${props.cluster_id}@${Math.floor(map.getZoom())}` : `p${props.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (markers.current.has(key)) continue;
+        const el = document.createElement('button');
+        el.type = 'button';
+        if (props.cluster) {
+          const count = props.point_count ?? 0;
+          el.className = 'map-pin map-pin--cluster';
+          el.setAttribute('aria-label', `${count} here: zoom in`);
+          el.innerHTML = `<span class="map-pin__count">${count >= 1000 ? `${Math.round(count / 100) / 10}k` : count}</span>`;
+          el.style.setProperty('--size', `${Math.min(64, 34 + Math.log2(count) * 4)}px`);
+          if (props.photos) {
+            // The newest photo in it on its face.
+            void source.getClusterLeaves(props.cluster_id!, Math.min(count, 200), 0).then((leaves) => {
+              const newest = leaves.map((l) => l.properties as { id: string; kind: string; at: number }).filter((l) => l.kind === 'photo').sort((a, b) => b.at - a.at)[0];
+              if (newest) void latest.current.thumb(newest.id).then((url) => url && cover(el, url));
+            }, () => undefined);
+          }
+          el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void source.getClusterExpansionZoom(props.cluster_id!).then((zoom) => map.easeTo({ center: [lng, lat], zoom: Math.min(zoom + 0.5, 18) }), () => undefined);
+          });
+        } else {
+          const point = byId.current.get(props.id!);
+          el.className = `map-pin map-pin--${props.kind}`;
+          el.dataset.point = props.id;
+          el.setAttribute('aria-label', props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
+          if (props.kind === 'photo') void latest.current.thumb(props.id!).then((url) => url && cover(el, url));
+          el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const now = byId.current.get(props.id!) ?? point;
+            if (now) latest.current.onOpen(now);
+          });
+        }
+        const marker = new maplibregl.Marker({ element: el, anchor: props.kind === 'entry' ? 'bottom' : 'center' }).setLngLat([lng, lat]).addTo(map);
+        markers.current.set(key, { marker, el });
+      }
+      for (const [key, { marker }] of markers.current) {
+        if (seen.has(key)) continue;
+        marker.remove();
+        markers.current.delete(key);
+      }
+      ring();
+    };
+
+    map.on('style.load', () => {
+      addLayers(map, latest.current.points);
+      heatShown(map, latest.current.heat);
+      drawMarkers();
+    });
+    map.on('load', () => {
+      latest.current.onProblem(false);
+      // Its credits folded to the (i), as a map's are, rather than open over it.
+      box.current?.querySelector('.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show');
+      report();
+    });
+    map.on('moveend', () => {
+      report();
+      drawMarkers();
+    });
+    map.on('sourcedata', (e: { sourceId?: string; isSourceLoaded?: boolean }) => {
+      if (e.sourceId === 'points' && e.isSourceLoaded) drawMarkers();
+    });
+    map.on('error', (event) => {
+      const e = event as unknown as { error?: Error & { status?: number } };
+      // The style or the tiles not reached: offline, or the server down. The list still works.
+      const status = e.error?.status;
+      if (!navigator.onLine || status === 0 || /fetch|network|load/i.test(String(e.error?.message))) latest.current.onProblem(true);
+    });
+    // Back online, the style and tiles are asked for again.
+    const online = () => {
+      latest.current.onProblem(false);
+      map.setStyle(style.current, { diff: false });
+    };
+    window.addEventListener('online', online);
+    const resize = new ResizeObserver(() => map.resize());
+    resize.observe(box.current);
+    return () => {
+      window.removeEventListener('online', online);
+      resize.disconnect();
+      for (const { marker } of markers.current.values()) marker.remove();
+      markers.current.clear();
+      map.remove();
+      mapRef.current = null;
+    };
+    // The map is made once per place; what changes is passed on below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keep]);
+
+  // Light or dark, with the page.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const url = dark ? STYLES.dark : STYLES.light;
+    if (url === style.current) return;
+    style.current = url;
+    map.setStyle(url, { diff: false });
+  }, [dark]);
+
+  // The filters' points, in place of the last.
+  const firstFit = useRef(!left.has(keep) && !points.length);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const data = asFeatures(points);
+    (map.getSource('heat') as GeoJSONSource | undefined)?.setData(data);
+    (map.getSource('points') as GeoJSONSource | undefined)?.setData(data);
+    for (const { marker } of markers.current.values()) marker.remove();
+    markers.current.clear();
+    // Opened before the entries had come (a first sync): fitted once they come.
+    if (firstFit.current && points.length) {
+      firstFit.current = false;
+      const b = boundsOf(points);
+      if (b) map.fitBounds(b, { padding: 64, maxZoom: 13, duration: 0 });
+    }
+  }, [points]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !go) return;
+    if (go.to === 'all') {
+      const b = boundsOf(latest.current.points);
+      if (b) map.fitBounds(b, { padding: 64, maxZoom: 13 });
+      else map.easeTo({ center: [10, 30], zoom: 1 });
+    } else map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom });
+  }, [go]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map?.isStyleLoaded()) heatShown(map, heat);
+  }, [heat]);
+
+  /** Rings the marker of the point pointed at in the list, or the cluster it's in, by its place. */
+  const ring = () => {
+    const id = latest.current.ringed;
+    for (const { el } of markers.current.values()) el.classList.toggle('is-ringed', !!id && el.dataset.point === id);
+  };
+  useEffect(ring, [ringed]);
+
+  return <div ref={box} className={`map-view__map${heat ? ' is-heat' : ''}`} />;
+}
+
+function cover(el: HTMLElement, url: string) {
+  el.style.backgroundImage = `url("${url}")`;
+  el.classList.add('has-photo');
+}

@@ -1,6 +1,7 @@
 import type { Location } from 'react-router';
 import { fileKindIn, type FileKind } from '../domain/library';
 import type { MediaShown } from '../domain/photos';
+import type { MapShown } from '../domain/mapPoints';
 import { filterParams, type StreamFilter } from '../domain/stream';
 import type { Card } from '../domain/types';
 
@@ -54,10 +55,12 @@ export function historyPath(filter: StreamFilter): string {
 export const PHOTOS_PATH = '/photos';
 export const LINKS_PATH = '/links';
 export const FILES_PATH = '/files';
+/** Where entries were written and photos taken, on a map (since 2026-12-05). */
+export const MAP_PATH = '/map';
 
-/** The pages listing what the journal's entries hold: its photos, its links and its files. */
-export type LibraryPage = typeof PHOTOS_PATH | typeof LINKS_PATH | typeof FILES_PATH;
-export const isLibraryPage = (pathname: string): pathname is LibraryPage => pathname === PHOTOS_PATH || pathname === LINKS_PATH || pathname === FILES_PATH;
+/** The pages listing what the journal's entries hold: its photos, its links and its files; and the Map of their places. */
+export type LibraryPage = typeof PHOTOS_PATH | typeof LINKS_PATH | typeof FILES_PATH | typeof MAP_PATH;
+export const isLibraryPage = (pathname: string): pathname is LibraryPage => pathname === PHOTOS_PATH || pathname === LINKS_PATH || pathname === FILES_PATH || pathname === MAP_PATH;
 
 /**
  * The Photos, Links or Files page, narrowed by the journal's filters. Its entries are those holding what it lists,
@@ -65,10 +68,10 @@ export const isLibraryPage = (pathname: string): pathname is LibraryPage => path
  * whether it shows only photos or only videos, and on Files only one kind of file, from `own` (the address it's on)
  * or `show`.
  */
-export function libraryPath(page: LibraryPage, filter: StreamFilter, own?: URLSearchParams, show?: MediaShown | FileKind): string {
+export function libraryPath(page: LibraryPage, filter: StreamFilter, own?: URLSearchParams, show?: MediaShown | FileKind | MapShown): string {
   const params = filterParams(libraryFilter(filter));
-  const shown = show ?? (own ? (page === PHOTOS_PATH ? mediaShownIn(own) : page === FILES_PATH ? fileKindIn(own) : undefined) : undefined);
-  if (shown && page === PHOTOS_PATH) params.set('show', shown);
+  const shown = show ?? (own ? (page === PHOTOS_PATH ? mediaShownIn(own) : page === FILES_PATH ? fileKindIn(own) : page === MAP_PATH ? mapShownIn(own) : undefined) : undefined);
+  if (shown && (page === PHOTOS_PATH || page === MAP_PATH)) params.set('show', shown);
   if (shown && page === FILES_PATH) params.set('kind', shown);
   const query = params.toString();
   return query ? `${page}?${query}` : page;
@@ -79,6 +82,12 @@ export const photosPath = (filter: StreamFilter) => libraryPath(PHOTOS_PATH, fil
 export function mediaShownIn(params: URLSearchParams): MediaShown {
   const show = params.get('show');
   return show === 'photos' || show === 'videos' ? show : undefined;
+}
+
+/** Whether the Map's address says to show only entries or only photos. */
+export function mapShownIn(params: URLSearchParams): MapShown {
+  const show = params.get('show');
+  return show === 'entries' || show === 'photos' ? show : undefined;
 }
 
 /**

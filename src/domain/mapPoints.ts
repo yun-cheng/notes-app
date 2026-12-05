@@ -1,0 +1,84 @@
+import { mediaItems } from './content';
+import { onEveryPage } from './library';
+import { shotAt } from './photos';
+import type { Card } from './types';
+
+/**
+ * What the Map shows (since 2026-12-05): each entry written somewhere (its `location`), and each photo that says
+ * where it was taken (its `place`), as a point. A photo in an entry written there too is a point of its own.
+ */
+export interface MapPoint {
+  /** The entry's ID for an entry, the photo's for a photo. */
+  id: string;
+  kind: 'entry' | 'photo';
+  card: Card;
+  lat: number;
+  lng: number;
+  /** When: the entry written, or the photo taken (on its camera's clock, else its entry's). */
+  at: number;
+  /** The day of `at`, as the rest of the app names days. */
+  day: string;
+}
+
+/** Which points the Map shows: both, or entries alone, or photos alone (its Show chip, `?show=`). */
+export type MapShown = 'entries' | 'photos' | undefined;
+
+const real = (lat: unknown, lng: unknown): lat is number =>
+  typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+
+/**
+ * The points in `cards` (the entries already narrowed to those to show), newest first. A photo in two entries (a
+ * template's copy) is one point, with the newer entry.
+ */
+export function mapPoints(cards: readonly Card[], show?: MapShown): MapPoint[] {
+  const points: MapPoint[] = [];
+  const seen = new Set<string>();
+  const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
+  for (const card of sorted) {
+    if (card.type === 'tag') continue;
+    const loc = card.location;
+    if (show !== 'photos' && loc && real(loc.lat, loc.lng)) {
+      const day = new Date(card.createdAt);
+      points.push({ id: card.id, kind: 'entry', card, lat: loc.lat, lng: loc.lng, at: card.createdAt, day: dayKey(day) });
+    }
+    if (show === 'entries') continue;
+    for (const media of onEveryPage(card, mediaItems)) {
+      const place = media.facts?.place;
+      if (!place || !real(place.lat, place.lng) || seen.has(media.id)) continue;
+      seen.add(media.id);
+      const shot = shotAt(media, card);
+      points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day });
+    }
+  }
+  return points.sort((a, b) => b.at - a.at);
+}
+
+const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** West, south, east, north, as a map's edges are; west past east where the view crosses the date line. */
+export type Bounds = [number, number, number, number];
+
+/** Whether a point is within the edges of the map in view. */
+export function inBounds(point: Pick<MapPoint, 'lat' | 'lng'>, [w, s, e, n]: Bounds): boolean {
+  if (point.lat < s || point.lat > n) return false;
+  // A view wider than the world, or wrapped past the date line.
+  if (e - w >= 360) return true;
+  const lng = ((((point.lng - w) % 360) + 360) % 360) + w;
+  return lng <= e;
+}
+
+/** The edges around every point, a little wider, to fit them all in view; null for none. */
+export function boundsOf(points: readonly Pick<MapPoint, 'lat' | 'lng'>[]): Bounds | null {
+  if (!points.length) return null;
+  let [w, s, e, n] = [180, 90, -180, -90];
+  for (const p of points) {
+    w = Math.min(w, p.lng);
+    e = Math.max(e, p.lng);
+    s = Math.min(s, p.lat);
+    n = Math.max(n, p.lat);
+  }
+  return [w, s, e, n];
+}
+
+/** Whether an entry has anything for the Map: where it was written, or a photo that says where it was taken. */
+export const hasPlace = (card: Card) => mapPoints([card]).length > 0;

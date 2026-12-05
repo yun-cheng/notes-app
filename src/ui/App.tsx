@@ -29,6 +29,7 @@ import { CalendarPage } from './pages/calendar';
 import { TimelinePage } from './pages/timeline';
 import { FilesPage, LinksPage } from './pages/library';
 import { PhotosPage } from './pages/photos';
+import { MapPage } from './pages/map';
 import { CommandPalette } from './CommandPalette';
 import { FilterPanel, useFilterPath, useJournalFilter } from './FilterPanel';
 import { NotHere } from './NotHere';
@@ -229,6 +230,7 @@ function SignedInApp() {
           <Route path="calendar" element={<CalendarPage />} />
           <Route path="timeline" element={<TimelinePage />} />
           <Route path="photos" element={<PhotosPage />} />
+          <Route path="map" element={<MapPage />} />
           <Route path="links" element={<LinksPage />} />
           <Route path="files" element={<FilesPage />} />
           {/* Templates were a page of their own until they became a journal filter. */}

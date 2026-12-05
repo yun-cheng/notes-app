@@ -1,0 +1,242 @@
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { displayTitle, mediaItems } from '../../domain/content';
+import { relativeDay } from '../../domain/dates';
+import { onEveryPage } from '../../domain/library';
+import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
+import { entryMatcher, filterParams, isFiltered } from '../../domain/stream';
+import { useCards, useServices, useToday } from '../../state/CardsContext';
+import { factsIn, PhotoViewer } from '../Attachments';
+import { Page } from '../components';
+import { isDark, subscribeDisplayPrefs } from '../displayPrefs';
+import { usePhotoUrl } from '../editor/photo';
+import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
+import { Icon, type IconName } from '../Icon';
+import { usePageSearch } from '../PageSearch';
+import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
+import { useEntryActions } from './library';
+
+const MapView = lazy(() => import('../MapView'));
+
+const SHOWN: [MapShown, string, IconName | undefined][] = [
+  [undefined, 'Entries and photos', undefined],
+  ['entries', 'Entries', 'note'],
+  ['photos', 'Photos', 'image'],
+];
+/** Rows the list shows at once; zooming in shows the rest. */
+const ROWS = 150;
+
+const HEAT_KEY = 'notes-app:map-heat';
+/** Whether the map shows its heat alone, as last left on this device. */
+function heatKept(): boolean {
+  try {
+    return localStorage.getItem(HEAT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the page is dark now, as the theme picked or the device says, kept up with either changing. */
+function useDark(): boolean {
+  const [dark, setDark] = useState(isDark);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setDark(isDark());
+    media.addEventListener('change', update);
+    const off = subscribeDisplayPrefs(update);
+    return () => {
+      media.removeEventListener('change', update);
+      off();
+    };
+  }, []);
+  return dark;
+}
+
+/**
+ * Where entries were written and photos taken, on a map (since 2026-12-05): a layout of a space, in its Layout menu,
+ * and across spaces from More, with a Space chip. The filter row narrows it as it does Photos, and Show picks entries
+ * or photos alone. Beside the map on a computer, and in a sheet from its foot on a phone, a list of what's in view,
+ * newest first, each opening its entry or photo; pointing at one rings its pin. Show all fits every point in view.
+ */
+export function MapPage() {
+  const { index, sharedInto, vaults } = useCards();
+  const { photos } = useServices();
+  const today = useToday();
+  const filter = useJournalFilter();
+  const [params] = useSearchParams();
+  const show = mapShownIn(params);
+  const title = useSpaceTitle(filter, 'Map');
+  const search = usePageSearch({ placeholder: 'Search the map' });
+  const dark = useDark();
+  const entry = useEntryActions();
+  const key = filterParams(filter).toString();
+
+  const points = useMemo(() => {
+    const keep = entryMatcher(filter, today, sharedInto);
+    const hits = search.found;
+    const cards = index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c) && (!hits || hits.has(c.id)));
+    return mapPoints(cards, show);
+    // The filter by what it says, not which object it is.
+  }, [index, key, today, sharedInto, show, search.found]);
+
+  const [view, setView] = useState<Bounds | null>(null);
+  const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [go, setGo] = useState<{ key: number; to: 'all' } | null>(null);
+  const [ringed, setRinged] = useState<string | null>(null);
+  const [sheet, setSheet] = useState(false);
+  const [heat, setHeat] = useState(heatKept);
+  const toggleHeat = () =>
+    setHeat((on) => {
+      try {
+        localStorage.setItem(HEAT_KEY, on ? '0' : '1');
+      } catch {
+        // Not kept: it opens with pins next time.
+      }
+      return !on;
+    });
+  // A photo opened full screen, among the photos in view.
+  const [viewing, setViewing] = useState<{ ids: string[]; at: number } | null>(null);
+  const facts = useMemo(() => {
+    if (!viewing) return new Map();
+    const cards = new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card));
+    return factsIn([...cards].flatMap((c) => onEveryPage(c, mediaItems)));
+  }, [viewing, shown]);
+
+  const open = (point: MapPoint) => {
+    if (point.kind === 'entry') return entry.open(point.card);
+    const ids = shown.filter((p) => p.kind === 'photo').map((p) => p.id);
+    const at = ids.indexOf(point.id);
+    setViewing(at >= 0 ? { ids, at } : { ids: [point.id], at: 0 });
+  };
+  const spaceOf = (point: MapPoint) => (filter.vaultId && !filter.across ? null : vaults.find((v) => v.id === point.card.vaultId)?.name);
+  const thumb = useMemo(() => (id: string) => photos.thumbUrl(id, 112), [photos]);
+  const entries = new Set(shown.map((p) => p.card.id)).size;
+  const counted = `${shown.length === 1 ? '1 place' : `${shown.length} places`}${shown.length ? `, in ${entries === 1 ? '1 entry' : `${entries} entries`}` : ''}`;
+
+  return (
+    <Page
+      viewOnly={false}
+      title={title}
+      actions={
+        <>
+          {search.button}
+          <SpaceMenuFor filter={filter} />
+        </>
+      }
+      search={search.field}
+      below={
+        <FilterBar
+          filter={filter}
+          lead={
+            <PickMenu
+              name="Show"
+              label="Entries or photos"
+              title="Show"
+              value={SHOWN.find(([value]) => value && value === show)?.[1]}
+              items={() =>
+                SHOWN.map(([value, label, icon]) => ({
+                  key: value ?? 'any',
+                  label,
+                  icon,
+                  checked: show === value,
+                  to: libraryPath(MAP_PATH, filter, undefined, value),
+                }))
+              }
+            />
+          }
+          leadOn={!!show}
+          end={<LayoutMenu filter={filter} />}
+        />
+      }
+    >
+      <div className={`map-view${sheet ? ' is-open' : ''}`}>
+        <div className="map-view__stage">
+          <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
+            <MapView
+              points={points}
+              dark={dark}
+              keep={`${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`}
+              thumb={thumb}
+              onView={setView}
+              onOpen={open}
+              onProblem={setOffline}
+              go={go}
+              ringed={ringed}
+              heat={heat}
+            />
+          </Suspense>
+          {points.length > 0 && (
+            <div className="map-view__tools">
+              <button type="button" className="map-view__tool" onClick={() => setGo({ key: Date.now(), to: 'all' })} title="Fit everything in view">
+                <Icon name="map" size={16} />
+                Show all
+              </button>
+              <button type="button" className={`map-view__tool${heat ? ' is-on' : ''}`} aria-pressed={heat} onClick={toggleHeat} title="Where most was written, as heat, without the pins">
+                <Icon name="flame" size={16} />
+                Heat map
+              </button>
+            </div>
+          )}
+          {offline && <p className="map-view__note">The map needs a connection to draw. What’s on it is listed all the same.</p>}
+          {!points.length && (
+            <div className="map-view__empty">
+              {search.words ? (
+                <p>No entries with “{search.words}” were written somewhere, nor have photos that say where they were taken.</p>
+              ) : isFiltered(filter) || show ? (
+                <p>Nothing here has a place. Entries show once written somewhere, and photos once they say where they were taken.</p>
+              ) : (
+                <p>
+                  Nothing’s on the map yet. Entries show here once they’re written somewhere, with <Link to="/settings/writing">Add location to new entries</Link> on or
+                  Current location from +, and photos once they say where they were taken (kept in spaces that keep locations).
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+        <section className="map-view__list" aria-label="What’s in view">
+          <button type="button" className="map-view__head" aria-expanded={sheet} onClick={() => setSheet((s) => !s)}>
+            <span className="map-view__grip" aria-hidden />
+            <span className="map-view__count">{view ? `${counted} in view` : counted}</span>
+            <Icon name={sheet ? 'down' : 'up'} size={16} />
+          </button>
+          <ul className="map-view__rows">
+            {shown.slice(0, ROWS).map((point) => (
+              <PlaceRow
+                key={`${point.kind}:${point.id}`}
+                point={point}
+                day={relativeDay(point.day, today)}
+                space={spaceOf(point)}
+                onOpen={() => open(point)}
+                onPoint={(on) => setRinged(on ? point.id : null)}
+              />
+            ))}
+          </ul>
+          {shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
+        </section>
+      </div>
+      {viewing && <PhotoViewer ids={viewing.ids} facts={facts} start={viewing.at} onClose={() => setViewing(null)} />}
+    </Page>
+  );
+}
+
+/** One place in the list: a photo's thumbnail or an entry's pin, its entry's title, its day and, across spaces, its space. */
+function PlaceRow({ point, day, space, onOpen, onPoint }: { point: MapPoint; day: string; space?: string | null; onOpen: () => void; onPoint: (on: boolean) => void }) {
+  const title = displayTitle(point.card) || 'Untitled';
+  return (
+    <li>
+      <button type="button" className="map-row" onClick={onOpen} onPointerEnter={() => onPoint(true)} onPointerLeave={() => onPoint(false)} onFocus={() => onPoint(true)} onBlur={() => onPoint(false)}>
+        {point.kind === 'photo' ? <RowThumb id={point.id} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
+        <span className="map-row__body">
+          <span className="map-row__title">{title}</span>
+          <span className="map-row__meta">{[point.kind === 'photo' ? `Photo · ${day}` : day, space].filter(Boolean).join(' · ')}</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function RowThumb({ id }: { id: string }) {
+  const { url } = usePhotoUrl(id, 112);
+  return <span className="map-row__thumb" style={url ? { backgroundImage: `url("${url}")` } : undefined} />;
+}

@@ -47,7 +47,8 @@ import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
 import { lastBoard } from './pages/board';
-import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
+import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, PHOTOS_PATH, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
+import { hasPlace } from '../domain/mapPoints';
 import { usePopover } from './usePopover';
 
 /**
@@ -233,6 +234,7 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
       if (pathname === PHOTOS_PATH) return contains(c, 'photo') || contains(c, 'video');
       if (pathname === LINKS_PATH) return contains(c, 'link');
       if (pathname === FILES_PATH) return contains(c, 'file');
+      if (pathname === MAP_PATH) return hasPlace(c);
       return true;
     };
     // How many of the entries shown each tag is on: not shown, but it picks the few a section shows at first.
@@ -762,13 +764,14 @@ export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilte
 });
 
 /** The ways to lay out a list, at the right of its filter row (`LayoutMenu`). */
-export type Layout = 'list' | 'board' | 'calendar' | 'timeline' | 'photos' | 'links' | 'files';
+export type Layout = 'list' | 'board' | 'calendar' | 'timeline' | 'map' | 'photos' | 'links' | 'files';
 
 const LAYOUTS: { id: Layout; label: string; icon: IconName; held?: boolean }[] = [
   { id: 'list', label: 'List', icon: 'list' },
   { id: 'board', label: 'Board', icon: 'board' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar' },
   { id: 'timeline', label: 'Timeline', icon: 'timeline' },
+  { id: 'map', label: 'Map', icon: 'map' },
   { id: 'photos', label: 'Photos', icon: 'image', held: true },
   { id: 'links', label: 'Links', icon: 'link', held: true },
   { id: 'files', label: 'Files', icon: 'file', held: true },
@@ -908,6 +911,7 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
 export function layoutOf(pathname: string, filter: StreamFilter): Layout {
   if (pathname === '/calendar' || pathname === '/timeline') return pathname === '/calendar' ? 'calendar' : 'timeline';
   if (pathname === PHOTOS_PATH) return 'photos';
+  if (pathname === MAP_PATH) return 'map';
   if (pathname === LINKS_PATH) return 'links';
   if (pathname === FILES_PATH) return 'files';
   return filter.board ? 'board' : 'list';
@@ -915,7 +919,8 @@ export function layoutOf(pathname: string, filter: StreamFilter): Layout {
 
 /**
  * How a space is laid out, at the right of its filter row, over a menu like the filters' (a sheet on a phone): List
- * and Board, Calendar and Timeline for its todos by their dates, then Photos, Links and Files, what its entries hold.
+ * and Board, Calendar and Timeline for its todos by their dates, Map for where its entries were written and photos
+ * taken (since 2026-12-05), then Photos, Links and Files, what its entries hold.
  * Each keeps what of the filter it takes; the space and the tag always. Only a space has them all (the owner's call,
  * 2026-12-05): a list that isn't one space (Today, a tag across spaces, the Archive) or that is its templates is a
  * list or a board, and the layouts across spaces, from More, have none, being places of their own.
@@ -941,6 +946,8 @@ export function LayoutMenu({ filter, only }: { filter: StreamFilter; only?: 'lis
         // Moving between the two keeps the month or weeks in sight.
         return datedPath(`/${id}` as DatedPage, { ...dated, status }, isDatedPage(pathname) ? params : undefined);
       }
+      case 'map':
+        return libraryPath(MAP_PATH, filter);
       default:
         return libraryPath(id === 'photos' ? PHOTOS_PATH : id === 'links' ? LINKS_PATH : FILES_PATH, filter);
     }
@@ -1099,6 +1106,7 @@ export const FilterPanel = memo(function FilterPanel({
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}
             {link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}
             {link('timeline', 'Timeline', datedPath('/timeline', { across: true }), pathname === '/timeline' && !!filter.across, 'timeline')}
+            {link('map', 'Map', libraryPath(MAP_PATH, { across: true }), pathname === MAP_PATH && !!filter.across, 'map')}
             {link('photos', 'Photos', libraryPath(PHOTOS_PATH, { across: true }), pathname === PHOTOS_PATH && !!filter.across, 'image')}
             {link('links', 'Links', libraryPath(LINKS_PATH, { across: true }), pathname === LINKS_PATH && !!filter.across, 'link')}
             {link('files', 'Files', libraryPath(FILES_PATH, { across: true }), pathname === FILES_PATH && !!filter.across, 'file')}

@@ -170,8 +170,10 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
   const onLibrary = isLibraryPage(pathname);
   const parts = filterParts(filter);
   const without = (part: FilterPart) => parts.find((p) => p.part === part)!.without;
-  // A space's own journal is that space, not a filter on it: Clear all keeps to it.
-  const inSpace = pathname === '/journal' && !!filter.vaultId;
+  // A space's own journal is that space, not a filter on it, and so are its other layouts (the calendar, the
+  // timeline, Photos, Links and Files, titled by it): no Space chip, and Clear all keeps to it. Picking a space on
+  // one of them across spaces goes into that space's, as picking it in the list of spaces does.
+  const inSpace = (pathname === '/journal' || dated || onLibrary) && !!filter.vaultId;
   // The calendar's todos are all todos, so its status is no second chip.
   const chips = parts.filter((p) => !(dated && p.part === 'type') && !(onArchive && p.part === 'archived') && !(inSpace && p.part === 'vaultId'));
   // One choice in a chip's menu, and its first, Any…, that takes the filter off.
@@ -350,8 +352,8 @@ export function FilterBar({ filter, lead, end }: { filter: StreamFilter; lead?: 
         items={tagItems}
         empty="No entries shown here have tags."
       />
-      {/* A space's own journal is that space, named in the title: only on the views across spaces is it a filter. */}
-      {pathname !== '/journal' && (
+      {/* A space's own layouts are that space, named in the title: only on the views across spaces is it a filter. */}
+      {pathname !== '/journal' && !inSpace && (
         <PickMenu
           name="Space"
           label="Space"

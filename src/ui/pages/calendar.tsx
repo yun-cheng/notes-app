@@ -11,7 +11,7 @@ import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
-import { FilterBar, LayoutMenu, useJournalFilter } from '../FilterPanel';
+import { FilterBar, LayoutMenu, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
 import { cardPath, datedParams, journalPath, sheetState } from '../paths';
 import { useTickTodo } from '../TodoDue';
@@ -125,6 +125,7 @@ export function CalendarPage() {
   const grid = useMemo(() => monthGrid(month, firstDayOfWeek()), [month]);
   const weeks = [0, 1, 2, 3, 4, 5].map((w) => grid.slice(w * 7, w * 7 + 7));
   const filter = useJournalFilter();
+  const spaceTitle = useSpaceTitle(filter, 'Calendar');
   const all = useDatedTodos(filter);
   const move = useMoveTodo();
   const open = useOpenCard();
@@ -156,9 +157,10 @@ export function CalendarPage() {
     <Page
       title={
         <>
-          <span className="title--wide">{formatMonth(month)}</span>
+          {/* A space's calendar says whose it is, as its other layouts do. */}
+          <span className="title--wide">{filter.vaultId ? `${spaceTitle} · ${formatMonth(month)}` : formatMonth(month)}</span>
           {/* The month is named in the row under the bar. */}
-          <span className="title--narrow">Calendar</span>
+          <span className="title--narrow">{spaceTitle}</span>
         </>
       }
       actions={nav.head}

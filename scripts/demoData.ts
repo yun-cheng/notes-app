@@ -394,6 +394,9 @@ export async function seed() {
   // The Family vault from an earlier run is used again, with whatever was added to it.
   const family = vaults.find((v) => v.name === 'Family' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Family' }));
   await call(DEMO, `/vaults/${family.id}/members`, { email: SAM.email, role: 'editor' });
+  // Camera roll opens straight to Photos by default (since 2026-12-06) and holds pure photo/video entries.
+  const cameraRoll = vaults.find((v) => v.name === 'Camera roll' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Camera roll' }));
+  await call(DEMO, `/vaults/${cameraRoll.id}`, { chat: { defaultLayout: 'photos' } }, 'PATCH');
   // The diary is private: locked with the PIN and encrypted. A diary already encrypted keeps its key, so entries
   // written in it stay readable; one whose PIN was changed is left alone, without the demo's entries.
   const diaryVault = `diary-${DEMO.id}`;
@@ -423,8 +426,8 @@ export async function seed() {
     mine.push({ id, vaultId, at: when, payload: { createdAt: when, ...payload } as CardPayload });
     return id;
   };
-  /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, a template, reactions, location, author, replyTo. */
-  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo' | 'pinnedAt'>>;
+  /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, pure media kind/batch, a template, reactions, location, author, replyTo. */
+  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'media' | 'batch' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo' | 'pinnedAt'>>;
   const tag = (id: string, title: string, pinned: boolean, description = '', color?: CardColor) =>
     add(id, personal, at(9, 9), { type: 'tag', title, pinned, tags: [], content: description ? lines(description) : doc(p()), ...(color ? { color } : {}) });
   /** A tag group: one choice (an entry takes at most one of its tags) or many, ordered to sort by or not. */
@@ -815,6 +818,31 @@ export async function seed() {
     author: demoAuthor,
     replyTo: { id: 'demo-sam-family', authorName: SAM.name, preview: 'Picked up the dry cleaning. Back by 6.' },
   });
+  // Pure media entries (since 2026-12-06): a 3-photo collage batch in Family, pure voice & file in Personal,
+  // and pure photo/video entries in Camera roll (which opens on Photos layout by default).
+  note('demo-family-collage-1', ago(22), doc(photo('coast-sunset', 'Sunset along the coast'), p('Weekend drive along the coast')), [], '', family.id, {
+    author: demoAuthor,
+    media: 'photo',
+    batch: 'demo-batch-coast',
+  });
+  note('demo-family-collage-2', ago(21), doc(photo('coast-lighthouse', 'Lighthouse on the headland')), [], '', family.id, {
+    author: demoAuthor,
+    media: 'photo',
+    batch: 'demo-batch-coast',
+  });
+  note('demo-family-collage-3', ago(20), doc(photo('coast-pier', 'The old wooden pier')), [], '', family.id, {
+    author: demoAuthor,
+    media: 'photo',
+    batch: 'demo-batch-coast',
+  });
+  note('demo-media-voice', ago(45), doc(voice('idea-voice', true)), [ideas], '', personal, { media: 'audio' });
+  note('demo-media-file', ago(40), doc(file('lease', 'pdf', 'application/pdf'), p('Signed copy for reference')), [home], '', personal, { media: 'file' });
+  note('demo-cam-1', at(5, 16, 20), doc(photo('garden', 'Morning light in the garden')), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-2', at(4, 18, 45), doc(photo('skyline', 'Evening skyline')), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-3', at(3, 11, 10), doc(photo('snow', 'Fresh snow on the trail')), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-4', at(2, 15, 30), doc(photo('beach-family', 'Afternoon at the beach'), p('Sunny afternoon by the water')), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-5', at(1, 17, 15), doc(video('waves', 960, 540)), [], '', cameraRoll.id, { media: 'video' });
+  note('demo-cam-6', ago(50), doc(photo('cake', 'Freshly baked cake'), p('Weekend bake')), [], '', cameraRoll.id, { media: 'photo' });
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.
@@ -895,6 +923,15 @@ export async function seed() {
         createdAt: at(1, 20, 0),
         author: samAuthor,
         content: doc(p('Saturday at 7, at ours. Keep it quiet!'), checklist(['Cake from the bakery', false], ['Balloons', true], ['Playlist', false])),
+      }),
+      samDraft('demo-sam-family-photo', family.id, ago(15), {
+        type: 'note',
+        title: '',
+        tags: [],
+        createdAt: ago(15),
+        author: samAuthor,
+        media: 'photo',
+        content: doc(photo('cake', 'Fresh out of the oven'), p('Fresh out of the oven!')),
       }),
       samDraft('demo-sam-family', family.id, ago(12), {
         type: 'note',

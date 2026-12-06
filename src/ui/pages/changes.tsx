@@ -13,6 +13,7 @@ import { useCards, useToday } from '../../state/CardsContext';
 import type { ChangeRow } from '../../storage/repository';
 import { Empty, Page } from '../components';
 import { Diff } from '../Diff';
+import { ScrollJump } from '../ScrollJump';
 import { FilterBar, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
 import { SettingsHistory } from './settingsHistory';
 import { Icon, type IconName } from '../Icon';
@@ -199,6 +200,7 @@ export function ChangesPage() {
       >
         <p className="history__subject">What was changed in settings, newest first: by you, by others in shared spaces, and by AI apps.</p>
         <SettingsHistory vaultId={filter.vaultId} />
+        <ScrollJump to="both" floating />
       </Page>
     );
   }
@@ -254,6 +256,7 @@ export function ChangesPage() {
           )}
         </div>
       )}
+      <ScrollJump to="both" floating />
     </Page>
   );
 }

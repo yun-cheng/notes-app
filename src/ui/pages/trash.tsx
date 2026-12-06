@@ -8,6 +8,7 @@ import { Page } from '../components';
 import { entries, useEntryActions } from '../entryActions';
 import { FilterBar, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
+import { ScrollJump } from '../ScrollJump';
 import { SelectionProvider, useSelectionState, type Selection } from '../selection';
 import { MOD } from '../Shortcuts';
 import { TrashedAttachments } from '../TrashedAttachments';
@@ -131,6 +132,7 @@ export function TrashPage() {
               </div>
               </div>
           </FloatDock>
+          {!selection.selecting && <ScrollJump to="both" floating />}
         </Page>
       </SelectionProvider>
     </InTrash.Provider>

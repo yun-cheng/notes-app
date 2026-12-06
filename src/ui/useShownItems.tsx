@@ -28,9 +28,9 @@ export function useShownItems<T>(items: readonly T[], chat: boolean, reach = -1,
   const keep = useRef<number | null>(null);
   // Just jumped: the buttons, drawn a moment before the page moves there, may seem near.
   const jumped = useRef(0);
-  const ending = useRef(false);
-  const latest = useRef(drawn);
-  latest.current = drawn;
+  const ending = useRef<'top' | 'bottom' | null>(null);
+  const latest = useRef({ drawn, n, chat });
+  latest.current = { drawn, n, chat };
 
   const showMore = (above: boolean) => {
     if (above) keep.current = document.documentElement.scrollHeight - window.scrollY;
@@ -63,9 +63,10 @@ export function useShownItems<T>(items: readonly T[], chat: boolean, reach = -1,
 
   useLayoutEffect(() => {
     if (ending.current) {
-      ending.current = false;
+      const target = ending.current;
+      ending.current = null;
       keep.current = null;
-      window.scrollTo(0, chat ? document.documentElement.scrollHeight : 0);
+      window.scrollTo(0, target === 'bottom' ? document.documentElement.scrollHeight : 0);
     }
     if (keep.current === null) return;
     window.scrollTo(0, document.documentElement.scrollHeight - keep.current);
@@ -73,10 +74,23 @@ export function useShownItems<T>(items: readonly T[], chat: boolean, reach = -1,
   }, [from, to]);
 
   useEffect(() => {
-    const onEnd = () => {
-      if (!latest.current.skip) return;
-      ending.current = true;
-      setDrawn({ skip: 0, count: STREAM_PAGE });
+    const onEnd = (e: Event) => {
+      const { drawn: cur, n: total, chat: isChat } = latest.current;
+      const detail = (e as CustomEvent<'top' | 'bottom' | undefined>).detail;
+      const homeEnd: 'top' | 'bottom' = isChat ? 'bottom' : 'top';
+      const target = detail ?? homeEnd;
+      if (target === homeEnd) {
+        if (!cur.skip) return;
+        jumped.current = Date.now();
+        ending.current = target;
+        setDrawn({ skip: 0, count: STREAM_PAGE });
+      } else {
+        const farSkip = Math.max(0, total - STREAM_PAGE);
+        if (cur.skip + cur.count >= total) return;
+        jumped.current = Date.now();
+        ending.current = target;
+        setDrawn({ skip: farSkip, count: STREAM_PAGE });
+      }
     };
     window.addEventListener(STREAM_END, onEnd);
     return () => window.removeEventListener(STREAM_END, onEnd);

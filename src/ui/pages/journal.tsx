@@ -7,6 +7,7 @@ import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabe
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
+import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
@@ -364,10 +365,13 @@ function JournalStream() {
             {/* The bars at the foot of the journal, on a ground of their own, so entries scroll away behind them, not under and past them. */}
             {filter.archived ? (
               // Archived entries are only put away, not written: no box, so the bars float.
-              <FloatDock open={selecting || viewOnly}>
-                {/* Hidden, the picked entries' bar keeps its room, so picking moves nothing. */}
-                {viewOnly && !selecting ? <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
-              </FloatDock>
+              <>
+                <FloatDock open={selecting || viewOnly}>
+                  {/* Hidden, the picked entries' bar keeps its room, so picking moves nothing. */}
+                  {viewOnly && !selecting ? <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
+                </FloatDock>
+                {!selecting && !viewOnly && <ScrollJump to="both" floating />}
+              </>
             ) : (
               <div className="journal-dock">
                 {selecting && <BatchBar selection={selection} />}
@@ -375,6 +379,7 @@ function JournalStream() {
                 {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
                   <div className="readonly-bar" role="status">
                     {vault.chat?.onlyAdminsPost && vault.role !== 'viewer' ? 'Only admins can post in this space.' : 'You have view-only access to this space.'}
+                    <ScrollJump to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />
                   </div>
                 )}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}

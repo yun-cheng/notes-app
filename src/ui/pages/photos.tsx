@@ -30,6 +30,7 @@ import { LONG_PRESS_MS } from '../selection';
 import { MOD } from '../Shortcuts';
 import { Item } from '../EntryMenu';
 import { favoritesIn, libraryPath, mediaShownIn, PHOTOS_PATH } from '../paths';
+import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
@@ -622,6 +623,7 @@ export function PhotosPage() {
               })}
           </div>
           <ScrollRail keys={railKeys} name={(day) => relativeDay(day, today)} root={canvas} reveal={reveal} />
+          <ScrollJump to="both" floating />
           {dates.dialog}
         </div>
         )}

@@ -879,6 +879,19 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
   border: 1px solid var(--line); box-shadow: 0 2px 10px rgb(0 0 0 / 10%); cursor: pointer;
 }
 .scroll-jump:hover { color: var(--text); background: var(--sunken); }
+.scroll-jump-float {
+  position: fixed;
+  right: 16px;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scroll-jump-float .scroll-jump { position: static; }
+@media (pointer: fine) and (min-width: 860px) {
+  body:has(.scroll-rail) .scroll-jump-float { right: 54px; }
+}
 /*
  * The rail down the right of a long page (`ScrollRail`), as a photo library has: years or months down it, a thumb at
  * where the page is, and the month or day pointed at or dragged to. With a mouse on a wide screen it's always there,
@@ -1978,6 +1991,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .member-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .vault-topic { font-size: 13px; color: var(--muted); padding: 2px 2px 4px; }
 .readonly-bar {
+  position: relative;
   padding: 10px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line);
   color: var(--muted); font-size: 13px; text-align: center;
 }

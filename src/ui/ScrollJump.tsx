@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './Icon';
 
-/** How far from its end the page must be before the button to jump back there shows. */
+/** How far from an end the page must be before the button to jump there shows. */
 const AWAY = 400;
 
-/** Heard by a long stream drawn away from its end by a jump from the rail (`Stream`): it draws its end again. */
+/** Heard by a long virtualized list (`useShownItems`) so jumping to either end draws that end immediately. */
 export const STREAM_END = 'notes-app:stream-end';
 
 /** Goes straight to the top or the bottom of the page, without scrolling through everything on the way. */
 export function toEnd(to: 'top' | 'bottom') {
-  window.dispatchEvent(new Event(STREAM_END));
+  window.dispatchEvent(new CustomEvent<'top' | 'bottom'>(STREAM_END, { detail: to }));
   window.scrollTo({ top: to === 'top' ? 0 : document.documentElement.scrollHeight, behavior: 'instant' });
 }
 
@@ -17,17 +17,26 @@ const distanceTo = (end: 'top' | 'bottom') =>
   end === 'top' ? window.scrollY : document.documentElement.scrollHeight - window.scrollY - window.innerHeight;
 
 /**
- * A round button that jumps back to the end the journal opens at: the bottom in a chat, the top in other orders.
- * It shows only once the page is well away from there, and sits just above the writing box, moving with it as it grows.
+ * Round jump button(s) to return to the top or bottom of a long page.
+ * - Anchored (`floating = false`, default): sits above the journal composer / view-only bar, jumping back to the newest end.
+ * - Floating (`floating = true`, since 2026-12-06): sits fixed at the bottom-right (clear of `ScrollRail`) on Photos,
+ *   Files, Links, History, Trash and Archive, offering Scroll to top and/or Scroll to bottom whenever the page is long.
  */
-export function ScrollJump({ to }: { to: 'top' | 'bottom' }) {
-  const [away, setAway] = useState(false);
+export function ScrollJump({ to, floating = false }: { to: 'top' | 'bottom' | 'both'; floating?: boolean }) {
+  const [state, setState] = useState({ top: false, bottom: false });
 
   useEffect(() => {
     let frame = 0;
     const measure = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setAway(distanceTo(to) > AWAY));
+      frame = requestAnimationFrame(() => {
+        const awayTop = distanceTo('top') > AWAY;
+        const awayBottom = distanceTo('bottom') > AWAY;
+        const tall = document.documentElement.scrollHeight > window.innerHeight * 2;
+        const nextTop = (to === 'top' || to === 'both') && awayTop;
+        const nextBottom = to === 'bottom' ? awayBottom : to === 'both' && awayBottom && (window.scrollY > 100 || tall);
+        setState((prev) => (prev.top === nextTop && prev.bottom === nextBottom ? prev : { top: nextTop, bottom: nextBottom }));
+      });
     };
     measure();
     window.addEventListener('scroll', measure, { passive: true });
@@ -43,13 +52,25 @@ export function ScrollJump({ to }: { to: 'top' | 'bottom' }) {
     };
   }, [to]);
 
-  if (!away) return null;
-  const label = to === 'top' ? 'Scroll to top' : 'Scroll to bottom';
-  const jump = () => toEnd(to);
-  return (
-    // Not taking focus, so a half-written entry keeps its cursor.
-    <button type="button" className="scroll-jump" aria-label={label} title={label} onMouseDown={(e) => e.preventDefault()} onClick={jump}>
-      <Icon name={to === 'top' ? 'up' : 'down'} />
-    </button>
-  );
+  if (!state.top && !state.bottom) return null;
+
+  const button = (end: 'top' | 'bottom') => {
+    const label = end === 'top' ? 'Scroll to top' : 'Scroll to bottom';
+    return (
+      // Not taking focus, so a half-written entry keeps its cursor.
+      <button key={end} type="button" className="scroll-jump" aria-label={label} title={label} onMouseDown={(e) => e.preventDefault()} onClick={() => toEnd(end)}>
+        <Icon name={end === 'top' ? 'up' : 'down'} />
+      </button>
+    );
+  };
+
+  if (floating) {
+    return (
+      <div className="scroll-jump-float">
+        {state.top && button('top')}
+        {state.bottom && button('bottom')}
+      </div>
+    );
+  }
+  return state.top ? button('top') : button('bottom');
 }

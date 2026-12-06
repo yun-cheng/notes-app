@@ -17,6 +17,7 @@ import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useDatesPicker, useJourn
 import { Icon, type IconName } from '../Icon';
 import { cardPath, FILES_PATH, libraryPath, sheetState } from '../paths';
 import { useShowInJournal } from '../showInJournal';
+import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { useInView } from '../useInView';
 import { holdsWords, usePageSearch } from '../PageSearch';
@@ -262,6 +263,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
           })}
           {after}
           <ScrollRail keys={keys} name={(day) => relativeDay(day, today)} root={list} reveal={reveal} />
+          <ScrollJump to="both" floating />
           {dates.dialog}
         </div>
         )}

@@ -58,18 +58,17 @@ export function PhotoTileImage({ id, onShape }: { id: string; onShape: (ratio: n
   );
 }
 
-/** Row heights for the Map's bottom photo pane: slightly more compact than full-page Photos so two rows show at once. */
-const mapGridSizes = (width: number) =>
-  width < 600 ? { width, row: 112, gap: 3, dayGap: 10, head: 34 } : { width, row: 156, gap: 4, dayGap: 12, head: 36 };
+/** Shared justified-row layout sizes used by both PhotosPage and MapPage's photo view. */
+export const photoSizes = (width: number) =>
+  width < 600 ? { width, row: 120, gap: 3, dayGap: 12, head: 40 } : { width, row: 200, gap: 4, dayGap: 16, head: 44 };
 
 /**
- * Justified day-grouped photo grid embedded inside a scrollable pane (used at the bottom of the Map when Show → Photos
- * is active, reusing the Photos page's layout, badges, hover-to-play, reactions and viewer).
+ * Justified day-grouped photo grid (reusing the Photos page's exact sizing, badges, hover-to-play, reactions and
+ * window virtualization) for embedding directly beneath the Map when Show → Photos is active.
  */
 export function MapPhotoGrid({
   days,
   today,
-  scrollRef,
   revealRef,
   onOpen,
   onMenu,
@@ -77,7 +76,6 @@ export function MapPhotoGrid({
 }: {
   days: readonly PhotoDay[];
   today: string;
-  scrollRef: React.RefObject<HTMLDivElement | null>;
   revealRef?: React.MutableRefObject<((index: number) => void) | null>;
   onOpen: (item: PhotoItem) => void;
   onMenu: (item: PhotoItem, at: Point) => void;
@@ -102,7 +100,7 @@ export function MapPhotoGrid({
       width
         ? layoutPhotos(
             days.map((d) => d.items.map((item) => photoShape(displayPhotoId(item.id, item.facts)) ?? item.ratio ?? 1)),
-            mapGridSizes(width),
+            photoSizes(width),
           )
         : null,
     [days, width, learned],
@@ -111,42 +109,43 @@ export function MapPhotoGrid({
   useEffect(() => {
     if (!revealRef) return;
     revealRef.current = (index: number) => {
-      const scroller = scrollRef.current;
+      const el = canvas.current;
       const box = flatBoxes[index];
-      if (scroller && box) scroller.scrollTo({ top: Math.max(0, box.y - scroller.clientHeight / 3), behavior: 'instant' });
+      if (!el || !box) return;
+      const stickyBottom = document.querySelector('.main .map-stage-wrap')?.getBoundingClientRect().bottom ?? 0;
+      window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY + box.y - stickyBottom - 24), behavior: 'instant' });
     };
     return () => {
       revealRef.current = null;
     };
-  }, [revealRef, scrollRef, flatBoxes]);
+  }, [revealRef, flatBoxes]);
 
-  // Virtualize against the scroll container so panning/zooming over hundreds of photos stays instant.
-  const [near, setNear] = useState<readonly [number, number]>([-400, 1200]);
+  // Virtualize against the window viewport (same strategy as PhotosPage) so hundreds of photos stay smooth.
+  const [near, setNear] = useState<readonly [number, number]>([-400, 1400]);
   useEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller) return;
+    const el = canvas.current;
+    if (!el) return;
     let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const top = scroller.scrollTop;
-        const h = Math.max(300, scroller.clientHeight);
-        const step = Math.max(150, h / 2);
-        const from = Math.floor((top - h * 1.5) / step) * step;
-        const to = Math.ceil((top + h * 2.5) / step) * step;
+        const top = el.getBoundingClientRect().top;
+        const screen = window.innerHeight;
+        const step = Math.max(200, screen / 2);
+        const from = Math.floor((-top - screen * 1.5) / step) * step;
+        const to = Math.ceil((-top + screen * 2.5) / step) * step;
         setNear((was) => (was[0] === from && was[1] === to ? was : [from, to]));
       });
     };
     update();
-    scroller.addEventListener('scroll', update, { passive: true });
-    const watch = new ResizeObserver(update);
-    watch.observe(scroller);
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
     return () => {
       cancelAnimationFrame(frame);
-      scroller.removeEventListener('scroll', update);
-      watch.disconnect();
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
     };
-  }, [scrollRef, any]);
+  }, [any]);
 
   const onShape = (id: string, ratio: number) => {
     if (Math.abs((photoShape(id) ?? 1) - ratio) < 0.01) return;

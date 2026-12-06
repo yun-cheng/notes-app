@@ -165,6 +165,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
           const point = byId.current.get(props.id!);
           el.className = `map-pin map-pin--${props.kind}`;
           el.dataset.point = props.id;
+          if (point) el.dataset.card = point.card.id;
           el.setAttribute('aria-label', point?.video ? 'Video: open' : props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
           const face = point?.thumb;
           if (face) void latest.current.thumb(face).then((url) => url && cover(el, url));
@@ -297,10 +298,10 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     if (map?.isStyleLoaded()) heatOpacity(map, pins);
   }, [pins]);
 
-  /** Rings the marker of the point pointed at in the list, or the cluster it's in, by its place. */
+  /** Rings the marker of the point (or entry card) pointed at in the list or photo grid. */
   const ring = () => {
     const id = latest.current.ringed;
-    for (const { el } of markers.current.values()) el.classList.toggle('is-ringed', !!id && el.dataset.point === id);
+    for (const { el } of markers.current.values()) el.classList.toggle('is-ringed', !!id && (el.dataset.point === id || el.dataset.card === id));
   };
   useEffect(ring, [ringed]);
 

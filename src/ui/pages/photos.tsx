@@ -39,12 +39,8 @@ import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
-import { keepPhotoShape, photoShape, PhotoTileImage } from '../photoGrid';
+import { keepPhotoShape, photoShape, photoSizes, PhotoTileImage } from '../photoGrid';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
-
-/** The layout's sizes: rows lower on a phone. */
-const sizes = (width: number) =>
-  width < 600 ? { width, row: 120, gap: 3, dayGap: 12, head: 40 } : { width, row: 200, gap: 4, dayGap: 16, head: 44 };
 
 /**
  * Every photo and video in the journal, newest first (a video marked with its length, playing full screen), under the day its entry was written, laid out as a photo library does:
@@ -250,7 +246,7 @@ export function PhotosPage() {
       width
         ? layoutPhotos(
             stackedDays.map((d) => d.slots.map((s) => photoShape(displayPhotoId(s.top.id, s.top.facts)) ?? s.top.ratio ?? 1)),
-            sizes(width),
+            photoSizes(width),
           )
         : null,
     [stackedDays, width, learned],

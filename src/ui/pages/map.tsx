@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { displayPhotoId, displayTitle, mediaItems } from '../../domain/content';
+import { displayPhotoId, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
 import type { PhotoDay, PhotoItem } from '../../domain/photos';
@@ -8,12 +8,12 @@ import type { NoteCard, TodoCard } from '../../domain/types';
 import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
-import { factsIn, PhotoViewer, videosIn } from '../Attachments';
+import { Attachments, factsIn, PhotoViewer, videosIn } from '../Attachments';
+import { EntryBubble } from '../bubbles';
 import { Page } from '../components';
 import { useCopyPhoto } from '../copyPhoto';
 import { MAP_STYLES, setDisplayPrefs, useDisplayPrefs, useIsDark, type MapStylePref } from '../displayPrefs';
 import { Item, type Point } from '../EntryMenu';
-import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { getCurrentLocation } from '../location';
@@ -25,7 +25,7 @@ import { useGazetteer } from '../placeNames';
 import { usePlacePoints } from '../photoPlaces';
 import { useToast } from '../Toast';
 import { usePopover } from '../usePopover';
-import { findTowns, nearestTown, placesOf, townLabel, type Gazetteer, type Town } from '../../domain/placeNames';
+import { findTowns, placesOf, townLabel, type Town } from '../../domain/placeNames';
 import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
 import { HeldMenu, useEntryActions } from './library';
 
@@ -36,8 +36,8 @@ const SHOWN: [MapShown, string, IconName | undefined][] = [
   ['entries', 'Entries', 'note'],
   ['photos', 'Photos', 'image'],
 ];
-/** Rows the list shows at once; zooming in shows the rest. */
-const ROWS = 150;
+/** Entries rendered per scroll step below the map; scrolling or the year rail loads more. */
+const ENTRY_STEP = 50;
 
 const PINS_KEY = 'notes-app:map-pins';
 /** Whether grouped note/photo pins show over the always-on heat map, as last left on this device. */
@@ -51,14 +51,13 @@ function pinsKept(): boolean {
 
 /**
  * Where entries were written and photos taken, on a map (since 2026-12-05): a layout of a space, in its Layout menu,
- * and across spaces from More, with a Space chip. The filter row narrows it as it does Photos, and Show picks entries
- * or photos alone. Beside the map on a computer, and in a sheet from its foot on a phone, a list of what's in view,
- * newest first, each opening its entry or photo; pointing at one rings its pin; or Places, the towns written in
- * most, each going there. The search finds towns too, to go to, named on the device (`placeNames`). Show all fits
- * every point in view.
+ * and across spaces from More, with a Space chip. The filter row narrows it as it does Photos, with Show (entries
+ * or photos alone) and Place (visited cities by count, flying straight there). A sticky full-width map sits above
+ * the page's own Photos view (when Show -> Photos is active) or Entry list view (Journal bubbles grouped by day),
+ * scrolling naturally with the right-side year ScrollRail.
  */
 export function MapPage() {
-  const { index, sharedInto, vaults } = useCards();
+  const { index, sharedInto } = useCards();
   const { photos } = useServices();
   const today = useToday();
   const filter = useJournalFilter();
@@ -86,13 +85,13 @@ export function MapPage() {
 
   const toast = useToast();
   const copyPhoto = useCopyPhoto();
-  const photosScroll = useRef<HTMLDivElement>(null);
-  const rowsScroll = useRef<HTMLUListElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const photoReveal = useRef<((index: number) => void) | null>(null);
-  const [rowLimit, setRowLimit] = useState(ROWS);
+  const [entryLimit, setEntryLimit] = useState(ENTRY_STEP);
   useEffect(() => {
-    setRowLimit(ROWS);
+    setEntryLimit(ENTRY_STEP);
   }, [key, show]);
+
   const [view, setView] = useState<Bounds | null>(null);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -128,8 +127,8 @@ export function MapPage() {
       setLocating(false);
     }
   };
+
   const [ringed, setRinged] = useState<string | null>(null);
-  const [listTall, setListTall] = useState(false);
   const [showPins, setShowPins] = useState(pinsKept);
   const togglePins = () =>
     setShowPins((on) => {
@@ -144,7 +143,7 @@ export function MapPage() {
   const [viewing, setViewing] = useState<{ ids: string[]; at: number } | null>(null);
   const [photoMenu, setPhotoMenu] = useState<{ item: PhotoItem; point: Point } | null>(null);
 
-  // When Show -> Photos is active, group visible photo points by day so the bottom pane reuses the Photos grid view.
+  // Show -> Photos: group visible photo points by day to reuse the Photos view directly below the map.
   const photoGridDays = useMemo((): PhotoDay[] => {
     if (show !== 'photos') return [];
     const byId = new Map<string, ReturnType<typeof mediaItems>[number]>();
@@ -177,25 +176,54 @@ export function MapPage() {
     return groups;
   }, [show, shown]);
 
+  // Entries & photos / Entries: deduplicate visible points by card to reuse the Entry list view (Journal bubbles).
+  const shownEntries = useMemo(() => {
+    if (show === 'photos') return [];
+    const seen = new Set<string>();
+    const out: { card: NoteCard | TodoCard; day: string; at: number }[] = [];
+    for (const p of shown) {
+      if (p.card.type === 'tag' || seen.has(p.card.id)) continue;
+      seen.add(p.card.id);
+      out.push({ card: p.card, day: p.day, at: p.at });
+    }
+    return out;
+  }, [show, shown]);
+
+  const entryDays = useMemo(() => {
+    const groups: { day: string; items: { card: NoteCard | TodoCard; day: string; at: number; index: number }[] }[] = [];
+    const slice = shownEntries.slice(0, entryLimit);
+    for (let i = 0; i < slice.length; i++) {
+      const item = slice[i];
+      const last = groups.at(-1);
+      if (last && last.day === item.day) last.items.push({ ...item, index: i });
+      else groups.push({ day: item.day, items: [{ ...item, index: i }] });
+    }
+    return groups;
+  }, [shownEntries, entryLimit]);
+
+  // Progressively load more entries when scrolling near the bottom of the page.
+  useEffect(() => {
+    if (show === 'photos' || entryLimit >= shownEntries.length) return;
+    const onScroll = () => {
+      if (document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 700) {
+        setEntryLimit((n) => Math.min(shownEntries.length, n + ENTRY_STEP));
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [show, entryLimit, shownEntries.length]);
+
   const railKeys = useMemo(
-    () => (show === 'photos' ? photoGridDays.flatMap((d) => d.items.map((item) => item.day)) : shown.map((p) => p.day)),
-    [show, photoGridDays, shown],
+    () => (show === 'photos' ? photoGridDays.flatMap((d) => d.items.map((item) => item.day)) : shownEntries.map((e) => e.day)),
+    [show, photoGridDays, shownEntries],
   );
-  const activeScroll = show === 'photos' ? photosScroll : rowsScroll;
   const revealRail = useCallback(
     (index: number) => {
       if (show === 'photos') photoReveal.current?.(index);
-      else setRowLimit((n) => Math.max(n, index + 60));
+      else setEntryLimit((n) => Math.max(n, index + 40));
     },
     [show],
   );
-  const onRowsScroll = () => {
-    const el = rowsScroll.current;
-    if (!el || rowLimit >= shown.length) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 300) {
-      setRowLimit((n) => Math.min(shown.length, n + ROWS));
-    }
-  };
 
   // What the photos and videos in view say of themselves, and which are videos, to play.
   const held = useMemo(() => {
@@ -218,16 +246,18 @@ export function MapPage() {
     if (point.kind === 'entry') return entry.open(point.card);
     openPhotoId(point.id);
   };
-  const spaceOf = (point: MapPoint) => (filter.vaultId && !filter.across ? null : vaults.find((v) => v.id === point.card.vaultId)?.name);
   const thumb = useMemo(() => (id: string) => photos.thumbUrl(id, 112), [photos]);
-  const photoCount = shown.filter((p) => p.kind === 'photo').length;
-  const entryCount = shown.length - photoCount;
-  const counted = !shown.length ? 'Nothing' : [entryCount && (entryCount === 1 ? '1 entry' : `${entryCount} entries`), photoCount && (photoCount === 1 ? '1 photo' : `${photoCount} photos`)].filter(Boolean).join(' and ');
+  const visibleCount = show === 'photos' ? railKeys.length : shownEntries.length;
 
   return (
     <Page
       viewOnly={false}
-      title={title}
+      title={
+        <>
+          {title}
+          {points.length > 0 && <span className="page__count">{visibleCount.toLocaleString()}</span>}
+        </>
+      }
       actions={
         <>
           {search.button}
@@ -283,147 +313,134 @@ export function MapPage() {
         />
       }
     >
-      <div className={`map-view${listTall ? ' is-list-tall' : ''}`}>
-        <div className="map-view__stage" data-map-dark={mapDark ? '1' : '0'}>
-          <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
-            <MapView
-              points={points}
-              styleUrl={styleUrl}
-              keep={`${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`}
-              thumb={thumb}
-              onView={onMapView}
-              onOpen={open}
-              onProblem={setOffline}
-              go={go}
-              you={you}
-              ringed={ringed}
-              pins={showPins}
-            />
-          </Suspense>
-          <div className="map-view__controls-bl">
-            <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
-            {points.length > 0 && (
-              <button
-                type="button"
-                className={`map-view__tool${showPins ? ' is-on' : ''}`}
-                aria-pressed={showPins}
-                onClick={togglePins}
-                title={showPins ? 'Hide grouped notes and photos on the map' : 'Show grouped notes and photos on the map'}
-              >
-                <Icon name="location" size={15} />
-                Pins
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            className="map-view__locate"
-            disabled={locating}
-            onClick={() => void locateHere()}
-            title="Move to current location"
-            aria-label={locating ? 'Finding current location' : 'Move to current location'}
-          >
-            <Icon name="locate" size={18} />
-          </button>
-          {offline && <p className="map-view__note">The map needs a connection to draw. What’s on it is listed all the same.</p>}
-          {!points.length && (
-            <div className="map-view__empty">
-              {search.words ? (
-                <p>No entries with “{search.words}” were written somewhere, nor have photos that say where they were taken.</p>
-              ) : isFiltered(filter) || show ? (
-                <p>Nothing here has a place. Entries show once written somewhere, and photos once they say where they were taken.</p>
-              ) : (
-                <p>
-                  Nothing’s on the map yet. Entries show here once they’re written somewhere, with <Link to="/settings/writing">Add location to new entries</Link> on or
-                  Current location from +, and photos once they say where they were taken (kept in spaces that keep locations).
-                </p>
+      <div className="map-page">
+        <div className="map-stage-wrap">
+          <div className="map-view__stage" data-map-dark={mapDark ? '1' : '0'}>
+            <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
+              <MapView
+                points={points}
+                styleUrl={styleUrl}
+                keep={`${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`}
+                thumb={thumb}
+                onView={onMapView}
+                onOpen={open}
+                onProblem={setOffline}
+                go={go}
+                you={you}
+                ringed={ringed}
+                pins={showPins}
+              />
+            </Suspense>
+            <div className="map-view__controls-bl">
+              <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
+              {points.length > 0 && (
+                <button
+                  type="button"
+                  className={`map-view__tool${showPins ? ' is-on' : ''}`}
+                  aria-pressed={showPins}
+                  onClick={togglePins}
+                  title={showPins ? 'Hide grouped notes and photos on the map' : 'Show grouped notes and photos on the map'}
+                >
+                  <Icon name="location" size={15} />
+                  Pins
+                </button>
               )}
             </div>
-          )}
-        </div>
-        <section className="map-view__list" aria-label="What’s in view">
-          <div className="map-view__bar">
-            <span className="map-view__count">{view ? `${counted} in view` : counted}</span>
             <button
               type="button"
-              className="map-view__expand"
-              aria-expanded={listTall}
-              aria-label={listTall ? 'Show more map' : 'Expand list'}
-              title={listTall ? 'Show more map' : 'Expand list'}
-              onClick={() => setListTall((v) => !v)}
+              className="map-view__locate"
+              disabled={locating}
+              onClick={() => void locateHere()}
+              title="Move to current location"
+              aria-label={locating ? 'Finding current location' : 'Move to current location'}
             >
-              <Icon name={listTall ? 'down' : 'up'} size={16} />
+              <Icon name="locate" size={18} />
             </button>
+            {offline && <p className="map-view__note">The map needs a connection to draw. What’s on it is listed all the same.</p>}
+            {!points.length && (
+              <div className="map-view__empty">
+                {search.words ? (
+                  <p>No entries with “{search.words}” were written somewhere, nor have photos that say where they were taken.</p>
+                ) : isFiltered(filter) || show ? (
+                  <p>Nothing here has a place. Entries show once written somewhere, and photos once they say where they were taken.</p>
+                ) : (
+                  <p>
+                    Nothing’s on the map yet. Entries show here once they’re written somewhere, with <Link to="/settings/writing">Add location to new entries</Link> on or
+                    Current location from +, and photos once they say where they were taken (kept in spaces that keep locations).
+                  </p>
+                )}
+              </div>
+            )}
           </div>
-          {points.length > 0 && shown.length === 0 && found.length === 0 ? (
-            <p className="map-view__none">
-              No {show === 'photos' ? 'photos' : show === 'entries' ? 'entries' : 'entries or photos'} in this area — zoom out, pan around, or{' '}
-              <button type="button" className="link-btn" onClick={showAllPlaces}>
-                show all places
-              </button>
-              .
-            </p>
-          ) : show === 'photos' ? (
-            <div ref={photosScroll} className="map-view__photos-scroll">
-              {found.length > 0 && (
-                <ul className="map-view__rows map-view__rows--towns">
-                  {found.map((town) => (
-                    <li key={`town:${town.rank}`}>
-                      <button type="button" className="map-row" onClick={() => goTo(town)}>
-                        <i className="map-row__pin">
-                          <Icon name="map" size={18} />
-                        </i>
-                        <span className="map-row__body">
-                          <span className="map-row__title">{townLabel(town)}</span>
-                          <span className="map-row__meta">Go there on the map</span>
-                        </span>
-                      </button>
-                    </li>
+        </div>
+
+        {found.length > 0 && (
+          <ul className="map-towns">
+            {found.map((town) => (
+              <li key={`town:${town.rank}`}>
+                <button type="button" className="map-row" onClick={() => goTo(town)}>
+                  <i className="map-row__pin">
+                    <Icon name="map" size={18} />
+                  </i>
+                  <span className="map-row__body">
+                    <span className="map-row__title">{townLabel(town)}</span>
+                    <span className="map-row__meta">Go there on the map</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {points.length > 0 && visibleCount === 0 && found.length === 0 ? (
+          <p className="map-view__none">
+            No {show === 'photos' ? 'photos' : show === 'entries' ? 'entries' : 'entries or photos'} in this area — zoom out, pan around, or{' '}
+            <button type="button" className="link-btn" onClick={showAllPlaces}>
+              show all places
+            </button>
+            .
+          </p>
+        ) : show === 'photos' ? (
+          <div ref={contentRef} className="photos map-photos">
+            <MapPhotoGrid
+              days={photoGridDays}
+              today={today}
+              revealRef={photoReveal}
+              onOpen={(item) => openPhotoId(item.id)}
+              onMenu={(item, point) => setPhotoMenu({ item, point })}
+              onPoint={setRinged}
+            />
+          </div>
+        ) : (
+          <div ref={contentRef} className="map-entries">
+            <div className="stream stream--top">
+              {entryDays.map(({ day, items }) => (
+                <section key={`day:${day}`} className="stream__group" aria-label={relativeDay(day, today)}>
+                  <p className="stream__day">{relativeDay(day, today)}</p>
+                  {items.map((item) => (
+                    <div
+                      key={item.card.id}
+                      className="stream__item"
+                      onPointerEnter={() => setRinged(item.card.id)}
+                      onPointerLeave={() => setRinged(null)}
+                      onFocus={() => setRinged(item.card.id)}
+                      onBlur={() => setRinged(null)}
+                    >
+                      <div className="stream__entry" data-entry-id={item.card.id} {...{ [RAIL_AT]: item.index }}>
+                        <EntryBubble card={item.card} at={item.at} />
+                        <Attachments card={item.card} />
+                      </div>
+                    </div>
                   ))}
-                </ul>
-              )}
-              <MapPhotoGrid
-                days={photoGridDays}
-                today={today}
-                scrollRef={photosScroll}
-                revealRef={photoReveal}
-                onOpen={(item) => openPhotoId(item.id)}
-                onMenu={(item, point) => setPhotoMenu({ item, point })}
-                onPoint={setRinged}
-              />
+                </section>
+              ))}
             </div>
-          ) : (
-            <ul ref={rowsScroll} className="map-view__rows" onScroll={onRowsScroll}>
-              {found.map((town) => (
-                <li key={`town:${town.rank}`}>
-                  <button type="button" className="map-row" onClick={() => goTo(town)}>
-                    <i className="map-row__pin">
-                      <Icon name="map" size={18} />
-                    </i>
-                    <span className="map-row__body">
-                      <span className="map-row__title">{townLabel(town)}</span>
-                      <span className="map-row__meta">Go there on the map</span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-              {shown.slice(0, rowLimit).map((point, idx) => (
-                <PlaceRow
-                  key={`${point.kind}:${point.id}`}
-                  at={idx}
-                  point={point}
-                  day={relativeDay(point.day, today)}
-                  town={townOf(towns, point)}
-                  space={spaceOf(point)}
-                  onOpen={() => open(point)}
-                  onPoint={(on) => setRinged(on ? point.id : null)}
-                />
-              ))}
-            </ul>
-          )}
-        </section>
+          </div>
+        )}
       </div>
-      <ScrollRail key={show ?? 'all'} keys={railKeys} name={(k) => relativeDay(k, today)} root={activeScroll} scroller={activeScroll} reveal={revealRail} />
+
+      <ScrollRail key={show ?? 'all'} keys={railKeys} name={(k) => relativeDay(k, today)} root={contentRef} reveal={revealRail} />
+
       {viewing && (
         <PhotoViewer
           ids={viewing.ids}
@@ -463,31 +480,7 @@ export function MapPage() {
   );
 }
 
-/** One place in the list: a photo's thumbnail or an entry's pin, its entry's title, its day and, across spaces, its space. */
-function PlaceRow({ at, point, day, town, space, onOpen, onPoint }: { at: number; point: MapPoint; day: string; town?: string | null; space?: string | null; onOpen: () => void; onPoint: (on: boolean) => void }) {
-  const title = displayTitle(point.card) || 'Untitled';
-  return (
-    <li {...{ [RAIL_AT]: at }}>
-      <button type="button" className="map-row" onClick={onOpen} onPointerEnter={() => onPoint(true)} onPointerLeave={() => onPoint(false)} onFocus={() => onPoint(true)} onBlur={() => onPoint(false)}>
-        {point.kind === 'photo' && point.thumb ? <RowThumb id={point.thumb} /> : <i className="map-row__pin"><Icon name={point.video ? 'video' : 'location'} size={18} /></i>}
-        <span className="map-row__body">
-          <span className="map-row__title">{title}</span>
-          <span className="map-row__meta">{[point.video ? `Video · ${day}` : point.kind === 'photo' ? `Photo · ${day}` : day, town, space].filter(Boolean).join(' · ')}</span>
-        </span>
-      </button>
-    </li>
-  );
-}
-
-/** The town a point is in or near, once the towns have loaded. */
-const townOf = (g: Gazetteer | null, point: MapPoint) => (g ? (nearestTown(g, point)?.name ?? null) : null);
-
-function RowThumb({ id }: { id: string }) {
-  const { url } = usePhotoUrl(id, 112);
-  return <span className="map-row__thumb" style={url ? { backgroundImage: `url("${url}")` } : undefined} />;
-}
-
-/** Floating Map theme picker inside `.map-view__tools`, synced with Settings → Appearance → Map. */
+/** Floating Map theme picker at bottom-left of the map, synced with Settings → Appearance → Map. */
 function MapStyleMenu({ value, appDark }: { value: MapStylePref; appDark: boolean }) {
   const popover = usePopover<HTMLSpanElement>();
   const resolved = concreteMapStyle(value, appDark);

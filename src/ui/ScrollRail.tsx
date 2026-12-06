@@ -52,7 +52,9 @@ function viewBounds(scroller?: HTMLElement | null): { top: number; height: numbe
     const bottom = Math.min(window.innerHeight, r.bottom);
     return { top, height: Math.max(0, bottom - top) };
   }
-  const top = Math.max(0, document.querySelector('.main .page__head')?.getBoundingClientRect().bottom ?? 0);
+  const headBottom = document.querySelector('.main .page__head')?.getBoundingClientRect().bottom ?? 0;
+  const stickyBottom = document.querySelector('.main .map-stage-wrap')?.getBoundingClientRect().bottom ?? 0;
+  const top = Math.max(0, headBottom, stickyBottom);
   let bottom = window.innerHeight;
   const compact = window.matchMedia(COMPACT).matches;
   for (const el of document.querySelectorAll('.journal-dock:not(.is-idle), .tabbar')) {

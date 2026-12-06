@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
@@ -240,11 +240,52 @@ function devLook(): Plugin {
   };
 }
 
+/**
+ * Self-hosts the 6 `@vladmandic/face-api` model files (~11.6 MB) at `/models/face/*` directly from `node_modules`
+ * (dev middleware + copied into `dist/models/face/` on build) without checking binary weights into git or precaching
+ * them in the service worker — fetched lazily only when the user scans photos for People on-device.
+ */
+const FACE_MODEL_FILES = [
+  'ssd_mobilenetv1_model-weights_manifest.json',
+  'ssd_mobilenetv1_model.bin',
+  'face_landmark_68_tiny_model-weights_manifest.json',
+  'face_landmark_68_tiny_model.bin',
+  'face_recognition_model-weights_manifest.json',
+  'face_recognition_model.bin',
+];
+
+function faceModels(): Plugin {
+  const srcDir = 'node_modules/@vladmandic/face-api/model';
+  return {
+    name: 'face-models',
+    configureServer(server) {
+      server.middlewares.use('/models/face/', (req, res, next) => {
+        const name = (req.url ?? '').split('?')[0].replace(/^\/+/, '');
+        if (!FACE_MODEL_FILES.includes(name)) return next();
+        const file = `${srcDir}/${name}`;
+        if (!existsSync(file)) return next();
+        res.setHeader('content-type', name.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+        res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+        res.end(readFileSync(file));
+      });
+    },
+    writeBundle(options) {
+      const outDir = `${options.dir ?? 'dist'}/models/face`;
+      mkdirSync(outDir, { recursive: true });
+      for (const name of FACE_MODEL_FILES) {
+        const from = `${srcDir}/${name}`;
+        if (existsSync(from)) copyFileSync(from, `${outDir}/${name}`);
+      }
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     react(),
     demoSignIn(),
     devLook(),
+    faceModels(),
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['icon.svg', 'apple-touch-icon-180x180.png', 'favicon.ico'],
@@ -267,6 +308,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        // Keep the lazy-loaded on-device face recognition library out of the initial PWA precache.
+        globIgnores: ['**/face-api*', '**/models/**'],
         navigateFallback: '/index.html',
         // The privacy page is a plain page of its own (public/privacy.html), not one of the app's.
         navigateFallbackDenylist: [/^\/api\//, /^\/privacy/],

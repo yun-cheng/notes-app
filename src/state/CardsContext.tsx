@@ -25,6 +25,7 @@ import { Keyring } from '../crypto/keyring';
 import { decryptPayload, encryptPayload, unlockWithPin } from '../crypto/vaultKeys';
 import { PhotoPlaces } from '../photos/places';
 import { PhotoVisionStore } from '../photos/vision';
+import { PhotoPeopleStore } from '../photos/people';
 import { forgetTranslations, keepTranslationsIn } from '../ui/translate';
 import { Drafts, forgetDrafts } from './drafts';
 import { sealComments } from './sealedComments';
@@ -107,6 +108,8 @@ function openAccount(accountId: string) {
     () => getDisplayPrefs().photoSearch === 'on',
   );
   photos.vision = vision;
+  const people = new PhotoPeopleStore({ get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) });
+  photos.people = people;
   // The server's list says which are sealed, so a sealed video is known without fetching its start.
   const listed = async () => {
     const stored = await listAttachments();
@@ -507,6 +510,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         stopPhotos = photos.start();
         stopLive = live.start();
         void photos.vision?.loadCached();
+        void photos.people?.loadCached();
       })
       .catch((e: unknown) => setError(String(e)));
     void navigator.storage?.persist?.();

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { clipLength, displayPhotoId, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
+import { peopleInPhoto } from '../domain/photoPeople';
 import { pointOf } from '../domain/photoPlaces';
 import type { CardLocation, NoteCard, TodoCard } from '../domain/types';
 import { cameraName } from '../photos/exif';
@@ -10,6 +11,7 @@ import { fileSize } from '../photos/service';
 import { useCards, useServices } from '../state/CardsContext';
 import { Icon } from './Icon';
 import { useSaveOriginal } from './photoActions';
+import { usePhotoPeople, useUnlockedVaultIds } from './photoPeople';
 import { usePhotoPlaces } from './photoPlaces';
 import { usePhotoVision } from './photoVision';
 import { usePlaceName } from './placeNames';
@@ -49,6 +51,9 @@ export function PhotoInfo({
   const { said } = useUndo();
   const known = usePhotoPlaces().get(id);
   const recognized = usePhotoVision().get(id);
+  const peopleData = usePhotoPeople();
+  const unlockedVaults = useUnlockedVaultIds();
+  const facesHere = peopleInPhoto(peopleData, id, unlockedVaults);
   const encryptedSpace = !!card && !!vaults.find((v) => v.id === card.vaultId)?.encryption;
   const [scanning, setScanning] = useState(false);
   const { taken, camera, original } = facts ?? {};
@@ -315,6 +320,46 @@ export function PhotoInfo({
               </div>
             )}
             {who && <div className="viewer__info-sub">{who}</div>}
+          </div>
+        </div>
+      )}
+      {facesHere.length > 0 && (
+        <div className="viewer__info-row">
+          <Icon name="smile" size={18} />
+          <div className="viewer__vision">
+            <div className="viewer__info-line">
+              <span>People</span>
+            </div>
+            <div className="viewer__people-list">
+              {facesHere.map(({ face, person }) => (
+                <span key={face.id} className="viewer__person-chip">
+                  <button
+                    type="button"
+                    className="viewer__person-open"
+                    title={`View photos of ${person.name || 'this person'}`}
+                    onClick={() => {
+                      onCloseViewer?.();
+                      void navigate(`${PHOTOS_PATH}?person=${encodeURIComponent(person.id)}`);
+                    }}
+                  >
+                    <img src={face.avatar} alt="" />
+                    <span>{person.name || 'Unnamed'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="viewer__person-remove"
+                    aria-label={`Remove ${person.name || 'person'} from this photo`}
+                    title="Not this person"
+                    onClick={() => {
+                      void photos.people?.removeFace(face.id);
+                      toast('Removed from this person');
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
           </div>
         </div>
       )}

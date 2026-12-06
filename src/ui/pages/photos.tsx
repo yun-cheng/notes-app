@@ -4,6 +4,7 @@ import { displayPhotoId, displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { useNavigate, useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
+import { photosMatchingPersonQuery } from '../../domain/photoPeople';
 import { visionMatches } from '../../domain/photoVision';
 import { buildSearch } from '../../domain/search';
 import { isFiltered } from '../../domain/stream';
@@ -15,6 +16,7 @@ import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
 import { useServices, useToday, useCards } from '../../state/CardsContext';
+import { usePhotoPeople, useUnlockedVaultIds, useVisiblePeople } from '../photoPeople';
 import { usePhotoVision, useSemanticPhotoMatches } from '../photoVision';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
@@ -33,13 +35,14 @@ import { restackPhotoGroup, setStackTopPick, unstackPhotoGroup, usePhotoStackPre
 import { LONG_PRESS_MS } from '../selection';
 import { MOD } from '../Shortcuts';
 import { Item } from '../EntryMenu';
-import { favoritesIn, libraryPath, mediaShownIn, PHOTOS_PATH } from '../paths';
+import { favoritesIn, libraryPath, mediaShownIn, personIn, PHOTOS_PATH } from '../paths';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
 import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
+import { PeopleStrip } from '../PeopleStrip';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
 import { keepPhotoShape, photoShape, photoSizes, PhotoTileImage } from '../photoGrid';
@@ -76,9 +79,41 @@ export function PhotosPage() {
   const [params, setParams] = useSearchParams();
   const show = mediaShownIn(params);
   const favOnly = favoritesIn(params);
+  const pickedPersonId = personIn(params);
+  const peopleData = usePhotoPeople();
+  const unlockedVaults = useUnlockedVaultIds();
+  const visiblePeopleList = useVisiblePeople(filter.vaultId, !!pickedPersonId);
+  const pickedPerson = useMemo(() => (pickedPersonId ? visiblePeopleList.find((p) => p.id === pickedPersonId) : undefined), [visiblePeopleList, pickedPersonId]);
+  const pickedPersonPhotos = useMemo(() => (pickedPerson ? new Set(pickedPerson.photoIds) : null), [pickedPerson]);
+
+  // Seed sample demo people once on the demo account (never overwrites user scans or resets).
+  useEffect(() => {
+    const store = photos.people;
+    if (!store || !found.length) return;
+    const flat = found.flatMap((d) => d.items.map((i) => ({ id: i.id, vaultId: i.card.vaultId })));
+    if (flat.some((i) => i.id.startsWith('demo-photo-'))) void store.seedDemoIfEmpty(flat);
+  }, [photos.people, found]);
+
+  const scannablePhotos = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { id: string; displayId: string; vaultId: string }[] = [];
+    for (const d of found) {
+      for (const item of d.items) {
+        if (item.video || seen.has(item.id)) continue;
+        seen.add(item.id);
+        out.push({ id: item.id, displayId: displayPhotoId(item.id, item.facts), vaultId: item.card.vaultId });
+      }
+    }
+    return out;
+  }, [found]);
+  const unscannedForPeople = useMemo(() => {
+    const done = new Set(peopleData.scanned);
+    return scannablePhotos.filter((p) => !done.has(p.id)).length;
+  }, [scannablePhotos, peopleData.scanned]);
+
   const initialQuery = params.get('q') ?? undefined;
-  // Search matches entry text/tags, recognized objects/OCR, AND semantic embedding similarity (synonyms & cross-lingual).
-  const search = usePageSearch({ placeholder: 'Search photos, things, or text', initial: initialQuery });
+  // Search matches entry text/tags, recognized objects/OCR, semantic embeddings, AND named People!
+  const search = usePageSearch({ placeholder: 'Search photos, people, things, or text', initial: initialQuery });
   // Clear a deep-linked `?q=` param once the user closes the search box so it doesn't re-open on filter changes.
   useEffect(() => {
     if (!search.field && params.has('q')) {
@@ -89,16 +124,22 @@ export function PhotosPage() {
   }, [search.field, params, setParams]);
   const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index).search(search.words).map((h) => h.card.id)) : null), [index, search.words]);
   const semanticHits = useSemanticPhotoMatches(search.words);
+  const personHits = useMemo(() => (search.words ? photosMatchingPersonQuery(peopleData, unlockedVaults, search.words) : null), [peopleData, unlockedVaults, search.words]);
   const days = useMemo(() => {
-    const shown = mediaShowing(found, show, favOnly);
+    let shown = mediaShowing(found, show, favOnly);
+    if (pickedPersonPhotos) {
+      shown = shown.map((d) => ({ ...d, items: d.items.filter((i) => pickedPersonPhotos.has(i.id)) })).filter((d) => d.items.length);
+    }
     if (!search.words) return shown;
     return shown
       .map((d) => ({
         ...d,
-        items: d.items.filter((i) => cardTextHits?.has(i.card.id) || visionMatches(vision.get(i.id), search.words) || semanticHits.has(i.id)),
+        items: d.items.filter(
+          (i) => cardTextHits?.has(i.card.id) || visionMatches(vision.get(i.id), search.words) || semanticHits.has(i.id) || personHits?.has(i.id),
+        ),
       }))
       .filter((d) => d.items.length);
-  }, [found, show, favOnly, search.words, cardTextHits, vision, semanticHits]);
+  }, [found, show, favOnly, pickedPersonPhotos, search.words, cardTextHits, vision, semanticHits, personHits]);
 
   // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory & localStorage).
   const burstCandidates = useMemo(() => (stacksOn ? findBurstCandidates(days) : []), [days, stacksOn]);
@@ -512,7 +553,7 @@ export function PhotosPage() {
               </button>
             </>
           }
-          leadOn={!!show || favOnly}
+          leadOn={!!show || favOnly || !!pickedPersonId}
           end={<LayoutMenu filter={filter} />}
         />
         </>
@@ -551,7 +592,16 @@ export function PhotosPage() {
           </Empty>
         ) : (
           <div className={`photos${selecting ? ' is-selecting' : ''}`}>
-          {!selecting && !search.words && !show && !favOnly && !filter.when && !filter.tagId && <MemoriesStrip items={all} />}
+          {!selecting && !search.words && !show && !favOnly && !pickedPersonId && !filter.when && !filter.tagId && <MemoriesStrip items={all} />}
+          {!selecting && !search.words && (
+            <PeopleStrip
+              people={visiblePeopleList}
+              selectedId={pickedPersonId}
+              onSelect={(pid) => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, show, favOnly, pid), { replace: true })}
+              onScan={() => void photos.people?.scanPhotos(scannablePhotos, (displayId) => photos.blob(displayId))}
+              unscannedCount={unscannedForPeople}
+            />
+          )}
           <p className="photos__count">
             {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
             {stacksOn && stackTotal > 0 ? ` · ${plural(stackTotal, 'stack')}` : ''}

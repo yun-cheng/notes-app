@@ -28,6 +28,7 @@ import {
   type Theme,
   type WeekStart,
 } from './displayPrefs';
+import { usePhotoPeople, usePhotoPeopleProgress } from './photoPeople';
 import { usePhotoVision, usePhotoVisionProgress } from './photoVision';
 
 /** Settings, Appearance: the theme and text size, the journal's previews and rail, photo stacks, map style and the calendar's weeks. */
@@ -52,6 +53,7 @@ export function LookSection() {
           Recognize things, scenes and text (OCR) inside photos in non-encrypted spaces so search finds them offline. Encrypted spaces are never sent to the server.
         </p>
         <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
+        <PeopleScanStatus />
       </Section>
       <Section title="Map">
         <div className="field-row">
@@ -130,6 +132,77 @@ function PhotoSearchStatus({ enabled }: { enabled: boolean }) {
       )}
       {progress.limited && <p className="prose-note">Daily scan limit reached — more will resume tomorrow.</p>}
       {progress.unavailable && <p className="prose-note">Photo search indexing isn’t set up on this server yet.</p>}
+    </div>
+  );
+}
+
+/** Settings → Appearance → Photos: on-device People face scanning (works offline and in encrypted spaces). */
+function PeopleScanStatus() {
+  const { index, vaults, locked } = useCards();
+  const { photos } = useServices();
+  const people = usePhotoPeople();
+  const progress = usePhotoPeopleProgress();
+
+  const scannable = useMemo(() => {
+    const unlocked = new Set(vaults.filter((v) => !locked.has(v.id)).map((v) => v.id));
+    const seen = new Set<string>();
+    const out: { id: string; displayId: string; vaultId: string }[] = [];
+    for (const card of index.live) {
+      if (card.type === 'tag' || !unlocked.has(card.vaultId)) continue;
+      for (const m of onEveryPage(card, mediaItems)) {
+        if (m.video || seen.has(m.id)) continue;
+        seen.add(m.id);
+        out.push({ id: m.id, displayId: displayPhotoId(m.id, m.facts), vaultId: card.vaultId });
+      }
+    }
+    return out;
+  }, [index, vaults, locked]);
+
+  if (!scannable.length) return null;
+  const scannedSet = new Set(people.scanned);
+  const scannedCount = scannable.filter((p) => scannedSet.has(p.id)).length;
+  const remaining = scannable.length - scannedCount;
+
+  return (
+    <div className="vision-people-block">
+      <div className="field-row">
+        <span className="field-row__label">People (on-device)</span>
+      </div>
+      <p className="prose-note">
+        Group matching faces across photos on this device so you can name and filter by people. Runs 100% locally in your browser and works in encrypted spaces too.
+      </p>
+      <div className="vision-scan-row">
+        <span className="prose-note">
+          {progress.running
+            ? progress.loadingModel
+              ? 'Loading face model (~12 MB)…'
+              : `Scanning ${progress.done} of ${progress.total} photos…`
+            : `${scannedCount.toLocaleString()} of ${scannable.length.toLocaleString()} photos scanned · ${people.people.length} ${people.people.length === 1 ? 'person' : 'people'}`}
+        </span>
+        {progress.running ? (
+          <button type="button" className="btn" onClick={() => photos.people?.stopScan()}>
+            Stop
+          </button>
+        ) : (
+          <>
+            {remaining > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void photos.people?.scanPhotos(scannable, (displayId) => photos.blob(displayId))}
+              >
+                Scan photos for people ({remaining.toLocaleString()})
+              </button>
+            )}
+            {(people.people.length > 0 || people.scanned.length > 0) && (
+              <button type="button" className="btn" onClick={() => void photos.people?.clearAll()}>
+                Reset people
+              </button>
+            )}
+          </>
+        )}
+        {progress.error && <p className="prose-note">{progress.error}</p>}
+      </div>
     </div>
   );
 }

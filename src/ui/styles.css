@@ -1380,8 +1380,47 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__vision-chip { padding: 3px 9px; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(255 255 255 / 9%); color: rgb(255 255 255 / 88%); font: inherit; font-size: 12px; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
 .viewer__vision-chip:hover { background: rgb(255 255 255 / 18%); border-color: rgb(255 255 255 / 36%); }
 .viewer__vision-ocr { margin: 0; padding: 8px 10px; border: 1px solid rgb(255 255 255 / 12%); border-radius: 8px; background: rgb(255 255 255 / 6%); color: rgb(255 255 255 / 86%); font: inherit; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; max-height: 180px; overflow: auto; }
+.viewer__people-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.viewer__person-chip { display: inline-flex; align-items: center; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(255 255 255 / 9%); overflow: hidden; }
+.viewer__person-open { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 3px; border: 0; background: none; color: rgb(255 255 255 / 90%); font: inherit; font-size: 12.5px; cursor: pointer; }
+.viewer__person-open:hover { background: rgb(255 255 255 / 12%); }
+.viewer__person-open img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; display: block; }
+.viewer__person-remove { padding: 2px 7px 2px 4px; border: 0; border-left: 1px solid rgb(255 255 255 / 12%); background: none; color: rgb(255 255 255 / 60%); font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
+.viewer__person-remove:hover { color: #fff; background: rgb(255 255 255 / 14%); }
 .vision-scan-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
 .vision-scan-row .prose-note { margin: 0; }
+.vision-people-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+
+/* On-device People strip & Person filter header on the Photos page (since 2026-12-07). */
+.people-strip { margin: 0 0 14px; }
+.people-strip__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.people-strip__title { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.people-strip__status { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.people-strip__scan { font-size: 12.5px; }
+.people-strip__row { display: flex; gap: 14px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
+.person-pill { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 5px; width: 68px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.person-pill__avatar-wrap { position: relative; width: 58px; height: 58px; border-radius: 50%; padding: 2px; border: 2px solid transparent; transition: border-color 0.14s ease, transform 0.14s ease; }
+.person-pill:hover .person-pill__avatar-wrap, .person-pill:focus-visible .person-pill__avatar-wrap { border-color: var(--accent); transform: scale(1.04); }
+.person-pill__avatar { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; background: var(--sunken); }
+.person-pill__count { position: absolute; right: -2px; bottom: -2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; border: 2px solid var(--bg); background: var(--surface); color: var(--muted); font-size: 10.5px; font-weight: 600; line-height: 14px; text-align: center; }
+.person-pill__name { max-width: 100%; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-pill__name.is-unnamed { color: var(--muted); font-weight: 400; }
+
+.person-header { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.person-header__avatar { width: 60px; height: 60px; border-radius: 50%; object-fit: cover; flex-shrink: 0; background: var(--sunken); }
+.person-header__body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.person-header__title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.person-header__name { margin: 0; font-size: 18px; font-weight: 600; }
+.person-header__count { font-size: 13px; color: var(--muted); }
+.person-header__rename { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.person-header__rename input { min-width: 180px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.person-header__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.person-header__actions .btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 13px; }
+.person-header__merge { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.person-header__merge-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.person-header__merge-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.person-header__merge-chip:hover { border-color: var(--accent); }
+.person-header__merge-chip img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; display: block; }
 @media (min-width: 860px) {
   .viewer__info { top: 0; right: 0; bottom: 0; width: 340px; border-left: 1px solid rgb(255 255 255 / 10%); }
   .viewer--info { padding-right: 340px; box-sizing: border-box; }

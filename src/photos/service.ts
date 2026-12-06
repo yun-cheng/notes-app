@@ -5,6 +5,7 @@ import type { PlacePatch } from '../domain/exifPlace';
 import type { PhotoPlace } from '../domain/photoPlaces';
 import type { PhotoPlaces } from './places';
 import type { PhotoVisionStore } from './vision';
+import type { PhotoPeopleStore } from './people';
 import { extractMotionVideo } from './motionPhoto';
 import { blankVideoPlace, readVideoMeta } from './videoMeta';
 import type { VideoMeta } from '../domain/videoMeta';
@@ -378,6 +379,9 @@ export class PhotoService {
 
   /** Recognized descriptions, labels and OCR text for non-encrypted photos (`PhotoVisionStore`). */
   vision: PhotoVisionStore | null = null;
+
+  /** On-device face clustering / People index (`PhotoPeopleStore`), works offline and in encrypted spaces. */
+  people: PhotoPeopleStore | null = null;
 
   /**
    * Saves a file of any kind for a card in `vaultId`, as it is, and returns what its block keeps: with a sound's

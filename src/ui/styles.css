@@ -2071,12 +2071,13 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .settings-change__what s { color: var(--muted); }
 .settings-change__meta { font-size: 13px; color: var(--muted); }
 
-/* The Map (since 2026-12-05): the map and, beside it on a computer, what's in view; on a phone the map fills the page
-   and the list is a sheet from its foot, a bar until pressed. */
+/* The Map (since 2026-12-05; arranged top-to-bottom like Google Photos since 2026-12-06): full-width map above,
+   responsive entries/photos grid directly below on both desktop and phone, with an expand button for the list. */
 .page:has(> .map-view) { max-width: none; }
 .main:has(.map-view) { padding-bottom: 0; }
-.map-view { position: relative; display: flex; gap: 12px; height: calc(100dvh - var(--head-height, 120px) - max(10px, env(safe-area-inset-top)) - 12px); min-height: 360px; margin-top: 4px; }
-.map-view__stage { position: relative; flex: 1; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: light-dark(#f2efe9, #303a50); }
+.map-view { position: relative; display: flex; flex-direction: column; gap: 10px; height: calc(100dvh - var(--head-height, 120px) - max(10px, env(safe-area-inset-top)) - 12px); min-height: 400px; margin-top: 4px; }
+.map-view__stage { position: relative; flex: 1 1 54%; min-height: 200px; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: light-dark(#f2efe9, #303a50); transition: flex-basis 0.2s ease; }
+.map-view.is-list-tall .map-view__stage { flex: 0 0 28%; min-height: 150px; }
 .map-view__stage[data-map-dark="0"], .place-picker__stage[data-map-dark="0"] { background: #f2efe9; }
 .map-view__stage[data-map-dark="1"], .place-picker__stage[data-map-dark="1"] { background: #303a50; }
 .map-view__stage > .map-view__map { position: absolute; inset: 0; }
@@ -2089,42 +2090,48 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .map-style-swatch { flex: none; width: 13px; height: 13px; border-radius: 50%; border: 1px solid light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 26%)); }
 .map-style-menu { width: 216px; z-index: 30; }
 .map-style-menu .style-menu__group > button { gap: 8px; }
-@media (max-width: 520px) { .map-style-picker__label { display: none; } }
+@media (max-width: 520px) { .map-style-picker__label, .map-view__tool-label { display: none; } }
 .map-view__map.is-heat .map-pin { display: none; }
 .map-view__note, .map-view__empty { position: absolute; z-index: 2; left: 50%; transform: translateX(-50%); max-width: min(420px, calc(100% - 32px)); margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.45; box-shadow: var(--shadow); }
 .map-view__note { bottom: 16px; }
 .map-view__empty { top: 50%; transform: translate(-50%, -50%); }
 .map-view__empty p { margin: 0; }
-.map-view__list { display: flex; flex-direction: column; width: 340px; min-height: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
-.map-view__head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--muted); font: inherit; font-size: 13px; text-align: left; cursor: default; }
-.map-view__head > svg, .map-view__grip { display: none; }
-.map-view__count { flex: 1; }
-.map-view__tabs { display: flex; gap: 4px; padding: 6px 8px 2px; }
-.map-view__tabs button { flex: 1; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-.map-view__tabs button.is-on { background: var(--sunken); color: var(--text); }
-.map-view__rows { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 4px; list-style: none; overscroll-behavior: contain; }
-.map-view__more { margin: 0; padding: 8px 14px 12px; color: var(--muted); font-size: 13px; }
-.map-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.map-view__list { display: flex; flex-direction: column; flex: 1 1 46%; min-height: 180px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.map-view.is-list-tall .map-view__list { flex: 1 1 72%; }
+.map-view__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 44px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--line); }
+.map-view__count { color: var(--muted); font-size: 13px; font-weight: 500; }
+.map-view__bar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.map-view__tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--sunken); }
+.map-view__tabs button { height: 28px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.map-view__tabs button.is-on { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 35%)); }
+.map-view__expand { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: var(--muted); }
+.map-view__expand:hover { background: var(--sunken); color: var(--text); }
+.map-view__rows { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 8px; list-style: none; overscroll-behavior: contain; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); align-content: start; gap: 4px; }
+.map-view__rows > li { min-width: 0; }
+.map-view__none { margin: auto; padding: 20px 16px; color: var(--muted); font-size: 14px; text-align: center; }
+.map-view__more { margin: 0; padding: 6px 14px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.map-row { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 58px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .map-row:hover, .map-row:focus-visible { background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 6%)); }
-.map-row__thumb, .map-row__pin { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; background: var(--sunken) center / cover no-repeat; color: var(--accent); }
+.map-row__thumb, .map-row__pin { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 8px; background: var(--sunken) center / cover no-repeat; color: var(--accent); }
 .map-row__body { display: flex; flex-direction: column; min-width: 0; }
-.map-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.map-row__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
+.map-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px; font-weight: 600; }
+.map-row__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
 @media (max-width: 859px) {
-  .map-view { display: block; height: calc(100dvh - var(--head-height, 120px) - max(10px, env(safe-area-inset-top)) - 4px); margin: 4px -16px 0; }
-  .map-view__stage { position: absolute; inset: 0; border: 0; border-radius: 0; }
-  .map-view__list { position: absolute; z-index: 3; left: 0; right: 0; bottom: 0; width: auto; max-height: 64px; border-width: 1px 0 0; border-radius: 16px 16px 0 0; box-shadow: 0 -6px 20px rgb(0 0 0 / 16%); transition: max-height 0.2s ease; padding-bottom: env(safe-area-inset-bottom); }
-  .map-view.is-open .map-view__list { max-height: 62%; }
-  .map-view__head { position: relative; min-height: 56px; padding-top: 8px; border-bottom-color: transparent; color: var(--text); font-size: 15px; font-weight: 600; cursor: pointer; }
-  .map-view.is-open .map-view__head { border-bottom-color: var(--line); }
-  .map-view__head > svg { display: block; color: var(--muted); }
-  .map-view__grip { display: block; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line); }
-  .map-view__note { bottom: 80px; }
+  .map-view { gap: 0; height: calc(100dvh - var(--head-height, 120px) - max(10px, env(safe-area-inset-top)) - 4px); margin: 4px -16px 0; }
+  .map-view__stage { flex: 1 1 52%; min-height: 180px; border: 0; border-radius: 0; }
+  .map-view.is-list-tall .map-view__stage { flex: 0 0 26%; min-height: 130px; }
+  .map-view__list { flex: 1 1 48%; min-height: 160px; border-width: 1px 0 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .map-view__bar { padding: 6px 10px 6px 14px; }
+  .map-view__rows { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); padding: 6px; }
   .map-view__tools { left: 12px; }
 }
+@media (max-width: 520px) {
+  .map-view__rows { grid-template-columns: 1fr; }
+}
 
-/* The map's own marks: a pin for an entry, the photo itself for a photo, and a cluster as a circle with its count, or
-   its newest photo with the count on it. */
+/* The map's own marks: a pin for an entry, the photo itself for a photo, a cluster as a circle with its count (or
+   its newest photo with the count on it), and a blue dot for the user's current location. */
+.map-me { width: 16px; height: 16px; border: 3px solid #fff; border-radius: 50%; background: #3b82f6; box-shadow: 0 0 0 6px rgb(59 130 246 / 28%), 0 2px 6px rgb(0 0 0 / 35%); pointer-events: none; }
 .map-pin { box-sizing: border-box; display: grid; place-items: center; padding: 0; border: 0; color: #fff; font: 600 13px/1 var(--sans, inherit); cursor: pointer; }
 .map-pin--entry { width: 28px; height: 36px; background: none; }
 .map-pin--entry::before { content: ''; width: 24px; height: 24px; margin-top: -10px; border: 3px solid #fff; border-radius: 50% 50% 50% 0; background: var(--accent); box-shadow: 0 2px 6px rgb(0 0 0 / 30%); transform: rotate(-45deg); }

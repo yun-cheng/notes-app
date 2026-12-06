@@ -13,10 +13,12 @@ import { MAP_STYLES, setDisplayPrefs, useDisplayPrefs, useIsDark, type MapStyleP
 import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
+import { getCurrentLocation } from '../location';
 import { concreteMapStyle, isDarkMapStyle, MAP_STYLE_SWATCH, resolveMapStyle } from '../mapStyles';
 import { usePageSearch } from '../PageSearch';
 import { useGazetteer } from '../placeNames';
 import { usePlacePoints } from '../photoPlaces';
+import { useToast } from '../Toast';
 import { usePopover } from '../usePopover';
 import { findTowns, nearestTown, placesOf, townLabel, type Gazetteer, type Town } from '../../domain/placeNames';
 import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
@@ -77,11 +79,14 @@ export function MapPage() {
     // The filter by what it says, not which object it is.
   }, [index, key, today, sharedInto, show, search.found, placePoints]);
 
+  const toast = useToast();
   const [view, setView] = useState<Bounds | null>(null);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
-  const [go, setGo] = useState<{ key: number; to: 'all' | { lat: number; lng: number; zoom: number } } | null>(null);
-  // The list: what's in view, or the places most written in (Places, as a photo library has).
+  const [go, setGo] = useState<{ key: number; to: { lat: number; lng: number; zoom: number } } | null>(null);
+  const [you, setYou] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  // The list below the map: what's in view, or the places most written in (Places, as a photo library has).
   const [tab, setTab] = useState<'view' | 'places'>('view');
   const towns = useGazetteer(points.length > 0 || !!search.words);
   const places = useMemo(() => (towns && tab === 'places' ? placesOf(towns, points) : []), [towns, tab, points]);
@@ -90,8 +95,20 @@ export function MapPage() {
     setTab('view');
     setGo({ key: Date.now(), to: { lat: town.lat, lng: town.lng, zoom: 11 } });
   };
+  const locateHere = async () => {
+    setLocating(true);
+    try {
+      const got = await getCurrentLocation();
+      setYou({ lat: got.lat, lng: got.lng });
+      setGo({ key: Date.now(), to: { lat: got.lat, lng: got.lng, zoom: 13 } });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not get your current location.');
+    } finally {
+      setLocating(false);
+    }
+  };
   const [ringed, setRinged] = useState<string | null>(null);
-  const [sheet, setSheet] = useState(false);
+  const [listTall, setListTall] = useState(false);
   const [heat, setHeat] = useState(heatKept);
   const toggleHeat = () =>
     setHeat((on) => {
@@ -164,7 +181,7 @@ export function MapPage() {
         />
       }
     >
-      <div className={`map-view${sheet ? ' is-open' : ''}`}>
+      <div className={`map-view${listTall ? ' is-list-tall' : ''}`}>
         <div className="map-view__stage" data-map-dark={mapDark ? '1' : '0'}>
           <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
             <MapView
@@ -176,22 +193,28 @@ export function MapPage() {
               onOpen={open}
               onProblem={setOffline}
               go={go}
+              you={you}
               ringed={ringed}
               heat={heat}
             />
           </Suspense>
           <div className="map-view__tools">
+            <button
+              type="button"
+              className="map-view__tool"
+              disabled={locating}
+              onClick={() => void locateHere()}
+              title="Move to current location"
+              aria-label={locating ? 'Finding current location' : 'Move to current location'}
+            >
+              <Icon name="locate" size={16} />
+              <span className="map-view__tool-label">{locating ? 'Locating…' : 'Current location'}</span>
+            </button>
             {points.length > 0 && (
-              <>
-                <button type="button" className="map-view__tool" onClick={() => setGo({ key: Date.now(), to: 'all' })} title="Fit everything in view">
-                  <Icon name="map" size={16} />
-                  Show all
-                </button>
-                <button type="button" className={`map-view__tool${heat ? ' is-on' : ''}`} aria-pressed={heat} onClick={toggleHeat} title="Where most was written, as heat, without the pins">
-                  <Icon name="flame" size={16} />
-                  Heat map
-                </button>
-              </>
+              <button type="button" className={`map-view__tool${heat ? ' is-on' : ''}`} aria-pressed={heat} onClick={toggleHeat} title="Where most was written, as heat, without the pins">
+                <Icon name="flame" size={16} />
+                Heat map
+              </button>
             )}
             <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
           </div>
@@ -212,59 +235,79 @@ export function MapPage() {
           )}
         </div>
         <section className="map-view__list" aria-label="What’s in view">
-          <button type="button" className="map-view__head" aria-expanded={sheet} onClick={() => setSheet((s) => !s)}>
-            <span className="map-view__grip" aria-hidden />
+          <div className="map-view__bar">
             <span className="map-view__count">{tab === 'places' ? (places.length === 1 ? '1 place' : `${places.length} places`) : view ? `${counted} in view` : counted}</span>
-            <Icon name={sheet ? 'down' : 'up'} size={16} />
-          </button>
-          {points.length > 0 && (
-            <div className="map-view__tabs" role="tablist" aria-label="List">
-              <button type="button" role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'is-on' : ''} onClick={() => (setTab('view'), setSheet(true))}>
-                In view
-              </button>
-              <button type="button" role="tab" aria-selected={tab === 'places'} className={tab === 'places' ? 'is-on' : ''} onClick={() => (setTab('places'), setSheet(true))}>
-                Places
+            <div className="map-view__bar-right">
+              {points.length > 0 && (
+                <div className="map-view__tabs" role="tablist" aria-label="List">
+                  <button type="button" role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'is-on' : ''} onClick={() => setTab('view')}>
+                    In view
+                  </button>
+                  <button type="button" role="tab" aria-selected={tab === 'places'} className={tab === 'places' ? 'is-on' : ''} onClick={() => setTab('places')}>
+                    Places
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                className="map-view__expand"
+                aria-expanded={listTall}
+                aria-label={listTall ? 'Show more map' : 'Expand list'}
+                title={listTall ? 'Show more map' : 'Expand list'}
+                onClick={() => setListTall((v) => !v)}
+              >
+                <Icon name={listTall ? 'down' : 'up'} size={16} />
               </button>
             </div>
+          </div>
+          {tab === 'view' && points.length > 0 && shown.length === 0 && found.length === 0 ? (
+            <p className="map-view__none">
+              No entries or photos in this area — zoom out, pan around, or browse{' '}
+              <button type="button" className="link-btn" onClick={() => setTab('places')}>
+                Places
+              </button>
+              .
+            </p>
+          ) : (
+            <ul className="map-view__rows">
+              {found.map((town) => (
+                <li key={`town:${town.rank}`}>
+                  <button type="button" className="map-row" onClick={() => goTo(town)}>
+                    <i className="map-row__pin">
+                      <Icon name="map" size={18} />
+                    </i>
+                    <span className="map-row__body">
+                      <span className="map-row__title">{townLabel(town)}</span>
+                      <span className="map-row__meta">Go there on the map</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+              {tab === 'places'
+                ? places.map(({ town, count, cover }) => (
+                    <li key={`place:${town.rank}`}>
+                      <button type="button" className="map-row" onClick={() => goTo(town)}>
+                        {cover ? <RowThumb id={cover} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
+                        <span className="map-row__body">
+                          <span className="map-row__title">{townLabel(town)}</span>
+                          <span className="map-row__meta">{count === 1 ? '1 entry or photo' : `${count} entries and photos`}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))
+                : shown.slice(0, ROWS).map((point) => (
+                    <PlaceRow
+                      key={`${point.kind}:${point.id}`}
+                      point={point}
+                      day={relativeDay(point.day, today)}
+                      town={townOf(towns, point)}
+                      space={spaceOf(point)}
+                      onOpen={() => open(point)}
+                      onPoint={(on) => setRinged(on ? point.id : null)}
+                    />
+                  ))}
+            </ul>
           )}
-          <ul className="map-view__rows">
-            {found.map((town) => (
-              <li key={`town:${town.rank}`}>
-                <button type="button" className="map-row" onClick={() => goTo(town)}>
-                  <i className="map-row__pin">
-                    <Icon name="map" size={18} />
-                  </i>
-                  <span className="map-row__body">
-                    <span className="map-row__title">{townLabel(town)}</span>
-                    <span className="map-row__meta">Go there on the map</span>
-                  </span>
-                </button>
-              </li>
-            ))}
-            {tab === 'places'
-              ? places.map(({ town, count, cover }) => (
-                  <li key={`place:${town.rank}`}>
-                    <button type="button" className="map-row" onClick={() => goTo(town)}>
-                      {cover ? <RowThumb id={cover} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
-                      <span className="map-row__body">
-                        <span className="map-row__title">{townLabel(town)}</span>
-                        <span className="map-row__meta">{count === 1 ? '1 entry or photo' : `${count} entries and photos`}</span>
-                      </span>
-                    </button>
-                  </li>
-                ))
-              : shown.slice(0, ROWS).map((point) => (
-                  <PlaceRow
-                    key={`${point.kind}:${point.id}`}
-                    point={point}
-                    day={relativeDay(point.day, today)}
-                    town={townOf(towns, point)}
-                    space={spaceOf(point)}
-                    onOpen={() => open(point)}
-                    onPoint={(on) => setRinged(on ? point.id : null)}
-                  />
-                ))}
-          </ul>
           {tab === 'view' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
         </section>
       </div>

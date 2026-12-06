@@ -33,8 +33,10 @@ export interface MapViewProps {
   onOpen: (point: MapPoint) => void;
   /** Whether the map couldn't be drawn: no connection, most likely. */
   onProblem: (offline: boolean) => void;
-  /** A place to go to: a city searched for, or Show all (`all`). */
-  go?: { key: number; to: { lat: number; lng: number; zoom: number } | 'all' } | null;
+  /** A place to go to: a city searched for, or the user's current location. */
+  go?: { key: number; to: { lat: number; lng: number; zoom: number } } | null;
+  /** The device's current location, shown as a blue dot once located. */
+  you?: { lat: number; lng: number } | null;
   /** The point to ring, as its row is pointed at in the list. */
   ringed?: string | null;
   /** The heat map alone, at every zoom, with no pins or clusters over it. */
@@ -87,11 +89,12 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
   if (!map.getLayer('points')) map.addLayer({ id: 'points', type: 'circle', source: 'points', paint: { 'circle-radius': 1, 'circle-opacity': 0 } });
 }
 
-export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, ringed, heat = false }: MapViewProps) {
+export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed, heat = false }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
-  const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, heat });
-  latest.current = { points, thumb, onView, onOpen, onProblem, ringed, heat };
+  const meMarker = useRef<Marker | null>(null);
+  const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, heat, you });
+  latest.current = { points, thumb, onView, onOpen, onProblem, ringed, heat, you };
   const byId = useRef(new Map<string, MapPoint>());
   byId.current = new Map(points.map((p) => [p.id, p]));
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
@@ -217,11 +220,19 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     window.addEventListener('online', online);
     const resize = new ResizeObserver(() => map.resize());
     resize.observe(box.current);
+    if (latest.current.you) {
+      const el = document.createElement('div');
+      el.className = 'map-me';
+      el.setAttribute('aria-label', 'Your current location');
+      meMarker.current = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([latest.current.you.lng, latest.current.you.lat]).addTo(map);
+    }
     return () => {
       window.removeEventListener('online', online);
       resize.disconnect();
       for (const { marker } of markers.current.values()) marker.remove();
       markers.current.clear();
+      meMarker.current?.remove();
+      meMarker.current = null;
       map.remove();
       mapRef.current = null;
     };
@@ -259,12 +270,26 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !go) return;
-    if (go.to === 'all') {
-      const b = boundsOf(latest.current.points);
-      if (b) map.fitBounds(b, { padding: 64, maxZoom: 13 });
-      else map.easeTo({ center: [10, 30], zoom: 1 });
-    } else map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom, maxDuration: 2500 });
+    map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom, maxDuration: 2500 });
   }, [go]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!you) {
+      meMarker.current?.remove();
+      meMarker.current = null;
+      return;
+    }
+    if (!meMarker.current) {
+      const el = document.createElement('div');
+      el.className = 'map-me';
+      el.setAttribute('aria-label', 'Your current location');
+      meMarker.current = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([you.lng, you.lat]).addTo(map);
+    } else {
+      meMarker.current.setLngLat([you.lng, you.lat]);
+    }
+  }, [you]);
 
   useEffect(() => {
     const map = mapRef.current;

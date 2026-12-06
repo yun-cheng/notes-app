@@ -90,6 +90,11 @@ export function boundsOf(points: readonly Pick<MapPoint, 'lat' | 'lng'>[]): Boun
   return [w, s, e, n];
 }
 
-/** Whether an entry has anything for the Map: where it was written, or a photo that says where it was taken (within `range`, when given). */
-export const hasPlace = (card: Card, places?: ReadonlyMap<string, { lat: number; lng: number }>, range?: readonly [string, string]) =>
-  mapPoints([card], undefined, places, range).length > 0;
+/** Whether an entry has anything for the Map matching `show`, `range`, and (when given) inside `bounds`. */
+export const hasPlace = (
+  card: Card,
+  places?: ReadonlyMap<string, { lat: number; lng: number }>,
+  range?: readonly [string, string],
+  show?: MapShown,
+  bounds?: Bounds | null,
+) => mapPoints([card], show, places, range).some((p) => !bounds || inBounds(p, bounds));

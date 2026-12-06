@@ -48,8 +48,8 @@ import { DatesDialog } from './DatesDialog';
 import { colorClass } from './EntryStyle';
 import { Icon, type IconName } from './Icon';
 import { lastBoard } from './pages/board';
-import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
-import { hasPlace } from '../domain/mapPoints';
+import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, mapShownIn, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
+import { hasPlace, type Bounds } from '../domain/mapPoints';
 import { hasMediaInRange } from '../domain/photos';
 import { usePlacePoints } from './photoPlaces';
 import { usePopover } from './usePopover';
@@ -160,12 +160,13 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
  * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
  * Photos and Videos.
  */
-export function FilterBar({ filter, lead, leadOn = false, onClear, end }: { filter: StreamFilter; lead?: ReactNode; /** Whether `lead` is a filter in use, which Clear all takes off too. */ leadOn?: boolean; /** Extra reset run when Clear all is pressed (e.g. clearing the Map's picked Place). */ onClear?: () => void; end?: ReactNode }) {
+export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, end }: { filter: StreamFilter; lead?: ReactNode; /** Whether `lead` is a filter in use, which Clear all takes off too. */ leadOn?: boolean; /** Extra reset run when Clear all is pressed (e.g. clearing the Map's picked Place). */ onClear?: () => void; /** Current Map viewport bounds so the Tag chip narrows to tags present in view. */ mapBounds?: Bounds | null; end?: ReactNode }) {
   const scope = useFolderScope();
   const { index, vaults, sharedInto, locked } = useCards();
   const today = useToday();
   const path = useFilterPath();
   const { pathname } = useLocation();
+  const [params] = useSearchParams();
   const dates = useDatesPicker(filter);
   const placePoints = usePlacePoints();
   const dated = isDatedPage(pathname);
@@ -241,7 +242,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, end }: { filt
       if (pathname === PHOTOS_PATH) return hasMediaInRange(c, range);
       if (pathname === LINKS_PATH) return contains(c, 'link');
       if (pathname === FILES_PATH) return contains(c, 'file');
-      if (pathname === MAP_PATH) return hasPlace(c, placePoints, range);
+      if (pathname === MAP_PATH) return hasPlace(c, placePoints, range, mapShownIn(params), mapBounds);
       return true;
     };
     // How many of the entries shown each tag is on: not shown, but it picks the few a section shows at first.

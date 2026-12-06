@@ -309,6 +309,7 @@ export function MapPage() {
           }
           leadOn={!!show || !!pickedPlace}
           onClear={showAllPlaces}
+          mapBounds={view}
           end={<LayoutMenu filter={filter} />}
         />
       }

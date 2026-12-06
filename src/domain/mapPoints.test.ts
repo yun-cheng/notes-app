@@ -23,6 +23,10 @@ describe('the Map’s points', () => {
     expect(mapPoints([kyoto], undefined, undefined, ['2026-11-27', '2026-11-27']).map((pt) => [pt.kind, pt.id])).toEqual([['entry', 'kyoto']]);
     expect(hasPlace(kyoto, undefined, ['2026-11-26', '2026-11-26'])).toBe(true);
     expect(hasPlace(kyoto, undefined, ['2026-11-25', '2026-11-25'])).toBe(false);
+    expect(hasPlace(kyoto, undefined, undefined, 'photos', [135, 34, 136, 36])).toBe(true);
+    expect(hasPlace(kyoto, undefined, undefined, 'photos', [-1, 51, 1, 52])).toBe(false);
+    expect(hasPlace(copy, undefined, undefined, 'entries', [135, 34, 136, 36])).toBe(false);
+    expect(hasPlace(copy, undefined, undefined, 'photos', [135, 34, 136, 36])).toBe(true);
     expect(hasPlace(home)).toBe(false);
     expect(hasPlace(copy)).toBe(true);
   });

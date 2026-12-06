@@ -9,6 +9,7 @@ export type TextSize = 'small' | 'default' | 'large';
 export type WeekStart = 'auto' | 'sunday' | 'monday';
 export type LockAfter = '1' | '5' | '15' | 'leave';
 export type AddPlace = 'off' | 'on';
+export type PhotoStacksPref = 'on' | 'off';
 
 export interface DisplayPrefs {
   links: LinkStyle;
@@ -25,6 +26,8 @@ export interface DisplayPrefs {
   lockAfter: LockAfter;
   /** Whether entries written on this device get where it is (`placeForNewEntry`). Off unless turned on. */
   addPlace: AddPlace;
+  /** Whether similar photos taken close together automatically collapse into Photo Stacks on the Photos page. */
+  photoStacks: PhotoStacksPref;
 }
 
 export const LINK_STYLES: Record<LinkStyle, string> = { card: 'Cards', compact: 'One line', off: 'Off' };
@@ -35,9 +38,10 @@ export const TEXT_SIZES: Record<TextSize, string> = { small: 'Smaller', default:
 export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language', sunday: 'Sunday', monday: 'Monday' };
 export const LOCK_AFTERS: Record<LockAfter, string> = { '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
 export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
+export const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
 
 const KEY = 'notes-app:display';
-const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off' };
+const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on' };
 
 /** One stored choice, if it's one of `options`, else the default. */
 function pick<T extends string>(raw: unknown, options: Record<T, string>, fallback: T): T {
@@ -57,6 +61,7 @@ function read(): DisplayPrefs {
       weekStart: pick(raw.weekStart, WEEK_STARTS, DEFAULTS.weekStart),
       lockAfter: pick(raw.lockAfter, LOCK_AFTERS, DEFAULTS.lockAfter),
       addPlace: pick(raw.addPlace, ADD_PLACES, DEFAULTS.addPlace),
+      photoStacks: pick(raw.photoStacks, PHOTO_STACKS, DEFAULTS.photoStacks),
     };
   } catch {
     return DEFAULTS;

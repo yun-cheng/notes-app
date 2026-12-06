@@ -3,6 +3,7 @@ import type { RailSpacingChoice } from '../domain/rail';
 import {
   LINK_STYLES,
   LOCK_AFTERS,
+  PHOTO_STACKS,
   PHOTO_STYLES,
   RAIL_SPACINGS,
   setDisplayPrefs,
@@ -12,6 +13,7 @@ import {
   WEEK_STARTS,
   type LinkStyle,
   type LockAfter,
+  type PhotoStacksPref,
   type PhotoStyle,
   type TextSize,
   type Theme,
@@ -30,6 +32,12 @@ export function LookSection() {
         <p className="prose-note">The size of entries' text, in the journal and an open entry.</p>
       </Section>
       <DisplaySection />
+      <Section title="Photos">
+        <Choice label="Stack similar photos" options={PHOTO_STACKS} value={prefs.photoStacks} onPick={(photoStacks: PhotoStacksPref) => setDisplayPrefs({ photoStacks })} />
+        <p className="prose-note">
+          Automatically group similar shots taken close together into a single tile on the Photos page, showing the top pick first.
+        </p>
+      </Section>
       <Section title="Calendar">
         <Choice label="Weeks start on" options={WEEK_STARTS} value={prefs.weekStart} onPick={(weekStart: WeekStart) => setDisplayPrefs({ weekStart })} />
       </Section>

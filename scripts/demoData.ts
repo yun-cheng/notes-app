@@ -838,10 +838,14 @@ export async function seed() {
   });
   note('demo-media-voice', ago(45), doc(voice('idea-voice', true)), [ideas], '', personal, { media: 'audio' });
   note('demo-media-file', ago(40), doc(file('lease', 'pdf', 'application/pdf'), p('Signed copy for reference')), [home], '', personal, { media: 'file' });
-  const gardenPhoto = photo('garden', 'Morning light in the garden');
-  note('demo-cam-1', at(5, 16, 20), doc(gardenPhoto), [], '', cameraRoll.id, { media: 'photo' });
-  // Seeded exact duplicate with a distinct photo ID so "Find duplicates" has a ready case in Camera roll.
-  note('demo-cam-dup', at(5, 16, 21), doc({ ...gardenPhoto, attrs: { ...gardenPhoto.attrs, id: 'demo-photo-garden--2' } }), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-1', at(5, 16, 20), doc(photo('garden', 'Morning light in the garden')), [], '', cameraRoll.id, { media: 'photo' });
+  // Seeded 3-shot burst taken 4 seconds apart so Google Photos-style Photo Stacks show in Camera roll.
+  const burstDay = toDateKey(new Date(at(5, 16, 20)));
+  const lakePhoto = photo('lake', 'Mountain lake');
+  const lakeRetakePhoto = photo('lake-retake', 'Mountain lake retake');
+  note('demo-cam-burst-1', at(5, 16, 22), doc({ ...lakePhoto, attrs: { ...lakePhoto.attrs, id: 'demo-photo-lake--1', taken: `${burstDay}T16:22:00+08:00` } }), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-burst-2', at(5, 16, 22) + 4_000, doc({ ...lakeRetakePhoto, attrs: { ...lakeRetakePhoto.attrs, id: 'demo-photo-lake-retake--1', taken: `${burstDay}T16:22:04+08:00` } }), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-burst-3', at(5, 16, 22) + 8_000, doc({ ...lakePhoto, attrs: { ...lakePhoto.attrs, id: 'demo-photo-lake--2', taken: `${burstDay}T16:22:08+08:00` } }), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-2', at(4, 18, 45), doc(photo('skyline', 'Evening skyline')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-3', at(3, 11, 10), doc(photo('snow', 'Fresh snow on the trail')), [], '', cameraRoll.id, { media: 'photo' });
   const beachPhoto = photo('beach-family', 'Afternoon at the beach');

@@ -212,6 +212,7 @@ export function PhotoViewer({
   cardFor,
   canTrash,
   onTrash,
+  stackBar,
 }: {
   ids: string[];
   videos?: ReadonlyMap<string, FileInfo>;
@@ -226,6 +227,8 @@ export function PhotoViewer({
   /** Whether the photo at `at` can be moved to Trash directly from the viewer (a pure media entry the user may edit). */
   canTrash?: (at: number) => boolean;
   onTrash?: (at: number) => void;
+  /** Optional Photo Stack bar rendered above the bottom strip when the current photo belongs to a stack. */
+  stackBar?: (at: number, jumpTo: (index: number) => void) => ReactNode;
 }) {
   const { repo, photos } = useServices();
   const may = usePermissions();
@@ -234,9 +237,27 @@ export function PhotoViewer({
   useBackToClose(onClose);
   const [rawAt, setAt] = useState(start);
   const at = ids.length ? Math.min(rawAt, ids.length - 1) : 0;
+  const shownIdRef = useRef(ids[at] ?? '');
   useEffect(() => {
-    if (!ids.length) onClose();
-  }, [ids.length, onClose]);
+    if (!ids.length) {
+      onClose();
+      return;
+    }
+    // If `ids` shrank or reordered (e.g. "Keep this only" inside a Photo Stack), stay on the same photo when still present.
+    if (shownIdRef.current && ids[at] !== shownIdRef.current) {
+      const moved = ids.indexOf(shownIdRef.current);
+      if (moved >= 0) {
+        setAt(moved);
+        return;
+      }
+    }
+    shownIdRef.current = ids[at] ?? '';
+  }, [ids, at, onClose]);
+  const pickAt = (next: number) => {
+    const clamped = ids.length ? Math.max(0, Math.min(next, ids.length - 1)) : 0;
+    shownIdRef.current = ids[clamped] ?? '';
+    setAt(clamped);
+  };
   const currentId = ids[at] ?? '';
   const currentCard = ids.length ? cardFor?.(at) : undefined;
   const canEdit = !!currentCard && !currentCard.deleted && may(currentCard).edit;
@@ -245,7 +266,10 @@ export function PhotoViewer({
   const displayId = displayPhotoId(currentId, shown);
   // A video isn't fetched whole: it plays a range at a time.
   const { url, state } = usePhotoUrl(video || !displayId ? '' : displayId);
-  const step = (d: number) => ids.length && setAt((i) => (Math.min(i, ids.length - 1) + d + ids.length) % ids.length);
+  const step = (d: number) => {
+    if (!ids.length) return;
+    pickAt((Math.min(rawAt, ids.length - 1) + d + ids.length) % ids.length);
+  };
   const zoom = usePhotoZoom(displayId);
   const favorite = !!shown?.favorite;
   const [info, setInfo] = useState(() => infoOpen());
@@ -385,6 +409,7 @@ export function PhotoViewer({
         </button>
       )}
       {caption?.(at)}
+      {stackBar?.(at, pickAt)}
       {ids.length > 1 && (
         <>
           <button type="button" className="viewer__nav viewer__nav--prev" aria-label="Previous" onClick={() => step(-1)}>
@@ -404,7 +429,7 @@ export function PhotoViewer({
                 video={videos?.get(id)}
                 label={`${videos?.has(id) ? 'Video' : 'Photo'} ${i + 1} of ${ids.length}`}
                 current={i === at}
-                onPick={() => setAt(i)}
+                onPick={() => pickAt(i)}
               />
             ))}
           </div>

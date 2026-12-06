@@ -6,14 +6,18 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
 import { isFiltered } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
-import { patchMediaAttrs } from '../../domain/mediaPatch';
+import { patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
+import { findBurstCandidates, stackPhotoDays, type PhotoSlot } from '../../domain/photoStacks';
 import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
+import { cachedPhotoDHash, computePhotoDHash } from '../../photos/photoHash';
 import { useServices, useToday } from '../../state/CardsContext';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
+import { useToast } from '../Toast';
 import { factsIn, LiveBadge, mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
+import { useDisplayPrefs } from '../displayPrefs';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useDatesPicker, useSpaceTitle } from '../FilterPanel';
@@ -21,6 +25,7 @@ import { Icon, type IconName } from '../Icon';
 import { usePageSearch } from '../PageSearch';
 import { useCopyPhoto } from '../copyPhoto';
 import { canSharePhotos, usePhotoActions } from '../photoActions';
+import { restackPhotoGroup, setStackTopPick, unstackPhotoGroup, usePhotoStackPrefs } from '../photoStackPrefs';
 import { LONG_PRESS_MS } from '../selection';
 import { MOD } from '../Shortcuts';
 import { Item } from '../EntryMenu';
@@ -30,7 +35,6 @@ import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
 import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
-import { DuplicatesDialog } from '../DuplicatesDialog';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
@@ -78,10 +82,14 @@ const sizes = (width: number) =>
  * The bar on top then copies one, or downloads or shares all of them. Escape stops.
  */
 export function PhotosPage() {
-  const { repo } = useServices();
+  const { repo, photos } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
+  const toast = useToast();
   const today = useToday();
+  const { photoStacks } = useDisplayPrefs();
+  const stacksOn = photoStacks === 'on';
+  const stackPrefs = usePhotoStackPrefs();
   const { filter, days: found } = useLibrary(photoDays, { byItemDay: true });
   // A day's heading picks the days to show, as in the journal.
   const dates = useDatesPicker(filter);
@@ -98,17 +106,76 @@ export function PhotosPage() {
     const hits = search.found;
     return hits ? shown.map((d) => ({ ...d, items: d.items.filter((i) => hits.has(i.card.id)) })).filter((d) => d.items.length) : shown;
   }, [found, show, favOnly, search.found]);
-  const all = useMemo(() => days.flatMap((d) => d.items), [days]);
-  const railKeys = useMemo(() => all.map((i) => i.day), [all]);
+
+  // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory).
+  const burstCandidates = useMemo(() => (stacksOn ? findBurstCandidates(days) : []), [days, stacksOn]);
+  const [hashes, setHashes] = useState<ReadonlyMap<string, bigint | null>>(() => new Map());
+  useEffect(() => {
+    if (!stacksOn || !burstCandidates.length) return;
+    let cancelled = false;
+    const known = new Map<string, bigint | null>();
+    const missing: string[] = [];
+    for (const item of burstCandidates) {
+      const key = displayPhotoId(item.id, item.facts);
+      if (known.has(key) || missing.includes(key)) continue;
+      const cached = cachedPhotoDHash(key);
+      if (cached !== undefined) known.set(key, cached);
+      else missing.push(key);
+    }
+    if (known.size) {
+      setHashes((prev) => {
+        let changed = false;
+        for (const [k, v] of known) if (!prev.has(k) || prev.get(k) !== v) changed = true;
+        return changed ? new Map([...prev, ...known]) : prev;
+      });
+    }
+    if (!missing.length) return;
+    void (async () => {
+      const computed = new Map<string, bigint | null>();
+      for (const key of missing) {
+        if (cancelled) return;
+        try {
+          const blob = await photos.blob(key);
+          if (blob) computed.set(key, await computePhotoDHash(key, blob));
+        } catch {
+          // Offline or unavailable; leave provisionally stacked by shot time.
+        }
+      }
+      if (!cancelled && computed.size) setHashes((prev) => new Map([...prev, ...computed]));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [stacksOn, burstCandidates, photos]);
+
+  const stackedDays = useMemo(
+    () => stackPhotoDays(days, { enabled: stacksOn, hashes, unstacked: stackPrefs.unstacked, topPicks: stackPrefs.topPicks }),
+    [days, stacksOn, hashes, stackPrefs],
+  );
+  const gridSlots = useMemo(() => stackedDays.flatMap((d) => d.slots), [stackedDays]);
+  const stackTotal = useMemo(() => gridSlots.reduce((n, s) => n + (s.items.length > 1 ? 1 : 0), 0), [gridSlots]);
+  // Full flat list for PhotoViewer, with every stack's shots placed contiguously so stepping moves cleanly through a stack.
+  const all = useMemo(() => gridSlots.flatMap((s) => s.items), [gridSlots]);
+  const viewerIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    all.forEach((item, idx) => map.set(item.id, idx));
+    return map;
+  }, [all]);
+  const stackById = useMemo(() => {
+    const map = new Map<string, PhotoSlot>();
+    for (const slot of gridSlots) {
+      if (slot.items.length > 1) for (const item of slot.items) map.set(item.id, slot);
+    }
+    return map;
+  }, [gridSlots]);
+  const railKeys = useMemo(() => gridSlots.map((s) => s.top.day), [gridSlots]);
   const [viewing, setViewing] = useState<number | null>(null);
-  const [findingDups, setFindingDups] = useState(false);
   const [importingLib, setImportingLib] = useState(false);
-  const photoCount = useMemo(() => all.reduce((n, i) => n + (i.video ? 0 : 1), 0), [all]);
   const entry = useEntryActions();
   const copyPhoto = useCopyPhoto();
   const act = usePhotoActions();
   // A photo right-clicked, in the grid or full screen: its entry, to open or go to.
-  const [menu, setMenu] = useState<{ at: number; point: Point } | null>(null);
+  const [menu, setMenu] = useState<{ at: number; point: Point; slot?: PhotoSlot } | null>(null);
   const openEntry = (item: PhotoItem) => {
     setViewing(null);
     entry.open(item.card);
@@ -133,6 +200,22 @@ export function PhotosPage() {
       return next;
     });
     anchor.current = id;
+  };
+  const pickSlot = (slot: PhotoSlot, range = false) => {
+    if (slot.items.length === 1) {
+      pick(slot.top.id, range);
+      return;
+    }
+    const ids = slot.items.map((i) => i.id);
+    const from = range ? anchor.current : null;
+    setPicked((now) => {
+      const next = new Set(now);
+      if (from) rangeBetween(order, from, slot.top.id).forEach((x) => next.add(x));
+      else if (ids.every((id) => now.has(id))) ids.forEach((id) => next.delete(id));
+      else ids.forEach((id) => next.add(id));
+      return next;
+    });
+    anchor.current = slot.top.id;
   };
   const pickDay = (ids: string[]) => {
     setPicked((now) => {
@@ -187,8 +270,14 @@ export function PhotosPage() {
     return () => watch.disconnect();
   }, [any]);
   const layout = useMemo(
-    () => (width ? layoutPhotos(days.map((d) => d.items.map((i) => shapes.get(displayPhotoId(i.id, i.facts)) ?? i.ratio ?? 1)), sizes(width)) : null),
-    [days, width, learned],
+    () =>
+      width
+        ? layoutPhotos(
+            stackedDays.map((d) => d.slots.map((s) => shapes.get(displayPhotoId(s.top.id, s.top.facts)) ?? s.top.ratio ?? 1)),
+            sizes(width),
+          )
+        : null,
+    [stackedDays, width, learned],
   );
   // The stretch of the canvas near the screen, in its own pixels: only what's in it is drawn, as thousands of tiles
   // at once take seconds to lay out. It moves in steps of half a screen, so scrolling redraws now and then, not on
@@ -293,6 +382,46 @@ export function PhotosPage() {
     for (const id of ids) void repo.setDeleted(id, true);
     clear();
     said(ids.length === 1 ? 'Moved to Trash' : `Moved ${plural(ids.length, 'item')} to Trash`, action);
+  };
+  const removeStackExtras = (slot: PhotoSlot, keepId: string) => {
+    const extras = slot.items.filter((i) => i.id !== keepId && i.card.type !== 'tag' && may(i.card).edit);
+    if (!extras.length) return;
+    const pureCardIds = new Set<string>();
+    const inlineByCard = new Map<string, { card: NoteCard | TodoCard; ids: string[] }>();
+    for (const item of extras) {
+      if (item.card.type === 'tag') continue;
+      if (isPureMedia(item.card)) pureCardIds.add(item.card.id);
+      else {
+        const bucket = inlineByCard.get(item.card.id) ?? { card: item.card, ids: [] };
+        bucket.ids.push(item.id);
+        inlineByCard.set(item.card.id, bucket);
+      }
+    }
+    const action = repo.action();
+    let removed = 0;
+    for (const id of pureCardIds) {
+      void repo.setDeleted(id, true);
+      removed++;
+    }
+    for (const { card, ids } of inlineByCard.values()) {
+      let draft: NoteCard | TodoCard = card;
+      let patch: ReturnType<typeof removePhotoFromCard> = null;
+      for (const mediaId of ids) {
+        const step = removePhotoFromCard(draft, mediaId);
+        if (step) {
+          draft = { ...draft, ...(step.content ? { content: step.content } : {}), ...(step.pages ? { pages: step.pages } : {}) };
+          patch = { ...(patch ?? {}), ...step };
+          removed++;
+        }
+      }
+      if (patch) void repo.update(card.id, patch);
+    }
+    if (!removed) return;
+    said(removed === 1 ? 'Removed 1 other shot' : `Removed ${plural(removed, 'other shot')}`, action);
+  };
+  const unstackSlot = (stackKey: string) => {
+    unstackPhotoGroup(stackKey);
+    toast('Stack unstacked', { action: { label: 'Undo', run: () => restackPhotoGroup(stackKey) } });
   };
   let n = 0;
   return (
@@ -430,28 +559,21 @@ export function PhotosPage() {
         ) : (
           <div className={`photos${selecting ? ' is-selecting' : ''}`}>
           {!selecting && !search.words && !show && !favOnly && !filter.when && !filter.tagId && <MemoriesStrip items={all} />}
-          <div className="photos__meta-bar">
-            <p className="photos__count">
-              {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
-            </p>
-            {!selecting && photoCount >= 2 && (
-              <button type="button" className="photos__meta-action" onClick={() => setFindingDups(true)}>
-                <Icon name="copy" size={13} />
-                Find duplicates
-              </button>
-            )}
-          </div>
+          <p className="photos__count">
+            {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
+            {stacksOn && stackTotal > 0 ? ` · ${plural(stackTotal, 'stack')}` : ''}
+          </p>
           <div className="photos__canvas" ref={canvas} style={{ height: layout?.height }}>
             {layout &&
-              days.map(({ day, items }, d) => {
+              stackedDays.map(({ day, slots }, d) => {
                 const first = n;
-                n += items.length;
+                n += slots.length;
                 const head = layout.heads[d];
                 const boxes = layout.tiles[d];
                 const foot = boxes.reduce((y, b) => Math.max(y, b.y + b.h), head.y + head.h);
                 if (foot < near[0] || head.y > near[1]) return null;
-                const ids = items.map((i) => i.id);
-                const whole = ids.every((id) => picked.has(id));
+                const dayItemIds = slots.flatMap((s) => s.items.map((i) => i.id));
+                const whole = dayItemIds.every((id) => picked.has(id));
                 const label = relativeDay(day, today);
                 return (
                   <section key={day} className="photos__daygroup" aria-label={label}>
@@ -463,7 +585,7 @@ export function PhotosPage() {
                         aria-checked={whole}
                         aria-label={`Select ${label}`}
                         title={whole ? `Unselect ${label}` : `Select ${label}`}
-                        onClick={() => pickDay(ids)}
+                        onClick={() => pickDay(dayItemIds)}
                       >
                         <Icon name="check" size={12} />
                       </button>
@@ -475,20 +597,26 @@ export function PhotosPage() {
                         </button>
                       )}
                     </h2>
-                    {items.map((item, i) => (
-                      boxes[i].y + boxes[i].h < near[0] || boxes[i].y > near[1] ? null : <Tile
-                        key={item.id}
-                        item={item}
-                        at={first + i}
-                        box={layout.tiles[d][i]}
-                        picked={picked.has(item.id)}
-                        selecting={selecting}
-                        onShape={onShape}
-                        onOpen={() => setViewing(first + i)}
-                        onPick={(range) => pick(item.id, range)}
-                        onMenu={(point) => setMenu({ at: first + i, point })}
-                      />
-                    ))}
+                    {slots.map((slot, i) => {
+                      if (boxes[i].y + boxes[i].h < near[0] || boxes[i].y > near[1]) return null;
+                      const viewerAt = viewerIndexById.get(slot.top.id) ?? 0;
+                      const slotPicked = slot.items.every((x) => picked.has(x.id));
+                      return (
+                        <Tile
+                          key={slot.id}
+                          item={slot.top}
+                          stackCount={slot.items.length > 1 ? slot.items.length : 0}
+                          at={first + i}
+                          box={layout.tiles[d][i]}
+                          picked={slotPicked}
+                          selecting={selecting}
+                          onShape={onShape}
+                          onOpen={() => setViewing(viewerAt)}
+                          onPick={(range) => pickSlot(slot, range)}
+                          onMenu={(point) => setMenu({ at: viewerAt, point, slot: slot.items.length > 1 ? slot : undefined })}
+                        />
+                      );
+                    })}
                   </section>
                 );
               })}
@@ -498,7 +626,6 @@ export function PhotosPage() {
         </div>
         )}
       </div>
-      {findingDups && <DuplicatesDialog items={all} onClose={() => setFindingDups(false)} />}
       {importingLib && <PhotoLibraryImport defaultVaultId={filter.vaultId} onClose={() => setImportingLib(false)} />}
       {viewing !== null && (
         <PhotoViewer
@@ -518,6 +645,29 @@ export function PhotosPage() {
             if (!all[at]) return;
             trashItems([all[at]]);
             if (all.length <= 1) setViewing(null);
+          }}
+          stackBar={(at, jumpTo) => {
+            const current = all[at];
+            const slot = current ? stackById.get(current.id) : undefined;
+            if (!slot || !slot.stackKey || slot.items.length < 2) return null;
+            const removableExtras = slot.items.filter((i) => i.id !== current.id && i.card.type !== 'tag' && may(i.card).edit).length;
+            return (
+              <PhotoStackBar
+                slot={slot}
+                currentId={current.id}
+                removableExtras={removableExtras}
+                onSelect={(id) => {
+                  const idx = viewerIndexById.get(id);
+                  if (idx !== undefined) jumpTo(idx);
+                }}
+                onSetTopPick={() => {
+                  setStackTopPick(slot.stackKey!, current.id);
+                  toast('Set as top pick');
+                }}
+                onKeepOnly={() => removeStackExtras(slot, current.id)}
+                onUnstack={() => unstackSlot(slot.stackKey!)}
+              />
+            );
           }}
         />
       )}
@@ -550,8 +700,29 @@ export function PhotosPage() {
                   </>
                 )}
                 {viewing === null && (
-                  <Item icon="check" onClick={() => (setMenu(null), pick(all[menu.at].id))}>
+                  <Item
+                    icon="check"
+                    onClick={() => {
+                      const targetSlot = menu.slot;
+                      const id = all[menu.at].id;
+                      setMenu(null);
+                      if (targetSlot) pickSlot(targetSlot);
+                      else pick(id);
+                    }}
+                  >
                     {picked.has(all[menu.at].id) ? 'Unselect' : 'Select'}
+                  </Item>
+                )}
+                {menu.slot?.stackKey && (
+                  <Item
+                    icon="stack"
+                    onClick={() => {
+                      const key = menu.slot!.stackKey!;
+                      setMenu(null);
+                      unstackSlot(key);
+                    }}
+                  >
+                    Unstack {menu.slot.items.length} photos
                   </Item>
                 )}
                 {all[menu.at].card.type !== 'tag' && may(all[menu.at].card).edit && (
@@ -608,7 +779,7 @@ function emptyText(show: MediaShown, filtered: boolean): string {
   return filtered ? 'No photos or videos here match. Take a filter off above, or pick another.' : 'No photos or videos yet. Add one to an entry with its photo button, or paste or drop one in.';
 }
 
-function Tile({ item, at, box, picked, selecting, onShape, onOpen, onPick, onMenu }: { item: PhotoItem; at: number; box: Box; picked: boolean; selecting: boolean; onShape: (id: string, ratio: number) => void; onOpen: () => void; onPick: (range: boolean) => void; onMenu: (at: Point) => void }) {
+function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpen, onPick, onMenu }: { item: PhotoItem; stackCount?: number; at: number; box: Box; picked: boolean; selecting: boolean; onShape: (id: string, ratio: number) => void; onOpen: () => void; onPick: (range: boolean) => void; onMenu: (at: Point) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const seen = useInView(ref, '600px 0px');
   const press = useLongPress(() => onPick(false));
@@ -620,7 +791,7 @@ function Tile({ item, at, box, picked, selecting, onShape, onOpen, onPick, onMen
       <button
         type="button"
         className="photo-tile__open"
-        aria-label={`${item.video ? 'Video' : 'Photo'} in ${title}`}
+        aria-label={stackCount > 1 ? `Photo stack of ${stackCount} shots in ${title}` : `${item.video ? 'Video' : 'Photo'} in ${title}`}
         onClick={(e) => {
           if (press.fired()) return;
           if (selecting || e.metaKey || e.ctrlKey || e.shiftKey) onPick(e.shiftKey);
@@ -636,6 +807,12 @@ function Tile({ item, at, box, picked, selecting, onShape, onOpen, onPick, onMen
         {seen && item.video && <HoverPlay file={item.video} on={hover} />}
         {!item.video && item.facts?.motion && <LiveBadge />}
         {item.video && <VideoMark duration={item.video.duration} />}
+        {stackCount > 1 && (
+          <span className="photo-tile__stack" aria-label={`Stack of ${stackCount} similar photos`} title={`Stack of ${stackCount} similar photos`}>
+            <Icon name="stack" size={11} />
+            {stackCount}
+          </span>
+        )}
         {item.facts?.favorite && (
           <span className="photo-tile__fav" aria-label="Favourite" title="Favourite">
             <Icon name="star" size={14} />
@@ -712,5 +889,92 @@ function TileImage({ id, onShape }: { id: string; onShape: (ratio: number) => vo
         if (w && h) onShape(w / h);
       }}
     />
+  );
+}
+
+/**
+ * Google Photos-style Photo Stack bar inside `PhotoViewer` (since 2026-12-06): lets you compare shots in a burst,
+ * set a different Top pick, keep only the current shot (removing the rest with Undo), or unstack the group.
+ */
+function PhotoStackBar({
+  slot,
+  currentId,
+  removableExtras,
+  onSelect,
+  onSetTopPick,
+  onKeepOnly,
+  onUnstack,
+}: {
+  slot: PhotoSlot;
+  currentId: string;
+  removableExtras: number;
+  onSelect: (id: string) => void;
+  onSetTopPick: () => void;
+  onKeepOnly: () => void;
+  onUnstack: () => void;
+}) {
+  const pos = Math.max(0, slot.items.findIndex((i) => i.id === currentId));
+  const isTop = slot.top.id === currentId;
+  return (
+    <div
+      className="viewer__stack-bar"
+      role="region"
+      aria-label={`Photo stack (${slot.items.length} shots)`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="viewer__stack-head">
+        <span className="viewer__stack-label">
+          <Icon name="stack" size={12} />
+          <span>
+            Stack · {pos + 1} of {slot.items.length}
+          </span>
+          {isTop && <span className="viewer__stack-top-tag">Top pick</span>}
+        </span>
+        <div className="viewer__stack-actions">
+          {!isTop && (
+            <button type="button" className="viewer__stack-btn" onClick={onSetTopPick}>
+              Set as top pick
+            </button>
+          )}
+          {removableExtras > 0 && (
+            <button type="button" className="viewer__stack-btn viewer__stack-btn--keep" onClick={onKeepOnly}>
+              Keep only this
+            </button>
+          )}
+          <button type="button" className="viewer__stack-btn" onClick={onUnstack}>
+            Unstack
+          </button>
+        </div>
+      </div>
+      <div className="viewer__stack-thumbs" role="group" aria-label="Shots in this stack">
+        {slot.items.map((item, idx) => (
+          <StackThumb
+            key={item.id}
+            id={displayPhotoId(item.id, item.facts)}
+            current={item.id === currentId}
+            isTop={item.id === slot.top.id}
+            label={`Shot ${idx + 1} of ${slot.items.length}${item.id === slot.top.id ? ' (Top pick)' : ''}`}
+            onPick={() => onSelect(item.id)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function StackThumb({ id, current, isTop, label, onPick }: { id: string; current: boolean; isTop: boolean; label: string; onPick: () => void }) {
+  const { url } = usePhotoUrl(id, 160);
+  return (
+    <button
+      type="button"
+      className={`viewer__stack-thumb${current ? ' is-current' : ''}`}
+      aria-label={label}
+      aria-pressed={current}
+      onClick={onPick}
+    >
+      {url ? <img src={url} alt="" draggable={false} /> : <span className="viewer__stack-empty" />}
+      {isTop && <span className="viewer__stack-dot" title="Top pick" aria-hidden="true" />}
+    </button>
   );
 }

@@ -86,6 +86,16 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
   if (!map.getLayer('points')) map.addLayer({ id: 'points', type: 'circle', source: 'points', paint: { 'circle-radius': 1, 'circle-opacity': 0 } });
 }
 
+/** Stable fingerprint of visible map geometry & thumbnails so unrelated re-renders/syncs never reset markers. */
+function pointsKey(points: readonly MapPoint[]): string {
+  let out = `${points.length}:`;
+  for (const p of points) out += `${p.id},${p.lat},${p.lng},${p.thumb ?? ''};`;
+  return out;
+}
+
+/** Shared in-memory thumbnail URL cache so markers paint synchronously on pan/zoom without flashing blank. */
+const thumbCache = new Map<string, string>();
+
 export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed, pins = true }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
@@ -96,18 +106,21 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   byId.current = new Map(points.map((p) => [p.id, p]));
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
   const style = useRef(styleUrl);
+  const lastPointsKey = useRef(pointsKey(points));
+  const dataGen = useRef(0);
 
   // Made once; the style changes with the theme, the points with the filters.
   useEffect(() => {
     if (!box.current) return;
-    const kept = left.get(keep);
+    lastPointsKey.current = pointsKey(latest.current.points);
+    const map_kept = left.get(keep);
     const around = boundsOf(latest.current.points);
     let map: MapLibre;
     try {
       map = new maplibregl.Map({
         container: box.current,
         style: style.current,
-        ...(kept ? { center: kept.center, zoom: kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
+        ...(map_kept ? { center: map_kept.center, zoom: map_kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
         // GeoNames names the places listed beside it (`placeNames`).
         attributionControl: { compact: true, customAttribution: 'Place names <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>' },
         dragRotate: false,
@@ -130,15 +143,35 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       latest.current.onView([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
     };
 
-    /** The markers for what's shown now: clusters and points, kept while they stay, made as they come. */
+    let drawFrame = 0;
+    const resolveThumb = (id: string, apply: (url: string) => void) => {
+      const cached = thumbCache.get(id);
+      if (cached) {
+        apply(cached);
+        return;
+      }
+      void latest.current.thumb(id).then((url) => {
+        if (!url) return;
+        thumbCache.set(id, url);
+        apply(url);
+      });
+    };
+
+    /** The markers for what's shown now: clusters and points, reconciled atomically without blank flash frames. */
     const drawMarkers = () => {
       if (!map.getSource('points') || !map.isSourceLoaded('points')) return;
+      const features = map.querySourceFeatures('points');
+      // Avoid wiping existing markers during a mid-tile-swap frame when the map is still loading GeoJSON tiles.
+      if (!features.length && latest.current.points.length > 0 && !map.areTilesLoaded()) return;
       const source = map.getSource('points') as GeoJSONSource;
+      const gen = dataGen.current;
+      const z = Math.floor(map.getZoom());
       const seen = new Set<string>();
-      for (const f of map.querySourceFeatures('points')) {
+      for (const f of features) {
         const props = f.properties as { cluster?: boolean; cluster_id?: number; point_count?: number; photos?: number; id?: string; kind?: string };
         const [lng, lat] = (f.geometry as { coordinates: number[] }).coordinates;
-        const key = props.cluster ? `c${props.cluster_id}@${Math.floor(map.getZoom())}` : `p${props.id}`;
+        const point = props.cluster ? undefined : byId.current.get(props.id!);
+        const key = props.cluster ? `g${gen}:c${props.cluster_id}@${z}` : `p${props.id}:${point?.thumb ?? ''}`;
         if (seen.has(key)) continue;
         seen.add(key);
         if (markers.current.has(key)) continue;
@@ -146,15 +179,15 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
         el.type = 'button';
         if (props.cluster) {
           const count = props.point_count ?? 0;
-          el.className = 'map-pin map-pin--cluster';
+          el.className = props.photos ? 'map-pin map-pin--cluster has-photo' : 'map-pin map-pin--cluster';
           el.setAttribute('aria-label', `${count} here: zoom in`);
           el.innerHTML = `<span class="map-pin__count">${count >= 1000 ? `${Math.round(count / 100) / 10}k` : count}</span>`;
           el.style.setProperty('--size', `${Math.min(64, 34 + Math.log2(count) * 4)}px`);
           if (props.photos) {
-            // The newest photo in it on its face.
+            // The newest photo in it on its face (shape already `.has-photo` so it never jumps from a circle).
             void source.getClusterLeaves(props.cluster_id!, Math.min(count, 200), 0).then((leaves) => {
               const newest = leaves.map((l) => l.properties as { id: string; kind: string; at: number; thumb: string }).filter((l) => l.kind === 'photo' && l.thumb).sort((a, b) => b.at - a.at)[0];
-              if (newest) void latest.current.thumb(newest.thumb).then((url) => url && cover(el, url));
+              if (newest) resolveThumb(newest.thumb, (url) => cover(el, url));
             }, () => undefined);
           }
           el.addEventListener('click', (e) => {
@@ -162,13 +195,12 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
             void source.getClusterExpansionZoom(props.cluster_id!).then((zoom) => map.easeTo({ center: [lng, lat], zoom: Math.min(zoom + 0.5, 18) }), () => undefined);
           });
         } else {
-          const point = byId.current.get(props.id!);
           el.className = `map-pin map-pin--${props.kind}`;
           el.dataset.point = props.id;
           if (point) el.dataset.card = point.card.id;
           el.setAttribute('aria-label', point?.video ? 'Video: open' : props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
           const face = point?.thumb;
-          if (face) void latest.current.thumb(face).then((url) => url && cover(el, url));
+          if (face) resolveThumb(face, (url) => cover(el, url));
           el.addEventListener('click', (e) => {
             e.stopPropagation();
             const now = byId.current.get(props.id!) ?? point;
@@ -185,24 +217,34 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       }
       ring();
     };
+    const scheduleMarkers = () => {
+      if (drawFrame) return;
+      drawFrame = requestAnimationFrame(() => {
+        drawFrame = 0;
+        drawMarkers();
+      });
+    };
 
     map.on('style.load', () => {
+      dataGen.current += 1;
       addLayers(map, latest.current.points);
       heatOpacity(map, latest.current.pins);
-      drawMarkers();
+      scheduleMarkers();
     });
     map.on('load', () => {
       latest.current.onProblem(false);
       // Its credits folded to the (i), as a map's are, rather than open over it.
       box.current?.querySelector('.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show');
       report();
+      scheduleMarkers();
     });
     map.on('moveend', () => {
       report();
-      drawMarkers();
+      scheduleMarkers();
     });
+    map.on('idle', scheduleMarkers);
     map.on('sourcedata', (e: { sourceId?: string; isSourceLoaded?: boolean }) => {
-      if (e.sourceId === 'points' && e.isSourceLoaded) drawMarkers();
+      if (e.sourceId === 'points' && e.isSourceLoaded) scheduleMarkers();
     });
     map.on('error', (event) => {
       const e = event as unknown as { error?: Error & { status?: number } };
@@ -225,6 +267,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       meMarker.current = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([latest.current.you.lng, latest.current.you.lat]).addTo(map);
     }
     return () => {
+      cancelAnimationFrame(drawFrame);
       window.removeEventListener('online', online);
       resize.disconnect();
       for (const { marker } of markers.current.values()) marker.remove();
@@ -247,16 +290,22 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     map.setStyle(styleUrl, { diff: false });
   }, [styleUrl]);
 
-  // The filters' points, in place of the last.
+  // The filters' points, in place of the last: skipped when geometry/thumbs are unchanged, and reconciled atomically on tile load.
   const firstFit = useRef(!left.has(keep) && !points.length);
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const nextKey = pointsKey(points);
+    if (nextKey === lastPointsKey.current) return;
+    lastPointsKey.current = nextKey;
+    dataGen.current += 1;
     const data = asFeatures(points);
     (map.getSource('heat') as GeoJSONSource | undefined)?.setData(data);
     (map.getSource('points') as GeoJSONSource | undefined)?.setData(data);
-    for (const { marker } of markers.current.values()) marker.remove();
-    markers.current.clear();
+    if (!points.length) {
+      for (const { marker } of markers.current.values()) marker.remove();
+      markers.current.clear();
+    }
     // Opened before the entries had come (a first sync): fitted once they come.
     if (firstFit.current && points.length) {
       firstFit.current = false;

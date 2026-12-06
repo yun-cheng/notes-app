@@ -288,6 +288,7 @@ export function PhotoViewer({
   const [editing, setEditing] = useState(false);
   const [playingLive, setPlayingLive] = useState(false);
   const [liveUrl, setLiveUrl] = useState<string | null>(null);
+  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
   const motion = video ? undefined : shown?.motion;
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
   // Only swap in the untouched original on zoom when the photo hasn't been edited (an edited render is already up to 2400px).
@@ -296,11 +297,51 @@ export function PhotoViewer({
   const [menu, setMenu] = useState<Point | null>(null);
   const trashable = !!ids.length && !!onTrash && !!canTrash?.(at);
 
+  // Auto-play a Live Photo's motion clip on open or navigation (just like a video), respecting reduced motion.
   useEffect(() => {
     setEditing(false);
-    setPlayingLive(false);
     setLiveUrl(null);
-  }, [currentId]);
+    if (!motion || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setPlayingLive(false);
+      return;
+    }
+    let active = true;
+    setPlayingLive(true);
+    void photos.playAddress(motion.id).then(
+      (addr) => {
+        if (!active) return;
+        if (addr) setLiveUrl(addr);
+        else setPlayingLive(false);
+      },
+      () => {
+        if (active) setPlayingLive(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [currentId, motion?.id, photos]);
+
+  // Ensure Live Photo autoplay succeeds even if browser autoplay policy blocks unmuted playback (e.g. via arrow keys).
+  useEffect(() => {
+    if (!playingLive || !liveUrl) return;
+    const el = liveVideoRef.current;
+    if (!el) return;
+    el.currentTime = 0;
+    const attempt = el.play();
+    if (attempt && typeof attempt.catch === 'function') {
+      void attempt.catch(() => {
+        if (!liveVideoRef.current) return;
+        el.muted = true;
+        void el.play().catch(() => setPlayingLive(false));
+      });
+    }
+  }, [playingLive, liveUrl]);
+
+  // Stop Live Photo playback when zooming in or opening the photo editor so the crisp still takes over.
+  useEffect(() => {
+    if (editing || zoom.zoom.scale > 1) setPlayingLive(false);
+  }, [editing, zoom.zoom.scale]);
 
   const toggleLive = () => {
     if (!motion) return;
@@ -386,6 +427,7 @@ export function PhotoViewer({
         </span>
       ) : playingLive && liveUrl ? (
         <video
+          ref={liveVideoRef}
           key={motion?.id}
           className="viewer__img viewer__live-video"
           src={liveUrl}
@@ -393,7 +435,19 @@ export function PhotoViewer({
           autoPlay
           playsInline
           onEnded={() => setPlayingLive(false)}
-          onClick={() => setPlayingLive(false)}
+          onError={() => setPlayingLive(false)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPlayingLive(false);
+          }}
+          onContextMenu={(e) => {
+            if (e.shiftKey) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const point = { x: e.clientX, y: e.clientY };
+            if (onMenu) onMenu(at, point);
+            else setMenu(point);
+          }}
         />
       ) : url ? (
         <img

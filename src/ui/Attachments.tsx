@@ -1,10 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
-import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { displayPhotoId, fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
+import { PhotoEditor } from './PhotoEditor';
 import { PhotoInfo } from './PhotoInfo';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
@@ -79,7 +80,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
       )}
       {photos.length > 0 && prefs.photos !== 'off' && (
         <div className={`attachments__photos${prefs.photos === 'large' ? ' attachments__photos--large' : ''}`}>
-          {photos.slice(0, MAX_PHOTOS).map(({ id, video }, i) => (
+          {photos.slice(0, MAX_PHOTOS).map(({ id, video, facts }, i) => (
             <button
               key={id}
               type="button"
@@ -91,10 +92,10 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
                 // Shift keeps the browser's menu.
                 if (e.shiftKey) return;
                 e.preventDefault();
-                setPhotoMenu({ id, video, at: { x: e.clientX, y: e.clientY } });
+                setPhotoMenu({ id: displayPhotoId(id, facts), video, at: { x: e.clientX, y: e.clientY } });
               }}
             >
-              {video ? <VideoStill file={video} lazy /> : <Thumb id={id} />}
+              {video ? <VideoStill file={video} lazy /> : <Thumb id={displayPhotoId(id, facts)} />}
               {video && !(i === MAX_PHOTOS - 1 && extra > 0) && <VideoMark duration={video.duration} />}
               {i === MAX_PHOTOS - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
             </button>
@@ -229,18 +230,25 @@ export function PhotoViewer({
   const currentCard = ids.length ? cardFor?.(at) : undefined;
   const canEdit = !!currentCard && !currentCard.deleted && may(currentCard).edit;
   const video = videos?.get(currentId);
-  // A video isn't fetched whole: it plays a range at a time.
-  const { url, state } = usePhotoUrl(video || !currentId ? '' : currentId);
-  const step = (d: number) => ids.length && setAt((i) => (Math.min(i, ids.length - 1) + d + ids.length) % ids.length);
-  const zoom = usePhotoZoom(currentId);
   const shown = facts?.get(currentId);
+  const displayId = displayPhotoId(currentId, shown);
+  // A video isn't fetched whole: it plays a range at a time.
+  const { url, state } = usePhotoUrl(video || !displayId ? '' : displayId);
+  const step = (d: number) => ids.length && setAt((i) => (Math.min(i, ids.length - 1) + d + ids.length) % ids.length);
+  const zoom = usePhotoZoom(displayId);
   const favorite = !!shown?.favorite;
   const [info, setInfo] = useState(() => infoOpen());
+  const [editing, setEditing] = useState(false);
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
-  const full = useOriginalWhenZoomed(currentId, video ? undefined : shown?.original, zoom.zoom.scale > 1);
+  // Only swap in the untouched original on zoom when the photo hasn't been edited (an edited render is already up to 2400px).
+  const full = useOriginalWhenZoomed(currentId, video || shown?.edit ? undefined : shown?.original, zoom.zoom.scale > 1);
   const copyPhoto = useCopyPhoto();
   const [menu, setMenu] = useState<Point | null>(null);
   const trashable = !!ids.length && !!onTrash && !!canTrash?.(at);
+
+  useEffect(() => {
+    setEditing(false);
+  }, [currentId]);
 
   const toggleFavorite = () => {
     if (!canEdit || !currentCard || !currentId) return;
@@ -266,6 +274,9 @@ export function PhotoViewer({
       else if (e.key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit) {
         e.preventDefault();
         toggleFavorite();
+      } else if (e.key === 'e' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit && !video) {
+        e.preventDefault();
+        setEditing(true);
       } else if (video) return;
       else if (e.key === '+' || e.key === '=') zoom.zoomIn();
       else if (e.key === '-') zoom.zoomOut();
@@ -274,7 +285,7 @@ export function PhotoViewer({
         // The photo alone: not the entries picked under the viewer too.
         e.preventDefault();
         e.stopPropagation();
-        copyPhoto(ids[at]);
+        copyPhoto(displayId);
       }
     };
     // Before the sheet's own Escape handler, so Escape closes only the photo.
@@ -339,7 +350,14 @@ export function PhotoViewer({
           </span>
           <div className="viewer__strip" role="group" aria-label="All of them">
             {ids.map((id, i) => (
-              <StripThumb key={id} id={id} video={videos?.get(id)} label={`${videos?.has(id) ? 'Video' : 'Photo'} ${i + 1} of ${ids.length}`} current={i === at} onPick={() => setAt(i)} />
+              <StripThumb
+                key={id}
+                id={displayPhotoId(id, facts?.get(id))}
+                video={videos?.get(id)}
+                label={`${videos?.has(id) ? 'Video' : 'Photo'} ${i + 1} of ${ids.length}`}
+                current={i === at}
+                onPick={() => setAt(i)}
+              />
             ))}
           </div>
         </>
@@ -357,6 +375,17 @@ export function PhotoViewer({
             <Icon name="star" />
           </button>
         )}
+        {canEdit && !video && (
+          <button
+            type="button"
+            className={`viewer__btn viewer__edit-btn${shown?.edit ? ' is-edited' : ''}`}
+            aria-label="Edit photo"
+            title="Edit photo (E)"
+            onClick={() => setEditing(true)}
+          >
+            <Icon name="crop" />
+          </button>
+        )}
         {trashable && (
           <button type="button" className="viewer__btn viewer__trash-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => onTrash(at)}>
             <Icon name="trash" />
@@ -370,7 +399,8 @@ export function PhotoViewer({
         </button>
       </div>
       {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} />}
-      {menu && currentId && <PhotoMenu id={currentId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
+      {editing && currentId && currentCard && !video && <PhotoEditor id={currentId} facts={shown} card={currentCard} onClose={() => setEditing(false)} />}
+      {menu && currentId && <PhotoMenu id={displayId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }

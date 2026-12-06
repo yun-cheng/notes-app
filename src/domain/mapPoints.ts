@@ -1,4 +1,4 @@
-import { mediaItems, type FileInfo } from './content';
+import { displayPhotoId, mediaItems, type FileInfo } from './content';
 import { onEveryPage } from './library';
 import { shotAt } from './photos';
 import type { Card } from './types';
@@ -56,7 +56,7 @@ export function mapPoints(cards: readonly Card[], show?: MapShown, places?: Read
       seen.add(media.id);
       const shot = shotAt(media, card);
       if (inRange(shot.day)) {
-        points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day, thumb: media.video ? (media.video.poster ?? undefined) : media.id, ...(media.video ? { video: media.video } : {}) });
+        points.push({ id: media.id, kind: 'photo', card, lat: place.lat, lng: place.lng, at: shot.at, day: shot.day, thumb: media.video ? (media.video.poster ?? undefined) : displayPhotoId(media.id, media.facts), ...(media.video ? { video: media.video } : {}) });
       }
     }
   }

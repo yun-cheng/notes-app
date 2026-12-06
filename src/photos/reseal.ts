@@ -47,8 +47,10 @@ function heldIn(cards: Card[]): { held: Map<string, FileInfo | null>; originals:
       for (const id of photoIds(page)) if (!held.has(id)) held.set(id, null);
       for (const file of fileAttachments(page)) if (!held.has(file.id)) held.set(file.id, file);
       walk(page, (n) => {
-        const original = n.type === 'photo' && typeof n.attrs?.id === 'string' ? photoFacts(n.attrs).original : undefined;
-        if (original && !originals.has(n.attrs!.id as string)) originals.set(n.attrs!.id as string, original);
+        if (n.type !== 'photo' || typeof n.attrs?.id !== 'string') return;
+        const facts = photoFacts(n.attrs);
+        if (facts.original && !originals.has(n.attrs.id)) originals.set(n.attrs.id, facts.original);
+        if (facts.edited && !held.has(facts.edited)) held.set(facts.edited, null);
       });
     }
   }
@@ -63,6 +65,10 @@ export function withCopies(doc: JSONNode, renamed: ReadonlyMap<string, string | 
     const by = typeof n.attrs.id === 'string' ? renamed.get(n.attrs.id) : undefined;
     if (by) n.attrs = { ...n.attrs, id: by };
     if (n.type === 'file' && typeof n.attrs.poster === 'string' && renamed.has(n.attrs.poster)) n.attrs = { ...n.attrs, poster: renamed.get(n.attrs.poster) ?? null };
+    if (n.type === 'photo' && typeof n.attrs.edited === 'string' && renamed.has(n.attrs.edited)) {
+      const to = renamed.get(n.attrs.edited);
+      n.attrs = { ...n.attrs, edited: to ?? null };
+    }
     const original = n.type === 'photo' ? (n.attrs.original as { id?: unknown } | null | undefined) : null;
     if (original && typeof original.id === 'string' && renamed.has(original.id)) {
       const to = renamed.get(original.id);

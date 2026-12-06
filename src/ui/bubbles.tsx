@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useS
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
-import { cardPages, checklistProgress, formatLocation, linkedCardIds, locationMapUrl, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
+import { cardPages, checklistProgress, displayPhotoId, formatLocation, linkedCardIds, locationMapUrl, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
 import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
@@ -837,7 +837,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           aria-label={caption || (isVid ? `Play ${payload.file.name}` : 'Open photo')}
           onClick={onActivate}
         >
-          {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={item.id} ratio={item.ratio} />}
+          {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} ratio={item.ratio} />}
           {isVid && <VideoMark duration={payload.file.duration} />}
         </button>
         <div className="media-bubble__foot">
@@ -1018,7 +1018,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
               menu.onContextMenu(e);
             }}
           >
-            {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={entry.media.id} />}
+            {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={displayPhotoId(entry.media.id, entry.media.facts)} />}
             {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
             {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
           </button>

@@ -184,6 +184,38 @@ export function PhotoInfo({
           </div>
         </div>
       )}
+      {facts?.edit && (
+        <div className="viewer__info-row">
+          <Icon name="crop" size={18} />
+          <div>
+            <div className="viewer__info-line">
+              <span>Edited</span>
+              {canEdit && card && (
+                <button
+                  type="button"
+                  className="viewer__info-action"
+                  onClick={() => {
+                    const patch = patchMediaAttrs(card, id, {
+                      edit: null,
+                      edited: null,
+                      ...(facts.baseWidth && facts.baseHeight ? { width: facts.baseWidth, height: facts.baseHeight } : {}),
+                      baseWidth: null,
+                      baseHeight: null,
+                    });
+                    if (!patch) return;
+                    const action = repo.action();
+                    void repo.update(card.id, patch);
+                    said('Reverted to original', action);
+                  }}
+                >
+                  Revert to original
+                </button>
+              )}
+            </div>
+            <div className="viewer__info-sub">Original photo is kept untouched.</div>
+          </div>
+        </div>
+      )}
       {original && (
         <div className="viewer__info-row">
           <Icon name="image" size={18} />

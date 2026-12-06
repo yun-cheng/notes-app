@@ -50,11 +50,15 @@ function extOf(name?: string | null): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+/** Whether a MIME type or filename identifies a camera RAW photo. */
+export function isRawMimeOrName(mime?: string | null, name?: string | null): boolean {
+  const clean = mime?.split(';')[0].trim().toLowerCase() ?? '';
+  return (!!clean && RAW_MIMES.has(clean)) || extOf(name) !== null;
+}
+
 /** Whether a file looks like a camera RAW photo by its MIME type or extension. */
 export function isRawFile(file: Blob): boolean {
-  const mime = file.type.split(';')[0].trim().toLowerCase();
-  if (RAW_MIMES.has(mime)) return true;
-  return file instanceof File && extOf(file.name) !== null;
+  return isRawMimeOrName(file.type, file instanceof File ? file.name : null);
 }
 
 /** Whether the opening bytes identify a camera RAW container (RAF, CR3, ORF, RW2, or TIFF with a RAW extension). */

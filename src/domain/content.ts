@@ -1,3 +1,4 @@
+import { normalizePhotoEdit, type PhotoEdit } from './photoEdit';
 import { EMPTY_DOC, type Card, type JSONNode } from './types';
 
 export function walk(node: JSONNode, visit: (n: JSONNode) => void): void {
@@ -480,6 +481,13 @@ export interface PhotoFacts {
   original?: PhotoOriginal;
   /** Whether this photo or video is starred as a favourite (since 2026-12-06). */
   favorite?: boolean;
+  /** Non-destructive edit parameters (since 2026-12-06); original stays untouched. */
+  edit?: PhotoEdit;
+  /** Attachment ID of the rendered edited display copy, when `edit` is set. */
+  edited?: string;
+  /** Original unedited display dimensions so reverting restores the exact aspect ratio. */
+  baseWidth?: number | null;
+  baseHeight?: number | null;
 }
 
 /** The attachment ID of a photo's original file (`PhotoOriginal`). */
@@ -514,7 +522,30 @@ export function photoFacts(attrs: Record<string, unknown> | undefined): PhotoFac
   if (o && typeof o.id === 'string' && o.id && typeof o.size === 'number' && o.size > 0)
     facts.original = { id: o.id, name: text(o.name, 200) ?? 'Photo', mime: text(o.mime, 100) ?? 'application/octet-stream', size: o.size, width: dims(o.width), height: dims(o.height) };
   if (attrs.favorite === true) facts.favorite = true;
+  const edit = normalizePhotoEdit(attrs.edit);
+  if (edit) facts.edit = edit;
+  if (typeof attrs.edited === 'string' && attrs.edited) facts.edited = attrs.edited;
+  const bw = dims(attrs.baseWidth);
+  const bh = dims(attrs.baseHeight);
+  if (bw && bh) {
+    facts.baseWidth = bw;
+    facts.baseHeight = bh;
+  }
   return facts;
+}
+
+/** The attachment ID to display for a photo (its rendered edited copy when edited, otherwise its own ID). */
+export const displayPhotoId = (id: string, facts?: PhotoFacts): string => facts?.edited || id;
+
+/** Attachment IDs of edited display copies held by photo blocks in the body, in order. */
+export function photoEditedIds(content: JSONNode): string[] {
+  const found: string[] = [];
+  walk(content, (n) => {
+    if (n.type !== 'photo') return;
+    const { edited } = photoFacts(n.attrs);
+    if (edited) found.push(edited);
+  });
+  return found;
 }
 
 /** The originals of the photos in the body, in order. */

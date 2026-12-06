@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { rangeBetween } from '../../domain/batch';
-import { displayTitle } from '../../domain/content';
+import { displayPhotoId, displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { useNavigate, useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
@@ -159,7 +159,7 @@ export function PhotosPage() {
         setPicked(new Set(k.order));
       } else if (mod && e.key.toLowerCase() === 'c' && k.chosen.length === 1 && !k.chosen[0].video && !window.getSelection()?.toString()) {
         e.preventDefault();
-        k.copyPhoto(k.chosen[0].id);
+        k.copyPhoto(displayPhotoId(k.chosen[0].id, k.chosen[0].facts));
       }
     };
     window.addEventListener('keydown', onKey);
@@ -181,7 +181,7 @@ export function PhotosPage() {
     return () => watch.disconnect();
   }, [any]);
   const layout = useMemo(
-    () => (width ? layoutPhotos(days.map((d) => d.items.map((i) => shapes.get(i.id) ?? i.ratio ?? 1)), sizes(width)) : null),
+    () => (width ? layoutPhotos(days.map((d) => d.items.map((i) => shapes.get(displayPhotoId(i.id, i.facts)) ?? i.ratio ?? 1)), sizes(width)) : null),
     [days, width, learned],
   );
   // The stretch of the canvas near the screen, in its own pixels: only what's in it is drawn, as thousands of tiles
@@ -308,7 +308,7 @@ export function PhotosPage() {
         selecting ? (
           <>
             {chosen.length === 1 && !chosen[0].video && (
-              <button type="button" className="icon-btn" aria-label="Copy photo" title={`Copy the photo (${MOD}C)`} onClick={() => copyPhoto(chosen[0].id)}>
+              <button type="button" className="icon-btn" aria-label="Copy photo" title={`Copy the photo (${MOD}C)`} onClick={() => copyPhoto(displayPhotoId(chosen[0].id, chosen[0].facts))}>
                 <Icon name="copy" />
               </button>
             )}
@@ -516,7 +516,7 @@ export function PhotosPage() {
                   </Item>
                 ) : (
                   <>
-                    <Item icon="copy" onClick={() => (setMenu(null), copyPhoto(all[menu.at].id))}>
+                    <Item icon="copy" onClick={() => (setMenu(null), copyPhoto(displayPhotoId(all[menu.at].id, all[menu.at].facts)))}>
                       Copy photo
                     </Item>
                     {all[menu.at].facts?.original && (
@@ -609,7 +609,7 @@ function Tile({ item, at, box, picked, selecting, onShape, onOpen, onPick, onMen
         onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(true)}
         onPointerLeave={() => setHover(false)}
       >
-        {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <TileImage id={item.id} onShape={(r) => onShape(item.id, r)} />)}
+        {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <TileImage id={displayPhotoId(item.id, item.facts)} onShape={(r) => onShape(displayPhotoId(item.id, item.facts), r)} />)}
         {seen && item.video && <HoverPlay file={item.video} on={hover} />}
         {item.video && <VideoMark duration={item.video.duration} />}
         {item.facts?.favorite && (

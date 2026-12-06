@@ -64,8 +64,9 @@ export const UNREADABLE = {
 
 function PhotoView({ node, selected }: ReactNodeViewProps) {
   const id = String(node.attrs.id ?? '');
+  const shownId = String(node.attrs.edited || id);
   const alt = typeof node.attrs.alt === 'string' ? node.attrs.alt : '';
-  const { url, state } = usePhotoUrl(id);
+  const { url, state } = usePhotoUrl(shownId);
   return (
     <NodeViewWrapper as="figure" className={`photo${selected ? ' is-selected' : ''}`} data-photo-id={id} data-drag-handle>
       {url ? (
@@ -101,6 +102,10 @@ export const Photo = Node.create({
       camera: { default: null, parseHTML: (el) => json(el.getAttribute('data-camera')) },
       original: { default: null, parseHTML: (el) => json(el.getAttribute('data-original')) },
       favorite: { default: null, parseHTML: (el) => (el.getAttribute('data-favorite') === '1' ? true : null) },
+      edit: { default: null, parseHTML: (el) => json(el.getAttribute('data-edit')) },
+      edited: { default: null, parseHTML: (el) => el.getAttribute('data-edited') },
+      baseWidth: { default: null, parseHTML: (el) => Number(el.getAttribute('data-base-width')) || null },
+      baseHeight: { default: null, parseHTML: (el) => Number(el.getAttribute('data-base-height')) || null },
     };
   },
 
@@ -121,6 +126,9 @@ export const Photo = Node.create({
         ...(a.camera ? { 'data-camera': JSON.stringify(a.camera) } : {}),
         ...(a.original ? { 'data-original': JSON.stringify(a.original) } : {}),
         ...(a.favorite === true ? { 'data-favorite': '1' } : {}),
+        ...(a.edit ? { 'data-edit': JSON.stringify(a.edit) } : {}),
+        ...(a.edited ? { 'data-edited': String(a.edited) } : {}),
+        ...(a.baseWidth && a.baseHeight ? { 'data-base-width': String(a.baseWidth), 'data-base-height': String(a.baseHeight) } : {}),
       },
     ];
   },

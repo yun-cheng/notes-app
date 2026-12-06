@@ -35,8 +35,13 @@ export function usePhotoActions() {
    * camera, when it has one (since 2026-12-05), else the copy shown.
    */
   const gather = async (items: readonly PhotoItem[]) => {
-    const original = (i: PhotoItem) => i.facts?.original;
-    const blobs = await Promise.all(items.map(async (i) => (original(i) && (await photos.blob(original(i)!.id).catch(() => null))) || photos.blob(i.id).catch(() => null)));
+    const original = (i: PhotoItem) => (i.facts?.edited ? undefined : i.facts?.original);
+    const blobs = await Promise.all(
+      items.map(async (i) => {
+        if (i.facts?.edited) return (await photos.blob(i.facts.edited).catch(() => null)) ?? photos.blob(i.id).catch(() => null);
+        return (original(i) && (await photos.blob(original(i)!.id).catch(() => null))) || photos.blob(i.id).catch(() => null);
+      }),
+    );
     const here = items.flatMap((item, k) => (blobs[k] ? [{ item, blob: blobs[k] }] : []));
     const names = photoFileNames(
       here.map(({ item, blob }) => {

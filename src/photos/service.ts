@@ -329,6 +329,19 @@ export class PhotoService {
   }
 
   /**
+   * Saves a rendered non-destructive edited display copy of an existing photo (since 2026-12-06).
+   * Sealed automatically in encrypted spaces and uploaded to Drive; the untouched original stays under its own ID.
+   */
+  async addEditedPhoto(blob: Blob, vaultId: string, width: number, height: number): Promise<string> {
+    const id = this.newId();
+    const mime = blob.type || 'image/jpeg';
+    await this.keep({ id, vaultId, blob, mime, width, height, uploaded: 0, addedAt: this.now() }, { mime, width, height });
+    this.publish({ pending: this.state.pending + 1 });
+    void this.upload();
+    return id;
+  }
+
+  /**
    * Puts back what was taken out of a photo's file before it left the device (`PhotoPlace.patches`), for the person
    * who added it: set by the app (`photoPlaces`), which alone knows whose each is.
    */

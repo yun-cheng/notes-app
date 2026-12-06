@@ -70,6 +70,7 @@ export function MapPhotoGrid({
   days,
   today,
   scrollRef,
+  revealRef,
   onOpen,
   onMenu,
   onPoint,
@@ -77,6 +78,7 @@ export function MapPhotoGrid({
   days: readonly PhotoDay[];
   today: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
+  revealRef?: React.MutableRefObject<((index: number) => void) | null>;
   onOpen: (item: PhotoItem) => void;
   onMenu: (item: PhotoItem, at: Point) => void;
   onPoint: (id: string | null) => void;
@@ -105,6 +107,18 @@ export function MapPhotoGrid({
         : null,
     [days, width, learned],
   );
+  const flatBoxes = useMemo(() => layout?.tiles.flat() ?? [], [layout]);
+  useEffect(() => {
+    if (!revealRef) return;
+    revealRef.current = (index: number) => {
+      const scroller = scrollRef.current;
+      const box = flatBoxes[index];
+      if (scroller && box) scroller.scrollTo({ top: Math.max(0, box.y - scroller.clientHeight / 3), behavior: 'instant' });
+    };
+    return () => {
+      revealRef.current = null;
+    };
+  }, [revealRef, scrollRef, flatBoxes]);
 
   // Virtualize against the scroll container so panning/zooming over hundreds of photos stays instant.
   const [near, setNear] = useState<readonly [number, number]>([-400, 1200]);
@@ -140,6 +154,16 @@ export function MapPhotoGrid({
     setLearned((n) => n + 1);
   };
 
+  const dayOffsets = useMemo(() => {
+    const out: number[] = [];
+    let offset = 0;
+    for (const group of days) {
+      out.push(offset);
+      offset += group.items.length;
+    }
+    return out;
+  }, [days]);
+
   return (
     <div ref={canvas} className="photos__canvas map-view__photos-canvas" style={{ height: layout?.height ?? 0 }}>
       {layout &&
@@ -148,6 +172,7 @@ export function MapPhotoGrid({
           const boxes = layout.tiles[d];
           const last = boxes.at(-1);
           if (!last || last.y + last.h < near[0] || head.y > near[1]) return null;
+          const base = dayOffsets[d];
           return (
             <div key={group.day}>
               <div className="photos__day map-view__photos-day" style={{ left: head.x, top: head.y, width: head.w }}>
@@ -160,6 +185,7 @@ export function MapPhotoGrid({
                   <MapPhotoTile
                     key={item.id}
                     item={item}
+                    at={base + i}
                     box={box}
                     onShape={onShape}
                     onOpen={() => onOpen(item)}
@@ -177,6 +203,7 @@ export function MapPhotoGrid({
 
 function MapPhotoTile({
   item,
+  at,
   box,
   onShape,
   onOpen,
@@ -184,6 +211,7 @@ function MapPhotoTile({
   onPoint,
 }: {
   item: PhotoItem;
+  at: number;
   box: Box;
   onShape: (id: string, ratio: number) => void;
   onOpen: () => void;
@@ -198,7 +226,7 @@ function MapPhotoTile({
   const reactionTotal = reactions.reduce((sum, r) => sum + r.count, 0);
 
   return (
-    <div ref={ref} className="photo-tile" style={{ left: box.x, top: box.y, width: box.w, height: box.h }}>
+    <div ref={ref} className="photo-tile" data-rail-at={at} style={{ left: box.x, top: box.y, width: box.w, height: box.h }}>
       <button
         type="button"
         className="photo-tile__open"

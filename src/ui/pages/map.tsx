@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { displayPhotoId, displayTitle, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
@@ -20,6 +20,7 @@ import { getCurrentLocation } from '../location';
 import { concreteMapStyle, isDarkMapStyle, MAP_STYLE_SWATCH, resolveMapStyle } from '../mapStyles';
 import { usePageSearch } from '../PageSearch';
 import { MapPhotoGrid } from '../photoGrid';
+import { RAIL_AT, ScrollRail } from '../ScrollRail';
 import { useGazetteer } from '../placeNames';
 import { usePlacePoints } from '../photoPlaces';
 import { useToast } from '../Toast';
@@ -86,6 +87,12 @@ export function MapPage() {
   const toast = useToast();
   const copyPhoto = useCopyPhoto();
   const photosScroll = useRef<HTMLDivElement>(null);
+  const rowsScroll = useRef<HTMLUListElement>(null);
+  const photoReveal = useRef<((index: number) => void) | null>(null);
+  const [rowLimit, setRowLimit] = useState(ROWS);
+  useEffect(() => {
+    setRowLimit(ROWS);
+  }, [key, show]);
   const [view, setView] = useState<Bounds | null>(null);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -169,6 +176,26 @@ export function MapPage() {
     }
     return groups;
   }, [show, shown]);
+
+  const railKeys = useMemo(
+    () => (show === 'photos' ? photoGridDays.flatMap((d) => d.items.map((item) => item.day)) : shown.map((p) => p.day)),
+    [show, photoGridDays, shown],
+  );
+  const activeScroll = show === 'photos' ? photosScroll : rowsScroll;
+  const revealRail = useCallback(
+    (index: number) => {
+      if (show === 'photos') photoReveal.current?.(index);
+      else setRowLimit((n) => Math.max(n, index + 60));
+    },
+    [show],
+  );
+  const onRowsScroll = () => {
+    const el = rowsScroll.current;
+    if (!el || rowLimit >= shown.length) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 300) {
+      setRowLimit((n) => Math.min(shown.length, n + ROWS));
+    }
+  };
 
   // What the photos and videos in view say of themselves, and which are videos, to play.
   const held = useMemo(() => {
@@ -359,13 +386,14 @@ export function MapPage() {
                 days={photoGridDays}
                 today={today}
                 scrollRef={photosScroll}
+                revealRef={photoReveal}
                 onOpen={(item) => openPhotoId(item.id)}
                 onMenu={(item, point) => setPhotoMenu({ item, point })}
                 onPoint={setRinged}
               />
             </div>
           ) : (
-            <ul className="map-view__rows">
+            <ul ref={rowsScroll} className="map-view__rows" onScroll={onRowsScroll}>
               {found.map((town) => (
                 <li key={`town:${town.rank}`}>
                   <button type="button" className="map-row" onClick={() => goTo(town)}>
@@ -379,9 +407,10 @@ export function MapPage() {
                   </button>
                 </li>
               ))}
-              {shown.slice(0, ROWS).map((point) => (
+              {shown.slice(0, rowLimit).map((point, idx) => (
                 <PlaceRow
                   key={`${point.kind}:${point.id}`}
+                  at={idx}
                   point={point}
                   day={relativeDay(point.day, today)}
                   town={townOf(towns, point)}
@@ -392,9 +421,9 @@ export function MapPage() {
               ))}
             </ul>
           )}
-          {show !== 'photos' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
         </section>
       </div>
+      <ScrollRail key={show ?? 'all'} keys={railKeys} name={(k) => relativeDay(k, today)} root={activeScroll} scroller={activeScroll} reveal={revealRail} />
       {viewing && (
         <PhotoViewer
           ids={viewing.ids}
@@ -435,10 +464,10 @@ export function MapPage() {
 }
 
 /** One place in the list: a photo's thumbnail or an entry's pin, its entry's title, its day and, across spaces, its space. */
-function PlaceRow({ point, day, town, space, onOpen, onPoint }: { point: MapPoint; day: string; town?: string | null; space?: string | null; onOpen: () => void; onPoint: (on: boolean) => void }) {
+function PlaceRow({ at, point, day, town, space, onOpen, onPoint }: { at: number; point: MapPoint; day: string; town?: string | null; space?: string | null; onOpen: () => void; onPoint: (on: boolean) => void }) {
   const title = displayTitle(point.card) || 'Untitled';
   return (
-    <li>
+    <li {...{ [RAIL_AT]: at }}>
       <button type="button" className="map-row" onClick={onOpen} onPointerEnter={() => onPoint(true)} onPointerLeave={() => onPoint(false)} onFocus={() => onPoint(true)} onBlur={() => onPoint(false)}>
         {point.kind === 'photo' && point.thumb ? <RowThumb id={point.thumb} /> : <i className="map-row__pin"><Icon name={point.video ? 'video' : 'location'} size={18} /></i>}
         <span className="map-row__body">

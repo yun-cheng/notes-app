@@ -21,6 +21,8 @@ interface Props {
   name: (key: string) => string;
   /** Where the items are, each marked with `RAIL_AT`, in the page's order. */
   root: RefObject<HTMLElement | null>;
+  /** Scroll container when scrolling inside a pane rather than the window (e.g. the Map's bottom panel). */
+  scroller?: RefObject<HTMLElement | null>;
   /** Draws the item at an index, for a page that draws only some of them at a time. */
   reveal?: (index: number) => void;
 }
@@ -42,8 +44,14 @@ interface Place {
  */
 const JUMP_ROOM = 48;
 
-/** What's in view, below the title bar and above the writing box (and the room for its button on a phone), or the tab bar. */
-function viewBounds(): { top: number; height: number } {
+/** What's in view, below the title bar and above the writing box (and the room for its button on a phone), or the tab bar; or the bounds of a scroll pane. */
+function viewBounds(scroller?: HTMLElement | null): { top: number; height: number } {
+  if (scroller) {
+    const r = scroller.getBoundingClientRect();
+    const top = Math.max(0, r.top);
+    const bottom = Math.min(window.innerHeight, r.bottom);
+    return { top, height: Math.max(0, bottom - top) };
+  }
   const top = Math.max(0, document.querySelector('.main .page__head')?.getBoundingClientRect().bottom ?? 0);
   let bottom = window.innerHeight;
   const compact = window.matchMedia(COMPACT).matches;
@@ -96,10 +104,11 @@ function rowOf(root: HTMLElement, item: HTMLElement, index: number): { first: nu
   return { first, count: last - first + 1, top: r.top, extent };
 }
 
-function measure(root: HTMLElement, n: number): Place {
-  const { top, height } = viewBounds();
-  const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-  const line = readingLine(window.scrollY, scrollable, top, height);
+function measure(root: HTMLElement, n: number, scroller?: HTMLElement | null): Place {
+  const { top, height } = viewBounds(scroller);
+  const scrollable = scroller ? scroller.scrollHeight - scroller.clientHeight : document.documentElement.scrollHeight - window.innerHeight;
+  const scrolled = scroller ? scroller.scrollTop : window.scrollY;
+  const line = readingLine(scrolled, scrollable, top, height);
   // The last item starting above the line: they're in order down the page, so a few looks find it among thousands.
   const items = root.querySelectorAll<HTMLElement>(`[${RAIL_AT}]`);
   let found = -1;
@@ -128,7 +137,7 @@ function measure(root: HTMLElement, n: number): Place {
  * shows, while the page scrolls, to be held and dragged, the marks with it. It shows on a page more than half a
  * screen longer than the screen. Screen readers skip it: the page scrolls as ever.
  */
-export function ScrollRail({ keys: given, name, root, reveal }: Props) {
+export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props) {
   // The same days as last time are the same list, so its marks aren't worked out again for each change to an entry:
   // the page hands a new list each time it's drawn, of thousands.
   const kept = useRef(given);
@@ -156,12 +165,13 @@ export function ScrollRail({ keys: given, name, root, reveal }: Props) {
     let frame = 0;
     let sleep: ReturnType<typeof setTimeout> | undefined;
     let settle: ReturnType<typeof setTimeout> | undefined;
+    const scrollerEl = scroller?.current ?? null;
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const el = root.current;
         if (!el) return;
-        const next = measure(el, latest.current.n);
+        const next = measure(el, latest.current.n, scroller?.current ?? null);
         setPlace((was) => (was && Math.abs(was.x - next.x) < 1e-4 && was.top === next.top && was.height === next.height && was.scrollable === next.scrollable ? was : next));
       });
     };
@@ -175,20 +185,23 @@ export function ScrollRail({ keys: given, name, root, reveal }: Props) {
       sleep = setTimeout(() => setAwake(false), AWAKE_MS);
     };
     update();
-    window.addEventListener('scroll', onScroll, { passive: true });
+    const target: EventTarget = scrollerEl ?? window;
+    target.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', update);
-    // Entries drawn, photos laid out, the writing box growing: each moves things without a scroll.
+    // Entries drawn, photos laid out, the writing box growing, or a split pane resizing: each moves things without a scroll.
     const watch = new ResizeObserver(update);
     watch.observe(document.body);
+    if (scrollerEl) watch.observe(scrollerEl);
+    if (root.current && root.current !== scrollerEl) watch.observe(root.current);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(sleep);
       clearTimeout(settle);
-      window.removeEventListener('scroll', onScroll);
+      target.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', update);
       watch.disconnect();
     };
-  }, [root, n]);
+  }, [root, scroller, n]);
 
   // Measured once: it forces the page to be laid out, and the items change often (each sync, each edit).
   useEffect(keepScrollbarRoom, []);
@@ -213,11 +226,18 @@ export function ScrollRail({ keys: given, name, root, reveal }: Props) {
         return;
       }
       j.to = null;
-      const { top, height } = viewBounds();
+      const scrollerEl = scroller?.current ?? null;
+      const { top, height } = viewBounds(scrollerEl);
       const row = rowOf(el, item, index);
-      const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-      const y = window.scrollY + row.top + intoRow(index, into, row.first, row.count) * row.extent;
-      window.scrollTo({ top: scrollFor(y, scrollable, top, height), behavior: 'instant' });
+      if (scrollerEl) {
+        const scrollable = scrollerEl.scrollHeight - scrollerEl.clientHeight;
+        const yInScroller = scrollerEl.scrollTop + (row.top - top) + intoRow(index, into, row.first, row.count) * row.extent;
+        scrollerEl.scrollTo({ top: scrollFor(yInScroller, scrollable, 0, height), behavior: 'instant' });
+      } else {
+        const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+        const y = window.scrollY + row.top + intoRow(index, into, row.first, row.count) * row.extent;
+        window.scrollTo({ top: scrollFor(y, scrollable, top, height), behavior: 'instant' });
+      }
     };
     j.frame = requestAnimationFrame(run);
   };

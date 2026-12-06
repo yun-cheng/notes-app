@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router';
 import { displayTitle, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
+import type { NoteCard, TodoCard } from '../../domain/types';
 import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
@@ -116,9 +117,14 @@ export function MapPage() {
   const [viewing, setViewing] = useState<{ ids: string[]; at: number } | null>(null);
   // What the photos and videos in view say of themselves, and which are videos, to play.
   const held = useMemo(() => {
-    if (!viewing) return { facts: new Map(), videos: new Map() };
-    const media = [...new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card))].flatMap((c) => onEveryPage(c, mediaItems));
-    return { facts: factsIn(media), videos: videosIn(media) };
+    if (!viewing) return { facts: new Map(), videos: new Map(), cards: new Map<string, NoteCard | TodoCard>() };
+    const cards = new Map<string, NoteCard | TodoCard>();
+    const media = [...new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card))].flatMap((c) => {
+      const items = onEveryPage(c, mediaItems);
+      if (c.type !== 'tag') for (const m of items) cards.set(m.id, c);
+      return items;
+    });
+    return { facts: factsIn(media), videos: videosIn(media), cards };
   }, [viewing, shown]);
 
   const open = (point: MapPoint) => {
@@ -270,7 +276,16 @@ export function MapPage() {
           {tab === 'view' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
         </section>
       </div>
-      {viewing && <PhotoViewer ids={viewing.ids} videos={held.videos} facts={held.facts} start={viewing.at} onClose={() => setViewing(null)} />}
+      {viewing && (
+        <PhotoViewer
+          ids={viewing.ids}
+          videos={held.videos}
+          facts={held.facts}
+          start={viewing.at}
+          onClose={() => setViewing(null)}
+          cardFor={(idx) => held.cards.get(viewing.ids[idx])}
+        />
+      )}
     </Page>
   );
 }

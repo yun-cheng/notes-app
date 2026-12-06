@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEven
 import { rangeBetween } from '../../domain/batch';
 import { displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
 import { isFiltered } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
+import { patchMediaAttrs } from '../../domain/mediaPatch';
 import { count as plural } from '../../domain/plural';
+import type { NoteCard, TodoCard } from '../../domain/types';
 import { useServices, useToday } from '../../state/CardsContext';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
@@ -22,7 +24,7 @@ import { canSharePhotos, usePhotoActions } from '../photoActions';
 import { LONG_PRESS_MS } from '../selection';
 import { MOD } from '../Shortcuts';
 import { Item } from '../EntryMenu';
-import { libraryPath, mediaShownIn, PHOTOS_PATH } from '../paths';
+import { favoritesIn, libraryPath, mediaShownIn, PHOTOS_PATH } from '../paths';
 import { ScrollRail } from '../ScrollRail';
 import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
@@ -82,15 +84,17 @@ export function PhotosPage() {
   const dates = useDatesPicker(filter);
   const spaceTitle = useSpaceTitle(filter, 'Photos');
   const upload = useDirectUpload({ vaultId: filter.vaultId, across: filter.across, tagId: filter.tagId, mode: 'media' });
+  const navigate = useNavigate();
   const [params] = useSearchParams();
   const show = mediaShownIn(params);
+  const favOnly = favoritesIn(params);
   // Search, as the journal's: the photos of the entries with the words typed (since 2026-12-05).
   const search = usePageSearch({ placeholder: 'Search photos' });
   const days = useMemo(() => {
-    const shown = mediaShowing(found, show);
+    const shown = mediaShowing(found, show, favOnly);
     const hits = search.found;
     return hits ? shown.map((d) => ({ ...d, items: d.items.filter((i) => hits.has(i.card.id)) })).filter((d) => d.items.length) : shown;
-  }, [found, show, search.found]);
+  }, [found, show, favOnly, search.found]);
   const all = useMemo(() => days.flatMap((d) => d.items), [days]);
   const railKeys = useMemo(() => all.map((i) => i.day), [all]);
   const [viewing, setViewing] = useState<number | null>(null);
@@ -242,6 +246,40 @@ export function PhotosPage() {
   const videos = useMemo(() => videosIn(all), [all]);
   const facts = useMemo(() => factsIn(all), [all]);
   const canTrashChosen = selecting && chosen.every((item) => isPureMedia(item.card) && may(item.card).edit);
+  const editableChosen = chosen.filter((item) => item.card.type !== 'tag' && may(item.card).edit);
+  const allChosenFav = editableChosen.length > 0 && editableChosen.every((item) => !!item.facts?.favorite);
+  const setFavorites = (items: readonly PhotoItem[], next: boolean) => {
+    const byCard = new Map<string, { card: NoteCard | TodoCard; ids: string[] }>();
+    for (const item of items) {
+      if (item.card.type === 'tag' || !may(item.card).edit) continue;
+      const entry = byCard.get(item.card.id) ?? { card: item.card, ids: [] };
+      entry.ids.push(item.id);
+      byCard.set(item.card.id, entry);
+    }
+    if (!byCard.size) return;
+    const action = repo.action();
+    let changed = 0;
+    for (const { card, ids } of byCard.values()) {
+      let draft: NoteCard | TodoCard = card;
+      let patch: ReturnType<typeof patchMediaAttrs> = null;
+      for (const id of ids) {
+        const step = patchMediaAttrs(draft, id, { favorite: next });
+        if (step) {
+          draft = { ...draft, ...(step.content ? { content: step.content } : {}), ...(step.pages ? { pages: step.pages } : {}) };
+          patch = { ...(patch ?? {}), ...step };
+          changed++;
+        }
+      }
+      if (patch) void repo.update(card.id, patch);
+    }
+    if (!changed) return;
+    said(
+      next
+        ? changed === 1 ? 'Added to Favourites' : `Added ${plural(changed, 'item')} to Favourites`
+        : changed === 1 ? 'Removed from Favourites' : `Removed ${plural(changed, 'item')} from Favourites`,
+      action,
+    );
+  };
   const trashItems = (items: readonly PhotoItem[]) => {
     const ids = [...new Set(items.filter((i) => isPureMedia(i.card) && may(i.card).edit).map((i) => i.card.id))];
     if (!ids.length) return;
@@ -282,6 +320,17 @@ export function PhotosPage() {
             <button type="button" className="icon-btn" aria-label="Download" title={chosen.length === 1 ? 'Download' : 'Download, in a zip'} onClick={() => void act.download(chosen)}>
               <Icon name="download" />
             </button>
+            {editableChosen.length > 0 && (
+              <button
+                type="button"
+                className={`icon-btn${allChosenFav ? ' is-fav' : ''}`}
+                aria-label={allChosenFav ? 'Remove from Favourites' : 'Add to Favourites'}
+                title={allChosenFav ? 'Remove from Favourites' : 'Add to Favourites'}
+                onClick={() => setFavorites(editableChosen, !allChosenFav)}
+              >
+                <Icon name="star" />
+              </button>
+            )}
             {canTrashChosen && (
               <button type="button" className="icon-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => trashItems(chosen)}>
                 <Icon name="trash" />
@@ -307,23 +356,35 @@ export function PhotosPage() {
           filter={filter}
           // Photos or videos alone, a chip like the others (since 2026-12-05; before, a switch of All, Photos and Videos).
           lead={
-            <PickMenu
-              name="Type"
-              label="Photos or videos"
-              title="Type"
-              value={SHOWN.find(([value]) => value && value === show)?.[1]}
-              items={() =>
-                SHOWN.map(([value, label, icon]) => ({
-                  key: value ?? 'any',
-                  label,
-                  icon,
-                  checked: show === value,
-                  to: libraryPath(PHOTOS_PATH, filter, undefined, value),
-                }))
-              }
-            />
+            <>
+              <PickMenu
+                name="Type"
+                label="Photos or videos"
+                title="Type"
+                value={SHOWN.find(([value]) => value && value === show)?.[1]}
+                items={() =>
+                  SHOWN.map(([value, label, icon]) => ({
+                    key: value ?? 'any',
+                    label,
+                    icon,
+                    checked: show === value,
+                    to: libraryPath(PHOTOS_PATH, filter, undefined, value, favOnly),
+                  }))
+                }
+              />
+              <button
+                type="button"
+                className={`filter-chip filter-chip--fav${favOnly ? ' is-on' : ''}`}
+                aria-pressed={favOnly}
+                title={favOnly ? 'Showing Favourites only' : 'Show Favourites only'}
+                onClick={() => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, show, !favOnly), { replace: true })}
+              >
+                <Icon name="star" size={14} />
+                Favourites
+              </button>
+            </>
           }
-          leadOn={!!show}
+          leadOn={!!show || favOnly}
           end={<LayoutMenu filter={filter} />}
         />
         </>
@@ -340,6 +401,8 @@ export function PhotosPage() {
           <Empty>
             {search.words ? (
               `No photos or videos here are in entries with “${search.words}”.`
+            ) : favOnly ? (
+              'No favourited photos or videos here yet. Open any photo and press the star (or F) to favourite it.'
             ) : upload.canUpload && !isFiltered(filter) && !show ? (
               <span className="upload-empty">
                 <span>No photos or videos in this space yet. Drop them here or add from your device.</span>
@@ -423,6 +486,10 @@ export function PhotosPage() {
           onClose={() => setViewing(null)}
           caption={caption}
           onMenu={(at, point) => setMenu({ at, point })}
+          cardFor={(at) => {
+            const c = all[at]?.card;
+            return c && c.type !== 'tag' ? c : undefined;
+          }}
           canTrash={(at) => !!all[at] && isPureMedia(all[at].card) && may(all[at].card).edit}
           onTrash={(at) => {
             if (!all[at]) return;
@@ -462,6 +529,18 @@ export function PhotosPage() {
                 {viewing === null && (
                   <Item icon="check" onClick={() => (setMenu(null), pick(all[menu.at].id))}>
                     {picked.has(all[menu.at].id) ? 'Unselect' : 'Select'}
+                  </Item>
+                )}
+                {all[menu.at].card.type !== 'tag' && may(all[menu.at].card).edit && (
+                  <Item
+                    icon="star"
+                    onClick={() => {
+                      const target = all[menu.at];
+                      setMenu(null);
+                      if (target) setFavorites([target], !target.facts?.favorite);
+                    }}
+                  >
+                    {all[menu.at].facts?.favorite ? 'Remove from Favourites' : 'Add to Favourites'}
                   </Item>
                 )}
               </div>
@@ -533,6 +612,11 @@ function Tile({ item, at, box, picked, selecting, onShape, onOpen, onPick, onMen
         {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <TileImage id={item.id} onShape={(r) => onShape(item.id, r)} />)}
         {seen && item.video && <HoverPlay file={item.video} on={hover} />}
         {item.video && <VideoMark duration={item.video.duration} />}
+        {item.facts?.favorite && (
+          <span className="photo-tile__fav" aria-label="Favourite" title="Favourite">
+            <Icon name="star" size={14} />
+          </span>
+        )}
       </button>
       <button
         type="button"

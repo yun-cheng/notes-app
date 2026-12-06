@@ -106,15 +106,20 @@ export const isLibraryPage = (pathname: string): pathname is LibraryPage => path
  * whether it shows only photos or only videos, and on Files only one kind of file, from `own` (the address it's on)
  * or `show`.
  */
-export function libraryPath(page: LibraryPage, filter: StreamFilter, own?: URLSearchParams, show?: MediaShown | FileKind | MapShown): string {
+export function libraryPath(page: LibraryPage, filter: StreamFilter, own?: URLSearchParams, show?: MediaShown | FileKind | MapShown, fav?: boolean): string {
   const params = filterParams(libraryFilter(filter));
   const shown = show ?? (own ? (page === PHOTOS_PATH ? mediaShownIn(own) : page === FILES_PATH ? fileKindIn(own) : page === MAP_PATH ? mapShownIn(own) : undefined) : undefined);
   if (shown && (page === PHOTOS_PATH || page === MAP_PATH)) params.set('show', shown);
   if (shown && page === FILES_PATH) params.set('kind', shown);
+  const favorites = fav ?? (own && page === PHOTOS_PATH ? favoritesIn(own) : false);
+  if (favorites && page === PHOTOS_PATH) params.set('fav', '1');
   const query = params.toString();
   return query ? `${page}?${query}` : page;
 }
 export const photosPath = (filter: StreamFilter) => libraryPath(PHOTOS_PATH, filter);
+
+/** Whether the Photos page's address says to show only favourited photos and videos. */
+export const favoritesIn = (params: URLSearchParams): boolean => params.get('fav') === '1';
 
 /** Whether the Photos page's address says to show only photos or only videos. */
 export function mediaShownIn(params: URLSearchParams): MediaShown {

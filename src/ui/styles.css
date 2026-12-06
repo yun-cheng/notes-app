@@ -1306,10 +1306,16 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__fit { position: fixed; z-index: 1; top: calc(16px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); padding: 6px 12px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 16%); color: #fff; font: inherit; font-size: 13px; cursor: pointer; }
 .viewer__fit:hover { background: rgb(255 255 255 / 26%); }
 .viewer__note { color: #fff; }
-.viewer__nav, .viewer__close { position: fixed; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
+.viewer__nav { position: fixed; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
 .viewer__nav--prev { left: 12px; top: 50%; transform: translateY(-50%); }
 .viewer__nav--next { right: 12px; top: 50%; transform: translateY(-50%); }
-.viewer__close { top: calc(12px + env(safe-area-inset-top)); right: 12px; font-size: 26px; }
+.viewer__bar { position: fixed; z-index: 1; top: calc(12px + env(safe-area-inset-top)); right: 12px; display: flex; align-items: center; gap: 8px; }
+.viewer__btn { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
+.viewer__btn:hover, .viewer__nav:hover { background: rgb(255 255 255 / 24%); }
+.viewer__btn.is-on { background: #fff; color: #111; }
+.viewer__fav-btn.is-on { background: rgb(250 204 21 / 22%); color: #facc15; }
+.viewer__fav-btn.is-on svg { fill: currentColor; }
+.viewer__close { font-size: 26px; }
 .viewer__count { position: fixed; bottom: calc(18px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); color: rgb(255 255 255 / 80%); font-size: 13px; }
 /* With more than one photo, a row of them all along the bottom; the photo shown leaves room for it. */
 .viewer--strip .viewer__img { max-height: calc(100dvh - 190px); margin-bottom: 96px; }
@@ -1327,10 +1333,6 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__caption svg { flex: none; }
 /* Details (since 2026-12-05): (i) beside ×, opening a panel at the right on a computer, the photo making room for it,
    and a sheet from the foot on a phone, over the photo. */
-.viewer__info-btn { position: fixed; z-index: 1; top: calc(12px + env(safe-area-inset-top)); right: 64px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
-.viewer__trash-btn { position: fixed; z-index: 1; top: calc(12px + env(safe-area-inset-top)); right: 116px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
-.viewer__info-btn:hover, .viewer__trash-btn:hover, .viewer__close:hover, .viewer__nav:hover { background: rgb(255 255 255 / 24%); }
-.viewer__info-btn.is-on { background: #fff; color: #111; }
 .viewer__info { position: fixed; z-index: 2; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; padding: 16px 20px calc(20px + env(safe-area-inset-bottom)); background: #1c1c1e; color: #fff; font-size: 14px; line-height: 1.4; cursor: auto; }
 .viewer__info-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: -4px; }
 .viewer__info-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
@@ -1347,9 +1349,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
   .viewer__info { top: 0; right: 0; bottom: 0; width: 340px; border-left: 1px solid rgb(255 255 255 / 10%); }
   .viewer--info { padding-right: 340px; box-sizing: border-box; }
   .viewer--info .viewer__img, .viewer--info .viewer__video { max-width: calc(100vw - 372px); }
-  .viewer--info .viewer__close { right: 352px; }
-  .viewer--info .viewer__info-btn { right: 404px; }
-  .viewer--info .viewer__trash-btn { right: 456px; }
+  .viewer--info .viewer__bar { right: 352px; }
   .viewer--info .viewer__nav--next { right: 352px; }
   .viewer--info .viewer__strip { right: 340px; }
   .viewer--info .viewer__count, .viewer--info .viewer__fit { left: calc(50% - 170px); }
@@ -1361,7 +1361,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 @media (max-width: 599px) { .viewer__caption { max-width: calc(100vw - 132px); } .viewer:has(.viewer__caption) .viewer__fit { top: calc(56px + env(safe-area-inset-top)); } }
 
 /* The Photos page: every photo whole, placed by `layoutPhotos` in rows that fill the width. */
-.page:has(> .photos) { max-width: 1200px; }
+.page:has(.photos) { max-width: 1200px; }
 .photos { padding-bottom: 32px; }
 .photos__count { color: var(--muted); margin: -6px 0 4px; font-size: 14px; }
 .photos__canvas { position: relative; }
@@ -2263,3 +2263,22 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .upload-zone.is-dragging { outline: 2px dashed var(--accent); outline-offset: -4px; background: var(--accent-soft); }
 .upload-status { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; }
 .upload-empty { display: inline-flex; flex-direction: column; align-items: center; gap: 12px; }
+
+/* Per-photo favourites (since 2026-12-06): star badge on Photos tiles and Favourites filter chip. */
+.photo-tile__fav {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 50%);
+  color: #facc15;
+  pointer-events: none;
+}
+.photo-tile__fav svg,
+.filter-chip--fav.is-on svg,
+.icon-btn.is-fav svg { fill: currentColor; }
+.icon-btn.is-fav { color: #d97706; }

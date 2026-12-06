@@ -856,6 +856,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
             facts={factsIn([item])}
             start={0}
             onClose={() => setViewing(false)}
+            cardFor={() => card}
             canTrash={() => !trashed && may(card).edit}
             onTrash={trashPhoto}
           />
@@ -1039,6 +1040,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
           facts={factsIn(allMedia)}
           start={viewing}
           onClose={() => setViewing(null)}
+          cardFor={(idx) => entries[idx]?.card}
           canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).edit}
           onTrash={(idx) => {
             const target = entries[idx]?.card;

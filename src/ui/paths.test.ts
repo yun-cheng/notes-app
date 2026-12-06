@@ -10,6 +10,8 @@ describe('libraryPath', () => {
 
   it("keeps Photos' own switch", () => {
     expect(libraryPath(PHOTOS_PATH, { type: 'todo' }, new URLSearchParams('show=videos'))).toBe('/photos?show=videos');
+    expect(libraryPath(PHOTOS_PATH, {}, new URLSearchParams('fav=1'))).toBe('/photos?fav=1');
+    expect(libraryPath(PHOTOS_PATH, { vaultId: 'v1' }, undefined, 'photos', true)).toBe('/photos?vault=v1&show=photos&fav=1');
     expect(libraryPath(FILES_PATH, { tagId: 't1' }, new URLSearchParams('kind=pdf'))).toBe('/files?tag=t1&kind=pdf');
     expect(libraryPath(LINKS_PATH, {}, new URLSearchParams('kind=pdf&show=videos'))).toBe('/links');
   });

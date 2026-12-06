@@ -100,6 +100,7 @@ export const Photo = Node.create({
       place: { default: null, parseHTML: (el) => json(el.getAttribute('data-place')) },
       camera: { default: null, parseHTML: (el) => json(el.getAttribute('data-camera')) },
       original: { default: null, parseHTML: (el) => json(el.getAttribute('data-original')) },
+      favorite: { default: null, parseHTML: (el) => (el.getAttribute('data-favorite') === '1' ? true : null) },
     };
   },
 
@@ -119,6 +120,7 @@ export const Photo = Node.create({
         ...(a.place ? { 'data-place': JSON.stringify(a.place) } : {}),
         ...(a.camera ? { 'data-camera': JSON.stringify(a.camera) } : {}),
         ...(a.original ? { 'data-original': JSON.stringify(a.original) } : {}),
+        ...(a.favorite === true ? { 'data-favorite': '1' } : {}),
       },
     ];
   },

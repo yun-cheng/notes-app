@@ -95,6 +95,7 @@ export const FileBlock = Node.create({
           }
         },
       },
+      favorite: { default: null, parseHTML: (el) => (el.getAttribute('data-favorite') === '1' ? true : null) },
     };
   },
 
@@ -123,6 +124,7 @@ export const FileBlock = Node.create({
         ...list('data-peaks', node.attrs.peaks),
         ...some('data-taken', (node.attrs.taken as string | null) ?? null),
         ...(node.attrs.camera ? { 'data-camera': JSON.stringify(node.attrs.camera) } : {}),
+        ...(node.attrs.favorite === true ? { 'data-favorite': '1' } : {}),
       },
       name ?? 'File',
     ];

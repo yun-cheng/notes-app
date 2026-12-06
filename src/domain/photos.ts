@@ -59,11 +59,11 @@ export function hasMediaInRange(card: Card, range?: readonly [string, string]): 
 /** Which of them the Photos page shows: both, or only photos or only videos (its switch, `?show=` in the address). */
 export type MediaShown = 'photos' | 'videos' | undefined;
 
-/** The days' photos, or their videos, as `show` says, leaving out a day with none. */
-export function mediaShowing(days: readonly PhotoDay[], show: MediaShown): readonly PhotoDay[] {
-  if (!show) return days;
+/** The days' photos, or their videos, as `show` says (and optionally favourites only), leaving out a day with none. */
+export function mediaShowing(days: readonly PhotoDay[], show: MediaShown, favoritesOnly = false): readonly PhotoDay[] {
+  if (!show && !favoritesOnly) return days;
   return days.flatMap((d) => {
-    const items = d.items.filter((i) => !!i.video === (show === 'videos'));
+    const items = d.items.filter((i) => (!show || !!i.video === (show === 'videos')) && (!favoritesOnly || !!i.facts?.favorite));
     return items.length ? [{ day: d.day, items }] : [];
   });
 }

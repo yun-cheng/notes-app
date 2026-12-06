@@ -377,6 +377,8 @@ export interface FileInfo {
   /** A video's when and on what it was shot, as its file said. */
   taken?: string;
   camera?: PhotoCamera;
+  /** Whether the user starred this video as a favourite (since 2026-12-06). */
+  favorite?: boolean;
 }
 
 /** A stretch of a transcript, and when in the sound it starts, in seconds. */
@@ -405,9 +407,10 @@ export function fileAttachments(content: JSONNode): FileInfo[] {
       file.height = positive(a.height);
       file.duration = positive(a.duration);
       // When and on what it was shot (since 2026-12-06), read as a photo's are.
-      const { taken, camera } = photoFacts({ taken: a.taken, camera: a.camera });
+      const { taken, camera, favorite } = photoFacts({ taken: a.taken, camera: a.camera, favorite: a.favorite });
       if (taken) file.taken = taken;
       if (camera) file.camera = camera;
+      if (favorite) file.favorite = true;
     }
     if (isAudio(file)) {
       file.duration = positive(a.duration);
@@ -475,6 +478,8 @@ export interface PhotoFacts {
   place?: { lat: number; lng: number };
   camera?: PhotoCamera;
   original?: PhotoOriginal;
+  /** Whether this photo or video is starred as a favourite (since 2026-12-06). */
+  favorite?: boolean;
 }
 
 /** The attachment ID of a photo's original file (`PhotoOriginal`). */
@@ -508,6 +513,7 @@ export function photoFacts(attrs: Record<string, unknown> | undefined): PhotoFac
   const o = attrs.original as Record<string, unknown> | null | undefined;
   if (o && typeof o.id === 'string' && o.id && typeof o.size === 'number' && o.size > 0)
     facts.original = { id: o.id, name: text(o.name, 200) ?? 'Photo', mime: text(o.mime, 100) ?? 'application/octet-stream', size: o.size, width: dims(o.width), height: dims(o.height) };
+  if (attrs.favorite === true) facts.favorite = true;
   return facts;
 }
 
@@ -561,7 +567,7 @@ export function mediaItems(content: JSONNode): Media[] {
     } else if (n.type === 'file') {
       const [file] = fileAttachments(n);
       const ratio = file && ratioOf(file.width, file.height);
-      const facts: PhotoFacts = { ...(file?.taken ? { taken: file.taken } : {}), ...(file?.camera ? { camera: file.camera } : {}) };
+      const facts: PhotoFacts = { ...(file?.taken ? { taken: file.taken } : {}), ...(file?.camera ? { camera: file.camera } : {}), ...(file?.favorite ? { favorite: true } : {}) };
       if (file && isVideo(file)) items.push({ id: file.id, video: file, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}) });
     }
   });

@@ -3,10 +3,13 @@ import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import { isPureMedia } from '../domain/mediaEntry';
+import { patchMediaAttrs } from '../domain/mediaPatch';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
 import { PhotoInfo } from './PhotoInfo';
-import type { Card } from '../domain/types';
+import type { Card, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
+import { usePermissions } from './viewOnly';
+import { useUndo } from './useUndo';
 import { usePhotoUrl } from './editor/photo';
 import { usePhotoZoom } from './photoZoom';
 import { previewFor, useDisplayPrefs } from './displayPrefs';
@@ -113,7 +116,16 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
         <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />
       ))}
       {links.length > MAX_LINKS && <span className="attachments__more">and {links.length - MAX_LINKS} more links</span>}
-      {viewing !== null && <PhotoViewer ids={photos.map((m) => m.id)} videos={videosIn(photos)} facts={factsIn(photos)} start={viewing} onClose={() => setViewing(null)} />}
+      {viewing !== null && (
+        <PhotoViewer
+          ids={photos.map((m) => m.id)}
+          videos={videosIn(photos)}
+          facts={factsIn(photos)}
+          start={viewing}
+          onClose={() => setViewing(null)}
+          cardFor={() => (card.type === 'tag' ? undefined : card)}
+        />
+      )}
       {photoMenu && <PhotoMenu id={photoMenu.id} video={photoMenu.video} at={photoMenu.at} onClose={() => setPhotoMenu(null)} />}
     </div>
   );
@@ -185,6 +197,7 @@ export function PhotoViewer({
   onClose,
   caption,
   onMenu,
+  cardFor,
   canTrash,
   onTrash,
 }: {
@@ -196,10 +209,15 @@ export function PhotoViewer({
   onClose: () => void;
   caption?: (at: number) => ReactNode;
   onMenu?: (at: number, point: Point) => void;
+  /** The entry holding the photo or video at `at`, enabling Favourite, Details editing and photo editing. */
+  cardFor?: (at: number) => NoteCard | TodoCard | undefined;
   /** Whether the photo at `at` can be moved to Trash directly from the viewer (a pure media entry the user may edit). */
   canTrash?: (at: number) => boolean;
   onTrash?: (at: number) => void;
 }) {
+  const { repo } = useServices();
+  const may = usePermissions();
+  const { said } = useUndo();
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
   const [rawAt, setAt] = useState(start);
@@ -208,12 +226,15 @@ export function PhotoViewer({
     if (!ids.length) onClose();
   }, [ids.length, onClose]);
   const currentId = ids[at] ?? '';
+  const currentCard = ids.length ? cardFor?.(at) : undefined;
+  const canEdit = !!currentCard && !currentCard.deleted && may(currentCard).edit;
   const video = videos?.get(currentId);
   // A video isn't fetched whole: it plays a range at a time.
   const { url, state } = usePhotoUrl(video || !currentId ? '' : currentId);
   const step = (d: number) => ids.length && setAt((i) => (Math.min(i, ids.length - 1) + d + ids.length) % ids.length);
   const zoom = usePhotoZoom(currentId);
   const shown = facts?.get(currentId);
+  const favorite = !!shown?.favorite;
   const [info, setInfo] = useState(() => infoOpen());
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
   const full = useOriginalWhenZoomed(currentId, video ? undefined : shown?.original, zoom.zoom.scale > 1);
@@ -221,17 +242,31 @@ export function PhotoViewer({
   const [menu, setMenu] = useState<Point | null>(null);
   const trashable = !!ids.length && !!onTrash && !!canTrash?.(at);
 
+  const toggleFavorite = () => {
+    if (!canEdit || !currentCard || !currentId) return;
+    const next = !favorite;
+    const patch = patchMediaAttrs(currentCard, currentId, { favorite: next });
+    if (!patch) return;
+    const action = repo.action();
+    void repo.update(currentCard.id, patch);
+    said(next ? 'Added to Favourites' : 'Removed from Favourites', action);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // A menu open over the photo takes the keys: Escape closes it alone.
-      if (document.querySelector('.context-menu')) return;
+      // A menu or dialog open over the photo takes the keys: Escape closes it alone.
+      if (document.querySelector('.context-menu, .place-picker, .photo-editor')) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
       } else if (e.key === 'ArrowRight') step(1);
       else if (e.key === 'ArrowLeft') step(-1);
       else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleInfo();
-      else if (video) return;
+      else if (e.key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit) {
+        e.preventDefault();
+        toggleFavorite();
+      } else if (video) return;
       else if (e.key === '+' || e.key === '=') zoom.zoomIn();
       else if (e.key === '-') zoom.zoomOut();
       else if (e.key === '0') zoom.fit();
@@ -309,17 +344,31 @@ export function PhotoViewer({
           </div>
         </>
       )}
-      {trashable && (
-        <button type="button" className="viewer__trash-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => onTrash(at)}>
-          <Icon name="trash" />
+      <div className="viewer__bar">
+        {canEdit && (
+          <button
+            type="button"
+            className={`viewer__btn viewer__fav-btn${favorite ? ' is-on' : ''}`}
+            aria-label={favorite ? 'Remove from Favourites' : 'Add to Favourites'}
+            aria-pressed={favorite}
+            title={favorite ? 'Remove from Favourites (F)' : 'Add to Favourites (F)'}
+            onClick={toggleFavorite}
+          >
+            <Icon name="star" />
+          </button>
+        )}
+        {trashable && (
+          <button type="button" className="viewer__btn viewer__trash-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => onTrash(at)}>
+            <Icon name="trash" />
+          </button>
+        )}
+        <button type="button" className={`viewer__btn viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
+          <Icon name="info" />
         </button>
-      )}
-      <button type="button" className={`viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
-        <Icon name="info" />
-      </button>
-      <button type="button" className="viewer__close" aria-label="Close" onClick={onClose}>
-        ×
-      </button>
+        <button type="button" className="viewer__btn viewer__close" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </div>
       {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} onClose={toggleInfo} />}
       {menu && currentId && <PhotoMenu id={currentId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>

@@ -20,6 +20,23 @@ maplibregl.setWorkerUrl(workerUrl);
 /** Where each place's map was left, by `keep`, while the app stays open, so going back opens it there. */
 const left = new Map<string, { center: [number, number]; zoom: number }>();
 
+export interface MapHighlightPoint {
+  id: string;
+  lat: number;
+  lng: number;
+  /** Thumbnail ID for photo/video points so clustered or pins-off hover shows the photo preview instead of a bare dot. */
+  thumb?: string;
+}
+
+export interface MapHighlight {
+  /** Specific point ID to match (photo or entry pin). When set, only that exact pin rings. */
+  id?: string;
+  /** Card ID to match all pins belonging to an entry (used when hovering a whole entry, never a single photo). */
+  cardId?: string;
+  /** Exact points to mark with pulsing beacons or photo previews (one for a single photo, one or more for a multi-point entry). */
+  at: readonly MapHighlightPoint[];
+}
+
 export interface MapViewProps {
   points: readonly MapPoint[];
   /** OpenFreeMap style JSON URL (`resolveMapStyle`). */
@@ -37,8 +54,8 @@ export interface MapViewProps {
   go?: { key: number; to: 'fit' | { lat: number; lng: number; zoom: number } } | null;
   /** The device's current location, shown as a blue dot once located. */
   you?: { lat: number; lng: number } | null;
-  /** The point to ring, as its row is pointed at in the list. */
-  ringed?: string | null;
+  /** The entry or photo currently hovered/focused below the map, highlighted at its exact coordinates. */
+  ringed?: MapHighlight | null;
   /** Whether grouped note/photo pins and clusters are drawn over the always-on heat map. */
   pins?: boolean;
 }
@@ -96,10 +113,11 @@ function pointsKey(points: readonly MapPoint[]): string {
 /** Shared in-memory thumbnail URL cache so markers paint synchronously on pan/zoom without flashing blank. */
 const thumbCache = new Map<string, string>();
 
-export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed, pins = true }: MapViewProps) {
+export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed = null, pins = true }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const meMarker = useRef<Marker | null>(null);
+  const hoverMarkers = useRef<{ marker: Marker; el: HTMLElement }[]>([]);
   const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, pins, you });
   latest.current = { points, thumb, onView, onOpen, onProblem, ringed, pins, you };
   const byId = useRef(new Map<string, MapPoint>());
@@ -274,6 +292,8 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       markers.current.clear();
       meMarker.current?.remove();
       meMarker.current = null;
+      for (const { marker } of hoverMarkers.current) marker.remove();
+      hoverMarkers.current = [];
       map.remove();
       mapRef.current = null;
     };
@@ -347,12 +367,60 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     if (map?.isStyleLoaded()) heatOpacity(map, pins);
   }, [pins]);
 
-  /** Rings the marker of the point (or entry card) pointed at in the list or photo grid. */
+  /** Highlights the hovered entry/photo on the map: rings matching pin(s) if unclustered and pops a pulsing photo preview (or entry beacon) when clustered or Pins are off. */
   const ring = () => {
-    const id = latest.current.ringed;
-    for (const { el } of markers.current.values()) el.classList.toggle('is-ringed', !!id && (el.dataset.point === id || el.dataset.card === id));
+    const h = latest.current.ringed;
+    const pinsVisible = latest.current.pins;
+    const visibleRingedIds = new Set<string>();
+    for (const { el } of markers.current.values()) {
+      const match = !!h && (h.id ? el.dataset.point === h.id : !!h.cardId && el.dataset.card === h.cardId);
+      el.classList.toggle('is-ringed', match);
+      if (match && pinsVisible && el.dataset.point) visibleRingedIds.add(el.dataset.point);
+    }
+    const map = mapRef.current;
+    if (!map) return;
+    const coords = h?.at ?? [];
+    while (hoverMarkers.current.length > coords.length) {
+      hoverMarkers.current.pop()?.marker.remove();
+    }
+    for (let i = 0; i < coords.length; i++) {
+      const { id, lng, lat, thumb: thumbId } = coords[i];
+      let entry = hoverMarkers.current[i];
+      if (!entry) {
+        const el = document.createElement('div');
+        el.className = 'map-hover-ring';
+        el.setAttribute('aria-hidden', 'true');
+        const marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lng, lat]).addTo(map);
+        entry = { marker, el };
+        hoverMarkers.current.push(entry);
+      } else {
+        entry.marker.setLngLat([lng, lat]);
+      }
+      const { el } = entry;
+      const showPhoto = !!thumbId && !visibleRingedIds.has(id);
+      el.classList.toggle('has-photo', showPhoto);
+      if (showPhoto) {
+        if (el.dataset.thumb !== thumbId) {
+          el.dataset.thumb = thumbId;
+          const cached = thumbCache.get(thumbId);
+          if (cached) {
+            el.style.backgroundImage = `url("${cached}")`;
+          } else {
+            el.style.backgroundImage = '';
+            void latest.current.thumb(thumbId).then((url) => {
+              if (!url) return;
+              thumbCache.set(thumbId, url);
+              if (el.dataset.thumb === thumbId) el.style.backgroundImage = `url("${url}")`;
+            });
+          }
+        }
+      } else {
+        delete el.dataset.thumb;
+        el.style.backgroundImage = '';
+      }
+    }
   };
-  useEffect(ring, [ringed]);
+  useEffect(ring, [ringed, pins]);
 
   return <div ref={box} className={`map-view__map${pins ? '' : ' is-pins-hidden'}`} />;
 }

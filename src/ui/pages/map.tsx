@@ -17,6 +17,7 @@ import { Item, type Point } from '../EntryMenu';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { getCurrentLocation } from '../location';
+import type { MapHighlight } from '../MapView';
 import { concreteMapStyle, isDarkMapStyle, MAP_STYLE_SWATCH, resolveMapStyle } from '../mapStyles';
 import { usePageSearch } from '../PageSearch';
 import { MapPhotoGrid } from '../photoGrid';
@@ -128,7 +129,38 @@ export function MapPage() {
     }
   };
 
-  const [ringed, setRinged] = useState<string | null>(null);
+  const [ringed, setRinged] = useState<MapHighlight | null>(null);
+  const highlights = useMemo(() => {
+    const byPoint = new Map<string, MapHighlight>();
+    const cardPoints = new Map<string, MapPoint[]>();
+    const toSpot = (p: MapPoint) => ({ id: p.id, lat: p.lat, lng: p.lng, ...(p.thumb ? { thumb: p.thumb } : {}) });
+    for (const p of shown) {
+      if (!byPoint.has(p.id)) byPoint.set(p.id, { id: p.id, at: [toSpot(p)] });
+      const list = cardPoints.get(p.card.id);
+      if (list) list.push(p);
+      else cardPoints.set(p.card.id, [p]);
+    }
+    const byCard = new Map<string, MapHighlight>();
+    for (const [cardId, pts] of cardPoints) {
+      if (pts.length === 1) {
+        byCard.set(cardId, { id: pts[0].id, at: [toSpot(pts[0])] });
+      } else {
+        const byCoord = new Map<string, ReturnType<typeof toSpot>>();
+        for (const p of pts) {
+          const key = `${p.lat},${p.lng}`;
+          const prev = byCoord.get(key);
+          if (!prev || (!prev.thumb && p.thumb)) byCoord.set(key, toSpot(p));
+        }
+        byCard.set(cardId, { cardId, at: [...byCoord.values()] });
+      }
+    }
+    return { byPoint, byCard };
+  }, [shown]);
+  const highlightEntry = (cardId: string, target: EventTarget | null) => {
+    const photoId = target instanceof Element ? target.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId : undefined;
+    const next = (photoId && highlights.byPoint.get(photoId)) || highlights.byCard.get(cardId) || null;
+    setRinged((cur) => (cur === next ? cur : next));
+  };
   const [showPins, setShowPins] = useState(pinsKept);
   const togglePins = () =>
     setShowPins((on) => {
@@ -409,7 +441,7 @@ export function MapPage() {
               revealRef={photoReveal}
               onOpen={(item) => openPhotoId(item.id)}
               onMenu={(item, point) => setPhotoMenu({ item, point })}
-              onPoint={setRinged}
+              onPoint={(id) => setRinged(id ? (highlights.byPoint.get(id) ?? null) : null)}
             />
           </div>
         ) : (
@@ -422,10 +454,12 @@ export function MapPage() {
                     <div
                       key={item.card.id}
                       className="stream__item"
-                      onPointerEnter={() => setRinged(item.card.id)}
+                      onPointerOver={(e) => highlightEntry(item.card.id, e.target)}
                       onPointerLeave={() => setRinged(null)}
-                      onFocus={() => setRinged(item.card.id)}
-                      onBlur={() => setRinged(null)}
+                      onFocus={(e) => highlightEntry(item.card.id, e.target)}
+                      onBlur={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRinged(null);
+                      }}
                     >
                       <div className="stream__entry" data-entry-id={item.card.id} {...{ [RAIL_AT]: item.index }}>
                         <EntryBubble card={item.card} at={item.at} />

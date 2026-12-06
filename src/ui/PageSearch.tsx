@@ -3,6 +3,7 @@ import { useBackToClose } from './backStack';
 import { buildSearch } from '../domain/search';
 import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
+import { usePhotoVision } from './photoVision';
 
 /**
  * Searching in place on a page (the journal, Links, Files): a button for its title bar, which `/` presses too when
@@ -10,14 +11,18 @@ import { Icon } from './Icon';
  * the entries with all its words (as the Search page finds them), null while there are none to look for. Each
  * change of words shows the page from where it starts: the foot (`fromFoot`, the journal in written order) or the top.
  */
-export function usePageSearch({ placeholder, fromFoot = false, off = false }: { placeholder: string; fromFoot?: boolean; off?: boolean }) {
+export function usePageSearch({ placeholder, fromFoot = false, off = false, initial }: { placeholder: string; fromFoot?: boolean; off?: boolean; initial?: string }) {
   const { index } = useCards();
+  const vision = usePhotoVision();
   // Null while closed.
-  const [query, setQuery] = useState<string | null>(null);
+  const [query, setQuery] = useState<string | null>(() => (initial ? initial : null));
+  useEffect(() => {
+    if (initial) setQuery(initial);
+  }, [initial]);
   // Back closes it before leaving the page.
   useBackToClose(() => setQuery(null), query !== null);
   const words = query?.trim() ?? '';
-  const engine = useMemo(() => (words ? buildSearch(index) : null), [index, !!words]);
+  const engine = useMemo(() => (words ? buildSearch(index, vision) : null), [index, vision, !!words]);
   const found = useMemo(() => (engine ? new Set(engine.search(words).map((h) => h.card.id)) : null), [engine, words]);
   const box = useRef<HTMLInputElement>(null);
   const open = () => {

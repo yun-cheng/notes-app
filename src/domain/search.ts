@@ -1,5 +1,8 @@
 import MiniSearch from 'minisearch';
 import { cardText, pagesText, resolveTags, type CardIndex } from './cardIndex';
+import { mediaItems } from './content';
+import { onEveryPage } from './library';
+import type { PhotoVision } from './photoVision';
 import type { Card } from './types';
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -32,31 +35,50 @@ export interface CardSearch {
   search(query: string): SearchHit[];
 }
 
-const built = new WeakMap<CardIndex, CardSearch>();
+const built = new WeakMap<CardIndex, { vision: ReadonlyMap<string, PhotoVision> | undefined; search: CardSearch }>();
 
 /**
- * The search over an index's cards, made once for each index (each change to the cards makes a new one): indexing
- * thousands of entries takes a while, so the search page, the command palette and a page's search share it.
+ * The search over an index's cards (and any recognized photo vision text, since 2026-12-07), made once for each index
+ * and vision snapshot: indexing thousands of entries takes a while, so the search page, the command palette and a
+ * page's search share it.
  */
-export function buildSearch(index: CardIndex): CardSearch {
-  let search = built.get(index);
-  if (!search) built.set(index, (search = makeSearch(index)));
+export function buildSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>): CardSearch {
+  const effective = vision?.size ? vision : undefined;
+  const cached = built.get(index);
+  if (cached && cached.vision === effective) return cached.search;
+  const search = makeSearch(index, effective);
+  built.set(index, { vision: effective, search });
   return search;
 }
 
-function makeSearch(index: CardIndex): CardSearch {
-  const engine = new MiniSearch<{ id: string; title: string; text: string; tags: string }>({
-    fields: ['title', 'text', 'tags'],
+function cardVisionText(card: Card, vision: ReadonlyMap<string, PhotoVision>): string {
+  if (card.type === 'tag') return '';
+  const parts: string[] = [];
+  for (const media of onEveryPage(card, mediaItems)) {
+    const v = vision.get(media.id);
+    if (!v) continue;
+    const text = [v.summary, v.labels.join(' '), v.ocr].filter(Boolean).join(' ');
+    if (text) parts.push(text);
+  }
+  return parts.join(' ');
+}
+
+function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>): CardSearch {
+  const engine = new MiniSearch<{ id: string; title: string; text: string; tags: string; vision: string }>({
+    fields: ['title', 'text', 'tags', 'vision'],
     tokenize,
-    searchOptions: { boost: { title: 3, tags: 2 }, prefix: true, fuzzy: 0.15, combineWith: 'AND', tokenize },
+    searchOptions: { boost: { title: 3, tags: 2, vision: 1.2 }, prefix: true, fuzzy: 0.15, combineWith: 'AND', tokenize },
   });
   const texts = new Map<string, string>();
+  const visions = new Map<string, string>();
   engine.addAll(
     index.live.map((card) => {
-      // Words on the pages behind a card's front are found too.
+      // Words on the pages behind a card's front are found too, plus any recognized photo descriptions/labels/OCR.
       const text = [cardText(index, card), pagesText(index, card)].filter(Boolean).join(' ');
+      const visionText = vision ? cardVisionText(card, vision) : '';
       texts.set(card.id, text);
-      return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' ') };
+      if (visionText) visions.set(card.id, visionText);
+      return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' '), vision: visionText };
     }),
   );
 
@@ -65,7 +87,11 @@ function makeSearch(index: CardIndex): CardSearch {
       if (!query.trim()) return [];
       return engine.search(query).flatMap((r) => {
         const card = index.byId.get(String(r.id));
-        return card ? [{ card, snippet: snippet(texts.get(card.id) ?? '', r.terms) }] : [];
+        if (!card) return [];
+        const body = texts.get(card.id) ?? '';
+        const vis = visions.get(card.id) ?? '';
+        const matchedVision = !!vis && Object.values(r.match).some((fields) => fields.includes('vision')) && !Object.values(r.match).some((fields) => fields.includes('text'));
+        return [{ card, snippet: matchedVision ? `In photo: ${snippet(vis, r.terms)}` : snippet(body, r.terms) }];
       });
     },
   };

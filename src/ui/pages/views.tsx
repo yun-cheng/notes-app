@@ -5,15 +5,17 @@ import { useCards } from '../../state/CardsContext';
 import { CardRow, Empty, Page } from '../components';
 import { BUILTIN_ALL } from '../../domain/chatFolders';
 import { pickFolder, useFolderScope } from '../folderScope';
+import { usePhotoVision } from '../photoVision';
 
 /** How many results the search page draws at first, and adds with each Show more: a word's first letters can find thousands. */
 const SHOWN = 100;
 
 export function SearchPage() {
   const { index, sharedInto } = useCards();
+  const vision = usePhotoVision();
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
-  const engine = useMemo(() => buildSearch(index), [index]);
+  const engine = useMemo(() => buildSearch(index, vision), [index, vision]);
   // Kept to the folder picked above the list of spaces, as the other views across spaces are.
   const scope = useFolderScope();
   const hits = useMemo(() => {
@@ -31,7 +33,7 @@ export function SearchPage() {
         type="search"
         autoFocus
         value={query}
-        placeholder="Search notes, todos and tags"
+        placeholder="Search notes, photos, todos and tags"
         aria-label="Search"
         enterKeyHint="search"
         onChange={(e) => setParams(e.target.value ? { q: e.target.value } : {}, { replace: true })}

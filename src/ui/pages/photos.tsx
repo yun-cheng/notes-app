@@ -4,6 +4,8 @@ import { displayPhotoId, displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { useNavigate, useSearchParams } from 'react-router';
 import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
+import { visionMatches } from '../../domain/photoVision';
+import { buildSearch } from '../../domain/search';
 import { isFiltered } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
 import { patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
@@ -12,7 +14,8 @@ import { reactionCounts } from '../../domain/reactions';
 import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
-import { useServices, useToday } from '../../state/CardsContext';
+import { useServices, useToday, useCards } from '../../state/CardsContext';
+import { usePhotoVision } from '../photoVision';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
 import { useToast } from '../Toast';
@@ -55,6 +58,8 @@ import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
  */
 export function PhotosPage() {
   const { repo, photos } = useServices();
+  const { index } = useCards();
+  const vision = usePhotoVision();
   const may = usePermissions();
   const { said } = useUndo();
   const toast = useToast();
@@ -68,16 +73,31 @@ export function PhotosPage() {
   const spaceTitle = useSpaceTitle(filter, 'Photos');
   const upload = useDirectUpload({ vaultId: filter.vaultId, across: filter.across, tagId: filter.tagId, mode: 'media' });
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const show = mediaShownIn(params);
   const favOnly = favoritesIn(params);
-  // Search, as the journal's: the photos of the entries with the words typed (since 2026-12-05).
-  const search = usePageSearch({ placeholder: 'Search photos' });
+  const initialQuery = params.get('q') ?? undefined;
+  // Search matches entry text/tags AND what Workers AI recognized inside each photo (per-photo on multi-photo notes!).
+  const search = usePageSearch({ placeholder: 'Search photos, things, or text', initial: initialQuery });
+  // Clear a deep-linked `?q=` param once the user closes the search box so it doesn't re-open on filter changes.
+  useEffect(() => {
+    if (!search.field && params.has('q')) {
+      const next = new URLSearchParams(params);
+      next.delete('q');
+      setParams(next, { replace: true });
+    }
+  }, [search.field, params, setParams]);
+  const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index).search(search.words).map((h) => h.card.id)) : null), [index, search.words]);
   const days = useMemo(() => {
     const shown = mediaShowing(found, show, favOnly);
-    const hits = search.found;
-    return hits ? shown.map((d) => ({ ...d, items: d.items.filter((i) => hits.has(i.card.id)) })).filter((d) => d.items.length) : shown;
-  }, [found, show, favOnly, search.found]);
+    if (!search.words) return shown;
+    return shown
+      .map((d) => ({
+        ...d,
+        items: d.items.filter((i) => cardTextHits?.has(i.card.id) || visionMatches(vision.get(i.id), search.words)),
+      }))
+      .filter((d) => d.items.length);
+  }, [found, show, favOnly, search.words, cardTextHits, vision]);
 
   // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory & localStorage).
   const burstCandidates = useMemo(() => (stacksOn ? findBurstCandidates(days) : []), [days, stacksOn]);

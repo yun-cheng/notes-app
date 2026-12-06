@@ -4,6 +4,7 @@ import { isMotion, isOriginal, motionId, originalId, posterId, type PhotoCamera,
 import type { PlacePatch } from '../domain/exifPlace';
 import type { PhotoPlace } from '../domain/photoPlaces';
 import type { PhotoPlaces } from './places';
+import type { PhotoVisionStore } from './vision';
 import { extractMotionVideo } from './motionPhoto';
 import { blankVideoPlace, readVideoMeta } from './videoMeta';
 import type { VideoMeta } from '../domain/videoMeta';
@@ -348,6 +349,7 @@ export class PhotoService {
     }
     this.publish({ pending: this.state.pending + count });
     void this.upload();
+    if (!sealed) this.vision?.enqueue(id, vaultId, shown);
     const place: PhotoPlace = { ...(at ? { lat: at.lat, lng: at.lng } : {}), ...(Object.keys(patches).length ? { patches } : {}) };
     return { id, width: prepared.width, height: prepared.height, facts, ...(Object.keys(place).length ? { place } : {}) };
   }
@@ -373,6 +375,9 @@ export class PhotoService {
 
   /** Where this account's photos were taken, and others' it may see, kept apart from the entries (`PhotoPlaces`). */
   places: PhotoPlaces | null = null;
+
+  /** Recognized descriptions, labels and OCR text for non-encrypted photos (`PhotoVisionStore`). */
+  vision: PhotoVisionStore | null = null;
 
   /**
    * Saves a file of any kind for a card in `vaultId`, as it is, and returns what its block keeps: with a sound's
@@ -414,6 +419,7 @@ export class PhotoService {
       if (prepared) {
         poster = posterId(id);
         await this.keep({ id: poster, vaultId, ...prepared, uploaded: 0, addedAt: at }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
+        if (!sealed) this.vision?.enqueue(id, vaultId, prepared.blob);
         added++;
       }
     }

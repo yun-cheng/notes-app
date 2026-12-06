@@ -1374,6 +1374,14 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__info-sub a { color: #8ab4f8; text-decoration: none; }
 .viewer__info-sub a:hover { text-decoration: underline; }
 .viewer__info-download { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; }
+.viewer__vision { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.viewer__vision-summary { color: rgb(255 255 255 / 80%); line-height: 1.4; }
+.viewer__vision-labels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.viewer__vision-chip { padding: 3px 9px; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(255 255 255 / 9%); color: rgb(255 255 255 / 88%); font: inherit; font-size: 12px; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
+.viewer__vision-chip:hover { background: rgb(255 255 255 / 18%); border-color: rgb(255 255 255 / 36%); }
+.viewer__vision-ocr { margin: 0; padding: 8px 10px; border: 1px solid rgb(255 255 255 / 12%); border-radius: 8px; background: rgb(255 255 255 / 6%); color: rgb(255 255 255 / 86%); font: inherit; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; max-height: 180px; overflow: auto; }
+.vision-scan-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.vision-scan-row .prose-note { margin: 0; }
 @media (min-width: 860px) {
   .viewer__info { top: 0; right: 0; bottom: 0; width: 340px; border-left: 1px solid rgb(255 255 255 / 10%); }
   .viewer--info { padding-right: 340px; box-sizing: border-box; }

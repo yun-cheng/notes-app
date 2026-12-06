@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
-import { clipLength, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
+import { useNavigate } from 'react-router';
+import { clipLength, displayPhotoId, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
 import { pointOf } from '../domain/photoPlaces';
 import type { CardLocation, NoteCard, TodoCard } from '../domain/types';
 import { cameraName } from '../photos/exif';
 import { fileSize } from '../photos/service';
-import { useServices } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { Icon } from './Icon';
 import { useSaveOriginal } from './photoActions';
 import { usePhotoPlaces } from './photoPlaces';
+import { usePhotoVision } from './photoVision';
 import { usePlaceName } from './placeNames';
 import { PlacePicker } from './PlacePicker';
+import { PHOTOS_PATH } from './paths';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
 
@@ -28,6 +31,7 @@ export function PhotoInfo({
   card,
   canEdit = false,
   onClose,
+  onCloseViewer,
 }: {
   id: string;
   facts: PhotoFacts | undefined;
@@ -35,12 +39,18 @@ export function PhotoInfo({
   card?: NoteCard | TodoCard;
   canEdit?: boolean;
   onClose: () => void;
+  onCloseViewer?: () => void;
 }) {
   const saveOriginal = useSaveOriginal();
   const { photos, repo } = useServices();
+  const { vaults } = useCards();
+  const navigate = useNavigate();
   const toast = useToast();
   const { said } = useUndo();
   const known = usePhotoPlaces().get(id);
+  const recognized = usePhotoVision().get(id);
+  const encryptedSpace = !!card && !!vaults.find((v) => v.id === card.vaultId)?.encryption;
+  const [scanning, setScanning] = useState(false);
   const { taken, camera, original } = facts ?? {};
   // Kept apart from the entry (`PhotoPlaces`): its owner's, and the others' where the space shares it.
   const place = pointOf(known?.place) ?? facts?.place;
@@ -60,7 +70,43 @@ export function PhotoInfo({
   useEffect(() => {
     setEditingDate(false);
     setPickingPlace(false);
+    setScanning(false);
   }, [id]);
+
+  const scanTargetId = video ? (video.poster ?? '') : displayPhotoId(id, facts);
+  const canScan = canEdit && !!card && !encryptedSpace && !!photos.vision && !!scanTargetId;
+
+  const scanNow = async (force: boolean) => {
+    if (!canScan || !card || !photos.vision || scanning) return;
+    setScanning(true);
+    try {
+      const blob = await photos.blob(scanTargetId);
+      if (!blob) {
+        toast('Photo is not loaded on this device yet.');
+        return;
+      }
+      const res = await photos.vision.analyze(id, card.vaultId, blob, { force });
+      if (!res.ok) toast(res.message ?? 'Could not scan this photo right now.');
+    } catch {
+      toast('Could not scan this photo right now.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const searchLabel = (label: string) => {
+    onCloseViewer?.();
+    void navigate(`${PHOTOS_PATH}?q=${encodeURIComponent(label)}`);
+  };
+
+  const copyOcr = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Text copied');
+    } catch {
+      toast("Couldn't copy text.");
+    }
+  };
 
   const editableDate = canEdit && !!card;
   // A shared space's place owned by another member stays theirs; the owner or anyone on a photo with no other member's place can edit it.
@@ -272,7 +318,54 @@ export function PhotoInfo({
           </div>
         </div>
       )}
-      {!when && !original && !name && !place && !editableDate && !editablePlace && (
+      {(recognized || canScan || encryptedSpace) && (
+        <div className="viewer__info-row">
+          <Icon name={encryptedSpace ? 'lock' : 'search'} size={18} />
+          <div className="viewer__vision">
+            <div className="viewer__info-line">
+              <span>In this {video ? 'video' : 'photo'}</span>
+              {canScan && (
+                <button type="button" className="viewer__info-action" disabled={scanning} onClick={() => void scanNow(!!recognized)}>
+                  {scanning ? 'Scanning…' : recognized ? 'Rescan' : 'Scan'}
+                </button>
+              )}
+            </div>
+            {encryptedSpace ? (
+              <div className="viewer__info-sub">Encrypted spaces aren’t scanned on the server.</div>
+            ) : recognized ? (
+              <>
+                {recognized.summary && <div className="viewer__info-sub viewer__vision-summary">{recognized.summary}</div>}
+                {recognized.labels.length > 0 && (
+                  <div className="viewer__vision-labels">
+                    {recognized.labels.map((label) => (
+                      <button key={label} type="button" className="viewer__vision-chip" title={`Search photos for "${label}"`} onClick={() => searchLabel(label)}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="viewer__info-sub">Not scanned for search yet.</div>
+            )}
+          </div>
+        </div>
+      )}
+      {recognized?.ocr && (
+        <div className="viewer__info-row">
+          <Icon name="transcript" size={18} />
+          <div className="viewer__vision">
+            <div className="viewer__info-line">
+              <span>Text in {video ? 'video' : 'photo'}</span>
+              <button type="button" className="viewer__info-action" onClick={() => void copyOcr(recognized.ocr)}>
+                Copy
+              </button>
+            </div>
+            <pre className="viewer__vision-ocr">{recognized.ocr}</pre>
+          </div>
+        </div>
+      )}
+      {!when && !original && !name && !place && !editableDate && !editablePlace && !recognized && !canScan && (
         <p className="viewer__info-sub">
           {video ? 'This video says nothing more of itself: it was added before videos kept their details, or its file had none.' : 'This photo says nothing more of itself: it was added before photos kept their details, or its file had none.'}
         </p>

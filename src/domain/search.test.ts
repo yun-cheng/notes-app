@@ -45,3 +45,28 @@ describe('search with locked vaults', () => {
     expect(buildSearch(buildIndex([secret, open])).search('hidden').map((h) => h.card.id)).toEqual(['s']);
   });
 });
+
+describe('search inside photos (vision index)', () => {
+  it('matches photo descriptions, labels and OCR text and surfaces an "In photo:" snippet', () => {
+    const pic = note('p1', '', {
+      content: doc({ type: 'photo', attrs: { id: 'demo-photo-torii' } }),
+    });
+    const vision = new Map([
+      [
+        'demo-photo-torii',
+        {
+          summary: 'Red torii gates lining a quiet hillside path.',
+          labels: ['shrine', 'torii', 'Japan'],
+          ocr: '伏見稲荷大社',
+          updatedAt: 1,
+        },
+      ],
+    ]);
+    const search = buildSearch(buildIndex([pic]), vision);
+    const byScene = search.search('torii');
+    expect(byScene.map((h) => h.card.id)).toEqual(['p1']);
+    expect(byScene[0].snippet).toMatch(/^In photo: /);
+    expect(search.search('伏見').map((h) => h.card.id)).toEqual(['p1']);
+    expect(search.search('beach')).toEqual([]);
+  });
+});

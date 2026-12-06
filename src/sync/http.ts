@@ -5,6 +5,7 @@ import type { StoredAttachment } from '../domain/attachments';
 import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
 import type { PlaceRow, PlacesApi } from '../photos/places';
+import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
 import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChange, DraftsResponse, LinkPreview, PullResponse, PushResponse, RecentVersionsResponse, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
@@ -271,6 +272,26 @@ export const placesApi: PlacesApi = {
   list: async () => (await request<{ places: PlaceRow[] }>('/photo-places')).places,
   put: async (photoId, vault, data) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'PUT', body: JSON.stringify({ vault, data }) })),
   remove: async (photoId) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
+};
+
+/** What Workers AI recognized inside non-encrypted photos (`PhotoVisionStore`): descriptions, labels and OCR text. */
+export const visionApi: VisionApi = {
+  list: async () => (await request<{ items: VisionRow[] }>('/photo-vision')).items,
+  analyze: async (photoId, vaultId, blob, force = false): Promise<VisionAnalyzeResult> => {
+    const query = `vault=${encodeURIComponent(vaultId)}${force ? '&force=1' : ''}`;
+    const res = await rawRequest(`/photo-vision/${encodeURIComponent(photoId)}?${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'image/jpeg' },
+      body: blob,
+    });
+    if (res.ok) return { ok: true, row: (await res.json()) as VisionRow };
+    const message = ((await res.json().catch(() => ({}))) as { error?: string }).error;
+    if (res.status === 429) return { ok: false, reason: 'limited', message };
+    if (res.status === 501) return { ok: false, reason: 'unavailable', message };
+    if (res.status === 403) return { ok: false, reason: 'encrypted', message };
+    return { ok: false, reason: 'error', message };
+  },
+  remove: async (photoId) => void (await request<unknown>(`/photo-vision/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
 };
 
 /** Every photo and file in this account's vaults, as the server keeps them, the Trash's too. */

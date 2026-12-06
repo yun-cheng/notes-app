@@ -13,7 +13,7 @@ import { CardRepository, isSealed } from '../storage/repository';
 import { SyncEngine, type SyncStatus } from '../sync/engine';
 import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
-import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, placesApi, sendDrafts } from '../sync/http';
+import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, placesApi, sendDrafts, visionApi } from '../sync/http';
 import { AttachmentKeeper } from '../photos/keeper';
 import { reminderOf } from '../domain/reminders';
 import { sealReminders } from '../reminders/sealed';
@@ -24,6 +24,7 @@ import { resealVaults, type ResealLeft } from '../photos/reseal';
 import { Keyring } from '../crypto/keyring';
 import { decryptPayload, encryptPayload, unlockWithPin } from '../crypto/vaultKeys';
 import { PhotoPlaces } from '../photos/places';
+import { PhotoVisionStore } from '../photos/vision';
 import { forgetTranslations, keepTranslationsIn } from '../ui/translate';
 import { Drafts, forgetDrafts } from './drafts';
 import { sealComments } from './sealedComments';
@@ -99,6 +100,13 @@ function openAccount(accountId: string) {
   });
   photos.places = places;
   photos.restore = places.restore;
+  const vision = new PhotoVisionStore(
+    visionApi,
+    { get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) },
+    (vaultId) => keyring.isEncrypted(vaultId),
+    () => getDisplayPrefs().photoSearch === 'on',
+  );
+  photos.vision = vision;
   // The server's list says which are sealed, so a sealed video is known without fetching its start.
   const listed = async () => {
     const stored = await listAttachments();
@@ -288,6 +296,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       if (state === 'idle' && !pending && lastSyncedAt) {
         void attachments.sweep();
         void photos.places?.load();
+        void photos.vision?.load();
       }
     });
   }, [attachments, engine, repo, keyring, photos]);
@@ -497,6 +506,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         stopSync = engine.start();
         stopPhotos = photos.start();
         stopLive = live.start();
+        void photos.vision?.loadCached();
       })
       .catch((e: unknown) => setError(String(e)));
     void navigator.storage?.persist?.();
@@ -513,6 +523,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       keyring.setVaults(list);
       // Which share where photos were taken, for photos added to them (`addPhoto`) and copied (`resealVaults`).
       photos.places?.setShares(new Map(list.map((v) => [v.id, !!v.chat?.sharePlaces])));
+      for (const v of list) if (v.encryption) photos.vision?.purgeVault(v.id);
       // Every sync stores the list again: the same one keeps its identity, so what reads it doesn't redraw.
       const sorted = sortVaults(list);
       setVaults((was) => (was && JSON.stringify(was) === JSON.stringify(sorted) ? was : sorted));

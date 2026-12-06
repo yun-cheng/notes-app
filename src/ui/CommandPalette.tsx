@@ -7,6 +7,7 @@ import { repeatLabel } from '../domain/repeat';
 import { parseEntry } from '../domain/entry';
 import { sortVaults } from '../domain/locks';
 import { buildSearch } from '../domain/search';
+import { usePhotoVision } from './photoVision';
 import { CONTAINS_LABEL, SORT_LABEL, STATUS_LABEL, TYPE_LABEL, WHEN_LABEL, type Contains, type EntryType, type BaseSort, type StreamFilter, type TodoStatus } from '../domain/stream';
 import type { Card } from '../domain/types';
 import { useCards, useToday } from '../state/CardsContext';
@@ -55,6 +56,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
   const { index, vaults, locked, locks } = useCards();
+  const vision = usePhotoVision();
   const today = useToday();
   const navigate = useNavigate();
   const location = useLocation();
@@ -69,7 +71,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
   const list = useRef<HTMLDivElement>(null);
   // Built once something is typed that could find entries: opening the box for a command needn't wait for it.
   const searching = !!query.trim() && !query.trimStart().startsWith('/');
-  const engine = useMemo(() => (searching ? buildSearch(index) : null), [index, searching]);
+  const engine = useMemo(() => (searching ? buildSearch(index, vision) : null), [index, vision, searching]);
 
   const viewOnly = useViewOnly();
   const sidebarHidden = useSidebarHidden();

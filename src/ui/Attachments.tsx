@@ -551,7 +551,7 @@ export function PhotoViewer({
           ×
         </button>
       </div>
-      {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} />}
+      {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} onCloseViewer={onClose} />}
       {editing && currentId && currentCard && !video && <PhotoEditor id={currentId} facts={shown} card={currentCard} onClose={() => setEditing(false)} />}
       {menu && currentId && <PhotoMenu id={displayId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
     </div>

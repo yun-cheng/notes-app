@@ -1,9 +1,15 @@
-import { Section } from './components';
+import { useMemo } from 'react';
+import { canWriteIn } from '../domain/access';
+import { displayPhotoId, mediaItems } from '../domain/content';
+import { onEveryPage } from '../domain/library';
 import type { RailSpacingChoice } from '../domain/rail';
+import { useCards, useServices } from '../state/CardsContext';
+import { Section } from './components';
 import {
   LINK_STYLES,
   LOCK_AFTERS,
   MAP_STYLES,
+  PHOTO_SEARCH,
   PHOTO_STACKS,
   PHOTO_STYLES,
   RAIL_SPACINGS,
@@ -15,12 +21,14 @@ import {
   type LinkStyle,
   type LockAfter,
   type MapStylePref,
+  type PhotoSearchPref,
   type PhotoStacksPref,
   type PhotoStyle,
   type TextSize,
   type Theme,
   type WeekStart,
 } from './displayPrefs';
+import { usePhotoVision, usePhotoVisionProgress } from './photoVision';
 
 /** Settings, Appearance: the theme and text size, the journal's previews and rail, photo stacks, map style and the calendar's weeks. */
 export function LookSection() {
@@ -39,6 +47,11 @@ export function LookSection() {
         <p className="prose-note">
           Automatically group similar shots taken close together into a single tile on the Photos page, showing the top pick first.
         </p>
+        <Choice label="Search inside photos" options={PHOTO_SEARCH} value={prefs.photoSearch} onPick={(photoSearch: PhotoSearchPref) => setDisplayPrefs({ photoSearch })} />
+        <p className="prose-note">
+          Recognize things, scenes and text (OCR) inside photos in non-encrypted spaces so search finds them offline. Encrypted spaces are never sent to the server.
+        </p>
+        <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
       </Section>
       <Section title="Map">
         <div className="field-row">
@@ -61,6 +74,63 @@ export function LookSection() {
         <Choice label="Weeks start on" options={WEEK_STARTS} value={prefs.weekStart} onPick={(weekStart: WeekStart) => setDisplayPrefs({ weekStart })} />
       </Section>
     </>
+  );
+}
+
+/** Settings → Appearance → Photos: live photo vision index count and manual backfill trigger for older photos. */
+function PhotoSearchStatus({ enabled }: { enabled: boolean }) {
+  const { index, vaults, locked } = useCards();
+  const { photos } = useServices();
+  const vision = usePhotoVision();
+  const progress = usePhotoVisionProgress();
+
+  const eligible = useMemo(() => {
+    const writableOpen = new Set(vaults.filter((v) => !v.encryption && canWriteIn(v, locked)).map((v) => v.id));
+    const seen = new Set<string>();
+    const out: { id: string; displayId: string; vaultId: string }[] = [];
+    for (const card of index.live) {
+      if (card.type === 'tag' || !writableOpen.has(card.vaultId)) continue;
+      for (const m of onEveryPage(card, mediaItems)) {
+        if (seen.has(m.id)) continue;
+        const displayId = m.video ? (m.video.poster ?? '') : displayPhotoId(m.id, m.facts);
+        if (!displayId) continue;
+        seen.add(m.id);
+        out.push({ id: m.id, displayId, vaultId: card.vaultId });
+      }
+    }
+    return out;
+  }, [index, vaults, locked]);
+
+  if (!eligible.length) return null;
+  const indexed = eligible.filter((item) => vision.has(item.id)).length;
+  const missing = eligible.length - indexed;
+
+  return (
+    <div className="vision-scan-row">
+      <span className="prose-note">
+        {progress.running
+          ? `Scanning ${progress.done} of ${progress.total} photos…`
+          : `${indexed.toLocaleString()} of ${eligible.length.toLocaleString()} photos indexed`}
+      </span>
+      {progress.running ? (
+        <button type="button" className="btn" onClick={() => photos.vision?.stopScan()}>
+          Stop
+        </button>
+      ) : (
+        enabled &&
+        missing > 0 && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void photos.vision?.scanMissing(eligible, (displayId) => photos.blob(displayId))}
+          >
+            Scan older photos ({missing.toLocaleString()})
+          </button>
+        )
+      )}
+      {progress.limited && <p className="prose-note">Daily scan limit reached — more will resume tomorrow.</p>}
+      {progress.unavailable && <p className="prose-note">Photo search indexing isn’t set up on this server yet.</p>}
+    </div>
   );
 }
 

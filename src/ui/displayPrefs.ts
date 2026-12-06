@@ -10,6 +10,7 @@ export type WeekStart = 'auto' | 'sunday' | 'monday';
 export type LockAfter = '1' | '5' | '15' | 'leave';
 export type AddPlace = 'off' | 'on';
 export type PhotoStacksPref = 'on' | 'off';
+export type PhotoSearchPref = 'on' | 'off';
 export type MapStylePref = 'auto' | 'bright' | 'liberty' | 'positron' | 'fiord' | 'dark';
 
 export interface DisplayPrefs {
@@ -29,6 +30,8 @@ export interface DisplayPrefs {
   addPlace: AddPlace;
   /** Whether similar photos taken close together automatically collapse into Photo Stacks on the Photos page. */
   photoStacks: PhotoStacksPref;
+  /** Whether photos in non-encrypted spaces are automatically indexed for objects, scenes and text (OCR) search. */
+  photoSearch: PhotoSearchPref;
   /** Map tile theme: follows the app theme (Bright / Night blue) or uses a chosen OpenFreeMap style. */
   mapStyle: MapStylePref;
 }
@@ -42,6 +45,7 @@ export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language',
 export const LOCK_AFTERS: Record<LockAfter, string> = { '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
 export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
 export const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
+export const PHOTO_SEARCH: Record<PhotoSearchPref, string> = { on: 'On', off: 'Off' };
 export const MAP_STYLES: Record<MapStylePref, string> = {
   auto: 'Match app',
   bright: 'Bright',
@@ -52,7 +56,7 @@ export const MAP_STYLES: Record<MapStylePref, string> = {
 };
 
 const KEY = 'notes-app:display';
-const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on', mapStyle: 'auto' };
+const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on', photoSearch: 'on', mapStyle: 'auto' };
 
 /** One stored choice, if it's one of `options`, else the default. */
 function pick<T extends string>(raw: unknown, options: Record<T, string>, fallback: T): T {
@@ -73,6 +77,7 @@ function read(): DisplayPrefs {
       lockAfter: pick(raw.lockAfter, LOCK_AFTERS, DEFAULTS.lockAfter),
       addPlace: pick(raw.addPlace, ADD_PLACES, DEFAULTS.addPlace),
       photoStacks: pick(raw.photoStacks, PHOTO_STACKS, DEFAULTS.photoStacks),
+      photoSearch: pick(raw.photoSearch, PHOTO_SEARCH, DEFAULTS.photoSearch),
       mapStyle: pick(raw.mapStyle, MAP_STYLES, DEFAULTS.mapStyle),
     };
   } catch {

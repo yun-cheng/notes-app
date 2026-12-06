@@ -1038,6 +1038,40 @@ export async function seed() {
     ),
     `UPDATE attachments SET added_by = owner_id WHERE id LIKE 'demo-%' AND added_by IS NULL`,
   ]);
+  // Search inside photos (since 2026-12-07): seed realistic scene descriptions, labels and OCR text for the demo's
+  // main non-encrypted photos (never for the encrypted Diary vault), leaving older history shots unindexed so Settings
+  // can also show the "Scan older photos" backfill state.
+  const demoVision: [string, string, string, string[], string][] = [
+    ['demo-photo-torii', personal, 'Red vermilion torii gates lining a quiet hillside path at Fushimi Inari shrine.', ['torii gate', 'shrine', 'red', 'pathway', 'Japan', 'travel', 'architecture'], '伏見稲荷大社'],
+    ['demo-photo-torii--1', cameraRoll.id, 'Red vermilion torii gates lining a quiet hillside path at Fushimi Inari shrine.', ['torii gate', 'shrine', 'red', 'pathway', 'Japan', 'travel'], '伏見稲荷大社'],
+    ['demo-photo-station', personal, 'Train platform and overhead sign inside Kyoto Station in the evening.', ['train station', 'platform', 'sign', 'Japan', 'travel', 'transit'], '京都駅\nPlatform 2 · Shinkansen'],
+    ['demo-photo-map', personal, 'Hand-drawn walking map showing the route from the hotel to the train station.', ['map', 'diagram', 'route', 'directions', 'document'], 'Hotel -> Kyoto Station\n10 min walk · Karasuma St'],
+    ['demo-photo-coast-sunset', family.id, 'Golden sunset reflecting across calm ocean water along the coast.', ['sunset', 'ocean', 'beach', 'sea', 'golden hour', 'coast', 'horizon'], ''],
+    ['demo-photo-coast-pier', family.id, 'Illuminated wooden pier extending into dark water under a bright full moon.', ['pier', 'night', 'moon', 'ocean', 'lights', 'coast'], ''],
+    ['demo-photo-coast-panorama', personal, 'Wide panoramic view of a sandy beach stretching along the coastline.', ['beach', 'panorama', 'coast', 'sand', 'ocean'], ''],
+    ['demo-photo-coast-lighthouse', personal, 'White coastal lighthouse standing on a grassy headland above the sea.', ['lighthouse', 'coast', 'ocean', 'landmark', 'travel'], ''],
+    ['demo-photo-coast-umbrella', personal, 'Colorful beach umbrella pitched in the sand dunes overlooking the waves.', ['umbrella', 'beach', 'dunes', 'summer', 'coast'], ''],
+    ['demo-file-waves', cameraRoll.id, 'Ocean waves rolling gently onto the sandy shoreline at sunset.', ['waves', 'ocean', 'beach', 'sunset', 'water', 'coast'], ''],
+    ['demo-photo-curry', personal, 'Steaming bowl of homemade chickpea and spinach curry served warm.', ['curry', 'food', 'bowl', 'dinner', 'homemade', 'recipe'], ''],
+    ['demo-photo-beach-family', cameraRoll.id, 'Family standing together on a sunny sandy beach by the water.', ['beach', 'family', 'sunny', 'ocean', 'people', 'vacation'], ''],
+    ['demo-photo-skyline', cameraRoll.id, 'City skyline glowing with warm evening lights reflected in the river.', ['skyline', 'city', 'river', 'dusk', 'lights', 'buildings'], ''],
+    ['demo-photo-whiteboard', personal, 'Office whiteboard covered in Q4 product launch milestones and sticky notes.', ['whiteboard', 'office', 'notes', 'diagram', 'planning', 'work'], 'Q4 Launch Board\n1. Sync load test 3x\n2. Help center docs\n3. 10% rollout'],
+    ['demo-photo-garden', personal, 'Ripe red tomatoes growing on leafy green vines in a backyard garden.', ['tomatoes', 'garden', 'vegetables', 'plants', 'red', 'harvest'], ''],
+    ['demo-photo-snow', cameraRoll.id, 'Quiet street blanketed in fresh white snow under glowing evening streetlights.', ['snow', 'winter', 'street', 'night', 'weather'], ''],
+    ['demo-photo-cake', cameraRoll.id, 'Homemade birthday cake topped with five lit candles.', ['birthday cake', 'candles', 'dessert', 'celebration', 'food', 'baking'], ''],
+    ['demo-photo-wireframe', personal, 'Hand-drawn UI wireframe sketch of the app sidebar and main layout.', ['wireframe', 'sketch', 'design', 'UI', 'notebook', 'document'], 'First Screen Sketch\nSidebar · Filter Bar · Composer'],
+    ['demo-photo-lake-1', cameraRoll.id, 'Calm alpine lake framed by dark mountain peaks beneath a clear sky.', ['lake', 'mountains', 'nature', 'water', 'landscape', 'hiking'], ''],
+    ['demo-photo-lake-2', cameraRoll.id, 'Calm alpine lake framed by dark mountain peaks beneath a clear sky.', ['lake', 'mountains', 'nature', 'water', 'landscape', 'hiking'], ''],
+    ['demo-photo-lake-3', cameraRoll.id, 'Calm alpine lake framed by dark mountain peaks beneath a clear sky.', ['lake', 'mountains', 'nature', 'water', 'landscape', 'hiking'], ''],
+    ['demo-photo-lake-retake', family.id, 'Mountain lake view reflecting tall peaks along the shoreline.', ['lake', 'mountains', 'nature', 'reflection', 'water', 'trip'], ''],
+  ];
+  runSql([
+    `DELETE FROM photo_vision WHERE photo_id LIKE 'demo-%'`,
+    ...demoVision.map(
+      ([photoId, vaultId, summary, labels, ocr]) =>
+        `INSERT OR REPLACE INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (${[photoId, vaultId, summary, JSON.stringify(labels), ocr].map(sql).join(', ')}, ${Date.now()})`,
+    ),
+  ]);
   await call(DEMO, `/vaults/${family.id}`, { chat: { ...(family.chat ?? {}), sharePlaces: true } }, 'PATCH');
 
   // Drafts, left as if typed on another device: one in the journal box when it shows #travel, and a reply under

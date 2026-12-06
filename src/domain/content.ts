@@ -456,6 +456,14 @@ export interface PhotoOriginal {
   height: number | null;
 }
 
+/** Companion motion video clip of a Live Photo or Android Motion Photo (since 2026-12-06). */
+export interface PhotoMotion {
+  id: string;
+  mime: string;
+  size: number;
+  duration?: number | null;
+}
+
 /** What the camera said of how a photo was taken, as much as it said. */
 export interface PhotoCamera {
   make?: string;
@@ -488,6 +496,8 @@ export interface PhotoFacts {
   /** Original unedited display dimensions so reverting restores the exact aspect ratio. */
   baseWidth?: number | null;
   baseHeight?: number | null;
+  /** Companion motion clip for a Live Photo or Motion Photo (since 2026-12-06). */
+  motion?: PhotoMotion;
 }
 
 /** The attachment ID of a photo's original file (`PhotoOriginal`). */
@@ -498,6 +508,12 @@ export const photoOf = (originalId: string) => originalId.replace(/-original$/, 
 
 /** Whether an attachment is a photo's original (`originalId`), which goes where its photo goes. */
 export const isOriginal = (id: string) => id.endsWith('-original');
+
+/** The attachment ID of a Live Photo / Motion Photo's companion video clip (`PhotoMotion`). */
+export const motionId = (photoId: string) => `${photoId}-motion`;
+
+/** Whether an attachment is a photo's Live/motion video clip (`motionId`), which goes where its photo goes. */
+export const isMotion = (id: string) => id.endsWith('-motion');
 
 const TAKEN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?$/;
 const text = (v: unknown, max = 120) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -531,6 +547,15 @@ export function photoFacts(attrs: Record<string, unknown> | undefined): PhotoFac
     facts.baseWidth = bw;
     facts.baseHeight = bh;
   }
+  const m = attrs.motion as Record<string, unknown> | null | undefined;
+  if (m && typeof m.id === 'string' && m.id && typeof m.size === 'number' && m.size > 0) {
+    facts.motion = {
+      id: m.id,
+      mime: text(m.mime, 100) ?? 'video/mp4',
+      size: m.size,
+      ...(positive(m.duration) ? { duration: positive(m.duration) } : {}),
+    };
+  }
   return facts;
 }
 
@@ -544,6 +569,17 @@ export function photoEditedIds(content: JSONNode): string[] {
     if (n.type !== 'photo') return;
     const { edited } = photoFacts(n.attrs);
     if (edited) found.push(edited);
+  });
+  return found;
+}
+
+/** The companion motion video clips of Live/Motion photos in the body, in order. */
+export function photoMotions(content: JSONNode): PhotoMotion[] {
+  const found: PhotoMotion[] = [];
+  walk(content, (n) => {
+    if (n.type !== 'photo') return;
+    const { motion } = photoFacts(n.attrs);
+    if (motion) found.push(motion);
   });
   return found;
 }

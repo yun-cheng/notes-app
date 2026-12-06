@@ -7,6 +7,7 @@ import { NodeSelection } from '@tiptap/pm/state';
 import type { JSONNode } from '../../domain/types';
 import { picturesInHtml } from '../../photos/pasted';
 import { isHeicFile } from '../../photos/heic';
+import { pairLivePhotoFiles } from '../../photos/motionPhoto';
 import { isRawFile, RAW_ACCEPT } from '../../photos/raw';
 import { isVideoFile } from '../../photos/video';
 import { isAudioFile, probeAudio } from '../../photos/audio';
@@ -50,10 +51,10 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
   const navigate = useNavigate();
   const picker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
-  const photo = (picture: () => Promise<Blob>): Adding => async () => {
+  const photo = (picture: () => Promise<Blob>, motionVideo?: File): Adding => async () => {
     // Where it was taken is kept apart from the entry, for whoever added it, and the others where the space shares it.
     const vault = vaultId()!;
-    const { id, width, height, facts, place } = await photos.addPhoto(await picture(), vault, { sharePlaces: !!photos.places?.sharesPlaces(vault) });
+    const { id, width, height, facts, place } = await photos.addPhoto(await picture(), vault, { sharePlaces: !!photos.places?.sharesPlaces(vault), motionVideo });
     if (place) await photos.places?.put(id, vault, place);
     return { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
   };
@@ -122,12 +123,12 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     if (recorded && canChangeInTheOpen(vaults.find((v) => v.id === vaultId()))) recordedHere.set(attrs.id, facts.samples);
     return { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
   };
-  /** Pictures as photos, videos and sounds to play where they are, and any other file as it is, in the order given. */
+  /** Pictures as photos (pairing Apple Live Photo still + MOV), videos and sounds to play where they are, and any other file as it is, in the order given. */
   const add = (files: File[], at?: number) =>
     addAll(
-      files.map((file) =>
+      pairLivePhotoFiles(files).map(({ file, motionVideo }) =>
         isPicture(file)
-          ? photo(async () => file)
+          ? photo(async () => file, motionVideo)
           : isVideoFile(file)
             ? async () => {
                 // Where it was shot goes to its owner's record, as a photo's does, not in its block.

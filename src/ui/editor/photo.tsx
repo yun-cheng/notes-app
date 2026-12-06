@@ -106,6 +106,7 @@ export const Photo = Node.create({
       edited: { default: null, parseHTML: (el) => el.getAttribute('data-edited') },
       baseWidth: { default: null, parseHTML: (el) => Number(el.getAttribute('data-base-width')) || null },
       baseHeight: { default: null, parseHTML: (el) => Number(el.getAttribute('data-base-height')) || null },
+      motion: { default: null, parseHTML: (el) => json(el.getAttribute('data-motion')) },
     };
   },
 
@@ -129,6 +130,7 @@ export const Photo = Node.create({
         ...(a.edit ? { 'data-edit': JSON.stringify(a.edit) } : {}),
         ...(a.edited ? { 'data-edited': String(a.edited) } : {}),
         ...(a.baseWidth && a.baseHeight ? { 'data-base-width': String(a.baseWidth), 'data-base-height': String(a.baseHeight) } : {}),
+        ...(a.motion ? { 'data-motion': JSON.stringify(a.motion) } : {}),
       },
     ];
   },

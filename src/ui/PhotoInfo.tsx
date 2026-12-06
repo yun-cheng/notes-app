@@ -216,6 +216,17 @@ export function PhotoInfo({
           </div>
         </div>
       )}
+      {facts?.motion && (
+        <div className="viewer__info-row">
+          <Icon name="live" size={18} />
+          <div>
+            <div>Live Photo</div>
+            <div className="viewer__info-sub">
+              {[facts.motion.duration ? clipLength(facts.motion.duration) : null, fileSize(facts.motion.size)].filter(Boolean).join(' · ')}
+            </div>
+          </div>
+        </div>
+      )}
       {original && (
         <div className="viewer__info-row">
           <Icon name="image" size={18} />

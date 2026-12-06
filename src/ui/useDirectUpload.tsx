@@ -5,6 +5,7 @@ import { count as plural } from '../domain/plural';
 import type { JSONNode, MediaKind } from '../domain/types';
 import { isAudioFile, probeAudio } from '../photos/audio';
 import { isHeicFile } from '../photos/heic';
+import { pairLivePhotoFiles } from '../photos/motionPhoto';
 import { isRawFile, RAW_ACCEPT } from '../photos/raw';
 import { fileProblem } from '../photos/service';
 import { isVideoFile } from '../photos/video';
@@ -63,30 +64,30 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
 
   const addFiles = async (rawFiles: File[]) => {
     if (!canUpload || !vault || !rawFiles.length) return;
-    const files = mode === 'media' ? rawFiles.filter((f) => isPicture(f) || isVideoFile(f)) : rawFiles;
-    if (!files.length) {
+    const paired = mode === 'media' ? pairLivePhotoFiles(rawFiles).filter(({ file }) => isPicture(file) || isVideoFile(file)) : rawFiles.map((file) => ({ file, motionVideo: undefined }));
+    if (!paired.length) {
       toast('Only photos and videos can be added here.');
       return;
     }
 
     const sharePlaces = !!photos.places?.sharesPlaces(vault.id);
-    const visualCount = mode === 'media' ? files.length : 0;
+    const visualCount = mode === 'media' ? paired.length : 0;
     const batch = visualCount > 1 ? crypto.randomUUID() : null;
     const tagIds = tagId ? [tagId] : [];
     const action = repo.action();
     let saved = 0;
     let photoCount = 0;
     let videoCount = 0;
-    setProgress({ done: 0, total: files.length });
+    setProgress({ done: 0, total: paired.length });
 
     try {
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
+      for (let i = 0; i < paired.length; i++) {
+        const { file, motionVideo } = paired[i];
         try {
           let media: MediaKind;
           let node: JSONNode;
           if (mode === 'media' && isPicture(file)) {
-            const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces });
+            const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces, motionVideo });
             if (place) await photos.places?.put(id, vault.id, place);
             media = 'photo';
             node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
@@ -122,7 +123,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
           console.error('Direct upload failed', err, (err as { inner?: unknown })?.inner);
           toast(err instanceof Error ? err.message : `Couldn't add ${file.name}.`);
         }
-        setProgress({ done: i + 1, total: files.length });
+        setProgress({ done: i + 1, total: paired.length });
       }
     } finally {
       setProgress(null);

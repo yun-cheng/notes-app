@@ -16,7 +16,7 @@ import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
-import { Attachments, factsIn, PhotoViewer, videosIn } from './Attachments';
+import { Attachments, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
@@ -838,6 +838,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           onClick={onActivate}
         >
           {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} ratio={item.ratio} />}
+          {!isVid && item.facts?.motion && <LiveBadge />}
           {isVid && <VideoMark duration={payload.file.duration} />}
         </button>
         <div className="media-bubble__foot">
@@ -1019,6 +1020,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
             }}
           >
             {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={displayPhotoId(entry.media.id, entry.media.facts)} />}
+            {!entry.video && entry.media.facts?.motion && !(i === MAX_COLLAGE - 1 && extra > 0) && <LiveBadge />}
             {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
             {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
           </button>

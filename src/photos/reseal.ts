@@ -1,7 +1,7 @@
 import type { SealedFacts } from '../crypto/attachmentSeal';
 import type { PlacePatch } from '../domain/exifPlace';
 import type { StoredAttachment } from '../domain/attachments';
-import { fileAttachments, isVideo, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoOriginal } from '../domain/content';
+import { fileAttachments, isVideo, motionId, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoMotion, type PhotoOriginal } from '../domain/content';
 import type { Card, JSONNode } from '../domain/types';
 import type { CardPatch } from '../storage/journal';
 import type { PhotoRecord } from './types';
@@ -38,9 +38,10 @@ export interface ResealDeps {
  * The photos and files the vault's cards hold, each once: a file with what its block says of it, a photo with
  * nothing; and each photo's original, by the photo's ID.
  */
-function heldIn(cards: Card[]): { held: Map<string, FileInfo | null>; originals: Map<string, PhotoOriginal> } {
+function heldIn(cards: Card[]): { held: Map<string, FileInfo | null>; originals: Map<string, PhotoOriginal>; motions: Map<string, PhotoMotion> } {
   const held = new Map<string, FileInfo | null>();
   const originals = new Map<string, PhotoOriginal>();
+  const motions = new Map<string, PhotoMotion>();
   for (const card of cards) {
     if (card.type === 'tag') continue;
     for (const page of [card.content, ...storedPages(card)]) {
@@ -50,11 +51,12 @@ function heldIn(cards: Card[]): { held: Map<string, FileInfo | null>; originals:
         if (n.type !== 'photo' || typeof n.attrs?.id !== 'string') return;
         const facts = photoFacts(n.attrs);
         if (facts.original && !originals.has(n.attrs.id)) originals.set(n.attrs.id, facts.original);
+        if (facts.motion && !motions.has(n.attrs.id)) motions.set(n.attrs.id, facts.motion);
         if (facts.edited && !held.has(facts.edited)) held.set(facts.edited, null);
       });
     }
   }
-  return { held, originals };
+  return { held, originals, motions };
 }
 
 /** A document with each photo and file in `renamed` holding its copy instead; a still that couldn't be copied (null) is dropped. */
@@ -73,6 +75,11 @@ export function withCopies(doc: JSONNode, renamed: ReadonlyMap<string, string | 
     if (original && typeof original.id === 'string' && renamed.has(original.id)) {
       const to = renamed.get(original.id);
       n.attrs = { ...n.attrs, original: to ? { ...original, id: to } : null };
+    }
+    const motion = n.type === 'photo' ? (n.attrs.motion as { id?: unknown } | null | undefined) : null;
+    if (motion && typeof motion.id === 'string' && renamed.has(motion.id)) {
+      const to = renamed.get(motion.id);
+      n.attrs = { ...n.attrs, motion: to ? { ...motion, id: to } : null };
     }
   });
   return copy;
@@ -107,17 +114,17 @@ export async function resealVaults(deps: ResealDeps, vaults: { vaultId: string; 
   let stored: Map<string, StoredAttachment> | null = null;
   for (const { vaultId, seal } of vaults) {
     const cards = all.filter((c) => c.vaultId === vaultId);
-    const { held, originals } = heldIn(cards);
+    const { held, originals, motions } = heldIn(cards);
     if (!held.size) continue;
     stored ??= new Map((await deps.stored()).map((a) => [a.id, a]));
-    const done = await resealOne(deps, cards, held, originals, stored, vaultId, seal);
+    const done = await resealOne(deps, cards, held, originals, motions, stored, vaultId, seal);
     left.failed += done.failed;
     left.unknown += done.unknown;
   }
   return left;
 }
 
-async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, FileInfo | null>, originals: ReadonlyMap<string, PhotoOriginal>, stored: ReadonlyMap<string, StoredAttachment>, vaultId: string, seal: boolean): Promise<ResealLeft> {
+async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, FileInfo | null>, originals: ReadonlyMap<string, PhotoOriginal>, motions: ReadonlyMap<string, PhotoMotion>, stored: ReadonlyMap<string, StoredAttachment>, vaultId: string, seal: boolean): Promise<ResealLeft> {
   /** Whether it needs copying; null when that can't be told now. */
   const wrong = async (id: string): Promise<boolean | null> => {
     const local = await deps.local(id);
@@ -156,6 +163,13 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
       const got = await deps.copyAs(original.id, originalId(by), vaultId, seal, facts, seal && !deps.sharesPlaces?.(vaultId));
       renamed.set(original.id, got ? originalId(by) : null);
       if (Array.isArray(got) && got.length) patches[originalId(by)] = got;
+    }
+    const motion = file ? undefined : motions.get(id);
+    if (motion) {
+      const mFacts = { file: true, mime: motion.mime, duration: motion.duration ?? null };
+      const got = await deps.copyAs(motion.id, motionId(by), vaultId, seal, mFacts, seal && !deps.sharesPlaces?.(vaultId) ? 'video' : undefined);
+      renamed.set(motion.id, got ? motionId(by) : null);
+      if (Array.isArray(got) && got.length) patches[motionId(by)] = got;
     }
   }
   if (!renamed.size) return left;

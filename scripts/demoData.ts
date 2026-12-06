@@ -820,7 +820,8 @@ export async function seed() {
   });
   // Pure media entries (since 2026-12-06): a 3-photo collage batch in Family, pure voice & file in Personal,
   // and pure photo/video entries in Camera roll (which opens on Photos layout by default).
-  note('demo-family-collage-1', ago(22), doc(photo('coast-sunset', 'Sunset along the coast'), p('Weekend drive along the coast')), [], '', family.id, {
+  const coastSunset = photo('coast-sunset', 'Sunset along the coast');
+  note('demo-family-collage-1', ago(22), doc({ ...coastSunset, attrs: { ...coastSunset.attrs, favorite: true } }, p('Weekend drive along the coast')), [], '', family.id, {
     author: demoAuthor,
     media: 'photo',
     batch: 'demo-batch-coast',
@@ -840,9 +841,19 @@ export async function seed() {
   note('demo-cam-1', at(5, 16, 20), doc(photo('garden', 'Morning light in the garden')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-2', at(4, 18, 45), doc(photo('skyline', 'Evening skyline')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-3', at(3, 11, 10), doc(photo('snow', 'Fresh snow on the trail')), [], '', cameraRoll.id, { media: 'photo' });
-  note('demo-cam-4', at(2, 15, 30), doc(photo('beach-family', 'Afternoon at the beach'), p('Sunny afternoon by the water')), [], '', cameraRoll.id, { media: 'photo' });
+  const beachPhoto = photo('beach-family', 'Afternoon at the beach');
+  const cakePhoto = photo('cake', 'Freshly baked cake');
+  note('demo-cam-4', at(2, 15, 30), doc({
+    ...beachPhoto,
+    attrs: {
+      ...beachPhoto.attrs,
+      favorite: true,
+      taken: `${toDateKey(new Date(at(2, 15, 30)))}T15:30:00+08:00`,
+      motion: { id: 'demo-photo-beach-family-motion', mime: 'video/mp4', size: statSync('scripts/demoFiles/waves.mp4').size, duration: 6 },
+    },
+  }, p('Sunny afternoon by the water')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-5', at(1, 17, 15), doc(video('waves', 960, 540)), [], '', cameraRoll.id, { media: 'video' });
-  note('demo-cam-6', ago(50), doc(photo('cake', 'Freshly baked cake'), p('Weekend bake')), [], '', cameraRoll.id, { media: 'photo' });
+  note('demo-cam-6', ago(50), doc({ ...cakePhoto, attrs: { ...cakePhoto.attrs, favorite: true } }, p('Weekend bake')), [], '', cameraRoll.id, { media: 'photo' });
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.

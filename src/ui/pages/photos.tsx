@@ -12,7 +12,7 @@ import type { NoteCard, TodoCard } from '../../domain/types';
 import { useServices, useToday } from '../../state/CardsContext';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
-import { factsIn, mediaCount, PhotoViewer, videosIn } from '../Attachments';
+import { factsIn, LiveBadge, mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import type { Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
@@ -374,7 +374,7 @@ export function PhotosPage() {
               />
               <button
                 type="button"
-                className={`filter-chip filter-chip--fav${favOnly ? ' is-on' : ''}`}
+                className={`chip filter-chip filter-chip--toggle filter-chip--fav${favOnly ? ' is-set' : ''}`}
                 aria-pressed={favOnly}
                 title={favOnly ? 'Showing Favourites only' : 'Show Favourites only'}
                 onClick={() => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, show, !favOnly), { replace: true })}
@@ -611,6 +611,7 @@ function Tile({ item, at, box, picked, selecting, onShape, onOpen, onPick, onMen
       >
         {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <TileImage id={displayPhotoId(item.id, item.facts)} onShape={(r) => onShape(displayPhotoId(item.id, item.facts), r)} />)}
         {seen && item.video && <HoverPlay file={item.video} on={hover} />}
+        {!item.video && item.facts?.motion && <LiveBadge />}
         {item.video && <VideoMark duration={item.video.duration} />}
         {item.facts?.favorite && (
           <span className="photo-tile__fav" aria-label="Favourite" title="Favourite">

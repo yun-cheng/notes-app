@@ -31,6 +31,16 @@ export const videosIn = (items: readonly Media[]): ReadonlyMap<string, FileInfo>
 /** What the photos among them say of themselves, by ID, for the viewer's details. */
 export const factsIn = (items: readonly Media[]): ReadonlyMap<string, PhotoFacts> => new Map(items.flatMap((m) => (m.facts ? [[m.id, m.facts] as const] : [])));
 
+/** Compact LIVE pill shown in the corner of Live Photos / Motion Photos. */
+export function LiveBadge() {
+  return (
+    <span className="live-badge" aria-label="Live Photo" title="Live Photo">
+      <Icon name="live" size={12} />
+      LIVE
+    </span>
+  );
+}
+
 /** "3 photos", "1 video", "2 photos and 1 video". */
 export function mediaCount(items: readonly Media[]): string {
   const videos = items.filter((m) => m.video).length;
@@ -96,6 +106,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
               }}
             >
               {video ? <VideoStill file={video} lazy /> : <Thumb id={displayPhotoId(id, facts)} />}
+              {!video && facts?.motion && <LiveBadge />}
               {video && !(i === MAX_PHOTOS - 1 && extra > 0) && <VideoMark duration={video.duration} />}
               {i === MAX_PHOTOS - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
             </button>
@@ -216,7 +227,7 @@ export function PhotoViewer({
   canTrash?: (at: number) => boolean;
   onTrash?: (at: number) => void;
 }) {
-  const { repo } = useServices();
+  const { repo, photos } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
   const backdrop = useBackdropClose(onClose);
@@ -239,6 +250,9 @@ export function PhotoViewer({
   const favorite = !!shown?.favorite;
   const [info, setInfo] = useState(() => infoOpen());
   const [editing, setEditing] = useState(false);
+  const [playingLive, setPlayingLive] = useState(false);
+  const [liveUrl, setLiveUrl] = useState<string | null>(null);
+  const motion = video ? undefined : shown?.motion;
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
   // Only swap in the untouched original on zoom when the photo hasn't been edited (an edited render is already up to 2400px).
   const full = useOriginalWhenZoomed(currentId, video || shown?.edit ? undefined : shown?.original, zoom.zoom.scale > 1);
@@ -248,7 +262,27 @@ export function PhotoViewer({
 
   useEffect(() => {
     setEditing(false);
+    setPlayingLive(false);
+    setLiveUrl(null);
   }, [currentId]);
+
+  const toggleLive = () => {
+    if (!motion) return;
+    if (playingLive) {
+      setPlayingLive(false);
+      return;
+    }
+    setPlayingLive(true);
+    if (!liveUrl) {
+      void photos.playAddress(motion.id).then(
+        (addr) => {
+          if (addr) setLiveUrl(addr);
+          else setPlayingLive(false);
+        },
+        () => setPlayingLive(false),
+      );
+    }
+  };
 
   const toggleFavorite = () => {
     if (!canEdit || !currentCard || !currentId) return;
@@ -277,6 +311,9 @@ export function PhotoViewer({
       } else if (e.key === 'e' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit && !video) {
         e.preventDefault();
         setEditing(true);
+      } else if (e.key === 'l' && !e.metaKey && !e.ctrlKey && !e.altKey && motion) {
+        e.preventDefault();
+        toggleLive();
       } else if (video) return;
       else if (e.key === '+' || e.key === '=') zoom.zoomIn();
       else if (e.key === '-') zoom.zoomOut();
@@ -311,6 +348,17 @@ export function PhotoViewer({
         >
           <VideoPlayer key={ids[at]} file={video} autoPlay />
         </span>
+      ) : playingLive && liveUrl ? (
+        <video
+          key={motion?.id}
+          className="viewer__img viewer__live-video"
+          src={liveUrl}
+          poster={url ?? undefined}
+          autoPlay
+          playsInline
+          onEnded={() => setPlayingLive(false)}
+          onClick={() => setPlayingLive(false)}
+        />
       ) : url ? (
         <img
           className="viewer__img"
@@ -363,6 +411,19 @@ export function PhotoViewer({
         </>
       )}
       <div className="viewer__bar">
+        {motion && (
+          <button
+            type="button"
+            className={`viewer__btn viewer__live-btn${playingLive ? ' is-on' : ''}`}
+            aria-label={playingLive ? 'Stop Live Photo' : 'Play Live Photo'}
+            aria-pressed={playingLive}
+            title={playingLive ? 'Stop Live Photo (L)' : 'Play Live Photo (L)'}
+            onClick={toggleLive}
+          >
+            <Icon name="live" size={16} />
+            <span>LIVE</span>
+          </button>
+        )}
         {canEdit && (
           <button
             type="button"

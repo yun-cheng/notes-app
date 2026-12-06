@@ -2291,8 +2291,9 @@ body:has(.viewer) .context-menu { z-index: 70; }
   pointer-events: none;
 }
 .photo-tile__fav svg,
-.filter-chip--fav.is-on svg,
+.filter-chip--fav.is-set svg,
 .icon-btn.is-fav svg { fill: currentColor; }
+button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px; border: 0; font: inherit; cursor: pointer; }
 .icon-btn.is-fav { color: #d97706; }
 
 /* Non-destructive photo editor (since 2026-12-06): full-screen dark workspace over PhotoViewer. */
@@ -2448,3 +2449,37 @@ body:has(.viewer) .context-menu { z-index: 70; }
   .photo-editor__body { flex-direction: row; }
   .photo-editor__panel { width: 320px; border-top: 0; border-left: 1px solid rgb(255 255 255 / 10%); padding: 18px 20px; overflow-y: auto; }
 }
+
+/* Live Photos / Motion Photos (since 2026-12-06). */
+.live-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 54%);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.photo-tile .live-badge { left: 32px; }
+.viewer__live-btn {
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  height: 40px;
+  padding: 0 12px;
+  gap: 5px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.viewer__live-video { cursor: pointer; }

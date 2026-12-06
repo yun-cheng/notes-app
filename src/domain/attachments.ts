@@ -1,4 +1,4 @@
-import { fileAttachments, photoEditedIds, photoIds, photoOriginals } from './content';
+import { fileAttachments, photoEditedIds, photoIds, photoMotions, photoOriginals } from './content';
 import { onEveryPage } from './library';
 import type { Card } from './types';
 
@@ -45,6 +45,7 @@ export function heldBy(card: Card): { id: string; name: string | null }[] {
     ...photoIds(page).map((id) => ({ id, name: null })),
     ...photoEditedIds(page).map((id) => ({ id, name: null })),
     ...photoOriginals(page).map((o) => ({ id: o.id, name: o.name })),
+    ...photoMotions(page).map((m) => ({ id: m.id, name: null })),
     ...fileAttachments(page).flatMap((f) => [{ id: f.id, name: f.name }, ...(f.poster ? [{ id: f.poster, name: null }] : [])]),
   ]);
 }

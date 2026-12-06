@@ -108,6 +108,22 @@ function demoSignIn(): Plugin {
             return res.end(readFileSync(own));
           }
         }
+        if (name?.endsWith('-motion')) {
+          const motionFile = 'scripts/demoFiles/waves.mp4';
+          if (req.method === 'GET' && existsSync(motionFile)) {
+            const bytes = readFileSync(motionFile);
+            res.setHeader('content-type', 'video/mp4');
+            res.setHeader('accept-ranges', 'bytes');
+            res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+            const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+            if (!range || (!range[1] && !range[2])) return res.end(bytes);
+            const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2]));
+            const end = range[1] && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+            res.statusCode = 206;
+            res.setHeader('content-range', `bytes ${start}-${end}/${bytes.length}`);
+            return res.end(bytes.subarray(start, end + 1));
+          }
+        }
         const file = name && `scripts/demoPhotos/${name.replace(/-original$/, '')}.jpg`;
         if (req.method !== 'GET' || !file || !existsSync(file)) return next();
         res.setHeader('content-type', 'image/jpeg');

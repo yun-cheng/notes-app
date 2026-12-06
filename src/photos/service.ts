@@ -1,9 +1,10 @@
 import { HEADER_BYTES, openAttachment, readHeader, sealAttachment, sealedFacts, sealedVault, type SealedFacts } from '../crypto/attachmentSeal';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
-import { isOriginal, originalId, posterId, type PhotoCamera, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { isMotion, isOriginal, motionId, originalId, posterId, type PhotoCamera, type PhotoFacts, type PhotoMotion, type PhotoOriginal } from '../domain/content';
 import type { PlacePatch } from '../domain/exifPlace';
 import type { PhotoPlace } from '../domain/photoPlaces';
 import type { PhotoPlaces } from './places';
+import { extractMotionVideo } from './motionPhoto';
 import { blankVideoPlace, readVideoMeta } from './videoMeta';
 import type { VideoMeta } from '../domain/videoMeta';
 import { readPhotoFacts, withoutPlace } from './exif';
@@ -292,9 +293,17 @@ export class PhotoService {
    * What's taken out is in `place.patches`, to put back for the owner. A photo it can't be taken out of where it must
    * isn't added as it is: the original is left out, or the photo, kept as it is, isn't added, saying why.
    */
-  async addPhoto(file: Blob, vaultId: string, { sharePlaces = false }: { sharePlaces?: boolean } = {}): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts; place?: PhotoPlace }> {
+  async addPhoto(
+    file: Blob,
+    vaultId: string,
+    { sharePlaces = false, motionVideo }: { sharePlaces?: boolean; motionVideo?: File } = {},
+  ): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts; place?: PhotoPlace }> {
     await mustRead(file);
-    const [prepared, read] = await Promise.all([this.prepare(file), this.inspect.read(file).catch((): PhotoFacts => ({}))]);
+    const [prepared, read, embeddedMotion] = await Promise.all([
+      this.prepare(file),
+      this.inspect.read(file).catch((): PhotoFacts => ({})),
+      motionVideo ? Promise.resolve(null) : extractMotionVideo(file).catch(() => null),
+    ]);
     const { place: at, ...facts }: PhotoFacts = read;
     const id = this.newId();
     const added = this.now();
@@ -308,8 +317,8 @@ export class PhotoService {
     }
     await this.keep({ id, vaultId, ...prepared, blob: shown, uploaded: 0, addedAt: added }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
     let count = 1;
+    const sealed = !!this.keys?.isEncrypted(vaultId);
     if (prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES) {
-      const sealed = !!this.keys?.isEncrypted(vaultId);
       const clean = sealed && !sharePlaces ? await this.inspect.clean(file) : null;
       const kept = sealed && !sharePlaces ? clean?.blob : file;
       if (kept) {
@@ -321,6 +330,21 @@ export class PhotoService {
         facts.original = original;
         count++;
       }
+    }
+    const motionSource = motionVideo ? { blob: motionVideo as Blob, mime: videoType(motionVideo), file: motionVideo } : embeddedMotion ? { blob: embeddedMotion.blob, mime: embeddedMotion.mime, file: new File([embeddedMotion.blob], 'motion.mp4', { type: embeddedMotion.mime }) } : null;
+    if (motionSource && motionSource.blob.size > 0 && motionSource.blob.size <= MAX_VIDEO_BYTES) {
+      const [vFacts, vMeta] = await Promise.all([this.probe(motionSource.file).catch(() => NOTHING_KNOWN), readVideoMeta(motionSource.file).catch((): VideoMeta => ({ placeBytes: [] }))]);
+      const blank = sealed && !sharePlaces && vMeta.placeBytes.length ? await blankVideoPlace(motionSource.file, vMeta.placeBytes) : null;
+      const mId = motionId(id);
+      const mBlob = blank?.blob ?? motionSource.blob;
+      const motion: PhotoMotion = { id: mId, mime: motionSource.mime, size: mBlob.size, ...(vFacts.duration ? { duration: vFacts.duration } : {}) };
+      await this.keep(
+        { id: mId, vaultId, file: { name: motionSource.file.name }, blob: mBlob, mime: motion.mime, width: vFacts.width, height: vFacts.height, duration: vFacts.duration, uploaded: 0, addedAt: added + 2 },
+        { mime: motion.mime, name: motionSource.file.name, width: vFacts.width, height: vFacts.height, duration: vFacts.duration },
+      );
+      if (blank?.patch.length) patches[mId] = blank.patch;
+      facts.motion = motion;
+      count++;
     }
     this.publish({ pending: this.state.pending + count });
     void this.upload();
@@ -444,8 +468,8 @@ export class PhotoService {
     const blob = await this.transport.download(id);
     if (!blob) return null;
     const vaultId = await sealedVault(blob);
-    // Nor is an original kept once fetched: it's had for zooming in, or saving, now and then.
-    if (blob.size <= KEEP_BYTES && !isOriginal(id))
+    // Nor is an original or motion video kept once fetched: originals are for zooming/saving, motion clips stream on demand.
+    if (blob.size <= KEEP_BYTES && !isOriginal(id) && !isMotion(id))
       await this.store.putPhoto({ id, vaultId: vaultId ?? '', blob, mime: vaultId ? SEALED_TYPE : blob.type, width: null, height: null, ...(vaultId ? { sealed: 1 as const } : {}), uploaded: 1, addedAt: this.now() });
     return vaultId ? ((await this.open(blob, id))?.blob ?? null) : blob;
   }

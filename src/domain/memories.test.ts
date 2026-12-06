@@ -30,7 +30,7 @@ const item = (id: string, taken: string, favorite = false): PhotoItem => {
 const GAZ = readGazetteer(['London\tGB\t51.5074\t-0.1278', 'Kyoto\tJP\t35.0116\t135.7681', 'Osaka\tJP\t34.6937\t135.5023'].join('\n'));
 
 describe('buildMemories', () => {
-  it('groups "On this day" memories from previous years, preferring favourited covers', () => {
+  it('groups "On this day" memories from previous years, preferring favorited covers', () => {
     const photos = [
       item('p-now', '2026-12-06T10:00:00Z'),
       item('p-1y-a', '2025-12-06T09:00:00Z'),

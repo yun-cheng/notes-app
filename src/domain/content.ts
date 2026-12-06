@@ -378,7 +378,7 @@ export interface FileInfo {
   /** A video's when and on what it was shot, as its file said. */
   taken?: string;
   camera?: PhotoCamera;
-  /** Whether the user starred this video as a favourite (since 2026-12-06). */
+  /** Whether the user starred this video as a favorite (since 2026-12-06). */
   favorite?: boolean;
 }
 
@@ -487,7 +487,7 @@ export interface PhotoFacts {
   place?: { lat: number; lng: number };
   camera?: PhotoCamera;
   original?: PhotoOriginal;
-  /** Whether this photo or video is starred as a favourite (since 2026-12-06). */
+  /** Whether this photo or video is starred as a favorite (since 2026-12-06). */
   favorite?: boolean;
   /** Non-destructive edit parameters (since 2026-12-06); original stays untouched. */
   edit?: PhotoEdit;

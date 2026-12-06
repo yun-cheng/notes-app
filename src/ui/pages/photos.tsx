@@ -342,8 +342,8 @@ export function PhotosPage() {
     if (!changed) return;
     said(
       next
-        ? changed === 1 ? 'Added to Favourites' : `Added ${plural(changed, 'item')} to Favourites`
-        : changed === 1 ? 'Removed from Favourites' : `Removed ${plural(changed, 'item')} from Favourites`,
+        ? changed === 1 ? 'Added to Favorites' : `Added ${plural(changed, 'item')} to Favorites`
+        : changed === 1 ? 'Removed from Favorites' : `Removed ${plural(changed, 'item')} from Favorites`,
       action,
     );
   };
@@ -431,8 +431,8 @@ export function PhotosPage() {
               <button
                 type="button"
                 className={`icon-btn${allChosenFav ? ' is-fav' : ''}`}
-                aria-label={allChosenFav ? 'Remove from Favourites' : 'Add to Favourites'}
-                title={allChosenFav ? 'Remove from Favourites' : 'Add to Favourites'}
+                aria-label={allChosenFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                title={allChosenFav ? 'Remove from Favorites' : 'Add to Favorites'}
                 onClick={() => setFavorites(editableChosen, !allChosenFav)}
               >
                 <Icon name="star" />
@@ -483,11 +483,11 @@ export function PhotosPage() {
                 type="button"
                 className={`chip filter-chip filter-chip--toggle filter-chip--fav${favOnly ? ' is-set' : ''}`}
                 aria-pressed={favOnly}
-                title={favOnly ? 'Showing Favourites only' : 'Show Favourites only'}
+                title={favOnly ? 'Showing Favorites only' : 'Show Favorites only'}
                 onClick={() => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, show, !favOnly), { replace: true })}
               >
                 <Icon name="star" size={14} />
-                Favourites
+                Favorites
               </button>
             </>
           }
@@ -509,7 +509,7 @@ export function PhotosPage() {
             {search.words ? (
               `No photos or videos here are in entries with “${search.words}”.`
             ) : favOnly ? (
-              'No favourited photos or videos here yet. Open any photo and press the star (or F) to favourite it.'
+              'No favorited photos or videos here yet. Open any photo and press the star (or F) to favorite it.'
             ) : upload.canUpload && !isFiltered(filter) && !show ? (
               <span className="upload-empty">
                 <span>No photos or videos in this space yet. Drop them here, add from your device, or import a library.</span>
@@ -707,7 +707,7 @@ export function PhotosPage() {
                       if (target) setFavorites([target], !target.facts?.favorite);
                     }}
                   >
-                    {all[menu.at].facts?.favorite ? 'Remove from Favourites' : 'Add to Favourites'}
+                    {all[menu.at].facts?.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
                   </Item>
                 )}
               </div>
@@ -789,7 +789,7 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
           </span>
         )}
         {item.facts?.favorite && (
-          <span className="photo-tile__fav" aria-label="Favourite" title="Favourite">
+          <span className="photo-tile__fav" aria-label="Favorite" title="Favorite">
             <Icon name="star" size={14} />
           </span>
         )}

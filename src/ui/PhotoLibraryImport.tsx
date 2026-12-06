@@ -21,7 +21,7 @@ type Stage = 'pick' | 'review' | 'importing' | 'done';
 
 /**
  * Guided bulk photo & video library importer (since 2026-12-06): accepts a Google Takeout ZIP or folder (keeping
- * `.json` sidecar dates taken, places, captions, and favourites), an iCloud Photos export (pairing Live Photo stills
+ * `.json` sidecar dates taken, places, captions, and favorites), an iCloud Photos export (pairing Live Photo stills
  * with companion `.MOV` clips), or any local folder, creating pure media entries in one undoable action.
  */
 export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId?: string; onClose: () => void }) {
@@ -232,7 +232,7 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
         {stage === 'pick' && (
           <div className="photo-import__body">
             <p className="prose-note">
-              Bring in a <strong>Google Takeout</strong> ZIP or folder (keeping dates taken, places, captions and favourites from its <code>.json</code> files), an <strong>iCloud Photos</strong> export (pairing Live Photos automatically), or any local folder.
+              Bring in a <strong>Google Takeout</strong> ZIP or folder (keeping dates taken, places, captions and favorites from its <code>.json</code> files), an <strong>iCloud Photos</strong> export (pairing Live Photos automatically), or any local folder.
             </p>
             {reading ? (
               <p className="photo-import__reading" role="status">

@@ -118,7 +118,7 @@ export function libraryPath(page: LibraryPage, filter: StreamFilter, own?: URLSe
 }
 export const photosPath = (filter: StreamFilter) => libraryPath(PHOTOS_PATH, filter);
 
-/** Whether the Photos page's address says to show only favourited photos and videos. */
+/** Whether the Photos page's address says to show only favorited photos and videos. */
 export const favoritesIn = (params: URLSearchParams): boolean => params.get('fav') === '1';
 
 /** Whether the Photos page's address says to show only photos or only videos. */

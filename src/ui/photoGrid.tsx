@@ -257,7 +257,7 @@ function MapPhotoTile({
         {!item.video && item.facts?.motion && <LiveBadge />}
         {item.video && <VideoMark duration={item.video.duration} />}
         {item.facts?.favorite && (
-          <span className="photo-tile__fav" aria-label="Favourite" title="Favourite">
+          <span className="photo-tile__fav" aria-label="Favorite" title="Favorite">
             <Icon name="star" size={14} />
           </span>
         )}

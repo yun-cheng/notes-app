@@ -347,7 +347,7 @@ const COMMENTS: [string, string][] = [
   ['Looks good to me.', 'Thanks!'],
   ['Can we do Saturday instead?', 'Saturday works.'],
   ['Did you book it yet?', 'Doing it now.'],
-  ['Love this photo.', 'One of my favourites.'],
+  ['Love this photo.', 'One of my favorites.'],
   ['Should we ask Grandma too?', 'Yes, I will call her.'],
   ['Is this still on?', 'Yes, same time.'],
 ];

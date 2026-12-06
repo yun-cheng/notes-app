@@ -85,7 +85,7 @@ describe('photoHash', () => {
 });
 
 describe('stackPhotoDays', () => {
-  it('chains visually similar shots within the 20-second debounce window and picks the favourited shot as Top pick', () => {
+  it('chains visually similar shots within the 20-second debounce window and picks the favorited shot as Top pick', () => {
     const p3 = shot('p3', '2026-12-01T10:00:26Z');
     const p2 = shot('p2', '2026-12-01T10:00:12Z', { favorite: true });
     const p1 = shot('p1', '2026-12-01T10:00:00Z');

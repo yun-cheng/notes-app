@@ -2343,7 +2343,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .upload-status { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; }
 .upload-empty { display: inline-flex; flex-direction: column; align-items: center; gap: 12px; }
 
-/* Per-photo favourites (since 2026-12-06): star badge on Photos tiles and Favourites filter chip. */
+/* Per-photo favorites (since 2026-12-06): star badge on Photos tiles and Favorites filter chip. */
 .photo-tile__fav {
   position: absolute;
   left: 6px;

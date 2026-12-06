@@ -355,7 +355,7 @@ function DataSettings() {
       </Section>
       <Section title="Import">
         <p className="prose-note">
-          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favourites and Live Photos.
+          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favorites and Live Photos.
         </p>
         <div className="button-row">
           <button type="button" className="btn" onClick={() => importInput.current?.click()}>

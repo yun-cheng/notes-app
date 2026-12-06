@@ -232,7 +232,7 @@ export function PhotoViewer({
   onClose: () => void;
   caption?: (at: number) => ReactNode;
   onMenu?: (at: number, point: Point) => void;
-  /** The entry holding the photo or video at `at`, enabling Favourite, Reactions, Comments, Reply, Details and editing. */
+  /** The entry holding the photo or video at `at`, enabling Favorite, Reactions, Comments, Reply, Details and editing. */
   cardFor?: (at: number) => NoteCard | TodoCard | undefined;
   /** Whether the photo at `at` can be moved to Trash directly from the viewer (a pure media entry the user may edit). */
   canTrash?: (at: number) => boolean;
@@ -368,7 +368,7 @@ export function PhotoViewer({
     if (!patch) return;
     const action = repo.action();
     void repo.update(currentCard.id, patch);
-    said(next ? 'Added to Favourites' : 'Removed from Favourites', action);
+    said(next ? 'Added to Favorites' : 'Removed from Favorites', action);
   };
 
   useEffect(() => {
@@ -520,9 +520,9 @@ export function PhotoViewer({
           <button
             type="button"
             className={`viewer__btn viewer__fav-btn${favorite ? ' is-on' : ''}`}
-            aria-label={favorite ? 'Remove from Favourites' : 'Add to Favourites'}
+            aria-label={favorite ? 'Remove from Favorites' : 'Add to Favorites'}
             aria-pressed={favorite}
-            title={favorite ? 'Remove from Favourites (F)' : 'Add to Favourites (F)'}
+            title={favorite ? 'Remove from Favorites (F)' : 'Add to Favorites (F)'}
             onClick={toggleFavorite}
           >
             <Icon name="star" />

@@ -51,7 +51,7 @@ export const stackKeyOf = (items: readonly PhotoItem[]): string =>
     .sort()
     .join('|');
 
-/** Scores a shot in a Photo Stack to pick the automatic Top pick: favourite > edited > Live > original > resolution > earliest. */
+/** Scores a shot in a Photo Stack to pick the automatic Top pick: favorite > edited > Live > original > resolution > earliest. */
 function topPickScore(item: PhotoItem): number {
   let score = 0;
   if (item.facts?.favorite) score += 10_000;

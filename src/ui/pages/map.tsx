@@ -1,28 +1,32 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { displayTitle, mediaItems } from '../../domain/content';
+import { displayPhotoId, displayTitle, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
+import type { PhotoDay, PhotoItem } from '../../domain/photos';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { factsIn, PhotoViewer, videosIn } from '../Attachments';
 import { Page } from '../components';
+import { useCopyPhoto } from '../copyPhoto';
 import { MAP_STYLES, setDisplayPrefs, useDisplayPrefs, useIsDark, type MapStylePref } from '../displayPrefs';
+import { Item, type Point } from '../EntryMenu';
 import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { getCurrentLocation } from '../location';
 import { concreteMapStyle, isDarkMapStyle, MAP_STYLE_SWATCH, resolveMapStyle } from '../mapStyles';
 import { usePageSearch } from '../PageSearch';
+import { MapPhotoGrid } from '../photoGrid';
 import { useGazetteer } from '../placeNames';
 import { usePlacePoints } from '../photoPlaces';
 import { useToast } from '../Toast';
 import { usePopover } from '../usePopover';
 import { findTowns, nearestTown, placesOf, townLabel, type Gazetteer, type Town } from '../../domain/placeNames';
 import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
-import { useEntryActions } from './library';
+import { HeldMenu, useEntryActions } from './library';
 
 const MapView = lazy(() => import('../MapView'));
 
@@ -80,25 +84,35 @@ export function MapPage() {
   }, [index, key, today, sharedInto, show, search.found, placePoints]);
 
   const toast = useToast();
+  const copyPhoto = useCopyPhoto();
+  const photosScroll = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<Bounds | null>(null);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
-  const [go, setGo] = useState<{ key: number; to: { lat: number; lng: number; zoom: number } } | null>(null);
+  const [go, setGo] = useState<{ key: number; to: 'fit' | { lat: number; lng: number; zoom: number } } | null>(null);
   const [you, setYou] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
-  // The list below the map: what's in view, or the places most written in (Places, as a photo library has).
-  const [tab, setTab] = useState<'view' | 'places'>('view');
+  const [pickedPlace, setPickedPlace] = useState<Town | null>(null);
   const towns = useGazetteer(points.length > 0 || !!search.words);
-  const places = useMemo(() => (towns && tab === 'places' ? placesOf(towns, points) : []), [towns, tab, points]);
+  const places = useMemo(() => (towns ? placesOf(towns, points) : []), [towns, points]);
   const found = useMemo(() => (towns && search.words ? findTowns(towns, search.words, 4) : []), [towns, search.words]);
   const goTo = (town: Town) => {
-    setTab('view');
+    setPickedPlace(town);
     setGo({ key: Date.now(), to: { lat: town.lat, lng: town.lng, zoom: 11 } });
   };
+  const showAllPlaces = () => {
+    setPickedPlace(null);
+    setGo({ key: Date.now(), to: 'fit' });
+  };
+  const onMapView = useCallback((bounds: Bounds) => {
+    setView(bounds);
+    setPickedPlace((prev) => (prev && !inBounds(prev, bounds) ? null : prev));
+  }, []);
   const locateHere = async () => {
     setLocating(true);
     try {
       const got = await getCurrentLocation();
+      setPickedPlace(null);
       setYou({ lat: got.lat, lng: got.lng });
       setGo({ key: Date.now(), to: { lat: got.lat, lng: got.lng, zoom: 13 } });
     } catch (err) {
@@ -121,6 +135,41 @@ export function MapPage() {
     });
   // A photo opened full screen, among the photos in view.
   const [viewing, setViewing] = useState<{ ids: string[]; at: number } | null>(null);
+  const [photoMenu, setPhotoMenu] = useState<{ item: PhotoItem; point: Point } | null>(null);
+
+  // When Show -> Photos is active, group visible photo points by day so the bottom pane reuses the Photos grid view.
+  const photoGridDays = useMemo((): PhotoDay[] => {
+    if (show !== 'photos') return [];
+    const byId = new Map<string, ReturnType<typeof mediaItems>[number]>();
+    for (const card of new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card))) {
+      for (const m of onEveryPage(card, mediaItems)) {
+        if (!byId.has(m.id)) byId.set(m.id, m);
+      }
+    }
+    const groups: PhotoDay[] = [];
+    const byDay = new Map<string, PhotoItem[]>();
+    for (const point of shown) {
+      if (point.kind !== 'photo') continue;
+      const m = byId.get(point.id);
+      const item: PhotoItem = {
+        id: point.id,
+        card: point.card,
+        day: point.day,
+        video: m?.video,
+        ratio: m?.ratio,
+        facts: m?.facts,
+      };
+      const list = byDay.get(point.day);
+      if (list) list.push(item);
+      else {
+        const next = [item];
+        byDay.set(point.day, next);
+        groups.push({ day: point.day, items: next });
+      }
+    }
+    return groups;
+  }, [show, shown]);
+
   // What the photos and videos in view say of themselves, and which are videos, to play.
   const held = useMemo(() => {
     if (!viewing) return { facts: new Map(), videos: new Map(), cards: new Map<string, NoteCard | TodoCard>() };
@@ -133,11 +182,14 @@ export function MapPage() {
     return { facts: factsIn(media), videos: videosIn(media), cards };
   }, [viewing, shown]);
 
+  const openPhotoId = (id: string) => {
+    const ids = shown.filter((p) => p.kind === 'photo').map((p) => p.id);
+    const at = ids.indexOf(id);
+    setViewing(at >= 0 ? { ids, at } : { ids: [id], at: 0 });
+  };
   const open = (point: MapPoint) => {
     if (point.kind === 'entry') return entry.open(point.card);
-    const ids = shown.filter((p) => p.kind === 'photo').map((p) => p.id);
-    const at = ids.indexOf(point.id);
-    setViewing(at >= 0 ? { ids, at } : { ids: [point.id], at: 0 });
+    openPhotoId(point.id);
   };
   const spaceOf = (point: MapPoint) => (filter.vaultId && !filter.across ? null : vaults.find((v) => v.id === point.card.vaultId)?.name);
   const thumb = useMemo(() => (id: string) => photos.thumbUrl(id, 112), [photos]);
@@ -160,23 +212,46 @@ export function MapPage() {
         <FilterBar
           filter={filter}
           lead={
-            <PickMenu
-              name="Show"
-              label="Entries or photos"
-              title="Show"
-              value={SHOWN.find(([value]) => value && value === show)?.[1]}
-              items={() =>
-                SHOWN.map(([value, label, icon]) => ({
-                  key: value ?? 'any',
-                  label,
-                  icon,
-                  checked: show === value,
-                  to: libraryPath(MAP_PATH, filter, undefined, value),
-                }))
-              }
-            />
+            <>
+              <PickMenu
+                name="Show"
+                label="Entries or photos"
+                title="Show"
+                value={SHOWN.find(([value]) => value && value === show)?.[1]}
+                items={() =>
+                  SHOWN.map(([value, label, icon]) => ({
+                    key: value ?? 'any',
+                    label,
+                    icon,
+                    checked: show === value,
+                    to: libraryPath(MAP_PATH, filter, undefined, value),
+                  }))
+                }
+              />
+              {places.length > 0 && (
+                <PickMenu
+                  name="Place"
+                  label="Place"
+                  title="Places"
+                  noun="places"
+                  value={pickedPlace?.name}
+                  items={() => [
+                    { key: 'all', label: 'All places', checked: !pickedPlace, onPick: showAllPlaces },
+                    ...places.map(({ town, count }) => ({
+                      key: String(town.rank),
+                      label: townLabel(town),
+                      hint: String(count),
+                      icon: 'location' as const,
+                      checked: pickedPlace?.rank === town.rank,
+                      onPick: () => goTo(town),
+                    })),
+                  ]}
+                />
+              )}
+            </>
           }
-          leadOn={!!show}
+          leadOn={!!show || !!pickedPlace}
+          onClear={showAllPlaces}
           end={<LayoutMenu filter={filter} />}
         />
       }
@@ -189,7 +264,7 @@ export function MapPage() {
               styleUrl={styleUrl}
               keep={`${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`}
               thumb={thumb}
-              onView={setView}
+              onView={onMapView}
               onOpen={open}
               onProblem={setOffline}
               go={go}
@@ -241,38 +316,54 @@ export function MapPage() {
         </div>
         <section className="map-view__list" aria-label="What’s in view">
           <div className="map-view__bar">
-            <span className="map-view__count">{tab === 'places' ? (places.length === 1 ? '1 place' : `${places.length} places`) : view ? `${counted} in view` : counted}</span>
-            <div className="map-view__bar-right">
-              {points.length > 0 && (
-                <div className="map-view__tabs" role="tablist" aria-label="List">
-                  <button type="button" role="tab" aria-selected={tab === 'view'} className={tab === 'view' ? 'is-on' : ''} onClick={() => setTab('view')}>
-                    In view
-                  </button>
-                  <button type="button" role="tab" aria-selected={tab === 'places'} className={tab === 'places' ? 'is-on' : ''} onClick={() => setTab('places')}>
-                    Places
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                className="map-view__expand"
-                aria-expanded={listTall}
-                aria-label={listTall ? 'Show more map' : 'Expand list'}
-                title={listTall ? 'Show more map' : 'Expand list'}
-                onClick={() => setListTall((v) => !v)}
-              >
-                <Icon name={listTall ? 'down' : 'up'} size={16} />
-              </button>
-            </div>
+            <span className="map-view__count">{view ? `${counted} in view` : counted}</span>
+            <button
+              type="button"
+              className="map-view__expand"
+              aria-expanded={listTall}
+              aria-label={listTall ? 'Show more map' : 'Expand list'}
+              title={listTall ? 'Show more map' : 'Expand list'}
+              onClick={() => setListTall((v) => !v)}
+            >
+              <Icon name={listTall ? 'down' : 'up'} size={16} />
+            </button>
           </div>
-          {tab === 'view' && points.length > 0 && shown.length === 0 && found.length === 0 ? (
+          {points.length > 0 && shown.length === 0 && found.length === 0 ? (
             <p className="map-view__none">
-              No entries or photos in this area — zoom out, pan around, or browse{' '}
-              <button type="button" className="link-btn" onClick={() => setTab('places')}>
-                Places
+              No {show === 'photos' ? 'photos' : show === 'entries' ? 'entries' : 'entries or photos'} in this area — zoom out, pan around, or{' '}
+              <button type="button" className="link-btn" onClick={showAllPlaces}>
+                show all places
               </button>
               .
             </p>
+          ) : show === 'photos' ? (
+            <div ref={photosScroll} className="map-view__photos-scroll">
+              {found.length > 0 && (
+                <ul className="map-view__rows map-view__rows--towns">
+                  {found.map((town) => (
+                    <li key={`town:${town.rank}`}>
+                      <button type="button" className="map-row" onClick={() => goTo(town)}>
+                        <i className="map-row__pin">
+                          <Icon name="map" size={18} />
+                        </i>
+                        <span className="map-row__body">
+                          <span className="map-row__title">{townLabel(town)}</span>
+                          <span className="map-row__meta">Go there on the map</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <MapPhotoGrid
+                days={photoGridDays}
+                today={today}
+                scrollRef={photosScroll}
+                onOpen={(item) => openPhotoId(item.id)}
+                onMenu={(item, point) => setPhotoMenu({ item, point })}
+                onPoint={setRinged}
+              />
+            </div>
           ) : (
             <ul className="map-view__rows">
               {found.map((town) => (
@@ -288,32 +379,20 @@ export function MapPage() {
                   </button>
                 </li>
               ))}
-              {tab === 'places'
-                ? places.map(({ town, count, cover }) => (
-                    <li key={`place:${town.rank}`}>
-                      <button type="button" className="map-row" onClick={() => goTo(town)}>
-                        {cover ? <RowThumb id={cover} /> : <i className="map-row__pin"><Icon name="location" size={18} /></i>}
-                        <span className="map-row__body">
-                          <span className="map-row__title">{townLabel(town)}</span>
-                          <span className="map-row__meta">{count === 1 ? '1 entry or photo' : `${count} entries and photos`}</span>
-                        </span>
-                      </button>
-                    </li>
-                  ))
-                : shown.slice(0, ROWS).map((point) => (
-                    <PlaceRow
-                      key={`${point.kind}:${point.id}`}
-                      point={point}
-                      day={relativeDay(point.day, today)}
-                      town={townOf(towns, point)}
-                      space={spaceOf(point)}
-                      onOpen={() => open(point)}
-                      onPoint={(on) => setRinged(on ? point.id : null)}
-                    />
-                  ))}
+              {shown.slice(0, ROWS).map((point) => (
+                <PlaceRow
+                  key={`${point.kind}:${point.id}`}
+                  point={point}
+                  day={relativeDay(point.day, today)}
+                  town={townOf(towns, point)}
+                  space={spaceOf(point)}
+                  onOpen={() => open(point)}
+                  onPoint={(on) => setRinged(on ? point.id : null)}
+                />
+              ))}
             </ul>
           )}
-          {tab === 'view' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
+          {show !== 'photos' && shown.length > ROWS && <p className="map-view__more">and {shown.length - ROWS} more: zoom in to see them</p>}
         </section>
       </div>
       {viewing && (
@@ -324,6 +403,31 @@ export function MapPage() {
           start={viewing.at}
           onClose={() => setViewing(null)}
           cardFor={(idx) => held.cards.get(viewing.ids[idx])}
+        />
+      )}
+      {photoMenu && (
+        <HeldMenu
+          card={photoMenu.item.card}
+          day={photoMenu.item.day}
+          at={photoMenu.point}
+          label={photoMenu.item.video ? 'Video' : 'Photo'}
+          onClose={() => setPhotoMenu(null)}
+          onOpen={() => entry.open(photoMenu.item.card)}
+          onShow={() => entry.show(photoMenu.item.card)}
+          lead={
+            !photoMenu.item.video ? (
+              <Item
+                icon="copy"
+                onClick={() => {
+                  const target = photoMenu.item;
+                  setPhotoMenu(null);
+                  copyPhoto(displayPhotoId(target.id, target.facts));
+                }}
+              >
+                Copy photo
+              </Item>
+            ) : undefined
+          }
         />
       )}
     </Page>

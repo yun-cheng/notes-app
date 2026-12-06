@@ -33,8 +33,8 @@ export interface MapViewProps {
   onOpen: (point: MapPoint) => void;
   /** Whether the map couldn't be drawn: no connection, most likely. */
   onProblem: (offline: boolean) => void;
-  /** A place to go to: a city searched for, or the user's current location. */
-  go?: { key: number; to: { lat: number; lng: number; zoom: number } } | null;
+  /** A place to go to: a city searched for, current location, or `'fit'` to fit every point in view. */
+  go?: { key: number; to: 'fit' | { lat: number; lng: number; zoom: number } } | null;
   /** The device's current location, shown as a blue dot once located. */
   you?: { lat: number; lng: number } | null;
   /** The point to ring, as its row is pointed at in the list. */
@@ -267,7 +267,11 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !go) return;
-    map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom, maxDuration: 2500 });
+    if (go.to === 'fit') {
+      const b = boundsOf(latest.current.points);
+      if (b) map.fitBounds(b, { padding: 64, maxZoom: 13 });
+      else map.easeTo({ center: [10, 30], zoom: 1 });
+    } else map.flyTo({ center: [go.to.lng, go.to.lat], zoom: go.to.zoom, maxDuration: 2500 });
   }, [go]);
 
   useEffect(() => {

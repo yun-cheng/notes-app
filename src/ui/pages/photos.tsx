@@ -39,34 +39,8 @@ import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
+import { keepPhotoShape, photoShape, PhotoTileImage } from '../photoGrid';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
-
-/**
- * Each photo's width over its height, once it's been shown, kept on this device so the page lays out at once next
- * time instead of moving as photos load. Storage can be off; then it's kept for this visit.
- */
-const SHAPES_KEY = 'notes-app:photo-shapes';
-const shapes: Map<string, number> = (() => {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(SHAPES_KEY) ?? '{}');
-    return new Map(Object.entries(raw ?? {}).filter((e): e is [string, number] => typeof e[1] === 'number' && e[1] > 0));
-  } catch {
-    return new Map<string, number>();
-  }
-})();
-let saving: ReturnType<typeof setTimeout> | null = null;
-function keepShape(id: string, ratio: number) {
-  shapes.set(id, ratio);
-  if (saving) return;
-  saving = setTimeout(() => {
-    saving = null;
-    try {
-      localStorage.setItem(SHAPES_KEY, JSON.stringify(Object.fromEntries(shapes)));
-    } catch {
-      // Kept for this visit.
-    }
-  }, 500);
-}
 
 /** The layout's sizes: rows lower on a phone. */
 const sizes = (width: number) =>
@@ -275,7 +249,7 @@ export function PhotosPage() {
     () =>
       width
         ? layoutPhotos(
-            stackedDays.map((d) => d.slots.map((s) => shapes.get(displayPhotoId(s.top.id, s.top.facts)) ?? s.top.ratio ?? 1)),
+            stackedDays.map((d) => d.slots.map((s) => photoShape(displayPhotoId(s.top.id, s.top.facts)) ?? s.top.ratio ?? 1)),
             sizes(width),
           )
         : null,
@@ -317,8 +291,8 @@ export function PhotosPage() {
     if (el && box) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY + box.y - window.innerHeight / 3, behavior: 'instant' });
   };
   const onShape = (id: string, ratio: number) => {
-    if (Math.abs((shapes.get(id) ?? 1) - ratio) < 0.01) return;
-    keepShape(id, ratio);
+    if (Math.abs((photoShape(id) ?? 1) - ratio) < 0.01) return;
+    keepPhotoShape(id, ratio);
     setLearned((n) => n + 1);
   };
 
@@ -808,7 +782,7 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
         onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(true)}
         onPointerLeave={() => setHover(false)}
       >
-        {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <TileImage id={displayPhotoId(item.id, item.facts)} onShape={(r) => onShape(displayPhotoId(item.id, item.facts), r)} />)}
+        {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <PhotoTileImage id={displayPhotoId(item.id, item.facts)} onShape={(r) => onShape(displayPhotoId(item.id, item.facts), r)} />)}
         {seen && (item.video ?? item.facts?.motion) && <HoverPlay file={(item.video ?? item.facts!.motion)!} on={hover} />}
         {!item.video && item.facts?.motion && <LiveBadge />}
         {item.video && <VideoMark duration={item.video.duration} />}
@@ -884,23 +858,6 @@ function useLongPress(run: () => void) {
       onPointerCancel: cancel,
     },
   };
-}
-
-function TileImage({ id, onShape }: { id: string; onShape: (ratio: number) => void }) {
-  // Rows up to about 200 points high, twice that on a sharp screen, a wide photo wider.
-  const { url } = usePhotoUrl(id, 800);
-  if (!url) return <Icon name="image" size={18} />;
-  return (
-    <img
-      src={url}
-      alt=""
-      draggable={false}
-      onLoad={(e) => {
-        const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
-        if (w && h) onShape(w / h);
-      }}
-    />
-  );
 }
 
 /**

@@ -160,7 +160,7 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
  * and Files only what's picked elsewhere is (`libraryFilter`). `lead` goes first, a page's own switch, as Photos' All,
  * Photos and Videos.
  */
-export function FilterBar({ filter, lead, leadOn = false, end }: { filter: StreamFilter; lead?: ReactNode; /** Whether `lead` is a filter in use, which Clear all takes off too. */ leadOn?: boolean; end?: ReactNode }) {
+export function FilterBar({ filter, lead, leadOn = false, onClear, end }: { filter: StreamFilter; lead?: ReactNode; /** Whether `lead` is a filter in use, which Clear all takes off too. */ leadOn?: boolean; /** Extra reset run when Clear all is pressed (e.g. clearing the Map's picked Place). */ onClear?: () => void; end?: ReactNode }) {
   const scope = useFolderScope();
   const { index, vaults, sharedInto, locked } = useCards();
   const today = useToday();
@@ -395,7 +395,7 @@ export function FilterBar({ filter, lead, leadOn = false, end }: { filter: Strea
       )}
       {/* As soon as any filter is on, a press takes them all off (a single one too, as its chip has no ×). */}
       {(chips.length > 0 || leadOn) && (
-        <Link replace className="filter-bar__clear" to={clearTo}>
+        <Link replace className="filter-bar__clear" to={clearTo} onClick={() => onClear?.()}>
           Clear all
         </Link>
       )}
@@ -443,9 +443,12 @@ export interface PickItem {
    */
   top?: number;
   checked: boolean;
-  /** The filter it puts in place, on the page it's on; or `to`, another page, for a menu of layouts. */
+  /** Optional subtle right-aligned secondary text (e.g. a place's entry count). */
+  hint?: string;
+  /** The filter it puts in place, on the page it's on; `to` for another page; or `onPick` for an in-page action. */
   next?: StreamFilter;
   to?: string;
+  onPick?: () => void;
 }
 
 /** From this many choices, the menu has a search at its top. */
@@ -545,6 +548,10 @@ export function PickMenu({
 
   const choose = (o: PickItem) => {
     close();
+    if (o.onPick) {
+      o.onPick();
+      return;
+    }
     // The one in use again changes nothing.
     if (!o.checked) void navigate(o.to ?? path(o.next ?? {}), { replace: true });
   };
@@ -586,6 +593,7 @@ export function PickMenu({
     >
       {o.icon ? <Icon name={o.icon} size={14} /> : iconed && <span className="pick-menu__no-icon" />}
       <span className="pick-menu__name">{o.label}</span>
+      {o.hint && <span className="pick-menu__hint">{o.hint}</span>}
       {o.checked && <Icon name="check" size={14} />}
     </button>
   );

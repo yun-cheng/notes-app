@@ -168,6 +168,7 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .pick-menu .pick-menu__list > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
 .pick-menu .pick-menu__list > button.tint > svg { color: var(--tint); }
 .pick-menu__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-menu__hint { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* A section's heading: small grey words on a whole row; one holding more than it shows opens the whole of it, saying how many. */
 .pick-menu .pick-menu__head { display: flex; align-items: stretch; min-height: var(--row); padding: 0; }
 .pick-menu .pick-menu__head:not(:has(> button)) { align-items: center; padding: 0 10px; }
@@ -2100,15 +2101,16 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .map-view__empty p { margin: 0; }
 .map-view__list { display: flex; flex-direction: column; flex: 1 1 46%; min-height: 180px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
 .map-view.is-list-tall .map-view__list { flex: 1 1 72%; }
-.map-view__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 44px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--line); }
+.map-view__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 4px 10px 4px 14px; border-bottom: 1px solid var(--line); }
 .map-view__count { color: var(--muted); font-size: 13px; font-weight: 500; }
-.map-view__bar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.map-view__tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--sunken); }
-.map-view__tabs button { height: 28px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
-.map-view__tabs button.is-on { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 35%)); }
 .map-view__expand { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: var(--muted); }
 .map-view__expand:hover { background: var(--sunken); color: var(--text); }
+.map-view__photos-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 10px 12px; overscroll-behavior: contain; }
+.map-view__photos-canvas { margin-top: 0; }
+.map-view__photos-day { height: 34px; }
+.map-view__photos-day .photos__day-title { font-size: 13.5px; }
 .map-view__rows { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 8px; list-style: none; overscroll-behavior: contain; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); align-content: start; gap: 4px; }
+.map-view__rows--towns { flex: none; overflow: visible; padding: 0 0 8px; }
 .map-view__rows > li { min-width: 0; }
 .map-view__none { margin: auto; padding: 20px 16px; color: var(--muted); font-size: 14px; text-align: center; }
 .map-view__more { margin: 0; padding: 6px 14px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }

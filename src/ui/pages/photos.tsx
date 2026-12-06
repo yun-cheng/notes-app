@@ -804,7 +804,7 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
         onPointerLeave={() => setHover(false)}
       >
         {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <TileImage id={displayPhotoId(item.id, item.facts)} onShape={(r) => onShape(displayPhotoId(item.id, item.facts), r)} />)}
-        {seen && item.video && <HoverPlay file={item.video} on={hover} />}
+        {seen && (item.video ?? item.facts?.motion) && <HoverPlay file={(item.video ?? item.facts!.motion)!} on={hover} />}
         {!item.video && item.facts?.motion && <LiveBadge />}
         {item.video && <VideoMark duration={item.video.duration} />}
         {stackCount > 1 && (

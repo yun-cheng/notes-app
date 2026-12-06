@@ -22,7 +22,7 @@ import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
 import { usePhotoUrl } from './editor/photo';
 import { FileChip } from './files';
-import { VideoMark, VideoStill } from './video';
+import { HoverPlay, VideoMark, VideoStill } from './video';
 import { VoiceMessage } from './voice';
 import { colorClass } from './EntryStyle';
 import { useSelectable, useSelection } from './selection';
@@ -783,6 +783,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
   const payload = useMemo(() => pureMediaPayload(card), [card]);
   const caption = useMemo(() => mediaCaption(card), [card]);
   const [viewing, setViewing] = useState(false);
+  const [hover, setHover] = useState(false);
 
   const menu = useEntryMenu(card, {
     open: openSheet,
@@ -836,8 +837,11 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           className={`media-bubble__frame${isVid ? ' media-bubble__frame--video' : ''}`}
           aria-label={caption || (isVid ? `Play ${payload.file.name}` : 'Open photo')}
           onClick={onActivate}
+          onPointerEnter={(e) => e.pointerType === 'mouse' && !isVid && item.facts?.motion && setHover(true)}
+          onPointerLeave={() => setHover(false)}
         >
           {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} ratio={item.ratio} />}
+          {!isVid && item.facts?.motion && <HoverPlay file={item.facts.motion} on={hover} />}
           {!isVid && item.facts?.motion && <LiveBadge />}
           {isVid && <VideoMark duration={payload.file.duration} />}
         </button>
@@ -938,6 +942,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
   const chat = useContext(StreamChatContext);
   const [viewing, setViewing] = useState<number | null>(null);
   const [menuCard, setMenuCard] = useState<NoteCard>(lead);
+  const [hoverId, setHoverId] = useState<string | null>(null);
 
   const entries = useMemo(
     () =>
@@ -1018,8 +1023,11 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
               setMenuCard(entry.card);
               menu.onContextMenu(e);
             }}
+            onPointerEnter={(e) => e.pointerType === 'mouse' && !entry.video && entry.media.facts?.motion && setHoverId(entry.card.id)}
+            onPointerLeave={() => setHoverId((cur) => (cur === entry.card.id ? null : cur))}
           >
             {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={displayPhotoId(entry.media.id, entry.media.facts)} />}
+            {!entry.video && entry.media.facts?.motion && <HoverPlay file={entry.media.facts.motion} on={hoverId === entry.card.id} />}
             {!entry.video && entry.media.facts?.motion && !(i === MAX_COLLAGE - 1 && extra > 0) && <LiveBadge />}
             {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
             {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}

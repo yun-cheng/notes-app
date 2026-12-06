@@ -1277,9 +1277,10 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__thumb { position: relative; }
 .trash-held__thumb.thumb--video { position: relative; cursor: pointer; }
 .video-still { pointer-events: none; }
-/* Playing over its still while pointed at (`HoverPlay`), shown once it plays. */
-.photo-tile .hover-play { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
-.photo-tile .hover-play.is-playing { opacity: 1; }
+/* Playing over its still while pointed at (`HoverPlay`, for videos and Live Photos), shown once it plays. */
+.hover-play { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+.hover-play.is-playing { opacity: 1; }
+.live-badge, .video-mark, .photo-tile__fav, .photo-tile__stack, .thumb__more { z-index: 1; }
 .video-player { position: relative; display: flex; flex-direction: column; max-width: 100%; overflow: hidden; border-radius: 12px; background: #000; line-height: normal; }
 /* How far it's got going up from this device, over its corner. */
 .video-player__sending { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 999px; background: rgb(0 0 0 / 58%); color: #fff; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }

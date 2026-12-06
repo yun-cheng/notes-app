@@ -21,7 +21,7 @@ import { useLinkPreview } from './useLinkPreview';
 import { useBackdropClose } from './useBackdrop';
 import { useCopyPhoto } from './copyPhoto';
 import { useInView } from './useInView';
-import { VideoMark, VideoPlayer, VideoStill } from './video';
+import { HoverPlay, VideoMark, VideoPlayer, VideoStill } from './video';
 import { VoiceMessage } from './voice';
 import { withTranscript } from '../domain/voice';
 
@@ -77,6 +77,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
   const [viewing, setViewing] = useState<number | null>(null);
   // A photo right-clicked: a menu to copy it, or a video's to download it. (The entry's own menu is the bubble's, beside these.)
   const [photoMenu, setPhotoMenu] = useState<{ id: string; video?: FileInfo; at: Point } | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
   if (isPureMedia(card) || (!photos.length && !voices.length && !files.length && !links.length)) return null;
   const extra = photos.length - MAX_PHOTOS;
 
@@ -104,8 +105,11 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
                 e.preventDefault();
                 setPhotoMenu({ id: displayPhotoId(id, facts), video, at: { x: e.clientX, y: e.clientY } });
               }}
+              onPointerEnter={(e) => e.pointerType === 'mouse' && facts?.motion && setHoverId(id)}
+              onPointerLeave={() => setHoverId((cur) => (cur === id ? null : cur))}
             >
               {video ? <VideoStill file={video} lazy /> : <Thumb id={displayPhotoId(id, facts)} />}
+              {!video && facts?.motion && <HoverPlay file={facts.motion} on={hoverId === id} />}
               {!video && facts?.motion && <LiveBadge />}
               {video && !(i === MAX_PHOTOS - 1 && extra > 0) && <VideoMark duration={video.duration} />}
               {i === MAX_PHOTOS - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}

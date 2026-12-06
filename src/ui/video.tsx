@@ -87,10 +87,11 @@ export function VideoStill({ file, onShape, lazy = false }: { file: FileInfo; on
 const HOVER_MS = 200;
 
 /**
- * A video playing over its still while the pointer rests on it, muted and over and over, as a photo library previews
- * one: fetched only then, and shown once it plays, so the still stays until it does. Not where motion is turned down.
+ * A video or Live Photo motion clip playing over its still while the pointer rests on it, muted and looped, as a photo
+ * library previews one: fetched only then, and shown once it plays, so the still stays until it does. Not where motion
+ * is turned down.
  */
-export function HoverPlay({ file, on }: { file: FileInfo; on: boolean }) {
+export function HoverPlay({ file, on }: { file: { id: string }; on: boolean }) {
   const [going, setGoing] = useState(false);
   const [playing, setPlaying] = useState(false);
   useEffect(() => {

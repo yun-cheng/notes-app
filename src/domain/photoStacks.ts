@@ -1,16 +1,9 @@
 import { displayPhotoId } from './content';
 import type { PhotoDay, PhotoItem } from './photos';
-import { hammingDistance } from '../photos/photoHash';
+import { isVisuallySimilar, type PhotoSignature } from '../photos/photoHash';
 
-/** Maximum gap between consecutive shots in a burst to chain them into one Photo Stack (debounced window). */
+/** Maximum gap between consecutive shots in a burst to consider chaining them into one Photo Stack (debounced window). */
 export const STACK_DEBOUNCE_MS = 20_000;
-
-/**
- * Maximum 64-bit dHash Hamming distance for two consecutive shots in a time burst to stay visually stacked.
- * Generous enough for tilted/re-exposed retakes and burst portraits, while splitting unrelated subjects snapped
- * seconds apart.
- */
-export const STACK_VISUAL_MAX_BITS = 18;
 
 /** One tile slot on the Photos page: either a standalone photo/video or a collapsed Photo Stack of >= 2 photos. */
 export interface PhotoSlot {
@@ -31,8 +24,8 @@ export interface StackedPhotoDay {
 
 export interface StackOptions {
   enabled: boolean;
-  /** Optional cached 64-bit dHashes keyed by `displayPhotoId(item.id, item.facts)`. */
-  hashes?: ReadonlyMap<string, bigint | null>;
+  /** Perceptual visual signatures keyed by `displayPhotoId(item.id, item.facts)`. Stacking requires visual confirmation. */
+  signatures?: ReadonlyMap<string, PhotoSignature | null>;
   /** Stack keys explicitly unstacked by the user. */
   unstacked?: ReadonlySet<string>;
   /** User-chosen Top pick photo ID keyed by `stackKey`. */
@@ -87,32 +80,49 @@ export function bestInStack(items: readonly PhotoItem[]): PhotoItem {
   return best;
 }
 
-function shouldChain(
-  prev: PhotoItem,
-  curr: PhotoItem,
-  hashes?: ReadonlyMap<string, bigint | null>,
-): boolean {
+function withinTimeWindow(prev: PhotoItem, curr: PhotoItem): boolean {
   const tPrev = takenTimestamp(prev);
   const tCurr = takenTimestamp(curr);
   if (tPrev === null || tCurr === null) return false;
-  if (Math.abs(tPrev - tCurr) > STACK_DEBOUNCE_MS) return false;
-  if (hashes) {
-    const idPrev = displayPhotoId(prev.id, prev.facts);
-    const idCurr = displayPhotoId(curr.id, curr.facts);
-    if (idPrev !== idCurr) {
-      const hPrev = hashes.get(idPrev);
-      const hCurr = hashes.get(idCurr);
-      if (hPrev !== undefined && hPrev !== null && hCurr !== undefined && hCurr !== null) {
-        if (hammingDistance(hPrev, hCurr) > STACK_VISUAL_MAX_BITS) return false;
-      }
-    }
-  }
+  return Math.abs(tPrev - tCurr) <= STACK_DEBOUNCE_MS;
+}
+
+function visuallyMatches(
+  a: PhotoItem,
+  b: PhotoItem,
+  signatures?: ReadonlyMap<string, PhotoSignature | null>,
+): boolean {
+  const idA = displayPhotoId(a.id, a.facts);
+  const idB = displayPhotoId(b.id, b.facts);
+  if (idA === idB) return true;
+  if (!signatures) return false;
+  const sigA = signatures.get(idA);
+  const sigB = signatures.get(idB);
+  if (!sigA || !sigB) return false;
+  return isVisuallySimilar(sigA, sigB);
+}
+
+/**
+ * Joins `curr` into `run` only when:
+ * 1. It is within `STACK_DEBOUNCE_MS` of the previous shot, AND
+ * 2. It is visually confirmed similar to BOTH the previous shot AND the stack's anchor shot (preventing moving-train
+ *    / panning drift from chaining unrelated scenes into one stack).
+ */
+function canJoinStack(
+  run: readonly PhotoItem[],
+  curr: PhotoItem,
+  signatures?: ReadonlyMap<string, PhotoSignature | null>,
+): boolean {
+  const prev = run[run.length - 1];
+  if (!withinTimeWindow(prev, curr)) return false;
+  if (!visuallyMatches(prev, curr, signatures)) return false;
+  if (run.length > 1 && !visuallyMatches(run[0], curr, signatures)) return false;
   return true;
 }
 
 /**
  * Returns only the photos that fall into time-debounced burst candidates (>= 2 consecutive photos within
- * `STACK_DEBOUNCE_MS`), so visual similarity hashing only ever inspects a tiny fraction of a large photo library.
+ * `STACK_DEBOUNCE_MS`), so visual signature hashing only ever inspects a tiny fraction of a large photo library.
  */
 export function findBurstCandidates(days: readonly PhotoDay[]): PhotoItem[] {
   const candidates: PhotoItem[] = [];
@@ -129,7 +139,7 @@ export function findBurstCandidates(days: readonly PhotoDay[]): PhotoItem[] {
       }
       if (!run.length) {
         run.push(item);
-      } else if (shouldChain(run[run.length - 1], item)) {
+      } else if (withinTimeWindow(run[run.length - 1], item)) {
         run.push(item);
       } else {
         flush();
@@ -142,8 +152,9 @@ export function findBurstCandidates(days: readonly PhotoDay[]): PhotoItem[] {
 }
 
 /**
- * Groups consecutive similar photos taken within `STACK_DEBOUNCE_MS` into Google Photos-style Photo Stacks
- * (since 2026-12-06). When disabled, every photo and video renders as its own standalone tile.
+ * Groups consecutive visually similar photos taken within `STACK_DEBOUNCE_MS` into Google Photos-style Photo Stacks
+ * (since 2026-12-06). Never stacks on time alone: shots stay separate until perceptual similarity confirms they share
+ * the same scene/subject. When disabled, every photo and video renders as its own standalone tile.
  */
 export function stackPhotoDays(days: readonly PhotoDay[], options: StackOptions): StackedPhotoDay[] {
   if (!options.enabled) {
@@ -186,7 +197,7 @@ export function stackPhotoDays(days: readonly PhotoDay[], options: StackOptions)
       }
       if (!run.length) {
         run.push(item);
-      } else if (shouldChain(run[run.length - 1], item, options.hashes)) {
+      } else if (canJoinStack(run, item, options.signatures)) {
         run.push(item);
       } else {
         flush();

@@ -10,7 +10,7 @@ import { patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
 import { findBurstCandidates, stackPhotoDays, type PhotoSlot } from '../../domain/photoStacks';
 import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
-import { cachedPhotoDHash, computePhotoDHash } from '../../photos/photoHash';
+import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
 import { useServices, useToday } from '../../state/CardsContext';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
@@ -108,23 +108,23 @@ export function PhotosPage() {
     return hits ? shown.map((d) => ({ ...d, items: d.items.filter((i) => hits.has(i.card.id)) })).filter((d) => d.items.length) : shown;
   }, [found, show, favOnly, search.found]);
 
-  // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory).
+  // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory & localStorage).
   const burstCandidates = useMemo(() => (stacksOn ? findBurstCandidates(days) : []), [days, stacksOn]);
-  const [hashes, setHashes] = useState<ReadonlyMap<string, bigint | null>>(() => new Map());
+  const [signatures, setSignatures] = useState<ReadonlyMap<string, PhotoSignature | null>>(() => cachedPhotoSignatures());
   useEffect(() => {
     if (!stacksOn || !burstCandidates.length) return;
     let cancelled = false;
-    const known = new Map<string, bigint | null>();
+    const known = new Map<string, PhotoSignature | null>();
     const missing: string[] = [];
     for (const item of burstCandidates) {
       const key = displayPhotoId(item.id, item.facts);
       if (known.has(key) || missing.includes(key)) continue;
-      const cached = cachedPhotoDHash(key);
+      const cached = cachedPhotoSignature(key);
       if (cached !== undefined) known.set(key, cached);
       else missing.push(key);
     }
     if (known.size) {
-      setHashes((prev) => {
+      setSignatures((prev) => {
         let changed = false;
         for (const [k, v] of known) if (!prev.has(k) || prev.get(k) !== v) changed = true;
         return changed ? new Map([...prev, ...known]) : prev;
@@ -132,17 +132,17 @@ export function PhotosPage() {
     }
     if (!missing.length) return;
     void (async () => {
-      const computed = new Map<string, bigint | null>();
+      const computed = new Map<string, PhotoSignature | null>();
       for (const key of missing) {
         if (cancelled) return;
         try {
           const blob = await photos.blob(key);
-          if (blob) computed.set(key, await computePhotoDHash(key, blob));
+          if (blob) computed.set(key, await computePhotoSignature(key, blob));
         } catch {
-          // Offline or unavailable; leave provisionally stacked by shot time.
+          // Offline or unavailable; leave unstacked rather than guessing on time alone.
         }
       }
-      if (!cancelled && computed.size) setHashes((prev) => new Map([...prev, ...computed]));
+      if (!cancelled && computed.size) setSignatures((prev) => new Map([...prev, ...computed]));
     })();
     return () => {
       cancelled = true;
@@ -150,8 +150,8 @@ export function PhotosPage() {
   }, [stacksOn, burstCandidates, photos]);
 
   const stackedDays = useMemo(
-    () => stackPhotoDays(days, { enabled: stacksOn, hashes, unstacked: stackPrefs.unstacked, topPicks: stackPrefs.topPicks }),
-    [days, stacksOn, hashes, stackPrefs],
+    () => stackPhotoDays(days, { enabled: stacksOn, signatures, unstacked: stackPrefs.unstacked, topPicks: stackPrefs.topPicks }),
+    [days, stacksOn, signatures, stackPrefs],
   );
   const gridSlots = useMemo(() => stackedDays.flatMap((d) => d.slots), [stackedDays]);
   const stackTotal = useMemo(() => gridSlots.reduce((n, s) => n + (s.items.length > 1 ? 1 : 0), 0), [gridSlots]);

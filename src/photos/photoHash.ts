@@ -1,21 +1,24 @@
 /**
- * Lightweight on-device perceptual hashing (64-bit dHash) used to verify visual similarity for Photo Stacks
- * (since 2026-12-06). Results are cached in memory by display photo ID so each burst candidate is hashed once.
+ * Lightweight on-device perceptual signatures for Photo Stacks (since 2026-12-06):
+ * combines 128-bit horizontal + vertical gradient dHash with a brightness-normalized 4x4 RGB spatial color grid.
+ * Stored in memory and persisted in `localStorage` so repeat visits need zero decoding.
  */
 
-/** Computes a 64-bit difference hash (dHash) from 9x8 (72-byte) row-major grayscale luminance values. */
-export function dHashFromGrayscale(gray9x8: Uint8Array): bigint {
-  let hash = 0n;
-  let bit = 0n;
-  for (let y = 0; y < 8; y++) {
-    const row = y * 9;
-    for (let x = 0; x < 8; x++) {
-      if (gray9x8[row + x] > gray9x8[row + x + 1]) hash |= 1n << bit;
-      bit++;
-    }
-  }
-  return hash;
+export interface PhotoSignature {
+  /** 64-bit horizontal difference hash (8x8 comparisons from 9x9 luminance). */
+  h: bigint;
+  /** 64-bit vertical difference hash (8x8 comparisons from 9x9 luminance). */
+  v: bigint;
+  /** 48-byte brightness-normalized 4x4 RGB grid (16 cells x 3 channels, 0..255). */
+  c: Uint8Array;
 }
+
+/** Max combined 128-bit H+V gradient distance for two shots to be considered visually similar. */
+export const STACK_MAX_GRAD_BITS = 30;
+/** Max mean brightness-normalized RGB cell difference (0..255) for two shots to share the same scene/palette. */
+export const STACK_MAX_COLOR_DIFF = 38;
+/** Very tight gradient match allowed even if an edit/filter shifted color strongly. */
+export const STACK_TIGHT_GRAD_BITS = 14;
 
 /** Hamming distance (differing bit count, 0..64) between two 64-bit hashes. */
 export function hammingDistance(a: bigint, b: bigint): number {
@@ -28,15 +31,135 @@ export function hammingDistance(a: bigint, b: bigint): number {
   return count;
 }
 
-const dHashCache = new Map<string, bigint | null>();
+/** Computes a `PhotoSignature` from 9x9 RGBA pixel data (`9 * 9 * 4 = 324` bytes). */
+export function signatureFromRgba9x9(data: Uint8ClampedArray): PhotoSignature {
+  const lum = new Float32Array(81);
+  let meanLum = 0;
+  for (let i = 0; i < 81; i++) {
+    const p = i * 4;
+    const y = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    lum[i] = y;
+    meanLum += y;
+  }
+  meanLum /= 81;
+  const scale = meanLum > 12 ? 128 / meanLum : 1;
 
-/** Returns the cached dHash for `cacheKey` if already computed, or `undefined` if not yet hashed. */
-export const cachedPhotoDHash = (cacheKey: string): bigint | null | undefined => dHashCache.get(cacheKey);
+  let h = 0n;
+  let v = 0n;
+  let bit = 0n;
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      const idx = y * 9 + x;
+      if (lum[idx] > lum[idx + 1]) h |= 1n << bit;
+      if (lum[idx] > lum[idx + 9]) v |= 1n << bit;
+      bit++;
+    }
+  }
 
-/** Decodes a photo Blob into a 9x8 grayscale thumbnail on canvas and computes its 64-bit dHash (cached in memory). */
-export async function computePhotoDHash(cacheKey: string, blob: Blob): Promise<bigint | null> {
-  if (dHashCache.has(cacheKey)) return dHashCache.get(cacheKey) ?? null;
-  let result: bigint | null = null;
+  // 4x4 spatial color grid over the top-left 8x8 pixels (each cell averages a 2x2 pixel block), exposure-normalized.
+  const c = new Uint8Array(48);
+  let out = 0;
+  for (let cy = 0; cy < 4; cy++) {
+    for (let cx = 0; cx < 4; cx++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const p = ((cy * 2 + dy) * 9 + (cx * 2 + dx)) * 4;
+          r += data[p];
+          g += data[p + 1];
+          b += data[p + 2];
+        }
+      }
+      c[out++] = Math.max(0, Math.min(255, Math.round((r / 4) * scale)));
+      c[out++] = Math.max(0, Math.min(255, Math.round((g / 4) * scale)));
+      c[out++] = Math.max(0, Math.min(255, Math.round((b / 4) * scale)));
+    }
+  }
+
+  return { h, v, c };
+}
+
+/** Computes structural gradient distance (0..128) and exposure-normalized spatial color distance (0..255). */
+export function visualDistance(a: PhotoSignature, b: PhotoSignature): { grad: number; color: number } {
+  const grad = hammingDistance(a.h, b.h) + hammingDistance(a.v, b.v);
+  let sum = 0;
+  for (let i = 0; i < 48; i++) sum += Math.abs(a.c[i] - b.c[i]);
+  return { grad, color: sum / 48 };
+}
+
+/** True when two photos look like retakes / burst shots of the same subject rather than different scenes. */
+export function isVisuallySimilar(a: PhotoSignature, b: PhotoSignature): boolean {
+  const { grad, color } = visualDistance(a, b);
+  return (grad <= STACK_MAX_GRAD_BITS && color <= STACK_MAX_COLOR_DIFF) || grad <= STACK_TIGHT_GRAD_BITS;
+}
+
+const STORAGE_KEY = 'notes-app:photo-sigs';
+const MAX_STORED = 2000;
+
+function encodeSig(s: PhotoSignature): string {
+  let hex = '';
+  for (let i = 0; i < s.c.length; i++) hex += s.c[i].toString(16).padStart(2, '0');
+  return `${s.h.toString(16)}:${s.v.toString(16)}:${hex}`;
+}
+
+function decodeSig(raw: string): PhotoSignature | null {
+  const parts = raw.split(':');
+  if (parts.length !== 3 || parts[2].length !== 96) return null;
+  try {
+    const h = BigInt(`0x${parts[0]}`);
+    const v = BigInt(`0x${parts[1]}`);
+    const c = new Uint8Array(48);
+    for (let i = 0; i < 48; i++) c[i] = parseInt(parts[2].slice(i * 2, i * 2 + 2), 16);
+    return { h, v, c };
+  } catch {
+    return null;
+  }
+}
+
+const sigCache: Map<string, PhotoSignature | null> = (() => {
+  const map = new Map<string, PhotoSignature | null>();
+  if (typeof window === 'undefined') return map;
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, string>;
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === 'string') {
+        const parsed = decodeSig(v);
+        if (parsed) map.set(k, parsed);
+      }
+    }
+  } catch {
+    // Storage unavailable; keep in-memory cache only.
+  }
+  return map;
+})();
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+function persistCache() {
+  if (typeof window === 'undefined' || saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      const entries: [string, string][] = [];
+      for (const [k, v] of sigCache) if (v) entries.push([k, encodeSig(v)]);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(entries.slice(-MAX_STORED))));
+    } catch {
+      // Storage full or disabled.
+    }
+  }, 400);
+}
+
+/** Snapshot of all signatures currently cached on this device (available synchronously on startup). */
+export const cachedPhotoSignatures = (): ReadonlyMap<string, PhotoSignature | null> => new Map(sigCache);
+
+/** Returns the cached signature for `cacheKey`, or `undefined` if not yet computed. */
+export const cachedPhotoSignature = (cacheKey: string): PhotoSignature | null | undefined => sigCache.get(cacheKey);
+
+/** Decodes a photo Blob into a 9x9 canvas and computes its `PhotoSignature` (cached in memory & localStorage). */
+export async function computePhotoSignature(cacheKey: string, blob: Blob): Promise<PhotoSignature | null> {
+  if (sigCache.has(cacheKey)) return sigCache.get(cacheKey) ?? null;
+  let result: PhotoSignature | null = null;
   try {
     const url = URL.createObjectURL(blob);
     try {
@@ -48,17 +171,11 @@ export async function computePhotoDHash(cacheKey: string, blob: Blob): Promise<b
       });
       const canvas = document.createElement('canvas');
       canvas.width = 9;
-      canvas.height = 8;
+      canvas.height = 9;
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.drawImage(img, 0, 0, 9, 8);
-        const { data } = ctx.getImageData(0, 0, 9, 8);
-        const gray = new Uint8Array(72);
-        for (let i = 0; i < 72; i++) {
-          const p = i * 4;
-          gray[i] = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
-        }
-        result = dHashFromGrayscale(gray);
+        ctx.drawImage(img, 0, 0, 9, 9);
+        result = signatureFromRgba9x9(ctx.getImageData(0, 0, 9, 9).data);
       }
     } finally {
       URL.revokeObjectURL(url);
@@ -66,6 +183,7 @@ export async function computePhotoDHash(cacheKey: string, blob: Blob): Promise<b
   } catch {
     result = null;
   }
-  dHashCache.set(cacheKey, result);
+  sigCache.set(cacheKey, result);
+  if (result) persistCache();
   return result;
 }

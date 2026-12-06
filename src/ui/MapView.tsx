@@ -39,8 +39,8 @@ export interface MapViewProps {
   you?: { lat: number; lng: number } | null;
   /** The point to ring, as its row is pointed at in the list. */
   ringed?: string | null;
-  /** The heat map alone, at every zoom, with no pins or clusters over it. */
-  heat?: boolean;
+  /** Whether grouped note/photo pins and clusters are drawn over the always-on heat map. */
+  pins?: boolean;
 }
 
 const asFeatures = (points: readonly MapPoint[]) => ({
@@ -50,14 +50,12 @@ const asFeatures = (points: readonly MapPoint[]) => ({
 
 const HEAT: ExpressionSpecification = ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(255,237,160,0)', 0.15, 'rgba(254,217,118,0.55)', 0.4, 'rgba(253,141,60,0.7)', 0.7, 'rgba(240,59,32,0.8)', 1, 'rgba(189,0,38,0.88)'];
 
-/** The map's own sources and layers, again after each change of style (light or dark). */
-const HEAT_FADES: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 7, 0.85, 11.5, 0];
+/** Always-on heat map opacity: vibrant everywhere when pins are hidden, gently softer at street zoom when pins are on. */
+const HEAT_WITH_PINS: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 0, 0.85, 10, 0.78, 15, 0.55];
 
-/** The heat map's reach: alone, at every zoom; under the pins, only zoomed out, fading as they take over. */
-function heatShown(map: MapLibre, alone: boolean) {
+function heatOpacity(map: MapLibre, pinsShown: boolean) {
   if (!map.getLayer('heat')) return;
-  map.setLayerZoomRange('heat', 0, alone ? 24 : 12);
-  map.setPaintProperty('heat', 'heatmap-opacity', alone ? 0.9 : HEAT_FADES);
+  map.setPaintProperty('heat', 'heatmap-opacity', pinsShown ? HEAT_WITH_PINS : 0.88);
 }
 
 function addLayers(map: MapLibre, points: readonly MapPoint[]) {
@@ -77,11 +75,10 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
       id: 'heat',
       type: 'heatmap',
       source: 'heat',
-      maxzoom: 12,
       paint: {
-        'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 0, 0.7, 11, 2],
-        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 0, 12, 5, 20, 11, 34],
-        'heatmap-opacity': HEAT_FADES,
+        'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 0, 0.75, 11, 1.8, 16, 2.2],
+        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 0, 12, 5, 20, 11, 34, 16, 44],
+        'heatmap-opacity': HEAT_WITH_PINS,
         'heatmap-color': HEAT,
       },
     });
@@ -89,12 +86,12 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
   if (!map.getLayer('points')) map.addLayer({ id: 'points', type: 'circle', source: 'points', paint: { 'circle-radius': 1, 'circle-opacity': 0 } });
 }
 
-export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed, heat = false }: MapViewProps) {
+export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed, pins = true }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const meMarker = useRef<Marker | null>(null);
-  const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, heat, you });
-  latest.current = { points, thumb, onView, onOpen, onProblem, ringed, heat, you };
+  const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, pins, you });
+  latest.current = { points, thumb, onView, onOpen, onProblem, ringed, pins, you };
   const byId = useRef(new Map<string, MapPoint>());
   byId.current = new Map(points.map((p) => [p.id, p]));
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
@@ -190,7 +187,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
 
     map.on('style.load', () => {
       addLayers(map, latest.current.points);
-      heatShown(map, latest.current.heat);
+      heatOpacity(map, latest.current.pins);
       drawMarkers();
     });
     map.on('load', () => {
@@ -293,8 +290,8 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
 
   useEffect(() => {
     const map = mapRef.current;
-    if (map?.isStyleLoaded()) heatShown(map, heat);
-  }, [heat]);
+    if (map?.isStyleLoaded()) heatOpacity(map, pins);
+  }, [pins]);
 
   /** Rings the marker of the point pointed at in the list, or the cluster it's in, by its place. */
   const ring = () => {
@@ -303,7 +300,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   };
   useEffect(ring, [ringed]);
 
-  return <div ref={box} className={`map-view__map${heat ? ' is-heat' : ''}`} />;
+  return <div ref={box} className={`map-view__map${pins ? '' : ' is-pins-hidden'}`} />;
 }
 
 function cover(el: HTMLElement, url: string) {

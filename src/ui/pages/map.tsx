@@ -34,13 +34,13 @@ const SHOWN: [MapShown, string, IconName | undefined][] = [
 /** Rows the list shows at once; zooming in shows the rest. */
 const ROWS = 150;
 
-const HEAT_KEY = 'notes-app:map-heat';
-/** Whether the map shows its heat alone, as last left on this device. */
-function heatKept(): boolean {
+const PINS_KEY = 'notes-app:map-pins';
+/** Whether grouped note/photo pins show over the always-on heat map, as last left on this device. */
+function pinsKept(): boolean {
   try {
-    return localStorage.getItem(HEAT_KEY) === '1';
+    return localStorage.getItem(PINS_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -109,13 +109,13 @@ export function MapPage() {
   };
   const [ringed, setRinged] = useState<string | null>(null);
   const [listTall, setListTall] = useState(false);
-  const [heat, setHeat] = useState(heatKept);
-  const toggleHeat = () =>
-    setHeat((on) => {
+  const [showPins, setShowPins] = useState(pinsKept);
+  const togglePins = () =>
+    setShowPins((on) => {
       try {
-        localStorage.setItem(HEAT_KEY, on ? '0' : '1');
+        localStorage.setItem(PINS_KEY, on ? '0' : '1');
       } catch {
-        // Not kept: it opens with pins next time.
+        // Not kept: pins show by default next time.
       }
       return !on;
     });
@@ -195,29 +195,34 @@ export function MapPage() {
               go={go}
               you={you}
               ringed={ringed}
-              heat={heat}
+              pins={showPins}
             />
           </Suspense>
-          <div className="map-view__tools">
-            <button
-              type="button"
-              className="map-view__tool"
-              disabled={locating}
-              onClick={() => void locateHere()}
-              title="Move to current location"
-              aria-label={locating ? 'Finding current location' : 'Move to current location'}
-            >
-              <Icon name="locate" size={16} />
-              <span className="map-view__tool-label">{locating ? 'Locating…' : 'Current location'}</span>
-            </button>
+          <div className="map-view__controls-bl">
+            <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
             {points.length > 0 && (
-              <button type="button" className={`map-view__tool${heat ? ' is-on' : ''}`} aria-pressed={heat} onClick={toggleHeat} title="Where most was written, as heat, without the pins">
-                <Icon name="flame" size={16} />
-                Heat map
+              <button
+                type="button"
+                className={`map-view__tool${showPins ? ' is-on' : ''}`}
+                aria-pressed={showPins}
+                onClick={togglePins}
+                title={showPins ? 'Hide grouped notes and photos on the map' : 'Show grouped notes and photos on the map'}
+              >
+                <Icon name="location" size={15} />
+                Pins
               </button>
             )}
-            <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
           </div>
+          <button
+            type="button"
+            className="map-view__locate"
+            disabled={locating}
+            onClick={() => void locateHere()}
+            title="Move to current location"
+            aria-label={locating ? 'Finding current location' : 'Move to current location'}
+          >
+            <Icon name="locate" size={18} />
+          </button>
           {offline && <p className="map-view__note">The map needs a connection to draw. What’s on it is listed all the same.</p>}
           {!points.length && (
             <div className="map-view__empty">

@@ -2483,3 +2483,91 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
   letter-spacing: 0.04em;
 }
 .viewer__live-video { cursor: pointer; }
+
+/* Curated photo memories strip at the top of Photos (since 2026-12-06). */
+.memories { margin: 2px 0 18px; }
+.memories__row {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+.memories__row::-webkit-scrollbar { display: none; }
+.memory-card {
+  position: relative;
+  flex: none;
+  width: 168px;
+  height: 204px;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--sunken);
+  color: #fff;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: transform 0.16s ease;
+}
+.memory-card:hover { transform: translateY(-2px); }
+.memory-card img,
+.memory-card .video-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.memory-card__empty { position: absolute; inset: 0; background: var(--sunken); }
+.memory-card__scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 28%) 0%, transparent 38%, rgb(0 0 0 / 74%) 100%);
+  pointer-events: none;
+}
+.memory-card__kind {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 48%);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.memory-card__meta {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.memory-card__title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 50%);
+}
+.memory-card__sub {
+  font-size: 11px;
+  color: rgb(255 255 255 / 86%);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viewer__caption--static { cursor: default; pointer-events: none; }
+@media (max-width: 599px) {
+  .memory-card { width: 142px; height: 176px; }
+}

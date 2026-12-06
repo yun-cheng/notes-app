@@ -854,6 +854,19 @@ export async function seed() {
   }, p('Sunny afternoon by the water')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-5', at(1, 17, 15), doc(video('waves', 960, 540)), [], '', cameraRoll.id, { media: 'video' });
   note('demo-cam-6', ago(50), doc({ ...cakePhoto, attrs: { ...cakePhoto.attrs, favorite: true } }, p('Weekend bake')), [], '', cameraRoll.id, { media: 'photo' });
+  // One year ago on today's exact calendar day so the "On this day" Memory always shows in the demo.
+  const oneYearAgoDay = `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
+  const oneYearAgoMs = Date.parse(`${oneYearAgoDay}T11:20:00Z`);
+  const snowMemoryPhoto = photo('snow', 'Winter walk one year ago');
+  note(
+    'demo-cam-memory-1y',
+    oneYearAgoMs,
+    doc({ ...snowMemoryPhoto, attrs: { ...snowMemoryPhoto.attrs, favorite: true, taken: `${oneYearAgoDay}T11:20:00+08:00` } }, p('First snow last year')),
+    [],
+    '',
+    cameraRoll.id,
+    { media: 'photo' },
+  );
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.

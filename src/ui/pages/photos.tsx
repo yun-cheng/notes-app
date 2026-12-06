@@ -29,6 +29,7 @@ import { ScrollRail } from '../ScrollRail';
 import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
 import { useDirectUpload } from '../useDirectUpload';
+import { MemoriesStrip } from '../MemoriesStrip';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
 
@@ -417,6 +418,7 @@ export function PhotosPage() {
           </Empty>
         ) : (
           <div className={`photos${selecting ? ' is-selecting' : ''}`}>
+          {!selecting && !search.words && !show && !favOnly && !filter.when && !filter.tagId && <MemoriesStrip items={all} />}
           <p className="photos__count">
             {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
           </p>

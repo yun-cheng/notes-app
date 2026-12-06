@@ -15,6 +15,7 @@ function makeStore(opts: { encrypted?: Set<string>; enabled?: boolean; rows?: Vi
         row: { photo_id: photoId, vault_id: vaultId, summary: `Photo ${photoId}`, labels: ['scene'], ocr: '', updated_at: 100 },
       };
     }),
+    embed: vi.fn(async () => null),
     remove: vi.fn(async () => undefined),
   };
   let now = 1_000_000;

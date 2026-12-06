@@ -9,6 +9,8 @@ export interface PhotoVision {
   summary: string;
   labels: string[];
   ocr: string;
+  /** Base64-encoded Int8-quantized BGE-M3 embedding vector for fuzzy / cross-lingual semantic photo search. */
+  embedding?: string;
   updatedAt: number;
 }
 
@@ -123,4 +125,87 @@ export function visionMatches(v: Pick<PhotoVision, 'summary' | 'labels' | 'ocr'>
   const hay = tokenize(visionSearchText(v).toLowerCase());
   if (!hay.length) return false;
   return qTokens.every((q) => hay.some((t) => t.startsWith(q)));
+}
+
+/** Default cosine similarity cutoff for BGE-M3 semantic photo search (high precision, catches synonyms & cross-lingual queries). */
+export const SEMANTIC_MIN_SCORE = 0.56;
+
+/**
+ * L2-normalizes a float embedding vector, quantizes each component to signed Int8 (`[-127, 127]`), and encodes as
+ * compact base64 (~1.36 KB for 1024-dim BGE-M3). Returns null if the vector is empty or zero-norm.
+ */
+export function quantizeEmbedding(floats: readonly number[]): string | null {
+  if (!floats.length) return null;
+  let normSq = 0;
+  for (let i = 0; i < floats.length; i++) {
+    const v = floats[i];
+    if (!Number.isFinite(v)) return null;
+    normSq += v * v;
+  }
+  if (normSq <= 0) return null;
+  const inv = 1 / Math.sqrt(normSq);
+  // Scale by maxAbs after normalization so tiny values in 1024-dim vectors preserve full 8-bit precision.
+  let maxAbs = 0;
+  for (let i = 0; i < floats.length; i++) {
+    const a = Math.abs(floats[i] * inv);
+    if (a > maxAbs) maxAbs = a;
+  }
+  const scale = maxAbs > 0 ? 127 / maxAbs : 127;
+  const bytes = new Uint8Array(floats.length);
+  for (let i = 0; i < floats.length; i++) {
+    const q = Math.max(-127, Math.min(127, Math.round(floats[i] * inv * scale)));
+    bytes[i] = q & 0xff;
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Decodes a base64 Int8-quantized embedding back into an `Int8Array`, or null if malformed. */
+export function decodeEmbedding(b64: string | null | undefined): Int8Array | null {
+  if (!b64) return null;
+  try {
+    const bin = atob(b64);
+    if (!bin.length) return null;
+    const out = new Int8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      const u = bin.charCodeAt(i);
+      out[i] = u > 127 ? u - 256 : u;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Cosine similarity in `[-1, 1]` between two equal-length Int8 embedding vectors (independent of quantization scale). */
+export function cosineSimilarity(a: Int8Array, b: Int8Array): number {
+  if (!a.length || a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+  }
+  const denom = Math.sqrt(normA * normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+/** Scores all embedded photos against `queryVec`, returning matches at or above `minScore` sorted best-first. */
+export function semanticPhotoMatches(
+  queryVec: Int8Array,
+  vectors: ReadonlyMap<string, Int8Array>,
+  minScore = SEMANTIC_MIN_SCORE,
+): Map<string, number> {
+  const hits: [string, number][] = [];
+  for (const [id, vec] of vectors) {
+    const score = cosineSimilarity(queryVec, vec);
+    if (score >= minScore) hits.push([id, score]);
+  }
+  hits.sort((a, b) => b[1] - a[1]);
+  return new Map(hits);
 }

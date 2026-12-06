@@ -15,7 +15,7 @@ import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
 import { useServices, useToday, useCards } from '../../state/CardsContext';
-import { usePhotoVision } from '../photoVision';
+import { usePhotoVision, useSemanticPhotoMatches } from '../photoVision';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
 import { useToast } from '../Toast';
@@ -77,7 +77,7 @@ export function PhotosPage() {
   const show = mediaShownIn(params);
   const favOnly = favoritesIn(params);
   const initialQuery = params.get('q') ?? undefined;
-  // Search matches entry text/tags AND what Workers AI recognized inside each photo (per-photo on multi-photo notes!).
+  // Search matches entry text/tags, recognized objects/OCR, AND semantic embedding similarity (synonyms & cross-lingual).
   const search = usePageSearch({ placeholder: 'Search photos, things, or text', initial: initialQuery });
   // Clear a deep-linked `?q=` param once the user closes the search box so it doesn't re-open on filter changes.
   useEffect(() => {
@@ -88,16 +88,17 @@ export function PhotosPage() {
     }
   }, [search.field, params, setParams]);
   const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index).search(search.words).map((h) => h.card.id)) : null), [index, search.words]);
+  const semanticHits = useSemanticPhotoMatches(search.words);
   const days = useMemo(() => {
     const shown = mediaShowing(found, show, favOnly);
     if (!search.words) return shown;
     return shown
       .map((d) => ({
         ...d,
-        items: d.items.filter((i) => cardTextHits?.has(i.card.id) || visionMatches(vision.get(i.id), search.words)),
+        items: d.items.filter((i) => cardTextHits?.has(i.card.id) || visionMatches(vision.get(i.id), search.words) || semanticHits.has(i.id)),
       }))
       .filter((d) => d.items.length);
-  }, [found, show, favOnly, search.words, cardTextHits, vision]);
+  }, [found, show, favOnly, search.words, cardTextHits, vision, semanticHits]);
 
   // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory & localStorage).
   const burstCandidates = useMemo(() => (stacksOn ? findBurstCandidates(days) : []), [days, stacksOn]);

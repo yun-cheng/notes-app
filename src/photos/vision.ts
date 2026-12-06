@@ -1,4 +1,4 @@
-import { cleanLabels, type PhotoVision } from '../domain/photoVision';
+import { cleanLabels, decodeEmbedding, semanticPhotoMatches, type PhotoVision } from '../domain/photoVision';
 
 /** A vision record as the server sends it (`GET /photo-vision` and `POST /photo-vision/:id`). */
 export interface VisionRow {
@@ -7,6 +7,7 @@ export interface VisionRow {
   summary: string;
   labels: string[];
   ocr: string;
+  embedding?: string;
   updated_at: number;
 }
 
@@ -17,6 +18,7 @@ export type VisionAnalyzeResult =
 export interface VisionApi {
   list(): Promise<VisionRow[]>;
   analyze(photoId: string, vaultId: string, blob: Blob, force?: boolean): Promise<VisionAnalyzeResult>;
+  embed(text: string): Promise<string | null>;
   remove(photoId: string): Promise<void>;
 }
 
@@ -71,6 +73,7 @@ function toVision(row: VisionRow): PhotoVision {
     summary: row.summary,
     labels: cleanLabels(row.labels),
     ocr: row.ocr,
+    ...(row.embedding ? { embedding: row.embedding } : {}),
     updatedAt: row.updated_at,
   };
 }
@@ -83,6 +86,8 @@ function toVision(row: VisionRow): PhotoVision {
 export class PhotoVisionStore {
   private rows = new Map<string, VisionRow>();
   private known: ReadonlyMap<string, PhotoVision> = new Map();
+  private vectors: ReadonlyMap<string, Int8Array> = new Map();
+  private queryCache = new Map<string, Int8Array | null>();
   private progress: VisionProgress = EMPTY_PROGRESS;
   private listeners = new Set<() => void>();
   private last = 0;
@@ -103,6 +108,8 @@ export class PhotoVisionStore {
 
   getState = (): ReadonlyMap<string, PhotoVision> => this.known;
 
+  getEmbeddings = (): ReadonlyMap<string, Int8Array> => this.vectors;
+
   getProgress = (): VisionProgress => this.progress;
 
   subscribe = (listener: () => void) => {
@@ -112,12 +119,34 @@ export class PhotoVisionStore {
 
   private publish() {
     const next = new Map<string, PhotoVision>();
+    const vecs = new Map<string, Int8Array>();
     for (const r of this.rows.values()) {
       if (this.isEncrypted(r.vault_id)) continue;
       next.set(r.photo_id, toVision(r));
+      const vec = decodeEmbedding(r.embedding);
+      if (vec) vecs.set(r.photo_id, vec);
     }
     this.known = next;
+    this.vectors = vecs;
     this.listeners.forEach((l) => l());
+  }
+
+  /**
+   * Embeds a natural-language search query via Workers AI (cached in memory per query) and scores all locally synced
+   * photo embeddings with cosine similarity. Returns an empty map offline or if no embeddings exist.
+   */
+  async searchSemantic(query: string): Promise<Map<string, number>> {
+    const clean = query.trim().toLowerCase();
+    if (clean.length < 2 || !this.vectors.size) return new Map();
+    let qVec = this.queryCache.get(clean);
+    if (qVec === undefined) {
+      const b64 = await this.api.embed(clean).catch(() => null);
+      qVec = decodeEmbedding(b64);
+      // Cap cache size so long sessions never accumulate unbounded memory.
+      if (this.queryCache.size >= 80) this.queryCache.delete(this.queryCache.keys().next().value!);
+      this.queryCache.set(clean, qVec);
+    }
+    return qVec ? semanticPhotoMatches(qVec, this.vectors) : new Map();
   }
 
   private setProgress(next: VisionProgress) {

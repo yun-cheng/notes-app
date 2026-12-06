@@ -1,14 +1,17 @@
 import type { Hono } from 'hono';
-import { cleanLabels, parseVisionResponse } from '../src/domain/photoVision';
+import { cleanLabels, parseVisionResponse, quantizeEmbedding, visionSearchText } from '../src/domain/photoVision';
 import { writableVault } from './access';
 import type { AppEnv, Database } from './db';
-import { utcDay } from './translate';
+import { utcDay, type AiBinding } from './translate';
 
 /**
  * Vision model used to index photos for search (things, scenes, and visible text / OCR) on Cloudflare Workers AI.
  * Runs only on non-encrypted spaces; results are stored in `photo_vision` and synced to devices for instant offline search.
  */
 export const VISION_MODEL = '@cf/google/gemma-4-26b-a4b-it';
+
+/** Multilingual embedding model (1024-dim, 100+ languages) powering fuzzy / natural-language semantic photo search. */
+export const EMBED_MODEL = '@cf/baai/bge-m3';
 
 /** Daily cap per account (UTC day) so automatic & backfill indexing stays safely within Cloudflare's free Neuron pool. */
 export const DAILY_VISION_PHOTOS = 200;
@@ -26,6 +29,7 @@ export interface VisionRow {
   summary: string;
   labels: string[];
   ocr: string;
+  embedding?: string;
   updated_at: number;
 }
 
@@ -35,6 +39,7 @@ interface RawVisionRow {
   summary: string;
   labels: string;
   ocr: string;
+  embedding?: string | null;
   updated_at: number;
 }
 
@@ -71,7 +76,28 @@ function toVisionRow(r: RawVisionRow): VisionRow {
   } catch {
     labels = [];
   }
-  return { photo_id: r.photo_id, vault_id: r.vault_id, summary: r.summary, labels, ocr: r.ocr, updated_at: r.updated_at };
+  return {
+    photo_id: r.photo_id,
+    vault_id: r.vault_id,
+    summary: r.summary,
+    labels,
+    ocr: r.ocr,
+    ...(r.embedding ? { embedding: r.embedding } : {}),
+    updated_at: r.updated_at,
+  };
+}
+
+/** Runs BGE-M3 on Workers AI and returns a compact base64 Int8 embedding, or null if unavailable/failed. */
+async function embedText(ai: AiBinding | undefined, text: string): Promise<string | null> {
+  const clean = text.trim().slice(0, 1200);
+  if (!ai || !clean) return null;
+  try {
+    const out = (await ai.run(EMBED_MODEL, { text: [clean] })) as { data?: unknown };
+    const vec = Array.isArray(out?.data) && Array.isArray(out.data[0]) ? (out.data[0] as number[]) : null;
+    return vec ? quantizeEmbedding(vec) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Atomically increments today's vision indexing count for `userId` unless it would exceed `DAILY_VISION_PHOTOS`. */
@@ -91,7 +117,7 @@ async function countPhoto(db: Database, userId: string, day: string): Promise<bo
 export async function visibleVision(db: Database, userId: string): Promise<VisionRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.updated_at
+      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at
        FROM photo_vision pv
        JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
        JOIN vaults v ON v.id = pv.vault_id
@@ -106,9 +132,24 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/photo-vision', async (c) => c.json({ items: await visibleVision(c.env.DB, c.get('user').id) }));
 
   /**
+   * `POST /photo-vision/embed` turns a short search query into a quantized BGE-M3 embedding so the client can score
+   * semantic similarity locally across all synced photo embeddings (supports synonyms and cross-lingual queries).
+   */
+  app.post('/photo-vision/embed', async (c) => {
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Semantic photo search isn’t set up on this server' }, 501);
+    const body = await c.req.json<{ text?: unknown }>().catch(() => null);
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text || text.length > 300) return c.json({ error: 'Invalid query' }, 400);
+    const embedding = await embedText(ai, text);
+    if (!embedding) return c.json({ error: 'Could not embed search query' }, 502);
+    return c.json({ embedding });
+  });
+
+  /**
    * `POST /photo-vision/:id?vault=<vaultId>[&force=1]` analyzes a resized JPEG/PNG/WebP copy of a photo in a writable,
-   * non-encrypted space using Workers AI, stores `{ summary, labels, ocr }` in `photo_vision`, and returns it.
-   * Returns an existing cached entry without spending quota unless `force=1`.
+   * non-encrypted space using Workers AI, stores `{ summary, labels, ocr, embedding }` in `photo_vision`, and returns it.
+   * Returns an existing cached entry without spending vision quota unless `force=1` (backfilling a missing embedding if needed).
    */
   app.post('/photo-vision/:id', async (c) => {
     const userId = c.get('user').id;
@@ -122,10 +163,20 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const force = c.req.query('force') === '1';
     if (!force) {
       const existing = await c.env.DB
-        .prepare(`SELECT photo_id, vault_id, summary, labels, ocr, updated_at FROM photo_vision WHERE photo_id = ? AND vault_id = ?`)
+        .prepare(`SELECT photo_id, vault_id, summary, labels, ocr, embedding, updated_at FROM photo_vision WHERE photo_id = ? AND vault_id = ?`)
         .bind(id, vaultId)
         .first<RawVisionRow>();
-      if (existing) return c.json(toVisionRow(existing));
+      if (existing) {
+        const row = toVisionRow(existing);
+        if (!row.embedding && c.env.AI) {
+          const emb = await embedText(c.env.AI, visionSearchText(row));
+          if (emb) {
+            await c.env.DB.prepare(`UPDATE photo_vision SET embedding = ? WHERE photo_id = ?`).bind(emb, id).run();
+            row.embedding = emb;
+          }
+        }
+        return c.json(row);
+      }
     }
 
     const ai = c.env.AI;
@@ -157,13 +208,14 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const parsed = parseVisionResponse(raw);
     if (!parsed) return c.json({ error: 'Could not read what is in this photo' }, 502);
 
+    const embedding = await embedText(ai, visionSearchText(parsed));
     const updatedAt = now();
     await c.env.DB
       .prepare(
-        `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, updated_at = excluded.updated_at`,
+        `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
       )
-      .bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, updatedAt)
+      .bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt)
       .run();
 
     return c.json<VisionRow>({
@@ -172,6 +224,7 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
       summary: parsed.summary,
       labels: parsed.labels,
       ocr: parsed.ocr,
+      ...(embedding ? { embedding } : {}),
       updated_at: updatedAt,
     });
   });

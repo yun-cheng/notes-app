@@ -291,6 +291,16 @@ export const visionApi: VisionApi = {
     if (res.status === 403) return { ok: false, reason: 'encrypted', message };
     return { ok: false, reason: 'error', message };
   },
+  embed: async (text) => {
+    const res = await rawRequest('/photo-vision/embed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { embedding?: unknown } | null;
+    return typeof data?.embedding === 'string' ? data.embedding : null;
+  },
   remove: async (photoId) => void (await request<unknown>(`/photo-vision/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
 };
 

@@ -21,6 +21,7 @@ import { hashPin } from '../src/domain/pin';
 import type { CardColor, CardPayload, CardRecord, JSONNode, NoteCard, Repeat, Vault } from '../src/domain/types';
 import { PUSH_LIMIT, type SessionInfo } from '../src/sync/protocol';
 import { history, type HistoryPlace } from './demoHistory';
+import { demoEmbed } from './demoEmbed.mjs';
 import { ago, at, bullets, photoNode, checklist, code, doc, h, h3, lines, list, nested, p, quote, rule, steps, text } from './demoDoc';
 
 const API = 'http://localhost:8788/api';
@@ -1067,10 +1068,10 @@ export async function seed() {
   ];
   runSql([
     `DELETE FROM photo_vision WHERE photo_id LIKE 'demo-%'`,
-    ...demoVision.map(
-      ([photoId, vaultId, summary, labels, ocr]) =>
-        `INSERT OR REPLACE INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (${[photoId, vaultId, summary, JSON.stringify(labels), ocr].map(sql).join(', ')}, ${Date.now()})`,
-    ),
+    ...demoVision.map(([photoId, vaultId, summary, labels, ocr]) => {
+      const emb = demoEmbed([summary, labels.join(' '), ocr].filter(Boolean).join(' '));
+      return `INSERT OR REPLACE INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at) VALUES (${[photoId, vaultId, summary, JSON.stringify(labels), ocr].map(sql).join(', ')}, ${emb ? sql(emb) : 'NULL'}, ${Date.now()})`;
+    }),
   ]);
   await call(DEMO, `/vaults/${family.id}`, { chat: { ...(family.chat ?? {}), sharePlaces: true } }, 'PATCH');
 

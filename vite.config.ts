@@ -5,6 +5,7 @@ import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import { demoEmbed } from './scripts/demoEmbed.mjs';
 
 /**
  * Only in `npm run dev`, never in a build: /demo signs this browser in to the demo account that
@@ -93,6 +94,33 @@ function demoSignIn(): Plugin {
             appBytes: Math.round(412 * 1024 ** 2),
           }),
         );
+      });
+      // For the demo account on a local dev server without remote Workers AI, answer /api/photo-vision/embed using the
+      // same deterministic demo topic space seeded in scripts/demoData.ts so semantic photo search works locally.
+      server.middlewares.use('/api/photo-vision/embed', (req, res, next) => {
+        if (req.method !== 'POST') return next();
+        const demo = session();
+        const sam = session('sam');
+        const account = String(req.headers['x-account'] ?? '');
+        const cookie = /(?:^|;\s*)session=([^;]*)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+        const firstToken = cookie.split('.')[0];
+        const isDemo =
+          (demo && (account === demo.user.id || (!account && firstToken === demo.token))) ||
+          (sam && (account === sam.user.id || (!account && firstToken === sam.token)));
+        if (!isDemo) return next();
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(Buffer.from(c)));
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: unknown };
+            const embedding = typeof body?.text === 'string' ? demoEmbed(body.text) : null;
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ embedding }));
+          } catch {
+            res.statusCode = 400;
+            res.end('{}');
+          }
+        });
       });
       // The demo's photos (`demo-photo-<name>` in its entries, or `demo-photo-<name>--<n>` for one of the copies its
       // years of history hold) come from scripts/demoPhotos rather than a Google Drive, for the app and for a public link

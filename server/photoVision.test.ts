@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vault } from '../src/domain/types';
 import { removeExpired } from './cleanup';
-import { DAILY_VISION_PHOTOS, imageMime, VISION_MODEL, type VisionRow } from './photoVision';
+import { DAILY_VISION_PHOTOS, EMBED_MODEL, imageMime, VISION_MODEL, type VisionRow } from './photoVision';
 import { DAY, setup } from './testHarness';
 import type { AiBinding } from './translate';
 
@@ -16,6 +16,9 @@ function fakeAi(reply?: unknown) {
   const ai: AiBinding = {
     run: async (model, input) => {
       calls.push({ model, input });
+      if (model === EMBED_MODEL) {
+        return { data: [[0.8, 0.4, 0.2, 0.1]] };
+      }
       return (
         reply ?? {
           choices: [
@@ -56,21 +59,28 @@ describe('photo vision indexing on the server', () => {
     expect(row.summary).toBe('Red torii gates along a hillside path.');
     expect(row.labels).toEqual(['torii', 'shrine', 'red', 'Japan']);
     expect(row.ocr).toBe('伏見稲荷');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].model).toBe(VISION_MODEL);
+    expect(row.embedding).toBeTruthy();
+    expect(calls.filter((c) => c.model === VISION_MODEL)).toHaveLength(1);
+    expect(calls.filter((c) => c.model === EMBED_MODEL)).toHaveLength(1);
 
     // Calling again without force=1 returns cached record without hitting AI again.
     const cached = await analyze(ann.cookie, 'photo-kyoto-1', ann.vault);
     expect(cached.status).toBe(200);
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => c.model === VISION_MODEL)).toHaveLength(1);
 
     // Force rescan calls AI again.
     const forced = await analyze(ann.cookie, 'photo-kyoto-1', ann.vault, fakeJpeg(), true);
     expect(forced.status).toBe(200);
-    expect(calls).toHaveLength(2);
+    expect(calls.filter((c) => c.model === VISION_MODEL)).toHaveLength(2);
 
     const listed = await list(ann.cookie);
     expect(listed.items.map((i) => i.photo_id)).toEqual(['photo-kyoto-1']);
+    expect(listed.items[0].embedding).toBe(row.embedding);
+
+    // Query embedding route returns a quantized embedding for semantic search.
+    const qRes = await signedIn(ai).then((s) => s.call('/api/photo-vision/embed', { method: 'POST', body: JSON.stringify({ text: 'Japanese shrine' }) }, s.ann.cookie));
+    expect(qRes.status).toBe(200);
+    expect(((await qRes.json()) as { embedding?: string }).embedding).toBeTruthy();
   });
 
   it('refuses non-members and encrypted spaces, and purges vision rows when a space becomes encrypted', async () => {

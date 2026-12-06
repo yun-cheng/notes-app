@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanLabels, parseVisionResponse, visionMatches, visionSearchText } from './photoVision';
+import { cleanLabels, cosineSimilarity, decodeEmbedding, parseVisionResponse, quantizeEmbedding, semanticPhotoMatches, visionMatches, visionSearchText } from './photoVision';
 
 describe('photoVision', () => {
   it('parses structured JSON wrapped in markdown fences and normalizes labels and OCR', () => {
@@ -46,5 +46,16 @@ describe('photoVision', () => {
     expect(visionMatches(v, 'white launch')).toBe(true);
     expect(visionMatches(v, '京都')).toBe(true);
     expect(visionMatches(v, 'sunset')).toBe(false);
+  });
+
+  it('quantizes embeddings to compact Int8 base64 and preserves cosine similarity ranking', () => {
+    const ocean = decodeEmbedding(quantizeEmbedding([0.9, 0.4, 0.1, 0.0]))!;
+    const seaside = decodeEmbedding(quantizeEmbedding([0.85, 0.48, 0.12, 0.02]))!;
+    const office = decodeEmbedding(quantizeEmbedding([0.0, 0.1, 0.95, 0.3]))!;
+    expect(cosineSimilarity(ocean, seaside)).toBeGreaterThan(0.98);
+    expect(cosineSimilarity(ocean, office)).toBeLessThan(0.2);
+
+    const hits = semanticPhotoMatches(seaside, new Map([['p-ocean', ocean], ['p-office', office]]), 0.6);
+    expect([...hits.keys()]).toEqual(['p-ocean']);
   });
 });

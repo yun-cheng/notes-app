@@ -60,7 +60,7 @@ const GROUPS: readonly Group[] = [
   { to: '/vaults', icon: 'vault', title: 'Spaces and folders', about: 'Who can see a note, locks, people; the folder tabs and their order' },
   { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
   { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
-  { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, photo stacks, calendar' },
+  { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, photo stacks, map, calendar' },
   { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
   { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'When private spaces lock, hidden spaces, AI apps' },
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, export, import, Google Drive' },

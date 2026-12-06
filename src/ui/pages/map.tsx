@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { displayTitle, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
@@ -9,13 +9,15 @@ import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/
 import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { factsIn, PhotoViewer, videosIn } from '../Attachments';
 import { Page } from '../components';
-import { isDark, subscribeDisplayPrefs } from '../displayPrefs';
+import { MAP_STYLES, setDisplayPrefs, useDisplayPrefs, useIsDark, type MapStylePref } from '../displayPrefs';
 import { usePhotoUrl } from '../editor/photo';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
+import { concreteMapStyle, isDarkMapStyle, MAP_STYLE_SWATCH, resolveMapStyle } from '../mapStyles';
 import { usePageSearch } from '../PageSearch';
 import { useGazetteer } from '../placeNames';
 import { usePlacePoints } from '../photoPlaces';
+import { usePopover } from '../usePopover';
 import { findTowns, nearestTown, placesOf, townLabel, type Gazetteer, type Town } from '../../domain/placeNames';
 import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
 import { useEntryActions } from './library';
@@ -40,22 +42,6 @@ function heatKept(): boolean {
   }
 }
 
-/** Whether the page is dark now, as the theme picked or the device says, kept up with either changing. */
-function useDark(): boolean {
-  const [dark, setDark] = useState(isDark);
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const update = () => setDark(isDark());
-    media.addEventListener('change', update);
-    const off = subscribeDisplayPrefs(update);
-    return () => {
-      media.removeEventListener('change', update);
-      off();
-    };
-  }, []);
-  return dark;
-}
-
 /**
  * Where entries were written and photos taken, on a map (since 2026-12-05): a layout of a space, in its Layout menu,
  * and across spaces from More, with a Space chip. The filter row narrows it as it does Photos, and Show picks entries
@@ -73,7 +59,10 @@ export function MapPage() {
   const show = mapShownIn(params);
   const title = useSpaceTitle(filter, 'Map');
   const search = usePageSearch({ placeholder: 'Search the map' });
-  const dark = useDark();
+  const prefs = useDisplayPrefs();
+  const dark = useIsDark();
+  const styleUrl = resolveMapStyle(prefs.mapStyle, dark);
+  const mapDark = isDarkMapStyle(prefs.mapStyle, dark);
   const entry = useEntryActions();
   const key = filterParams(filter).toString();
   const placePoints = usePlacePoints();
@@ -176,11 +165,11 @@ export function MapPage() {
       }
     >
       <div className={`map-view${sheet ? ' is-open' : ''}`}>
-        <div className="map-view__stage">
+        <div className="map-view__stage" data-map-dark={mapDark ? '1' : '0'}>
           <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
             <MapView
               points={points}
-              dark={dark}
+              styleUrl={styleUrl}
               keep={`${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`}
               thumb={thumb}
               onView={setView}
@@ -191,18 +180,21 @@ export function MapPage() {
               heat={heat}
             />
           </Suspense>
-          {points.length > 0 && (
-            <div className="map-view__tools">
-              <button type="button" className="map-view__tool" onClick={() => setGo({ key: Date.now(), to: 'all' })} title="Fit everything in view">
-                <Icon name="map" size={16} />
-                Show all
-              </button>
-              <button type="button" className={`map-view__tool${heat ? ' is-on' : ''}`} aria-pressed={heat} onClick={toggleHeat} title="Where most was written, as heat, without the pins">
-                <Icon name="flame" size={16} />
-                Heat map
-              </button>
-            </div>
-          )}
+          <div className="map-view__tools">
+            {points.length > 0 && (
+              <>
+                <button type="button" className="map-view__tool" onClick={() => setGo({ key: Date.now(), to: 'all' })} title="Fit everything in view">
+                  <Icon name="map" size={16} />
+                  Show all
+                </button>
+                <button type="button" className={`map-view__tool${heat ? ' is-on' : ''}`} aria-pressed={heat} onClick={toggleHeat} title="Where most was written, as heat, without the pins">
+                  <Icon name="flame" size={16} />
+                  Heat map
+                </button>
+              </>
+            )}
+            <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
+          </div>
           {offline && <p className="map-view__note">The map needs a connection to draw. What’s on it is listed all the same.</p>}
           {!points.length && (
             <div className="map-view__empty">
@@ -312,4 +304,57 @@ const townOf = (g: Gazetteer | null, point: MapPoint) => (g ? (nearestTown(g, po
 function RowThumb({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 112);
   return <span className="map-row__thumb" style={url ? { backgroundImage: `url("${url}")` } : undefined} />;
+}
+
+/** Floating Map theme picker inside `.map-view__tools`, synced with Settings → Appearance → Map. */
+function MapStyleMenu({ value, appDark }: { value: MapStylePref; appDark: boolean }) {
+  const popover = usePopover<HTMLSpanElement>();
+  const resolved = concreteMapStyle(value, appDark);
+  const [land, water] = MAP_STYLE_SWATCH[resolved];
+  const label = value === 'auto' ? MAP_STYLES[resolved] : MAP_STYLES[value];
+
+  return (
+    <span ref={popover.root} className="map-style-picker">
+      <button
+        type="button"
+        className={`map-view__tool${popover.open ? ' is-open' : ''}`}
+        aria-haspopup="menu"
+        aria-expanded={!!popover.open}
+        aria-label={`Map theme: ${MAP_STYLES[value]}`}
+        title="Choose map theme"
+        onClick={popover.toggle}
+      >
+        <span className="map-style-swatch" style={{ background: `linear-gradient(135deg, ${land} 52%, ${water} 52%)` }} aria-hidden="true" />
+        <span className="map-style-picker__label">{label}</span>
+        <Icon name="down" size={14} />
+      </button>
+      {popover.open && (
+        <div className="style-menu map-style-menu" role="menu" aria-label="Map theme" style={popover.fixedStyle(216)}>
+          <div className="style-menu__group">
+            <span className="style-menu__label">Map theme</span>
+            {(Object.keys(MAP_STYLES) as MapStylePref[]).map((key) => {
+              const concrete = concreteMapStyle(key, appDark);
+              const [l, w] = MAP_STYLE_SWATCH[concrete];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={value === key}
+                  onClick={() => {
+                    setDisplayPrefs({ mapStyle: key });
+                    popover.close();
+                  }}
+                >
+                  <span className="map-style-swatch" style={{ background: `linear-gradient(135deg, ${l} 52%, ${w} 52%)` }} aria-hidden="true" />
+                  <span>{MAP_STYLES[key]}</span>
+                  {key === 'auto' && <span className="style-menu__hint">{MAP_STYLES[concrete]}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </span>
+  );
 }

@@ -3,6 +3,7 @@ import type { RailSpacingChoice } from '../domain/rail';
 import {
   LINK_STYLES,
   LOCK_AFTERS,
+  MAP_STYLES,
   PHOTO_STACKS,
   PHOTO_STYLES,
   RAIL_SPACINGS,
@@ -13,6 +14,7 @@ import {
   WEEK_STARTS,
   type LinkStyle,
   type LockAfter,
+  type MapStylePref,
   type PhotoStacksPref,
   type PhotoStyle,
   type TextSize,
@@ -20,7 +22,7 @@ import {
   type WeekStart,
 } from './displayPrefs';
 
-/** Settings, Appearance: the theme and text size, the journal's previews and rail, and the calendar's weeks. */
+/** Settings, Appearance: the theme and text size, the journal's previews and rail, photo stacks, map style and the calendar's weeks. */
 export function LookSection() {
   const prefs = useDisplayPrefs();
   return (
@@ -36,6 +38,23 @@ export function LookSection() {
         <Choice label="Stack similar photos" options={PHOTO_STACKS} value={prefs.photoStacks} onPick={(photoStacks: PhotoStacksPref) => setDisplayPrefs({ photoStacks })} />
         <p className="prose-note">
           Automatically group similar shots taken close together into a single tile on the Photos page, showing the top pick first.
+        </p>
+      </Section>
+      <Section title="Map">
+        <div className="field-row">
+          <label className="field-row__label" htmlFor="pref-map-style">
+            Map style
+          </label>
+          <select id="pref-map-style" value={prefs.mapStyle} onChange={(e) => setDisplayPrefs({ mapStyle: e.target.value as MapStylePref })}>
+            {(Object.keys(MAP_STYLES) as MapStylePref[]).map((key) => (
+              <option key={key} value={key}>
+                {MAP_STYLES[key]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p className="prose-note">
+          Match app uses Bright in light mode and high-contrast Night blue in dark mode. You can also switch map themes directly on the Map.
         </p>
       </Section>
       <Section title="Calendar">

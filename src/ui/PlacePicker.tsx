@@ -3,9 +3,10 @@ import { createPortal } from 'react-dom';
 import { findTowns, townLabel } from '../domain/placeNames';
 import type { CardLocation } from '../domain/types';
 import { useBackToClose } from './backStack';
-import { isDark } from './displayPrefs';
+import { useDisplayPrefs, useIsDark } from './displayPrefs';
 import { Icon } from './Icon';
 import { getCurrentLocation } from './location';
+import { isDarkMapStyle, resolveMapStyle } from './mapStyles';
 import { useGazetteer, usePlaceName } from './placeNames';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
@@ -33,6 +34,10 @@ export function PlacePicker({
   const toast = useToast();
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
+  const prefs = useDisplayPrefs();
+  const dark = useIsDark();
+  const styleUrl = resolveMapStyle(prefs.mapStyle, dark);
+  const mapDark = isDarkMapStyle(prefs.mapStyle, dark);
   const [at, setAt] = useState<{ lat: number; lng: number } | null>(initial ? { lat: initial.lat, lng: initial.lng } : null);
   const [go, setGo] = useState<{ key: number; lat: number; lng: number; zoom: number } | null>(null);
   const [query, setQuery] = useState('');
@@ -97,9 +102,9 @@ export function PlacePicker({
             </ul>
           )}
         </div>
-        <div className="place-picker__stage">
+        <div className="place-picker__stage" data-map-dark={mapDark ? '1' : '0'}>
           <Suspense fallback={<div className="place-picker__map map-view__loading">Loading the map…</div>}>
-            <PickerMap at={at} dark={isDark()} go={go} onPick={setAt} onProblem={setOffline} />
+            <PickerMap at={at} styleUrl={styleUrl} go={go} onPick={setAt} onProblem={setOffline} />
           </Suspense>
           {offline && <p className="map-view__note">The map needs a connection to draw.</p>}
         </div>

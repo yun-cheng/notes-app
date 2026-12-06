@@ -17,13 +17,13 @@ maplibregl.setWorkerUrl(workerUrl);
  * which part of the world is looked at.
  */
 
-const STYLES = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
 /** Where each place's map was left, by `keep`, while the app stays open, so going back opens it there. */
 const left = new Map<string, { center: [number, number]; zoom: number }>();
 
 export interface MapViewProps {
   points: readonly MapPoint[];
-  dark: boolean;
+  /** OpenFreeMap style JSON URL (`resolveMapStyle`). */
+  styleUrl: string;
   /** The place this map is of (a space's, or across spaces), to open where it was left. */
   keep: string;
   /** A photo's thumbnail. */
@@ -87,7 +87,7 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
   if (!map.getLayer('points')) map.addLayer({ id: 'points', type: 'circle', source: 'points', paint: { 'circle-radius': 1, 'circle-opacity': 0 } });
 }
 
-export default function MapView({ points, dark, keep, thumb, onView, onOpen, onProblem, go, ringed, heat = false }: MapViewProps) {
+export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, ringed, heat = false }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, heat });
@@ -95,24 +95,30 @@ export default function MapView({ points, dark, keep, thumb, onView, onOpen, onP
   const byId = useRef(new Map<string, MapPoint>());
   byId.current = new Map(points.map((p) => [p.id, p]));
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
-  const style = useRef(dark ? STYLES.dark : STYLES.light);
+  const style = useRef(styleUrl);
 
   // Made once; the style changes with the theme, the points with the filters.
   useEffect(() => {
     if (!box.current) return;
     const kept = left.get(keep);
     const around = boundsOf(latest.current.points);
-    const map = new maplibregl.Map({
-      container: box.current,
-      style: style.current,
-      ...(kept ? { center: kept.center, zoom: kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
-      // GeoNames names the places listed beside it (`placeNames`).
-      attributionControl: { compact: true, customAttribution: 'Place names <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>' },
-      dragRotate: false,
-      pitchWithRotate: false,
-      touchPitch: false,
-      renderWorldCopies: true,
-    });
+    let map: MapLibre;
+    try {
+      map = new maplibregl.Map({
+        container: box.current,
+        style: style.current,
+        ...(kept ? { center: kept.center, zoom: kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
+        // GeoNames names the places listed beside it (`placeNames`).
+        attributionControl: { compact: true, customAttribution: 'Place names <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>' },
+        dragRotate: false,
+        pitchWithRotate: false,
+        touchPitch: false,
+        renderWorldCopies: true,
+      });
+    } catch {
+      latest.current.onProblem(true);
+      return;
+    }
     map.touchZoomRotate.disableRotation();
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     mapRef.current = map;
@@ -223,15 +229,14 @@ export default function MapView({ points, dark, keep, thumb, onView, onOpen, onP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keep]);
 
-  // Light or dark, with the page.
+  // Map style changes live when the user picks a theme or toggles light/dark.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const url = dark ? STYLES.dark : STYLES.light;
-    if (url === style.current) return;
-    style.current = url;
-    map.setStyle(url, { diff: false });
-  }, [dark]);
+    if (styleUrl === style.current) return;
+    style.current = styleUrl;
+    map.setStyle(styleUrl, { diff: false });
+  }, [styleUrl]);
 
   // The filters' points, in place of the last.
   const firstFit = useRef(!left.has(keep) && !points.length);

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { RailSpacingChoice } from '../domain/rail';
 import type { LinkStyle, PhotoStyle, PreviewStyle } from '../domain/types';
 
@@ -10,6 +10,7 @@ export type WeekStart = 'auto' | 'sunday' | 'monday';
 export type LockAfter = '1' | '5' | '15' | 'leave';
 export type AddPlace = 'off' | 'on';
 export type PhotoStacksPref = 'on' | 'off';
+export type MapStylePref = 'auto' | 'bright' | 'liberty' | 'positron' | 'fiord' | 'dark';
 
 export interface DisplayPrefs {
   links: LinkStyle;
@@ -28,6 +29,8 @@ export interface DisplayPrefs {
   addPlace: AddPlace;
   /** Whether similar photos taken close together automatically collapse into Photo Stacks on the Photos page. */
   photoStacks: PhotoStacksPref;
+  /** Map tile theme: follows the app theme (Bright / Night blue) or uses a chosen OpenFreeMap style. */
+  mapStyle: MapStylePref;
 }
 
 export const LINK_STYLES: Record<LinkStyle, string> = { card: 'Cards', compact: 'One line', off: 'Off' };
@@ -39,9 +42,17 @@ export const WEEK_STARTS: Record<WeekStart, string> = { auto: 'As the language',
 export const LOCK_AFTERS: Record<LockAfter, string> = { '1': '1 minute', '5': '5 minutes', '15': '15 minutes', leave: 'Leaving the app' };
 export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
 export const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
+export const MAP_STYLES: Record<MapStylePref, string> = {
+  auto: 'Match app',
+  bright: 'Bright',
+  liberty: 'Classic',
+  positron: 'Minimal',
+  fiord: 'Night blue',
+  dark: 'Midnight',
+};
 
 const KEY = 'notes-app:display';
-const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on' };
+const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on', mapStyle: 'auto' };
 
 /** One stored choice, if it's one of `options`, else the default. */
 function pick<T extends string>(raw: unknown, options: Record<T, string>, fallback: T): T {
@@ -62,6 +73,7 @@ function read(): DisplayPrefs {
       lockAfter: pick(raw.lockAfter, LOCK_AFTERS, DEFAULTS.lockAfter),
       addPlace: pick(raw.addPlace, ADD_PLACES, DEFAULTS.addPlace),
       photoStacks: pick(raw.photoStacks, PHOTO_STACKS, DEFAULTS.photoStacks),
+      mapStyle: pick(raw.mapStyle, MAP_STYLES, DEFAULTS.mapStyle),
     };
   } catch {
     return DEFAULTS;
@@ -94,6 +106,23 @@ function applyLook() {
 export function isDark(): boolean {
   if (current.theme !== 'system') return current.theme === 'dark';
   return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+/** Reactive dark-mode state, updating when the user changes Theme or the device color scheme changes. */
+export function useIsDark(): boolean {
+  const [dark, setDark] = useState(isDark);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setDark(isDark());
+    update();
+    media.addEventListener('change', update);
+    const off = subscribeDisplayPrefs(update);
+    return () => {
+      media.removeEventListener('change', update);
+      off();
+    };
+  }, []);
+  return dark;
 }
 applyLook();
 

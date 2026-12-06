@@ -6,16 +6,15 @@ import workerUrl from '../../node_modules/maplibre-gl/dist/maplibre-gl-worker.mj
 
 maplibregl.setWorkerUrl(workerUrl);
 
-const STYLES = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
-
 /**
  * The map in the place picker (`PlacePicker`): a pin where the place is, moved by pressing the map or dragging it.
  * `go` moves the view (a town picked, the device's place found), with the pin.
  */
-export default function PlacePickerMap({ at, dark, go, onPick, onProblem }: { at: { lat: number; lng: number } | null; dark: boolean; go: { key: number; lat: number; lng: number; zoom: number } | null; onPick: (at: { lat: number; lng: number }) => void; onProblem: (offline: boolean) => void }) {
+export default function PlacePickerMap({ at, styleUrl, go, onPick, onProblem }: { at: { lat: number; lng: number } | null; styleUrl: string; go: { key: number; lat: number; lng: number; zoom: number } | null; onPick: (at: { lat: number; lng: number }) => void; onProblem: (offline: boolean) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const pin = useRef<Marker | null>(null);
+  const style = useRef(styleUrl);
   const latest = useRef({ onPick, onProblem });
   latest.current = { onPick, onProblem };
 
@@ -33,15 +32,21 @@ export default function PlacePickerMap({ at, dark, go, onPick, onProblem }: { at
 
   useEffect(() => {
     if (!box.current) return;
-    const map = new maplibregl.Map({
-      container: box.current,
-      style: dark ? STYLES.dark : STYLES.light,
-      center: at ? [at.lng, at.lat] : [10, 30],
-      zoom: at ? 13 : 1,
-      attributionControl: { compact: true },
-      dragRotate: false,
-      pitchWithRotate: false,
-    });
+    let map: MapLibre;
+    try {
+      map = new maplibregl.Map({
+        container: box.current,
+        style: style.current,
+        center: at ? [at.lng, at.lat] : [10, 30],
+        zoom: at ? 13 : 1,
+        attributionControl: { compact: true },
+        dragRotate: false,
+        pitchWithRotate: false,
+      });
+    } catch {
+      latest.current.onProblem(true);
+      return;
+    }
     map.touchZoomRotate.disableRotation();
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     mapRef.current = map;
@@ -69,6 +74,13 @@ export default function PlacePickerMap({ at, dark, go, onPick, onProblem }: { at
     // Made once; moved below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || styleUrl === style.current) return;
+    style.current = styleUrl;
+    map.setStyle(styleUrl, { diff: false });
+  }, [styleUrl]);
 
   useEffect(() => {
     const map = mapRef.current;

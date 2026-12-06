@@ -1,22 +1,45 @@
+import { useEffect, useState } from 'react';
 import { clipLength, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
-import { exposureLine, megapixels, takenLabel } from '../domain/photoInfo';
-import { fileSize } from '../photos/service';
-import { cameraName } from '../photos/exif';
-import { useSaveOriginal } from './photoActions';
-import { Icon } from './Icon';
-import { usePlaceName } from './placeNames';
-import { usePhotoPlaces } from './photoPlaces';
-import { useServices } from '../state/CardsContext';
+import { patchMediaAttrs } from '../domain/mediaPatch';
+import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
 import { pointOf } from '../domain/photoPlaces';
+import type { CardLocation, NoteCard, TodoCard } from '../domain/types';
+import { cameraName } from '../photos/exif';
+import { fileSize } from '../photos/service';
+import { useServices } from '../state/CardsContext';
+import { Icon } from './Icon';
+import { useSaveOriginal } from './photoActions';
+import { usePhotoPlaces } from './photoPlaces';
+import { usePlaceName } from './placeNames';
+import { PlacePicker } from './PlacePicker';
+import { useToast } from './Toast';
+import { useUndo } from './useUndo';
 
 /**
  * A photo's details beside it full screen, as a photo library's Info panel (since 2026-12-05): when it was taken on
  * its camera's clock, its original's name, size and pixels, the camera and how it was set, where it was taken (when
- * known, with who sees it), and Download original. A photo added before photos kept their details says so.
+ * known, with who sees it), and Download original. Editable photos and videos let you adjust date taken (into the
+ * block's `taken`) and place (into your private `photo_places` record) by hand (since 2026-12-06).
  */
-export function PhotoInfo({ id, facts, video, onClose }: { id: string; facts: PhotoFacts | undefined; video?: FileInfo; onClose: () => void }) {
+export function PhotoInfo({
+  id,
+  facts,
+  video,
+  card,
+  canEdit = false,
+  onClose,
+}: {
+  id: string;
+  facts: PhotoFacts | undefined;
+  video?: FileInfo;
+  card?: NoteCard | TodoCard;
+  canEdit?: boolean;
+  onClose: () => void;
+}) {
   const saveOriginal = useSaveOriginal();
-  const { photos } = useServices();
+  const { photos, repo } = useServices();
+  const toast = useToast();
+  const { said } = useUndo();
   const known = usePhotoPlaces().get(id);
   const { taken, camera, original } = facts ?? {};
   // Kept apart from the entry (`PhotoPlaces`): its owner's, and the others' where the space shares it.
@@ -26,6 +49,76 @@ export function PhotoInfo({ id, facts, video, onClose }: { id: string; facts: Ph
   const settings = camera ? exposureLine(camera) : '';
   const name = camera ? cameraName(camera) : undefined;
   const town = usePlaceName(place);
+
+  const [editingDate, setEditingDate] = useState(false);
+  const [dateVal, setDateVal] = useState('');
+  const [timeVal, setTimeVal] = useState('');
+  const [zoneVal, setZoneVal] = useState('');
+  const [pickingPlace, setPickingPlace] = useState(false);
+
+  // Close inline editors when stepping to another photo.
+  useEffect(() => {
+    setEditingDate(false);
+    setPickingPlace(false);
+  }, [id]);
+
+  const editableDate = canEdit && !!card;
+  // A shared space's place owned by another member stays theirs; the owner or anyone on a photo with no other member's place can edit it.
+  const editablePlace = canEdit && !!card && !!photos.places && (!known || known.mine);
+
+  const startEditDate = () => {
+    const f = parseTakenFields(taken, card?.createdAt);
+    setDateVal(f.date);
+    setTimeVal(f.time);
+    setZoneVal(f.zone);
+    setEditingDate(true);
+  };
+
+  const saveDate = () => {
+    if (!card) return;
+    const formatted = formatTakenFields(dateVal, timeVal, zoneVal);
+    if (!formatted) {
+      toast('Enter a valid date and time.');
+      return;
+    }
+    const patch = patchMediaAttrs(card, id, { taken: formatted });
+    setEditingDate(false);
+    if (!patch) return;
+    const action = repo.action();
+    void repo.update(card.id, patch);
+    said('Date updated', action);
+  };
+
+  const clearDate = () => {
+    if (!card) return;
+    const patch = patchMediaAttrs(card, id, { taken: null });
+    setEditingDate(false);
+    if (!patch) return;
+    const action = repo.action();
+    void repo.update(card.id, patch);
+    said('Date removed', action);
+  };
+
+  const savePlace = async (next: CardLocation | null) => {
+    if (!card || !photos.places) return;
+    try {
+      if (next) {
+        const prev = known?.mine ? known.place : undefined;
+        await photos.places.put(id, card.vaultId, { ...(prev?.patches ? { patches: prev.patches } : {}), lat: next.lat, lng: next.lng });
+      } else {
+        await photos.places.remove(id);
+      }
+      // Clear any legacy embedded `place` attribute on older blocks so the private `photo_places` record is the sole source of truth.
+      if (facts?.place) {
+        const patch = patchMediaAttrs(card, id, { place: null });
+        if (patch) void repo.update(card.id, patch);
+      }
+      toast(next ? 'Location updated' : 'Location removed');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Couldn't save the location.");
+    }
+  };
+
   return (
     <aside className="viewer__info" aria-label="Details">
       <div className="viewer__info-head">
@@ -34,12 +127,49 @@ export function PhotoInfo({ id, facts, video, onClose }: { id: string; facts: Ph
           <Icon name="close" size={18} />
         </button>
       </div>
-      {when && (
+      {(when || editableDate) && (
         <div className="viewer__info-row">
           <Icon name="calendar" size={18} />
           <div>
-            <div>{when.day}</div>
-            <div className="viewer__info-sub">{[when.time, when.zone].filter(Boolean).join(' · ')}</div>
+            {editingDate ? (
+              <form
+                className="viewer__info-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveDate();
+                }}
+              >
+                <div className="viewer__info-inputs">
+                  <input type="date" aria-label="Date taken" value={dateVal} required onChange={(e) => setDateVal(e.target.value)} />
+                  <input type="time" aria-label="Time taken" value={timeVal} onChange={(e) => setTimeVal(e.target.value)} />
+                </div>
+                <div className="viewer__info-form-actions">
+                  <button type="submit" className="viewer__info-pill viewer__info-pill--primary">
+                    Save
+                  </button>
+                  {taken && (
+                    <button type="button" className="viewer__info-pill" onClick={clearDate}>
+                      Remove
+                    </button>
+                  )}
+                  <button type="button" className="viewer__info-pill" onClick={() => setEditingDate(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="viewer__info-line">
+                  <span>{when ? when.day : 'No date taken'}</span>
+                  {editableDate && (
+                    <button type="button" className="viewer__info-action" onClick={startEditDate}>
+                      {when ? 'Edit' : 'Add'}
+                    </button>
+                  )}
+                </div>
+                {when && <div className="viewer__info-sub">{[when.time, when.zone].filter(Boolean).join(' · ')}</div>}
+              </>
+            )}
           </div>
         </div>
       )}
@@ -75,27 +205,49 @@ export function PhotoInfo({ id, facts, video, onClose }: { id: string; facts: Ph
           </div>
         </div>
       )}
-      {place && (
+      {(place || editablePlace) && (
         <div className="viewer__info-row">
           <Icon name="location" size={18} />
           <div>
-            <div>{town ?? formatLocation(place)}</div>
-            <div className="viewer__info-sub">
-              {town && `${formatLocation(place)} · `}
-              <a href={locationMapUrl(place)} target="_blank" rel="noreferrer">
-                Open in Maps
-              </a>
+            <div className="viewer__info-line">
+              <span>{place ? (town ?? formatLocation(place)) : 'No location'}</span>
+              {editablePlace && (
+                <button type="button" className="viewer__info-action" onClick={() => setPickingPlace(true)}>
+                  {place ? 'Edit' : 'Add'}
+                </button>
+              )}
             </div>
+            {place && (
+              <div className="viewer__info-sub">
+                {town && `${formatLocation(place)} · `}
+                <a href={locationMapUrl(place)} target="_blank" rel="noreferrer">
+                  Open in Maps
+                </a>
+              </div>
+            )}
             {who && <div className="viewer__info-sub">{who}</div>}
           </div>
         </div>
       )}
-      {!when && !original && !name && !place && <p className="viewer__info-sub">{video ? 'This video says nothing more of itself: it was added before videos kept their details, or its file had none.' : 'This photo says nothing more of itself: it was added before photos kept their details, or its file had none.'}</p>}
+      {!when && !original && !name && !place && !editableDate && !editablePlace && (
+        <p className="viewer__info-sub">
+          {video ? 'This video says nothing more of itself: it was added before videos kept their details, or its file had none.' : 'This photo says nothing more of itself: it was added before photos kept their details, or its file had none.'}
+        </p>
+      )}
       {original && (
         <button type="button" className="btn viewer__info-download" onClick={() => void saveOriginal(original)}>
           <Icon name="download" size={16} />
           Download original
         </button>
+      )}
+      {pickingPlace && (
+        <PlacePicker
+          title={video ? 'Where it was shot' : 'Where it was taken'}
+          prompt={video ? 'Press the map where it was shot, or find a town.' : 'Press the map where it was taken, or find a town.'}
+          initial={place}
+          onSave={(loc) => void savePlace(loc)}
+          onClose={() => setPickingPlace(false)}
+        />
       )}
     </aside>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exposureLabel, exposureLine, megapixels, takenLabel } from './photoInfo';
+import { exposureLabel, exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from './photoInfo';
 
 describe('a photo’s details', () => {
   it('says an exposure as cameras do', () => {
@@ -23,5 +23,13 @@ describe('a photo’s details', () => {
     expect(takenLabel('2024-05-03T14:22:10+09:00', 'en-US')).toEqual({ day: 'Friday, May 3, 2024', time: '2:22 PM', zone: 'GMT+9' });
     expect(takenLabel('2024-05-03T14:22:10-03:30', 'en-US').zone).toBe('GMT-3:30');
     expect(takenLabel('2024-05-03T14:22:10', 'en-US').zone).toBeNull();
+  });
+
+  it('parses and formats editable taken date/time fields while preserving timezone offset', () => {
+    expect(parseTakenFields('2024-05-03T14:22:10+09:00')).toEqual({ date: '2024-05-03', time: '14:22', zone: '+09:00' });
+    expect(parseTakenFields('2024-05-03T14:22')).toEqual({ date: '2024-05-03', time: '14:22', zone: '' });
+    expect(formatTakenFields('2024-05-04', '09:15', '+09:00')).toBe('2024-05-04T09:15:00+09:00');
+    expect(formatTakenFields('2024-05-04', '', '')).toBe('2024-05-04T12:00:00');
+    expect(formatTakenFields('not-a-date', '09:15', '')).toBeNull();
   });
 });

@@ -17,7 +17,19 @@ const PickerMap = lazy(() => import('./PlacePickerMap'));
  * somewhere else than where it was saved. A map to press or drag a pin on, a town to find and go to, and Use current
  * location; Save keeps the pin, Remove takes the place off. Named on the device as the pin moves (`usePlaceName`).
  */
-export function PlacePicker({ initial, onSave, onClose }: { initial: CardLocation | null | undefined; onSave: (location: CardLocation | null) => void; onClose: () => void }) {
+export function PlacePicker({
+  initial,
+  onSave,
+  onClose,
+  title = 'Where it was written',
+  prompt = 'Press the map where it was written, or find a town.',
+}: {
+  initial: CardLocation | null | undefined;
+  onSave: (location: CardLocation | null) => void;
+  onClose: () => void;
+  title?: string;
+  prompt?: string;
+}) {
   const toast = useToast();
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
@@ -57,9 +69,9 @@ export function PlacePicker({ initial, onSave, onClose }: { initial: CardLocatio
 
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog place-picker" role="dialog" aria-modal="true" aria-label="Where it was written">
+      <div className="dialog place-picker" role="dialog" aria-modal="true" aria-label={title}>
         <div className="dialog__head">
-          <h2>Where it was written</h2>
+          <h2>{title}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
             <Icon name="close" size={18} />
           </button>
@@ -91,7 +103,7 @@ export function PlacePicker({ initial, onSave, onClose }: { initial: CardLocatio
           </Suspense>
           {offline && <p className="map-view__note">The map needs a connection to draw.</p>}
         </div>
-        <p className="prose-note place-picker__name">{at ? (name ?? `${at.lat.toFixed(4)}, ${at.lng.toFixed(4)}`) : 'Press the map where it was written, or find a town.'}</p>
+        <p className="prose-note place-picker__name">{at ? (name ?? `${at.lat.toFixed(4)}, ${at.lng.toFixed(4)}`) : prompt}</p>
         <div className="place-picker__actions">
           <button type="button" className="btn btn--quiet" disabled={finding} onClick={() => void here()}>
             <Icon name="location" size={16} />

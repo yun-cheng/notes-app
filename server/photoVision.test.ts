@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+import type { Vault } from '../src/domain/types';
+import { removeExpired } from './cleanup';
+import { DAILY_VISION_PHOTOS, imageMime, VISION_MODEL, type VisionRow } from './photoVision';
+import { DAY, setup } from './testHarness';
+import type { AiBinding } from './translate';
+
+const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'd3JhcHBlZA==', recovery: 'cmVjb3Zlcnk=' };
+
+/** Minimal valid JPEG bytes (magic header + 16 bytes). */
+const fakeJpeg = () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0xff, 0xd9]);
+
+function fakeAi(reply?: unknown) {
+  const calls: { model: string; input: unknown }[] = [];
+  const ai: AiBinding = {
+    run: async (model, input) => {
+      calls.push({ model, input });
+      return (
+        reply ?? {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: 'Red torii gates along a hillside path.',
+                  labels: ['torii', 'shrine', 'red', 'Japan'],
+                  ocr: '伏見稲荷',
+                }),
+              },
+            },
+          ],
+        }
+      );
+    },
+  };
+  return { ai, calls };
+}
+
+async function signedIn(ai?: AiBinding) {
+  const t = setup({ ai });
+  const ann = await t.signIn('ann');
+  const ben = await t.signIn('ben');
+  const analyze = (cookie: string, photoId: string, vault: string, body: Uint8Array = fakeJpeg(), force = false) =>
+    t.call(`/api/photo-vision/${photoId}?vault=${vault}${force ? '&force=1' : ''}`, { method: 'POST', body: body as BodyInit, headers: { 'content-type': 'image/jpeg' } }, cookie);
+  const list = async (cookie: string) => (await (await t.call('/api/photo-vision', {}, cookie)).json()) as { items: VisionRow[] };
+  return { ...t, ann, ben, analyze, list };
+}
+
+describe('photo vision indexing on the server', () => {
+  it('analyzes a photo, caches the result, and returns it in GET /api/photo-vision', async () => {
+    const { ai, calls } = fakeAi();
+    const { ann, analyze, list } = await signedIn(ai);
+    const res = await analyze(ann.cookie, 'photo-kyoto-1', ann.vault);
+    expect(res.status).toBe(200);
+    const row = (await res.json()) as VisionRow;
+    expect(row.summary).toBe('Red torii gates along a hillside path.');
+    expect(row.labels).toEqual(['torii', 'shrine', 'red', 'Japan']);
+    expect(row.ocr).toBe('伏見稲荷');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].model).toBe(VISION_MODEL);
+
+    // Calling again without force=1 returns cached record without hitting AI again.
+    const cached = await analyze(ann.cookie, 'photo-kyoto-1', ann.vault);
+    expect(cached.status).toBe(200);
+    expect(calls).toHaveLength(1);
+
+    // Force rescan calls AI again.
+    const forced = await analyze(ann.cookie, 'photo-kyoto-1', ann.vault, fakeJpeg(), true);
+    expect(forced.status).toBe(200);
+    expect(calls).toHaveLength(2);
+
+    const listed = await list(ann.cookie);
+    expect(listed.items.map((i) => i.photo_id)).toEqual(['photo-kyoto-1']);
+  });
+
+  it('refuses non-members and encrypted spaces, and purges vision rows when a space becomes encrypted', async () => {
+    const { ai, calls } = fakeAi();
+    const { ann, ben, analyze, list, call } = await signedIn(ai);
+
+    // Non-member cannot analyze into Ann's space.
+    expect((await analyze(ben.cookie, 'photo-other-1', ann.vault)).status).toBe(404);
+
+    // Encrypted space is refused outright.
+    const diary = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Diary', pin, encryption }) }, ann.cookie)).json()) as Vault;
+    expect((await analyze(ann.cookie, 'photo-secret-1', diary.id)).status).toBe(403);
+    expect(calls).toHaveLength(0);
+
+    // Open space indexed, then encrypted -> vision rows purged immediately.
+    const open = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Trips' }) }, ann.cookie)).json()) as Vault;
+    expect((await analyze(ann.cookie, 'photo-trip-1', open.id)).status).toBe(200);
+    expect((await list(ann.cookie)).items.map((i) => i.photo_id)).toContain('photo-trip-1');
+
+    const encRes = await call(`/api/vaults/${open.id}`, { method: 'PATCH', body: JSON.stringify({ pin, encryption }) }, ann.cookie);
+    expect(encRes.status).toBe(200);
+    expect((await list(ann.cookie)).items.map((i) => i.photo_id)).not.toContain('photo-trip-1');
+  });
+
+  it('validates image bytes and reports 501 when Workers AI is unbound', async () => {
+    const { ann, analyze } = await signedIn();
+    expect((await analyze(ann.cookie, 'photo-unbound-1', ann.vault)).status).toBe(501);
+
+    const { ai, calls } = fakeAi();
+    const withAi = await signedIn(ai);
+    expect((await withAi.analyze(withAi.ann.cookie, 'photo-bad-1', withAi.ann.vault, new TextEncoder().encode('not an image at all'))).status).toBe(400);
+    expect(calls).toHaveLength(0);
+    expect(imageMime(fakeJpeg())).toBe('image/jpeg');
+  });
+
+  it('enforces the daily per-account quota and resets the next UTC day', async () => {
+    const { ai } = fakeAi();
+    const { ann, ben, analyze, advance, db } = await signedIn(ai);
+    const startDay = new Date(1_000_000).toISOString().slice(0, 10);
+    // Seed today's count to DAILY_VISION_PHOTOS - 1 so we test the boundary without 200 requests.
+    await db.prepare(`INSERT INTO vision_counts (user_id, day, count) VALUES (?, ?, ?)`).bind(ann.user.id, startDay, DAILY_VISION_PHOTOS - 1).run();
+
+    expect((await analyze(ann.cookie, 'photo-cap-1', ann.vault)).status).toBe(200);
+    expect((await analyze(ann.cookie, 'photo-cap-2', ann.vault)).status).toBe(429);
+    // Another account still has its own quota.
+    expect((await analyze(ben.cookie, 'photo-ben-1', ben.vault)).status).toBe(200);
+
+    // Next day resets and cleanup clears old counts.
+    advance(DAY * 2);
+    await removeExpired(db, 1_000_000 + DAY * 2);
+    expect((await analyze(ann.cookie, 'photo-cap-2', ann.vault)).status).toBe(200);
+  });
+});

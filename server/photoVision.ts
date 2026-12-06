@@ -1,0 +1,189 @@
+import type { Hono } from 'hono';
+import { cleanLabels, parseVisionResponse } from '../src/domain/photoVision';
+import { writableVault } from './access';
+import type { AppEnv, Database } from './db';
+import { utcDay } from './translate';
+
+/**
+ * Vision model used to index photos for search (things, scenes, and visible text / OCR) on Cloudflare Workers AI.
+ * Runs only on non-encrypted spaces; results are stored in `photo_vision` and synced to devices for instant offline search.
+ */
+export const VISION_MODEL = '@cf/google/gemma-4-26b-a4b-it';
+
+/** Daily cap per account (UTC day) so automatic & backfill indexing stays safely within Cloudflare's free Neuron pool. */
+export const DAILY_VISION_PHOTOS = 200;
+
+/** Maximum image payload accepted for vision indexing (client downscales to <= 768px JPEG, usually 40–120 KB). */
+export const MAX_VISION_BYTES = 1.5 * 1024 * 1024;
+
+const PROMPT =
+  'Analyze this photo for personal photo-library search. Reply with valid JSON only, no markdown, matching this exact shape:\n' +
+  '{"summary":"one concise sentence describing the scene and main subjects","labels":["5 to 12 short searchable keywords: objects, setting, food, animals, colors, activities, and document type like receipt/whiteboard/menu/screenshot/sign if applicable"],"ocr":"all clearly visible text transcribed verbatim preserving original language, or empty string if none"}';
+
+export interface VisionRow {
+  photo_id: string;
+  vault_id: string;
+  summary: string;
+  labels: string[];
+  ocr: string;
+  updated_at: number;
+}
+
+interface RawVisionRow {
+  photo_id: string;
+  vault_id: string;
+  summary: string;
+  labels: string;
+  ocr: string;
+  updated_at: number;
+}
+
+/** Detects JPEG, PNG, or WebP from magic bytes and returns its MIME type, or null for unsupported bytes. */
+export function imageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (bytes.length < 12) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+function toVisionRow(r: RawVisionRow): VisionRow {
+  let labels: string[] = [];
+  try {
+    labels = cleanLabels(JSON.parse(r.labels));
+  } catch {
+    labels = [];
+  }
+  return { photo_id: r.photo_id, vault_id: r.vault_id, summary: r.summary, labels, ocr: r.ocr, updated_at: r.updated_at };
+}
+
+/** Atomically increments today's vision indexing count for `userId` unless it would exceed `DAILY_VISION_PHOTOS`. */
+async function countPhoto(db: Database, userId: string, day: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `INSERT INTO vision_counts (user_id, day, count) VALUES (?, ?, 1)
+       ON CONFLICT (user_id, day) DO UPDATE SET count = count + 1 WHERE count < ?
+       RETURNING count`,
+    )
+    .bind(userId, day, DAILY_VISION_PHOTOS)
+    .first<{ count: number }>();
+  return !!row;
+}
+
+/** All photo vision rows readable by `userId` across non-encrypted spaces. */
+export async function visibleVision(db: Database, userId: string): Promise<VisionRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.updated_at
+       FROM photo_vision pv
+       JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
+       JOIN vaults v ON v.id = pv.vault_id
+       WHERE v.encryption IS NULL`,
+    )
+    .bind(userId)
+    .all<RawVisionRow>();
+  return results.map(toVisionRow);
+}
+
+export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
+  app.get('/photo-vision', async (c) => c.json({ items: await visibleVision(c.env.DB, c.get('user').id) }));
+
+  /**
+   * `POST /photo-vision/:id?vault=<vaultId>[&force=1]` analyzes a resized JPEG/PNG/WebP copy of a photo in a writable,
+   * non-encrypted space using Workers AI, stores `{ summary, labels, ocr }` in `photo_vision`, and returns it.
+   * Returns an existing cached entry without spending quota unless `force=1`.
+   */
+  app.post('/photo-vision/:id', async (c) => {
+    const userId = c.get('user').id;
+    const id = c.req.param('id');
+    if (!/^[\w-]{6,80}$/.test(id)) return c.json({ error: 'Invalid photo ID' }, 400);
+    const vaultId = c.req.query('vault') ?? '';
+    const vault = await writableVault(c.env.DB, vaultId, userId);
+    if (!vault) return c.json({ error: 'Space not found' }, 404);
+    if (vault.encrypted) return c.json({ error: 'Photos in an encrypted space aren’t sent to the server' }, 403);
+
+    const force = c.req.query('force') === '1';
+    if (!force) {
+      const existing = await c.env.DB
+        .prepare(`SELECT photo_id, vault_id, summary, labels, ocr, updated_at FROM photo_vision WHERE photo_id = ? AND vault_id = ?`)
+        .bind(id, vaultId)
+        .first<RawVisionRow>();
+      if (existing) return c.json(toVisionRow(existing));
+    }
+
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Photo search indexing isn’t set up on this server' }, 501);
+
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.length > MAX_VISION_BYTES) return c.json({ error: 'Image is too large to analyze' }, 413);
+    const mime = imageMime(bytes);
+    if (!mime) return c.json({ error: 'Unsupported image format' }, 400);
+
+    if (!(await countPhoto(c.env.DB, userId, utcDay(now())))) {
+      return c.json({ error: `Indexed ${DAILY_VISION_PHOTOS} photos today — more will resume tomorrow` }, 429);
+    }
+
+    const dataUri = `data:${mime};base64,${toBase64(bytes)}`;
+    const raw = await ai.run(VISION_MODEL, {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: PROMPT },
+            { type: 'image_url', image_url: { url: dataUri } },
+          ],
+        },
+      ],
+      max_tokens: 320,
+      temperature: 0.1,
+    });
+    const parsed = parseVisionResponse(raw);
+    if (!parsed) return c.json({ error: 'Could not read what is in this photo' }, 502);
+
+    const updatedAt = now();
+    await c.env.DB
+      .prepare(
+        `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, updated_at = excluded.updated_at`,
+      )
+      .bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, updatedAt)
+      .run();
+
+    return c.json<VisionRow>({
+      photo_id: id,
+      vault_id: vaultId,
+      summary: parsed.summary,
+      labels: parsed.labels,
+      ocr: parsed.ocr,
+      updated_at: updatedAt,
+    });
+  });
+
+  app.delete('/photo-vision/:id', async (c) => {
+    const userId = c.get('user').id;
+    const id = c.req.param('id');
+    const row = await c.env.DB.prepare(`SELECT vault_id FROM photo_vision WHERE photo_id = ?`).bind(id).first<{ vault_id: string }>();
+    if (!row) return c.json({ ok: true });
+    const vault = await writableVault(c.env.DB, row.vault_id, userId);
+    if (!vault) return c.json({ error: 'Space not found' }, 404);
+    await c.env.DB.prepare(`DELETE FROM photo_vision WHERE photo_id = ?`).bind(id).run();
+    return c.json({ ok: true });
+  });
+}

@@ -20,6 +20,7 @@ import type { GoogleFetch } from './drive';
 import { accountSummary, deleteAccount } from './account';
 import { driveConfig, drivePublicRoutes, photoRoutes } from './photos';
 import { photoPlaceRoutes } from './photoPlaces';
+import { photoVisionRoutes } from './photoVision';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
 import { pairingPublicRoutes, pairingSessionRoutes } from './pairing';
@@ -210,6 +211,7 @@ export function createApp({
   aiSessionRoutes(app, now);
   photoRoutes(app, googleFetch, now);
   photoPlaceRoutes(app, now);
+  photoVisionRoutes(app, now);
   unfurlRoutes(app, webFetch);
   imageRoutes(app, webFetch);
   translateRoutes(app, now);

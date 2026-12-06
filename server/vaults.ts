@@ -311,7 +311,8 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       id,
     );
   // Nobody a card was shared with can read it once it's encrypted, and its shares could no longer be managed: end them.
-  const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
+  // Also purge any server-side photo vision index rows so plaintext photo descriptions never remain for an encrypted space.
+  const ending = encryption && !current.encryption ? [...unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id), db.prepare(`DELETE FROM photo_vision WHERE vault_id = ?`).bind(id)] : [];
   // Members' copies of a key that's gone are no use: readable again, they see it as before, by their own PIN if any.
   const copies = !encryption && current.encryption ? [db.prepare(`UPDATE vault_members SET encryption = NULL, key_grant = NULL WHERE vault_id = ?`).bind(id)] : [];
   const memberUpdates = [

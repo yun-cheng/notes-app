@@ -56,3 +56,40 @@ export function patchMediaAttrs(
     ...(pagesChanged ? { pages: nextPages, ...(card.back != null ? { back: null } : {}) } : {}),
   };
 }
+
+function stripDocPhoto(node: JSONNode, mediaId: string): { node: JSONNode; changed: boolean } {
+  if (!node.content?.length) return { node, changed: false };
+  let changed = false;
+  const next: JSONNode[] = [];
+  for (const child of node.content) {
+    if (child.type === 'photo' && child.attrs?.id === mediaId) {
+      changed = true;
+      continue;
+    }
+    const res = stripDocPhoto(child, mediaId);
+    if (res.changed) changed = true;
+    next.push(res.node);
+  }
+  if (!changed) return { node, changed: false };
+  return { node: { ...node, content: next.length ? next : [{ type: 'paragraph' }] }, changed: true };
+}
+
+/** Removes a single inline `photo` block matching `mediaId` from a card's front and extra pages. */
+export function removePhotoFromCard(
+  card: Pick<NoteCard | TodoCard, 'type' | 'content' | 'pages' | 'back'>,
+  mediaId: string,
+): { content?: JSONNode; pages?: JSONNode[]; back?: null } | null {
+  const front = stripDocPhoto(card.content, mediaId);
+  const pages = storedPages(card);
+  let pagesChanged = false;
+  const nextPages = pages.map((page) => {
+    const res = stripDocPhoto(page, mediaId);
+    if (res.changed) pagesChanged = true;
+    return res.node;
+  });
+  if (!front.changed && !pagesChanged) return null;
+  return {
+    ...(front.changed ? { content: front.node } : {}),
+    ...(pagesChanged ? { pages: nextPages, ...(card.back != null ? { back: null } : {}) } : {}),
+  };
+}

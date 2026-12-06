@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { patchMediaAttrs } from './mediaPatch';
+import { patchMediaAttrs, removePhotoFromCard } from './mediaPatch';
 import type { JSONNode, NoteCard } from './types';
 
 const doc = (...content: JSONNode[]): JSONNode => ({ type: 'doc', content });
@@ -48,5 +48,13 @@ describe('patchMediaAttrs', () => {
     const c = card(doc({ type: 'photo', attrs: { id: 'p1', favorite: true } }));
     expect(patchMediaAttrs(c, 'p1', { favorite: true })).toBeNull();
     expect(patchMediaAttrs(c, 'missing', { favorite: true })).toBeNull();
+  });
+
+  it('removes a single inline photo block from a note without disturbing surrounding content', () => {
+    const c = card(doc({ type: 'paragraph', content: [{ type: 'text', text: 'Keep me' }] }, { type: 'photo', attrs: { id: 'p1' } }, { type: 'photo', attrs: { id: 'p2' } }));
+    const res = removePhotoFromCard(c, 'p1');
+    expect(res?.content?.content).toHaveLength(2);
+    expect(res?.content?.content?.[1].attrs?.id).toBe('p2');
+    expect(removePhotoFromCard(c, 'missing')).toBeNull();
   });
 });

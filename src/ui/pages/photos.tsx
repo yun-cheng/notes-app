@@ -30,6 +30,7 @@ import { DriveLinkItems } from '../driveLink';
 import { useInView } from '../useInView';
 import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
+import { DuplicatesDialog } from '../DuplicatesDialog';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
 
@@ -99,6 +100,8 @@ export function PhotosPage() {
   const all = useMemo(() => days.flatMap((d) => d.items), [days]);
   const railKeys = useMemo(() => all.map((i) => i.day), [all]);
   const [viewing, setViewing] = useState<number | null>(null);
+  const [findingDups, setFindingDups] = useState(false);
+  const photoCount = useMemo(() => all.reduce((n, i) => n + (i.video ? 0 : 1), 0), [all]);
   const entry = useEntryActions();
   const copyPhoto = useCopyPhoto();
   const act = usePhotoActions();
@@ -419,9 +422,17 @@ export function PhotosPage() {
         ) : (
           <div className={`photos${selecting ? ' is-selecting' : ''}`}>
           {!selecting && !search.words && !show && !favOnly && !filter.when && !filter.tagId && <MemoriesStrip items={all} />}
-          <p className="photos__count">
-            {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
-          </p>
+          <div className="photos__meta-bar">
+            <p className="photos__count">
+              {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
+            </p>
+            {!selecting && photoCount >= 2 && (
+              <button type="button" className="photos__meta-action" onClick={() => setFindingDups(true)}>
+                <Icon name="copy" size={13} />
+                Find duplicates
+              </button>
+            )}
+          </div>
           <div className="photos__canvas" ref={canvas} style={{ height: layout?.height }}>
             {layout &&
               days.map(({ day, items }, d) => {
@@ -479,6 +490,7 @@ export function PhotosPage() {
         </div>
         )}
       </div>
+      {findingDups && <DuplicatesDialog items={all} onClose={() => setFindingDups(false)} />}
       {viewing !== null && (
         <PhotoViewer
           ids={order}

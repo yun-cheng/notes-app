@@ -838,7 +838,10 @@ export async function seed() {
   });
   note('demo-media-voice', ago(45), doc(voice('idea-voice', true)), [ideas], '', personal, { media: 'audio' });
   note('demo-media-file', ago(40), doc(file('lease', 'pdf', 'application/pdf'), p('Signed copy for reference')), [home], '', personal, { media: 'file' });
-  note('demo-cam-1', at(5, 16, 20), doc(photo('garden', 'Morning light in the garden')), [], '', cameraRoll.id, { media: 'photo' });
+  const gardenPhoto = photo('garden', 'Morning light in the garden');
+  note('demo-cam-1', at(5, 16, 20), doc(gardenPhoto), [], '', cameraRoll.id, { media: 'photo' });
+  // Seeded exact duplicate with a distinct photo ID so "Find duplicates" has a ready case in Camera roll.
+  note('demo-cam-dup', at(5, 16, 21), doc({ ...gardenPhoto, attrs: { ...gardenPhoto.attrs, id: 'demo-photo-garden--2' } }), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-2', at(4, 18, 45), doc(photo('skyline', 'Evening skyline')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-3', at(3, 11, 10), doc(photo('snow', 'Fresh snow on the trail')), [], '', cameraRoll.id, { media: 'photo' });
   const beachPhoto = photo('beach-family', 'Afternoon at the beach');
@@ -854,14 +857,14 @@ export async function seed() {
   }, p('Sunny afternoon by the water')), [], '', cameraRoll.id, { media: 'photo' });
   note('demo-cam-5', at(1, 17, 15), doc(video('waves', 960, 540)), [], '', cameraRoll.id, { media: 'video' });
   note('demo-cam-6', ago(50), doc({ ...cakePhoto, attrs: { ...cakePhoto.attrs, favorite: true } }, p('Weekend bake')), [], '', cameraRoll.id, { media: 'photo' });
-  // One year ago on today's exact calendar day so the "On this day" Memory always shows in the demo.
+  // One year ago on today's exact calendar day so the "On this day" Memory always shows in the demo (distinct ID so photoDays keeps it).
   const oneYearAgoDay = `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
   const oneYearAgoMs = Date.parse(`${oneYearAgoDay}T11:20:00Z`);
-  const snowMemoryPhoto = photo('snow', 'Winter walk one year ago');
+  const memoryPhoto = photo('torii', 'Shrine gate one year ago');
   note(
     'demo-cam-memory-1y',
     oneYearAgoMs,
-    doc({ ...snowMemoryPhoto, attrs: { ...snowMemoryPhoto.attrs, favorite: true, taken: `${oneYearAgoDay}T11:20:00+08:00` } }, p('First snow last year')),
+    doc({ ...memoryPhoto, attrs: { ...memoryPhoto.attrs, id: 'demo-photo-torii--1', favorite: true, taken: `${oneYearAgoDay}T11:20:00+08:00` } }, p('Autumn trip last year')),
     [],
     '',
     cameraRoll.id,

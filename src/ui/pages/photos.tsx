@@ -8,6 +8,7 @@ import { isFiltered } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
 import { patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
 import { findBurstCandidates, stackPhotoDays, type PhotoSlot } from '../../domain/photoStacks';
+import { reactionCounts } from '../../domain/reactions';
 import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
@@ -788,6 +789,8 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
   const title = displayTitle(item.card) || 'Untitled';
   // A mouse resting on a video plays it, muted; a finger's touch doesn't.
   const [hover, setHover] = useState(false);
+  const reactions = item.card.type === 'tag' ? [] : reactionCounts(item.card.reactions, '');
+  const reactionTotal = reactions.reduce((sum, r) => sum + r.count, 0);
   return (
     <div ref={ref} className={`photo-tile${picked ? ' is-picked' : ''}`} data-rail-at={at} style={{ left: box.x, top: box.y, width: box.w, height: box.h }}>
       <button
@@ -818,6 +821,12 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
         {item.facts?.favorite && (
           <span className="photo-tile__fav" aria-label="Favourite" title="Favourite">
             <Icon name="star" size={14} />
+          </span>
+        )}
+        {reactions.length > 0 && (
+          <span className="photo-tile__react" aria-label={`${reactionTotal} reactions`}>
+            <span>{reactions.slice(0, 2).map((r) => r.emoji).join('')}</span>
+            {reactionTotal > 1 && <span>{reactionTotal}</span>}
           </span>
         )}
       </button>

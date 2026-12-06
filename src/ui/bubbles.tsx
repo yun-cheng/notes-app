@@ -862,6 +862,13 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
             start={0}
             onClose={() => setViewing(false)}
             cardFor={() => card}
+            caption={() => (
+              <button type="button" className="viewer__caption" aria-label={`Open entry: ${displayTitle(card)}`} onClick={() => (setViewing(false), openSheet())}>
+                <span className="viewer__caption-title">{displayTitle(card)}</span>
+                <Icon name="right" size={14} />
+              </button>
+            )}
+            onReply={chat ? (c) => chat.reply(c) : undefined}
             canTrash={() => !trashed && may(card).edit}
             onTrash={trashPhoto}
           />
@@ -938,6 +945,8 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
   const trashed = useInTrash();
   const selection = useSelection();
   const lead = items[0].card as NoteCard;
+  const navigate = useNavigate();
+  const location = useLocation();
   const openLead = useOpen(lead);
   const chat = useContext(StreamChatContext);
   const [viewing, setViewing] = useState<number | null>(null);
@@ -1051,6 +1060,21 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
           start={viewing}
           onClose={() => setViewing(null)}
           cardFor={(idx) => entries[idx]?.card}
+          caption={(idx) => {
+            const target = entries[idx]?.card ?? lead;
+            return (
+              <button
+                type="button"
+                className="viewer__caption"
+                aria-label={`Open entry: ${displayTitle(target)}`}
+                onClick={() => (setViewing(null), void navigate(cardPath(target), { state: sheetState(location, target) }))}
+              >
+                <span className="viewer__caption-title">{displayTitle(target)}</span>
+                <Icon name="right" size={14} />
+              </button>
+            );
+          }}
+          onReply={chat ? (c) => chat.reply(c) : undefined}
           canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).edit}
           onTrash={(idx) => {
             const target = entries[idx]?.card;

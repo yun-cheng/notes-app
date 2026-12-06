@@ -1,12 +1,17 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { displayPhotoId, fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
+import { useCanComment } from './Comments';
 import { PhotoEditor } from './PhotoEditor';
 import { PhotoInfo } from './PhotoInfo';
+import { ReactionsRow } from './Reactions';
+import { cardPath, sheetState } from './paths';
+import { useReplyInJournal } from './showInJournal';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { usePermissions } from './viewOnly';
@@ -216,6 +221,7 @@ export function PhotoViewer({
   cardFor,
   canTrash,
   onTrash,
+  onReply,
   stackBar,
 }: {
   ids: string[];
@@ -226,11 +232,13 @@ export function PhotoViewer({
   onClose: () => void;
   caption?: (at: number) => ReactNode;
   onMenu?: (at: number, point: Point) => void;
-  /** The entry holding the photo or video at `at`, enabling Favourite, Details editing and photo editing. */
+  /** The entry holding the photo or video at `at`, enabling Favourite, Reactions, Comments, Reply, Details and editing. */
   cardFor?: (at: number) => NoteCard | TodoCard | undefined;
   /** Whether the photo at `at` can be moved to Trash directly from the viewer (a pure media entry the user may edit). */
   canTrash?: (at: number) => boolean;
   onTrash?: (at: number) => void;
+  /** Optional in-place reply callback (when opened from a stream bubble); otherwise navigates to the space stream with Reply open. */
+  onReply?: (card: NoteCard | TodoCard) => void;
   /** Optional Photo Stack bar rendered above the bottom strip when the current photo belongs to a stack. */
   stackBar?: (at: number, jumpTo: (index: number) => void) => ReactNode;
 }) {
@@ -325,7 +333,7 @@ export function PhotoViewer({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A menu or dialog open over the photo takes the keys: Escape closes it alone.
-      if (document.querySelector('.context-menu, .place-picker, .photo-editor')) return;
+      if (document.querySelector('.context-menu, .reaction-menu, .place-picker, .photo-editor')) return;
       if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -413,6 +421,7 @@ export function PhotoViewer({
         </button>
       )}
       {caption?.(at)}
+      {currentCard && !currentCard.deleted && <ViewerSocial card={currentCard} hasCaption={!!caption} onClose={onClose} onReply={onReply} />}
       {stackBar?.(at, pickAt)}
       {ids.length > 1 && (
         <>
@@ -491,6 +500,60 @@ export function PhotoViewer({
       {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} />}
       {editing && currentId && currentCard && !video && <PhotoEditor id={currentId} facts={shown} card={currentCard} onClose={() => setEditing(false)} />}
       {menu && currentId && <PhotoMenu id={displayId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}
+
+/** Reactions, comments and reply controls inside `PhotoViewer` so photo/video entries act just like normal entries. */
+function ViewerSocial({
+  card,
+  hasCaption,
+  onClose,
+  onReply,
+}: {
+  card: NoteCard | TodoCard;
+  hasCaption: boolean;
+  onClose: () => void;
+  onReply?: (card: NoteCard | TodoCard) => void;
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const replyInJournal = useReplyInJournal();
+  const canComment = useCanComment(card);
+  const comments = useCardsSelect((v) => v.commentCounts.get(card.id) ?? 0);
+  const openComments = () => {
+    onClose();
+    void navigate(cardPath(card), { state: sheetState(location, card, { comments: true }) });
+  };
+  const reply = () => {
+    onClose();
+    if (onReply) onReply(card);
+    else replyInJournal(card);
+  };
+  return (
+    <div
+      className={`viewer__social${hasCaption ? ' viewer__social--below' : ''}`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <ReactionsRow card={card} />
+      {(canComment || comments > 0) && (
+        <button
+          type="button"
+          className="viewer__social-btn"
+          aria-label={comments > 0 ? `${comments} open comments` : 'Comment'}
+          title={comments > 0 ? `${comments} open comments` : 'Comment'}
+          onClick={openComments}
+        >
+          <Icon name="comment" size={14} />
+          {comments > 0 && <span>{comments}</span>}
+        </button>
+      )}
+      {!card.archived && (
+        <button type="button" className="viewer__social-btn" aria-label="Reply" title="Reply" onClick={reply}>
+          <Icon name="reply" size={14} />
+        </button>
+      )}
     </div>
   );
 }

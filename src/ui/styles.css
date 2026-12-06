@@ -2171,11 +2171,15 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble--media-visual {
   gap: 0;
   padding: 0;
-  overflow: hidden;
   width: min(100%, 420px);
 }
 .media-bubble__top:empty { display: none; }
 .media-bubble__top:not(:empty) { padding: 8px 12px 6px; }
+.media-bubble__top:empty + .media-bubble__frame,
+.media-bubble__top:empty + .media-collage {
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+}
 .media-bubble__frame {
   position: relative;
   display: block;
@@ -2236,6 +2240,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .media-collage {
   display: grid;
   gap: 2px;
+  overflow: hidden;
   background: var(--bg);
 }
 .media-collage__tile {
@@ -2781,3 +2786,91 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
 @media (max-width: 599px) {
   .photo-import { width: 100vw; border-radius: 16px 16px 0 0; }
 }
+
+/* First-class entry social controls (reactions, comments, reply) in PhotoViewer, Photos tiles, and Files/Links rows (since 2026-12-06). */
+.viewer__social {
+  position: fixed;
+  z-index: 2;
+  top: calc(14px + env(safe-area-inset-top));
+  left: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(50vw - 24px);
+}
+.viewer__social--below { top: calc(52px + env(safe-area-inset-top)); }
+.viewer__social .reactions { gap: 5px; }
+.viewer__social .reaction {
+  height: 26px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 16%);
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
+  font-size: 12px;
+}
+.viewer__social button.reaction:hover { background: rgb(255 255 255 / 24%); border-color: rgb(255 255 255 / 28%); color: #fff; }
+.viewer__social .reaction.is-mine { background: rgb(255 255 255 / 26%); border-color: rgb(255 255 255 / 45%); color: #fff; }
+.viewer__social .reactions .bubble__add,
+.viewer__social-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 1;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.viewer__social .reactions .bubble__add { width: 28px; padding: 0; }
+.viewer__social .reactions .bubble__add:hover,
+.viewer__social-btn:hover { background: rgb(255 255 255 / 26%); color: #fff; }
+body:has(.viewer) .reaction-menu { z-index: 75; }
+@media (max-width: 599px) {
+  .viewer__social { top: calc(62px + env(safe-area-inset-top)); max-width: calc(100vw - 24px); }
+  .viewer__social--below { top: calc(100px + env(safe-area-inset-top)); }
+  .viewer:has(.viewer__social--below) .viewer__fit { top: calc(136px + env(safe-area-inset-top)); }
+}
+
+.photo-tile__react {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 56%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.held__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  width: 100%;
+}
+.held__social {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.held__item:hover .held__social .bubble__add { opacity: 1; }

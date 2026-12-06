@@ -6,9 +6,11 @@ import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
-import type { Card } from '../../domain/types';
-import { useCards, useServices, useToday } from '../../state/CardsContext';
+import { COMMON_REACTIONS } from '../../domain/reactions';
+import type { Card, NoteCard, TodoCard } from '../../domain/types';
+import { useCards, useCardsSelect, useServices, useToday } from '../../state/CardsContext';
 import { LinkCard } from '../Attachments';
+import { useCanComment } from '../Comments';
 import { Empty, Page } from '../components';
 import { DriveLinkItems } from '../driveLink';
 import { ContextMenu, Item, LinkItems, Shield, type Point } from '../EntryMenu';
@@ -16,7 +18,8 @@ import { FileChip, showsInTab, useFileActions } from '../files';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useDatesPicker, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { cardPath, FILES_PATH, libraryPath, sheetState } from '../paths';
-import { useShowInJournal } from '../showInJournal';
+import { ReactionsRow, useReact } from '../Reactions';
+import { useReplyInJournal, useShowInJournal } from '../showInJournal';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { useInView } from '../useInView';
@@ -75,6 +78,10 @@ export function countLine(items: readonly { card: Card }[], one: string, many: s
  */
 export function HeldMenu({ card, day, at, onOpen, onShow, onClose, label, lead, children }: { card: Card; day: string; at: Point; onOpen: () => void; onShow: () => void; onClose: () => void; label: string; lead?: ReactNode; children?: ReactNode }) {
   const today = useToday();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const replyInJournal = useReplyInJournal();
+  const entryCard = card.type === 'tag' ? null : card;
   const run = (work: () => void) => () => {
     onClose();
     work();
@@ -86,8 +93,20 @@ export function HeldMenu({ card, day, at, onOpen, onShow, onClose, label, lead, 
           <span className="context-menu__head-title">{displayTitle(card) || 'Untitled'}</span>
           <span>{relativeDay(day, today)}</span>
         </span>
+        {entryCard && <HeldMenuReactions card={entryCard} onClose={onClose} />}
         {lead}
         <div className="style-menu__group">
+          {entryCard && !entryCard.archived && !entryCard.deleted && (
+            <Item icon="reply" onClick={run(() => replyInJournal(entryCard))}>
+              Reply
+            </Item>
+          )}
+          {entryCard && (
+            <HeldMenuCommentItem
+              card={entryCard}
+              onOpen={run(() => void navigate(cardPath(entryCard), { state: sheetState(location, entryCard, { comments: true }) }))}
+            />
+          )}
           <Item icon="open" onClick={run(onOpen)}>
             Open entry
           </Item>
@@ -100,6 +119,99 @@ export function HeldMenu({ card, day, at, onOpen, onShow, onClose, label, lead, 
       </ContextMenu>
     </Shield>,
     document.body,
+  );
+}
+
+function HeldMenuReactions({ card, onClose }: { card: NoteCard | TodoCard; onClose: () => void }) {
+  const { accountId } = useServices();
+  const react = useReact(card);
+  if (!react) return null;
+  return (
+    <div className="style-menu__group">
+      <div className="reaction-picker__quick" role="group" aria-label="Quick reactions">
+        {COMMON_REACTIONS.map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            className={`emoji-cell${card.reactions?.[emoji]?.includes(accountId) ? ' is-mine' : ''}`}
+            aria-label={emoji}
+            title={emoji}
+            onClick={() => {
+              react(emoji);
+              onClose();
+            }}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HeldMenuCommentItem({ card, onOpen }: { card: NoteCard | TodoCard; onOpen: () => void }) {
+  const canComment = useCanComment(card);
+  const count = useCardsSelect((v) => v.commentCounts.get(card.id) ?? 0);
+  if (!canComment && !count) return null;
+  return (
+    <Item icon="comment" onClick={onOpen}>
+      {count > 0 ? `Comments (${count})` : 'Comment'}
+    </Item>
+  );
+}
+
+function HeldRowMeta({ card, onOpen }: { card: Card; onOpen: () => void }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const replyInJournal = useReplyInJournal();
+  const entry = card.type === 'tag' ? null : card;
+  const comments = useCardsSelect((v) => (entry ? v.commentCounts.get(entry.id) ?? 0 : 0));
+  return (
+    <div className="held__meta">
+      <button type="button" className="held__entry" title="Open the entry" onClick={onOpen}>
+        <span>{displayTitle(card) || 'Untitled'}</span>
+        <Icon name="right" size={13} />
+      </button>
+      {entry && (
+        <span className="held__social">
+          <ReactionsRow card={entry} />
+          <HeldRowCommentButton
+            card={entry}
+            count={comments}
+            onOpen={() => void navigate(cardPath(entry), { state: sheetState(location, entry, { comments: true }) })}
+          />
+          {!entry.archived && !entry.deleted && (
+            <button
+              type="button"
+              className="bubble__add bubble__comment"
+              aria-label="Reply"
+              title="Reply"
+              onClick={() => replyInJournal(entry)}
+            >
+              <Icon name="reply" size={12} />
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function HeldRowCommentButton({ card, count, onOpen }: { card: NoteCard | TodoCard; count: number; onOpen: () => void }) {
+  const canComment = useCanComment(card);
+  if (!canComment && !count) return null;
+  if (count > 0) {
+    return (
+      <button type="button" className="bubble__badge bubble__badge--button" title={`${count === 1 ? '1 open comment' : `${count} open comments`}: show`} onClick={onOpen}>
+        <Icon name="comment" size={13} />
+        {count}
+      </button>
+    );
+  }
+  return (
+    <button type="button" className="bubble__add bubble__comment" aria-label="Comment" title="Comment" onClick={onOpen}>
+      <Icon name="comment" size={12} />
+    </button>
   );
 }
 
@@ -251,10 +363,7 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
                 {items.map((item, i) => start + i < from || start + i >= to ? null : (
                   <li key={`${item.card.id} ${item.id}`} className="held__item" data-rail-at={start + i} onContextMenu={menuAt((at) => setMenuFor({ item, at }))}>
                     {render(item)}
-                    <button type="button" className="held__entry" title="Open the entry" onClick={() => entry.open(item.card)}>
-                      <span>{displayTitle(item.card) || 'Untitled'}</span>
-                      <Icon name="right" size={13} />
-                    </button>
+                    <HeldRowMeta card={item.card} onOpen={() => entry.open(item.card)} />
                   </li>
                 ))}
               </ul>

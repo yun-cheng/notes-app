@@ -181,7 +181,23 @@ function JournalStream() {
   const navigate = useNavigate();
   const location = useLocation();
   const [replyingTo, setReplyingTo] = useState<NoteCard | TodoCard | null>(null);
-  useEffect(() => setReplyingTo(null), [filterKey]);
+  const replyStateId = (location.state as ShowState | null)?.replyTo;
+  useEffect(() => {
+    if (!replyStateId) setReplyingTo(null);
+    // Only reset reply target when navigating to a different filter/space without a new replyTo target.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey]);
+  useEffect(() => {
+    if (!replyStateId) return;
+    const target = index.byId.get(replyStateId);
+    if (!target || target.type === 'tag' || target.deleted || target.archived) return;
+    setReplyingTo(target);
+    const showId = (location.state as ShowState | null)?.show;
+    void navigate(`${location.pathname}${location.search}`, { replace: true, state: showId ? ({ show: showId } satisfies ShowState) : null });
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.composer__prose')?.focus();
+    });
+  }, [replyStateId, index, location.pathname, location.search, location.state, navigate]);
   const chatRoom = !!vault && (vault.members ?? 1) > 1 && (filter.sort ?? 'written') === 'written' && !filter.board;
   const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
   // Mark a shared vault read up to its newest visible entry while it is open.

@@ -2742,3 +2742,62 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
   .dups-dialog { width: 100vw; max-height: 88dvh; border-radius: 16px 16px 0 0; }
   .dups-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
+
+/* Photo library bulk importer (since 2026-12-06). */
+.upload-empty__actions { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.photo-import {
+  width: min(500px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+}
+.photo-import__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.photo-import__body > .prose-note { margin: 0; }
+.photo-import__picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.photo-import__picks .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.photo-import__reading { margin: 8px 0; font-size: 14px; color: var(--muted); }
+.photo-import__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.photo-import__stat {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--sunken);
+  font-size: 12px;
+  font-weight: 500;
+}
+.photo-import__stat--accent { background: var(--accent-soft); color: var(--accent); }
+.photo-import__stat--muted { color: var(--muted); }
+.photo-import__file {
+  margin: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.photo-import__done { margin: 4px 0; font-size: 14px; line-height: 1.5; }
+.photo-import__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+@media (max-width: 599px) {
+  .photo-import { width: 100vw; border-radius: 16px 16px 0 0; }
+}

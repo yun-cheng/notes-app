@@ -31,6 +31,7 @@ import { useInView } from '../useInView';
 import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
 import { DuplicatesDialog } from '../DuplicatesDialog';
+import { PhotoLibraryImport } from '../PhotoLibraryImport';
 import { HoverPlay, VideoMark, VideoStill } from '../video';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
 
@@ -101,6 +102,7 @@ export function PhotosPage() {
   const railKeys = useMemo(() => all.map((i) => i.day), [all]);
   const [viewing, setViewing] = useState<number | null>(null);
   const [findingDups, setFindingDups] = useState(false);
+  const [importingLib, setImportingLib] = useState(false);
   const photoCount = useMemo(() => all.reduce((n, i) => n + (i.video ? 0 : 1), 0), [all]);
   const entry = useEntryActions();
   const copyPhoto = useCopyPhoto();
@@ -409,11 +411,17 @@ export function PhotosPage() {
               'No favourited photos or videos here yet. Open any photo and press the star (or F) to favourite it.'
             ) : upload.canUpload && !isFiltered(filter) && !show ? (
               <span className="upload-empty">
-                <span>No photos or videos in this space yet. Drop them here or add from your device.</span>
-                <button type="button" className="btn btn--primary" onClick={upload.pick}>
-                  <Icon name="plus" size={15} />
-                  Add photos
-                </button>
+                <span>No photos or videos in this space yet. Drop them here, add from your device, or import a library.</span>
+                <span className="upload-empty__actions">
+                  <button type="button" className="btn btn--primary" onClick={upload.pick}>
+                    <Icon name="plus" size={15} />
+                    Add photos
+                  </button>
+                  <button type="button" className="btn" onClick={() => setImportingLib(true)}>
+                    <Icon name="folder" size={15} />
+                    Import library
+                  </button>
+                </span>
               </span>
             ) : (
               emptyText(show, isFiltered(filter))
@@ -491,6 +499,7 @@ export function PhotosPage() {
         )}
       </div>
       {findingDups && <DuplicatesDialog items={all} onClose={() => setFindingDups(false)} />}
+      {importingLib && <PhotoLibraryImport defaultVaultId={filter.vaultId} onClose={() => setImportingLib(false)} />}
       {viewing !== null && (
         <PhotoViewer
           ids={order}

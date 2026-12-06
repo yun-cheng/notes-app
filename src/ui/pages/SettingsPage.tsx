@@ -25,6 +25,7 @@ import { useUndo } from '../useUndo';
 import { AiAppsSection } from './ai';
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
+import { PhotoLibraryImport } from '../PhotoLibraryImport';
 
 /**
  * Settings, grouped: who's signed in and the others to switch to, then a row for each group, each to a page of its own.
@@ -275,6 +276,7 @@ function DataSettings() {
   const today = useToday();
   const toast = useToast();
   const [persisted, setPersisted] = useState<boolean | null>(null);
+  const [importingPhotos, setImportingPhotos] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const { saveEntries } = useSaveEntries();
@@ -353,15 +355,18 @@ function DataSettings() {
       </Section>
       <Section title="Import">
         <p className="prose-note">
-          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its
-          front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.
+          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favourites and Live Photos.
         </p>
         <div className="button-row">
           <button type="button" className="btn" onClick={() => importInput.current?.click()}>
             Import Markdown
           </button>
+          <button type="button" className="btn" onClick={() => setImportingPhotos(true)}>
+            Import photo library
+          </button>
           <input ref={importInput} type="file" multiple accept=".md,.markdown,.mdown,.txt,.zip,text/markdown,text/plain,application/zip" hidden onChange={(e) => void importFiles(e)} />
         </div>
+        {importingPhotos && <PhotoLibraryImport onClose={() => setImportingPhotos(false)} />}
       </Section>
       <PhotosSection />
     </>

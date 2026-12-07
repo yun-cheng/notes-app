@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cropForAspect, editedDimensions, hasPhotoEdit, normalizePhotoEdit, photoEditFilter, rotateBy } from './photoEdit';
+import { adjustPixels, cropForAspect, editedDimensions, hasPhotoEdit, normalizePhotoEdit, photoEditFilter, rotateBy } from './photoEdit';
 
 describe('photoEdit domain helpers', () => {
   it('normalizes edit objects and strips zero/default values', () => {
@@ -46,5 +46,20 @@ describe('photoEdit domain helpers', () => {
     expect(photoEditFilter({ brightness: 20, contrast: -10, saturation: 30 })).toContain('brightness(1.120)');
     expect(photoEditFilter({ warmth: 40 })).toContain('sepia(');
     expect(photoEditFilter({ warmth: -40 })).toContain('hue-rotate(');
+  });
+
+  it('makes the same adjustments in pixels where a canvas has no filters', () => {
+    const px = (edit: Parameters<typeof adjustPixels>[1], rgb = [100, 150, 200]) => {
+      const data = new Uint8ClampedArray([...rgb, 255]);
+      adjustPixels(data, edit);
+      return [...data];
+    };
+    expect(px({})).toEqual([100, 150, 200, 255]);
+    expect(px({ brightness: 50 })).toEqual([130, 195, 255, 255]);
+    expect(px({ saturation: -100 })).toEqual([143, 143, 143, 255]);
+    expect(px({ contrast: 50 })).toEqual([92, 157, 222, 255]);
+    // A gray stays gray but for warmth, which reddens it.
+    const [r, , b] = px({ warmth: 100 }, [128, 128, 128]);
+    expect(r).toBeGreaterThan(b);
   });
 });

@@ -1,4 +1,4 @@
-import { editedDimensions, FULL_CROP, normalizeCrop, orientedDimensions, photoEditFilter, type PhotoEdit } from '../domain/photoEdit';
+import { adjustPixels, editedDimensions, FULL_CROP, normalizeCrop, orientedDimensions, photoEditFilter, type PhotoEdit } from '../domain/photoEdit';
 import { isHeicMimeOrName, renderHeicToJpeg } from './heic';
 import { isRawMimeOrName } from './raw';
 
@@ -39,6 +39,18 @@ export async function loadEditableImage(blob: Blob, name?: string): Promise<HTML
 /** Whether an original attachment can be used directly as the edit source (skips camera RAW where the preview is used). */
 export const canEditFromOriginal = (mime: string, name: string): boolean => !isRawMimeOrName(mime, name) && (mime.startsWith('image/') || isHeicMimeOrName(mime, name));
 
+/** Draws onto `ctx` with an edit's brightness, contrast, saturation and warmth, in browsers without canvas filters too. */
+export function drawAdjusted(ctx: CanvasRenderingContext2D, edit: PhotoEdit, draw: () => void): void {
+  const filter = photoEditFilter(edit);
+  const native = typeof ctx.filter === 'string';
+  if (native) ctx.filter = filter;
+  draw();
+  if (native || filter === 'none') return;
+  const pixels = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+  adjustPixels(pixels.data, edit);
+  ctx.putImageData(pixels, 0, 0);
+}
+
 /**
  * Renders a non-destructive `PhotoEdit` from an untouched `HTMLImageElement` into a fresh JPEG Blob
  * (with zero EXIF/GPS metadata), applying rotation, horizontal flip, crop, and brightness/contrast/saturation/warmth.
@@ -76,9 +88,7 @@ export async function renderEditedPhoto(img: HTMLImageElement, edit: PhotoEdit, 
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
 
-  const filter = photoEditFilter(edit);
-  if (filter !== 'none') ctx.filter = filter;
-  ctx.drawImage(work, crop.x * workW, crop.y * workH, crop.w * workW, crop.h * workH, 0, 0, out.width, out.height);
+  drawAdjusted(ctx, edit, () => ctx.drawImage(work, crop.x * workW, crop.y * workH, crop.w * workW, crop.h * workH, 0, 0, out.width, out.height));
 
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Couldn't encode edited photo."))), 'image/jpeg', 0.9),

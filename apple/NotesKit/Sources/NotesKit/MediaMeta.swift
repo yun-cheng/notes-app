@@ -75,6 +75,9 @@ public struct PhotoFacts: Sendable, Hashable {
     public var motion: PhotoMotion?
     public var width: Int?
     public var height: Int?
+    /// An edited photo's size before its edits, to go back to.
+    public var baseWidth: Int?
+    public var baseHeight: Int?
 
     public init(
         taken: String? = nil, camera: PhotoCamera? = nil, original: PhotoOriginal? = nil,
@@ -169,6 +172,8 @@ extension Doc {
         }
         facts.width = positiveInt(attrs["width"])
         facts.height = positiveInt(attrs["height"])
+        facts.baseWidth = positiveInt(attrs["baseWidth"])
+        facts.baseHeight = positiveInt(attrs["baseHeight"])
         return facts
     }
 

@@ -1133,6 +1133,7 @@ class AppModel(private val context: Context, val site: String) {
             say(it.message ?: "Couldn't save edit.")
             return
         }
+        val base = baseSize(c, mediaId)
         update(cardId) { card ->
             dev.notesapp.core.MediaPatch.apply(
                 card, mediaId,
@@ -1141,23 +1142,28 @@ class AppModel(private val context: Context, val site: String) {
                     "edited" to dev.notesapp.core.j(editedId),
                     "width" to dev.notesapp.core.j(width),
                     "height" to dev.notesapp.core.j(height),
-                ),
+                ) + (base?.let { (w, h) -> mapOf("baseWidth" to dev.notesapp.core.j(w), "baseHeight" to dev.notesapp.core.j(h)) } ?: emptyMap()),
             ) ?: card
         }
         say("Edit saved", undoable = true)
     }
 
+    /** A photo's size before any edit: what was kept as it was edited, its own while it isn't, or its original's. */
+    private fun baseSize(card: Card, mediaId: String): Pair<Int, Int>? {
+        val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, mediaId) ?: return null
+        fun size(w: Int?, h: Int?) = if (w != null && h != null) w to h else null
+        return size(facts.baseWidth, facts.baseHeight) ?: (if (facts.edited == null) size(facts.width, facts.height) else null) ?: size(facts.original?.width, facts.original?.height)
+    }
+
     fun revertPhotoEdit(cardId: String, mediaId: String) {
         val c = card(cardId) ?: return
         if (!canEdit(c)) return
-        val orig = dev.notesapp.core.PhotoMeta.mediaFactsIn(c, mediaId)?.original
-        val patch = mutableMapOf<String, kotlinx.serialization.json.JsonElement?>("edit" to null, "edited" to null)
-        val ow = orig?.width
-        val oh = orig?.height
-        if (ow != null && oh != null) {
-            patch["width"] = dev.notesapp.core.j(ow)
-            patch["height"] = dev.notesapp.core.j(oh)
-        }
+        // Not known for a photo edited here before its size was kept: without one, it's laid out by the photo itself.
+        val base = baseSize(c, mediaId)
+        val patch = mapOf<String, kotlinx.serialization.json.JsonElement?>(
+            "edit" to null, "edited" to null, "baseWidth" to null, "baseHeight" to null,
+            "width" to base?.let { dev.notesapp.core.j(it.first) }, "height" to base?.let { dev.notesapp.core.j(it.second) },
+        )
         update(cardId) { card ->
             dev.notesapp.core.MediaPatch.apply(card, mediaId, patch) ?: card
         }

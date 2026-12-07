@@ -57,6 +57,9 @@ data class PhotoFacts(
     val motion: PhotoMotion? = null,
     val width: Int? = null,
     val height: Int? = null,
+    /** An edited photo's size before its edits, to go back to. */
+    val baseWidth: Int? = null,
+    val baseHeight: Int? = null,
 ) {
     val isEmpty: Boolean
         get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null && width == null && height == null
@@ -129,6 +132,8 @@ object PhotoMeta {
             motion = motion,
             width = positiveInt(attrs["width"]),
             height = positiveInt(attrs["height"]),
+            baseWidth = positiveInt(attrs["baseWidth"]),
+            baseHeight = positiveInt(attrs["baseHeight"]),
         )
     }
 

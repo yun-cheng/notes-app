@@ -993,25 +993,33 @@ final class AppModel {
             say(error.localizedDescription)
             return
         }
+        var patch: [String: JSONValue?] = ["edit": editJson, "edited": .string(editedId), "width": .double(width), "height": .double(height)]
+        if let base = baseSize(card, mediaId) {
+            patch["baseWidth"] = .int(Int64(base.width))
+            patch["baseHeight"] = .int(Int64(base.height))
+        }
+        let finalPatch = patch
         update(cardId) { c in
-            MediaPatch.apply(to: &c, mediaId: mediaId, patch: [
-                "edit": editJson,
-                "edited": .string(editedId),
-                "width": .double(width),
-                "height": .double(height),
-            ])
+            MediaPatch.apply(to: &c, mediaId: mediaId, patch: finalPatch)
         }
         say("Edit saved", undoable: true)
     }
 
+    /// A photo's size before any edit: what was kept as it was edited, its own while it isn't, or its original's.
+    private func baseSize(_ card: Card, _ mediaId: String) -> (width: Int, height: Int)? {
+        guard let facts = Doc.mediaFacts(in: card, id: mediaId) else { return nil }
+        if let w = facts.baseWidth, let h = facts.baseHeight { return (w, h) }
+        if facts.edited == nil, let w = facts.width, let h = facts.height { return (w, h) }
+        if let w = facts.original?.width, let h = facts.original?.height { return (w, h) }
+        return nil
+    }
+
     func revertPhotoEdit(cardId: String, mediaId: String) {
         guard let card = card(cardId), canEdit(card) else { return }
-        let orig = Doc.mediaFacts(in: card, id: mediaId)?.original
-        var patch: [String: JSONValue?] = ["edit": nil, "edited": nil]
-        if let w = orig?.width, let h = orig?.height {
-            patch["width"] = .int(Int64(w))
-            patch["height"] = .int(Int64(h))
-        }
+        // Not known for a photo edited here before its size was kept: without one, it's laid out by the photo itself.
+        let base = baseSize(card, mediaId)
+        let size = { (n: Int?) -> JSONValue? in n.map { JSONValue.int(Int64($0)) } }
+        let patch: [String: JSONValue?] = ["edit": nil, "edited": nil, "baseWidth": nil, "baseHeight": nil, "width": size(base?.width), "height": size(base?.height)]
         let finalPatch = patch
         update(cardId) { c in
             MediaPatch.apply(to: &c, mediaId: mediaId, patch: finalPatch)

@@ -110,17 +110,79 @@ export function cropForAspect(imageAspect: number, targetAspect: number): PhotoC
   return { x: round4((1 - w) / 2), y: 0, w, h: 1 };
 }
 
-/** CSS/Canvas 2D `filter` string for brightness, contrast, saturation and warmth adjustments. */
-export function photoEditFilter(edit: Pick<PhotoEdit, 'brightness' | 'contrast' | 'saturation' | 'warmth'>): string {
-  const parts: string[] = [];
+type FilterStep = { fn: 'brightness' | 'contrast' | 'saturate' | 'sepia' | 'hue-rotate'; amount: number; digits: number };
+type Adjustments = Pick<PhotoEdit, 'brightness' | 'contrast' | 'saturation' | 'warmth'>;
+
+/** The CSS filters that make the brightness, contrast, saturation and warmth adjustments, in order. */
+function filterSteps(edit: Adjustments): FilterStep[] {
+  const steps: FilterStep[] = [];
+  const add = (fn: FilterStep['fn'], amount: number, digits = 3) => steps.push({ fn, amount: Number(amount.toFixed(digits)), digits });
   const b = edit.brightness ?? 0;
   const c = edit.contrast ?? 0;
   const s = edit.saturation ?? 0;
   const w = edit.warmth ?? 0;
-  if (b !== 0) parts.push(`brightness(${(1 + b * 0.006).toFixed(3)})`);
-  if (c !== 0) parts.push(`contrast(${(1 + c * 0.006).toFixed(3)})`);
-  if (s !== 0) parts.push(`saturate(${Math.max(0, 1 + s * 0.01).toFixed(3)})`);
-  if (w > 0) parts.push(`sepia(${(w * 0.0035).toFixed(3)}) saturate(${(1 + w * 0.003).toFixed(3)})`);
-  else if (w < 0) parts.push(`hue-rotate(${(w * 0.14).toFixed(2)}deg) saturate(${(1 - w * 0.0015).toFixed(3)})`);
-  return parts.length ? parts.join(' ') : 'none';
+  if (b !== 0) add('brightness', 1 + b * 0.006);
+  if (c !== 0) add('contrast', 1 + c * 0.006);
+  if (s !== 0) add('saturate', Math.max(0, 1 + s * 0.01));
+  if (w > 0) {
+    add('sepia', w * 0.0035);
+    add('saturate', 1 + w * 0.003);
+  } else if (w < 0) {
+    add('hue-rotate', w * 0.14, 2);
+    add('saturate', 1 - w * 0.0015);
+  }
+  return steps;
+}
+
+/** CSS/Canvas 2D `filter` string for brightness, contrast, saturation and warmth adjustments. */
+export function photoEditFilter(edit: Adjustments): string {
+  return filterSteps(edit).map(({ fn, amount, digits }) => `${fn}(${amount.toFixed(digits)}${fn === 'hue-rotate' ? 'deg' : ''})`).join(' ') || 'none';
+}
+
+/** Each filter as the Filter Effects spec has it: what red, green and blue each become, and what's added. */
+function stepMatrix({ fn, amount: k }: FilterStep): { m: number[]; add: number } {
+  if (fn === 'brightness') return { m: [k, 0, 0, 0, k, 0, 0, 0, k], add: 0 };
+  if (fn === 'contrast') return { m: [k, 0, 0, 0, k, 0, 0, 0, k], add: 127.5 * (1 - k) };
+  if (fn === 'saturate') {
+    const n = 1 - k;
+    return { m: [0.213 * n + k, 0.715 * n, 0.072 * n, 0.213 * n, 0.715 * n + k, 0.072 * n, 0.213 * n, 0.715 * n, 0.072 * n + k], add: 0 };
+  }
+  if (fn === 'sepia') {
+    const n = 1 - Math.min(1, k);
+    return {
+      m: [0.393 + 0.607 * n, 0.769 - 0.769 * n, 0.189 - 0.189 * n, 0.349 - 0.349 * n, 0.686 + 0.314 * n, 0.168 - 0.168 * n, 0.272 - 0.272 * n, 0.534 - 0.534 * n, 0.131 + 0.869 * n],
+      add: 0,
+    };
+  }
+  const cos = Math.cos((k * Math.PI) / 180);
+  const sin = Math.sin((k * Math.PI) / 180);
+  return {
+    m: [
+      0.213 + cos * 0.787 - sin * 0.213, 0.715 - cos * 0.715 - sin * 0.715, 0.072 - cos * 0.072 + sin * 0.928,
+      0.213 - cos * 0.213 + sin * 0.143, 0.715 + cos * 0.285 + sin * 0.14, 0.072 - cos * 0.072 - sin * 0.283,
+      0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072,
+    ],
+    add: 0,
+  };
+}
+
+/** Makes the adjustments of `photoEditFilter` in RGBA pixels, for a browser whose canvas has no `filter` (Safari). */
+export function adjustPixels(data: Uint8ClampedArray, edit: Adjustments): void {
+  const clamp8 = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v);
+  const steps = filterSteps(edit).map(stepMatrix);
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i];
+    let g = data[i + 1];
+    let b = data[i + 2];
+    for (const { m, add } of steps) {
+      const nr = clamp8(m[0] * r + m[1] * g + m[2] * b + add);
+      const ng = clamp8(m[3] * r + m[4] * g + m[5] * b + add);
+      b = clamp8(m[6] * r + m[7] * g + m[8] * b + add);
+      r = nr;
+      g = ng;
+    }
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
 }

@@ -9,13 +9,12 @@ import {
   normalizeCrop,
   normalizePhotoEdit,
   orientedDimensions,
-  photoEditFilter,
   rotateBy,
   type PhotoCrop,
   type PhotoEdit,
 } from '../domain/photoEdit';
 import type { NoteCard, TodoCard } from '../domain/types';
-import { canEditFromOriginal, loadEditableImage, renderEditedPhoto } from '../photos/editRender';
+import { canEditFromOriginal, drawAdjusted, loadEditableImage, renderEditedPhoto } from '../photos/editRender';
 import { useServices } from '../state/CardsContext';
 import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
@@ -180,9 +179,7 @@ export function PhotoEditor({
     wctx.restore();
 
     ctx.clearRect(0, 0, pw, ph);
-    const filter = photoEditFilter(activeEdit);
-    if (filter !== 'none') ctx.filter = filter;
-    ctx.drawImage(work, shownCrop.x * fullW, shownCrop.y * fullH, shownCrop.w * fullW, shownCrop.h * fullH, 0, 0, pw, ph);
+    drawAdjusted(ctx, activeEdit, () => ctx.drawImage(work, shownCrop.x * fullW, shownCrop.y * fullH, shownCrop.w * fullW, shownCrop.h * fullH, 0, 0, pw, ph));
   }, [img, boxSize, draft, comparing, shownCrop]);
 
   // Locked aspect ratio (in oriented image pixels) when a preset is chosen.

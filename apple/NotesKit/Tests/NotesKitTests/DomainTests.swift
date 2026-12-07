@@ -438,3 +438,65 @@ import Testing
         #expect(AttachmentSweep.held(card).map(\.id) == ["p1", "p1-original"])
     }
 }
+
+@Suite struct AutoArchiveTests {
+    static let day: Int64 = AutoArchive.dayMs
+    static let now: Int64 = 100 * day
+
+    static func vault(_ id: String, archiveDoneDays: Int? = nil, role: Vault.Role? = nil, withheld: Bool? = nil) -> Vault {
+        Vault(
+            id: id, name: id, owner_id: "o", lock: .none, ai_access: .off, created_at: 1, pin: nil, hidden: false,
+            role: role, members: nil, encryption: nil, waiting: nil, members_need_pin: nil, withheld: withheld,
+            chat: archiveDoneDays.map { Vault.ChatSettings(archiveDoneDays: $0) }
+        )
+    }
+
+    static func doneTodo(_ id: String, daysAgo: Int64, vaultId: String = "v", updatedDaysAgo: Int64? = nil, viewOnly: Bool = false) -> Card {
+        var payload: [String: JSONValue] = [
+            "type": "todo", "title": .string(id), "content": Doc.empty, "tags": [],
+            "status": "done", "completedAt": .int(now - daysAgo * day), "createdAt": .int(1),
+        ]
+        if viewOnly { payload["viewOnly"] = true }
+        return Card(id: id, vaultId: vaultId, updatedAt: now - (updatedDaysAgo ?? daysAgo) * day, deleted: false, seq: 1, payload: payload)
+    }
+
+    @Test func takesDoneTodosLeftThatLong() {
+        let open = Card(id: "open", vaultId: "v", updatedAt: 0, deleted: false, seq: 1, payload: ["type": "todo", "title": "open", "status": "open", "content": Doc.empty, "tags": []])
+        let todos = [Self.doneTodo("old", daysAgo: 8), Self.doneTodo("new", daysAgo: 3), open, Self.doneTodo("elsewhere", daysAgo: 40, vaultId: "w")]
+        let due = AutoArchive.doneTodosToArchive(todos: todos, vaults: [Self.vault("v", archiveDoneDays: 7), Self.vault("w")], locked: [], now: Self.now)
+        #expect(due.map(\.id) == ["old"])
+    }
+
+    @Test func countsFromLastChange() {
+        let changed = Self.doneTodo("changed", daysAgo: 10, updatedDaysAgo: 2)
+        let vaults = [Self.vault("v", archiveDoneDays: 7)]
+        #expect(AutoArchive.doneTodosToArchive(todos: [changed], vaults: vaults, locked: [], now: Self.now).isEmpty)
+        #expect(AutoArchive.doneTodosToArchive(todos: [changed], vaults: vaults, locked: [], now: Self.now + 5 * Self.day).map(\.id) == ["changed"])
+    }
+
+    @Test func leavesLockedWithheldViewerAndViewOnly() {
+        let todos = [
+            Self.doneTodo("a", daysAgo: 9),
+            Self.doneTodo("b", daysAgo: 9, vaultId: "locked"),
+            Self.doneTodo("c", daysAgo: 9, vaultId: "viewer"),
+            Self.doneTodo("d", daysAgo: 9, viewOnly: true),
+            Self.doneTodo("e", daysAgo: 9, vaultId: "withheld"),
+        ]
+        let vaults = [
+            Self.vault("v", archiveDoneDays: 7),
+            Self.vault("locked", archiveDoneDays: 7),
+            Self.vault("viewer", archiveDoneDays: 7, role: .viewer),
+            Self.vault("withheld", archiveDoneDays: 7, withheld: true),
+        ]
+        #expect(AutoArchive.doneTodosToArchive(todos: todos, vaults: vaults, locked: ["locked"], now: Self.now).map(\.id) == ["a"])
+    }
+
+    @Test func describesAutoArchivedChange() async throws {
+        let repo = try Repository(path: ":memory:")
+        try await repo.putVaults([Self.vault("v", archiveDoneDays: 7)])
+        let todo = try await repo.createTodo(title: "Done task", vaultId: "v", done: true)
+        _ = try await repo.update(todo.id, group: repo.action(), auto: true) { $0.archived = true }
+        let log = try await repo.changes().map(\.change)
+        #expect(log.last.map(Changes.describe) == "Archived automatically")
+    }
+}

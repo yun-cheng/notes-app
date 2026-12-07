@@ -496,43 +496,63 @@ fun VaultDetail(id: String, back: () -> Unit) {
                 FormField(name, { name = it }, "Space name")
                 FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
             }
-            if (!vault.isWithheld && ((vault.members ?: 1) > 1 || vault.chat != null)) {
+            if (!vault.isWithheld) {
                 val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
                 fun saveChat(next: dev.notesapp.core.VaultChatSettings, done: String) {
                     val norm = next.normalized()
                     change(VaultChanges(chat = norm, clearChat = norm == null), done)
                 }
-                if (admin) FormSection("Admin settings") {
-                    FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
-                    FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
-                        saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
+                if ((vault.members ?: 1) > 1 || chat.hasRoomSettings) {
+                    if (admin) FormSection("Admin settings") {
+                        FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
+                        FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
+                            saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
+                        }
+                        SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
+                            saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
+                        }
+                        SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
+                            saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
+                        }
+                        val slowSec = chat.slowModeSeconds ?: 0
+                        val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
+                        ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
+                            for ((sec, label) in dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS) {
+                                MenuCheck(label, slowSec == sec) {
+                                    close()
+                                    saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                                }
+                            }
+                        }
+                    } else {
+                        val rules = listOfNotNull(
+                            if (chat.onlyAdminsPost == true) "Only admins can post" else null,
+                            if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
+                            chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
+                        )
+                        if (chat.description != null || rules.isNotEmpty()) FormSection("About this space") {
+                            chat.description?.let { FormText(it, muted = false) }
+                            if (rules.isNotEmpty()) FormText(rules.joinToString(" · "))
+                        }
                     }
-                    SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
-                        saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
-                    }
-                    SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
-                        saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
-                    }
-                    val slowSec = chat.slowModeSeconds ?: 0
-                    val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
-                    ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
-                        for ((sec, label) in dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS) {
-                            MenuCheck(label, slowSec == sec) {
+                }
+                val archiveDays = chat.archiveDoneDays ?: 0
+                if (admin) FormSection("Todos") {
+                    val archiveLabel = dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays)
+                    ChoiceRow("Archive done todos", archiveLabel) { close ->
+                        for ((days, label) in dev.notesapp.core.VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
+                            MenuCheck(label, archiveDays == days) {
                                 close()
-                                saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                                saveChat(
+                                    chat.copy(archiveDoneDays = days.takeIf { it > 0 }),
+                                    if (days > 0) "Done todos archived ${label.lowercase()}" else "Done todos stay where they are",
+                                )
                             }
                         }
                     }
-                } else {
-                    val rules = listOfNotNull(
-                        if (chat.onlyAdminsPost == true) "Only admins can post" else null,
-                        if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
-                        chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
-                    )
-                    if (chat.description != null || rules.isNotEmpty()) FormSection("About this space") {
-                        chat.description?.let { FormText(it, muted = false) }
-                        if (rules.isNotEmpty()) FormText(rules.joinToString(" · "))
-                    }
+                    FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+                } else if (archiveDays > 0) FormSection("Todos") {
+                    FormText("Done todos left unchanged move to the Archive ${dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
                 }
             }
             FormSection(if (owner) "Lock" else "Your lock") {

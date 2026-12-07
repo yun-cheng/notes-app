@@ -144,18 +144,18 @@ public actor Repository {
 
     /// Saves a card. With a `group`, the change from `before` goes in the change log; `typed` lets typing join it.
     @discardableResult
-    private func write(_ card: Card, group: String? = nil, typed: Bool = false, before: Card? = nil) throws -> Card {
+    private func write(_ card: Card, group: String? = nil, typed: Bool = false, auto: Bool = false, before: Card? = nil) throws -> Card {
         let record = try encode(card)
         let prior: CardRecord? = group == nil ? nil : try (recordMirror?[card.id] ?? store.getCard(card.id))
         try store.putCards([record])
         mirrorPut([record])
         if !card.sealed && !VaultCrypto.isEncrypted(record.payload) { parsed[card.id] = (record.payload, card.payload) }
-        if let group { try? log(group: group, typed: typed, prior: prior, before: before ?? prior.map(decode), card: card, record: record) }
+        if let group { try? log(group: group, typed: typed, auto: auto, prior: prior, before: before ?? prior.map(decode), card: card, record: record) }
         changeHandler?()
         return card
     }
 
-    private func log(group: String, typed explicitTyped: Bool, prior: CardRecord?, before: Card?, card: Card, record: CardRecord) throws {
+    private func log(group: String, typed explicitTyped: Bool, auto: Bool = false, prior: CardRecord?, before: Card?, card: Card, record: CardRecord) throws {
         // A card opened and left empty isn't there yet as far as the user can tell, so its first words make it.
         let made = prior == nil || before == nil || before!.isBlank
         if made && card.isBlank { return }
@@ -176,6 +176,7 @@ public actor Repository {
         }
         var entry = ChangeEntry(at: at, until: at, group: group, cardId: card.id, before: made ? nil : prior, after: record, fields: fields)
         if typed { entry.joins = true }
+        if auto { entry.auto = true }
         if let prior, !made, prior.vault_id != record.vault_id, var moved = before {
             // Stored the way its new vault stores cards, so a move into an encrypted vault leaves nothing readable here.
             entry.beforeVault = prior.vault_id
@@ -279,13 +280,13 @@ public actor Repository {
     /// Applies `change` to the card and saves it, unless nothing changed. `typed` marks an edit of its words, which
     /// joins the one before it in the change log while typing goes on.
     @discardableResult
-    public func update(_ id: String, group: String? = nil, typed: Bool = false, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
+    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
         guard var card = try card(id), !card.sealed else { return nil }
         let before = card
         change(&card)
         guard card != before else { return card }
         card.updatedAt = now()
-        return try write(card, group: group ?? action(), typed: typed && group == nil, before: before)
+        return try write(card, group: group ?? action(), typed: typed && group == nil, auto: auto, before: before)
     }
 
     /// Ticks a todo, or opens it again. A repeating one moves on to its next due date instead. Returns that date.
@@ -347,7 +348,7 @@ public actor Repository {
         if let v = entry.beforeVault { before?.vaultId = v }
         return Change(
             n: entry.n ?? 0, at: entry.at, until: entry.until, group: entry.group, cardId: entry.cardId, before: before, after: after, fields: entry.fields,
-            undoneAt: entry.undoneAt, redoneAt: entry.redoneAt, sealed: after.sealed || (before?.sealed ?? false))
+            undoneAt: entry.undoneAt, redoneAt: entry.redoneAt, sealed: after.sealed || (before?.sealed ?? false), auto: entry.auto == true)
     }
 
     /// The whole log, oldest first, each change with its card as it is now.

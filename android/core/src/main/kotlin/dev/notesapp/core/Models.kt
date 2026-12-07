@@ -23,9 +23,13 @@ data class VaultChatSettings(
     val onlyAdminsPost: Boolean? = null,
     val onlyAdminsPin: Boolean? = null,
     val slowModeSeconds: Int? = null,
-    /** Days a done todo is left before it's archived, set on the web for now; kept here so saving the others keeps it. */
+    /** Days a done todo is left unchanged before it moves to the Archive. */
     val archiveDoneDays: Int? = null,
 ) {
+    /** Whether any shared-room field (not `archiveDoneDays`) is set. */
+    val hasRoomSettings: Boolean
+        get() = description != null || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?: 0) > 0
+
     fun normalized(): VaultChatSettings? {
         val desc = description?.trim()?.take(280)?.takeIf { it.isNotEmpty() }
         val post = onlyAdminsPost?.takeIf { it }
@@ -45,6 +49,16 @@ data class VaultChatSettings(
             900 to "15 minutes",
             3600 to "1 hour",
         )
+
+        val ARCHIVE_DONE_OPTIONS = listOf(
+            0 to "Never",
+            1 to "After a day",
+            7 to "After a week",
+            30 to "After 30 days",
+        )
+
+        fun archiveDoneLabel(days: Int): String =
+            ARCHIVE_DONE_OPTIONS.firstOrNull { it.first == days }?.second ?: "After $days days"
     }
 }
 
@@ -184,3 +198,21 @@ sealed class PushResult(open val id: String) {
 }
 
 const val PUSH_BATCH = 40
+
+/** Done todos due to move to the Archive on their own, by their spaces' `archiveDoneDays` setting, as the web's `autoArchive.ts`. */
+object AutoArchive {
+    const val DAY_MS = 86_400_000L
+
+    fun doneTodosToArchive(todos: List<Card>, vaults: List<Vault>, locked: Set<String>, now: Long): List<Card> {
+        val after = HashMap<String, Long>()
+        for (v in vaults) {
+            val days = v.chat?.archiveDoneDays ?: 0
+            if (days > 0 && v.id !in locked && !v.isWithheld && v.canPost) after[v.id] = days * DAY_MS
+        }
+        if (after.isEmpty()) return emptyList()
+        return todos.filter { t ->
+            val wait = after[t.vaultId] ?: return@filter false
+            t.type == CardType.todo && t.isDone && !t.archived && !t.viewOnly && now - maxOf(t.updatedAt, t.completedAt ?: 0L) >= wait
+        }
+    }
+}

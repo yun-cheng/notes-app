@@ -229,6 +229,7 @@ final class AppModel {
     /// opening an account, or switching to one, never notifies of what was already there.
     @ObservationIgnored private var knownCardsSeeded = false
     @ObservationIgnored private var askedQuickNotes = false
+    @ObservationIgnored private var autoArchiving = false
     @ObservationIgnored private var lastChatNotifiedAt: [String: Int64] = [:]
 
     func setLiveActive(_ active: Bool) {
@@ -429,6 +430,7 @@ final class AppModel {
     private func begin(account: Account, token: String) async {
         self.account = account
         askedQuickNotes = false
+        autoArchiving = false
         await repo.setMainVault("vault-\(account.id)")
         if let id = try? await repo.deviceId() { device = (id, Self.deviceName) }
         let engine = SyncEngine(repo: repo, api: ServerAPI(site: site, token: token, device: device))
@@ -454,6 +456,7 @@ final class AppModel {
         await refresh()
         await engine.sync()
         ensureQuickNotes()
+        autoArchiveIfDue()
         if engine.state == .signedOut {
             signOut()
         } else if liveActive {
@@ -593,6 +596,7 @@ final class AppModel {
         let locked = lockedVaults
         guard marks != indexed.marks || locked != indexed.locked else {
             loaded = true
+            autoArchiveIfDue()
             return
         }
         let prevIndex = self.index
@@ -620,6 +624,7 @@ final class AppModel {
         if !sameLock || index.todos != prevTodos {
             Reminders.reschedule(index)
         }
+        autoArchiveIfDue()
     }
 
     private func notifyNewMessages(_ arrived: [Card], vaults: [Vault], index: CardIndex, unsynced: Set<String>) {
@@ -744,6 +749,30 @@ final class AppModel {
         Task {
             _ = try? await repo.createVaultLocal(ownerId: owner, changes: VaultChanges(id: Vault.quickNotesId(of: owner), name: "Quick notes"))
             sync.schedule(after: 0)
+        }
+    }
+
+    /// Archives done todos left unchanged as long as their space's `archiveDoneDays` setting says, as one undoable
+    /// action marked "Archived automatically" in History. Runs only after the first sync so remote edits arrive first.
+    func autoArchiveIfDue() {
+        guard !autoArchiving, loaded, let sync, sync.lastSyncedAt != nil else { return }
+        let due = AutoArchive.doneTodosToArchive(todos: index.todos, vaults: vaults, locked: lockedVaults, now: Repository.milliseconds())
+        guard !due.isEmpty else { return }
+        autoArchiving = true
+        let ids = due.map(\.id)
+        let repoRef = repo
+        let group = repoRef.action()
+        Task {
+            defer { self.autoArchiving = false }
+            var archived = 0
+            for id in ids {
+                if (try? await repoRef.update(id, group: group, auto: true) { $0.archived = true }) != nil {
+                    archived += 1
+                }
+            }
+            if archived > 0 {
+                self.say(archived == 1 ? "Archived 1 done todo" : "Archived \(archived) done todos", undoable: true)
+            }
         }
     }
 
@@ -959,6 +988,7 @@ extension AppModel {
             await AttachmentKeeper.shared.sweep(model: self)
             try? await Task.sleep(for: .seconds(60))
             await sync?.sync()
+            autoArchiveIfDue()
         }
     }
 }

@@ -42,7 +42,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var onlyAdminsPost: Bool?
         public var onlyAdminsPin: Bool?
         public var slowModeSeconds: Int?
-        /// Days a done todo is left before it's archived, set on the web for now; kept here so saving the others keeps it.
+        /// Days a done todo is left unchanged before it moves to the Archive.
         public var archiveDoneDays: Int?
 
         public init(description: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil, slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil) {
@@ -59,6 +59,11 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             return (c.description == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil) ? nil : c
         }
 
+        /// Whether any shared-room field (not `archiveDoneDays`) is set.
+        public var hasRoomSettings: Bool {
+            description != nil || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?? 0) > 0
+        }
+
         public static let slowModeOptions: [(seconds: Int, label: String)] = [
             (0, "Off"),
             (10, "10 seconds"),
@@ -68,6 +73,17 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             (900, "15 minutes"),
             (3600, "1 hour"),
         ]
+
+        public static let archiveDoneOptions: [(days: Int, label: String)] = [
+            (0, "Never"),
+            (1, "After a day"),
+            (7, "After a week"),
+            (30, "After 30 days"),
+        ]
+
+        public static func archiveDoneLabel(_ days: Int) -> String {
+            archiveDoneOptions.first { $0.days == days }?.label ?? "After \(days) days"
+        }
     }
 
     public var id: String
@@ -283,4 +299,25 @@ extension PushResult: Decodable {
 
 public enum Limits {
     public static let pushBatch = 40
+}
+
+/// Done todos due to move to the Archive on their own, by their spaces' `archiveDoneDays` setting, as the web's `autoArchive.ts`.
+public enum AutoArchive {
+    public static let dayMs: Int64 = 86_400_000
+
+    /// Done todos left unchanged for at least their space's `archiveDoneDays` days, counted from the last change
+    /// (`max(updatedAt, completedAt ?? 0)`). Only in spaces this account can change and not locked on this device.
+    public static func doneTodosToArchive(todos: [Card], vaults: [Vault], locked: Set<String>, now: Int64) -> [Card] {
+        var after: [String: Int64] = [:]
+        for v in vaults {
+            if let days = v.chat?.archiveDoneDays, days > 0, !locked.contains(v.id), !v.isWithheld, v.canPost {
+                after[v.id] = Int64(days) * dayMs
+            }
+        }
+        guard !after.isEmpty else { return [] }
+        return todos.filter { t in
+            guard let wait = after[t.vaultId] else { return false }
+            return t.type == .todo && t.isDone && !t.archived && !t.viewOnly && now - max(t.updatedAt, t.completedAt ?? 0) >= wait
+        }
+    }
 }

@@ -235,6 +235,40 @@ class ChangeLogTest {
         assertEquals("2026-11-19", repo.setDone(todo.id, true, today = "2026-11-12"))
         assertEquals(false, repo.card(todo.id)?.isDone)
     }
+
+    @Test fun autoArchiveDoneTodos() = runBlocking {
+        val day = AutoArchive.DAY_MS
+        val now = 100 * day
+        fun vault(id: String, days: Int? = null, role: String? = null, withheld: Boolean? = null) =
+            Vault(id = id, name = id, owner_id = "o", created_at = 1, role = role, withheld = withheld, chat = days?.let { VaultChatSettings(archiveDoneDays = it) })
+        fun doneTodo(id: String, daysAgo: Long, vaultId: String = "v", updatedDaysAgo: Long = daysAgo, viewOnly: Boolean = false): Card {
+            var p = jobj("type" to j("todo"), "title" to j(id), "content" to Doc.empty, "tags" to jstrings(emptyList()), "status" to j("done"), "completedAt" to j(now - daysAgo * day), "createdAt" to j(1L))
+            if (viewOnly) p = p.with("viewOnly", j(true))
+            return Card(id, vaultId, now - updatedDaysAgo * day, false, 1, p)
+        }
+        val open = Card("open", "v", 0, false, 1, jobj("type" to j("todo"), "title" to j("open"), "status" to j("open"), "content" to Doc.empty, "tags" to jstrings(emptyList())))
+        val due = AutoArchive.doneTodosToArchive(
+            listOf(doneTodo("old", 8), doneTodo("new", 3), open, doneTodo("elsewhere", 40, "w")),
+            listOf(vault("v", 7), vault("w")), emptySet(), now,
+        )
+        assertEquals(listOf("old"), due.map { it.id })
+
+        val changed = doneTodo("changed", 10, updatedDaysAgo = 2)
+        assertEquals(emptyList<Card>(), AutoArchive.doneTodosToArchive(listOf(changed), listOf(vault("v", 7)), emptySet(), now))
+        assertEquals(listOf("changed"), AutoArchive.doneTodosToArchive(listOf(changed), listOf(vault("v", 7)), emptySet(), now + 5 * day).map { it.id })
+
+        val guarded = AutoArchive.doneTodosToArchive(
+            listOf(doneTodo("a", 9), doneTodo("b", 9, "locked"), doneTodo("c", 9, "viewer"), doneTodo("d", 9, viewOnly = true), doneTodo("e", 9, "withheld")),
+            listOf(vault("v", 7), vault("locked", 7), vault("viewer", 7, role = "viewer"), vault("withheld", 7, withheld = true)),
+            setOf("locked"), now,
+        )
+        assertEquals(listOf("a"), guarded.map { it.id })
+
+        val repo = repo()
+        val todo = repo.createTodo(title = "Done task", done = true)
+        repo.update(todo.id, group = repo.action(), auto = true) { it.withArchived(true) }
+        assertEquals("Archived automatically", Changes.describe(repo.changes().last().first))
+    }
 }
 
 class BackupRestoreTest {

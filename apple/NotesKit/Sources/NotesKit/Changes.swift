@@ -20,6 +20,8 @@ public struct ChangeEntry: Codable, Sendable, Hashable {
     public var fields: [String]
     /// Whether saves that follow may join this change. Only typing does that.
     public var joins: Bool?
+    /// Set when the app did this by itself (e.g. archiving old done todos), so History says so.
+    public var auto: Bool?
     public var undoneAt: Int64?
     public var redoneAt: Int64?
 }
@@ -40,6 +42,8 @@ public struct Change: Sendable, Hashable, Identifiable {
     public var sealed: Bool
     /// Set on a change that came by sync: who made it.
     public var by: String?
+    /// True when the app made this change by itself (e.g. auto-archiving done todos).
+    public var auto: Bool = false
     public var id: Int64 { n }
 }
 
@@ -69,7 +73,7 @@ public enum Changes {
         let after = change.after
         let has = { (k: String) in change.fields.contains(k) }
         if has("deleted") { return after.deleted ? "Moved to Trash" : "Restored from Trash" }
-        if has("archived") { return after.archived ? "Archived" : "Unarchived" }
+        if has("archived") { return after.archived ? (change.auto ? "Archived automatically" : "Archived") : "Unarchived" }
         if has("template") { return after.template ? "Made a template" : "No longer a template" }
         if has("type") { return after.type == .todo ? "Turned into a todo" : "Turned into a note" }
         if has("vaultId") { return "Moved to another space" }

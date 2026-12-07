@@ -394,8 +394,11 @@ struct VaultDetail: View {
                     }
                 }
                 Section(owner ? "Lock" : "Your lock") { lock(vault) }
-                if !vault.isWithheld && ((vault.members ?? 1) > 1 || vault.chat != nil) {
+                if !vault.isWithheld && ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) {
                     roomControls(vault)
+                }
+                if !vault.isWithheld {
+                    archiveDoneSection(vault)
                 }
                 if owner && !vault.isEncrypted {
                     Section {
@@ -509,6 +512,42 @@ struct VaultDetail: View {
                     if let desc = chat.description { Text(desc).foregroundStyle(Theme.muted) }
                     if !rules.isEmpty { Text(rules.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted) }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func archiveDoneSection(_ vault: Vault) -> some View {
+        let chat = vault.chat ?? Vault.ChatSettings()
+        let days = chat.archiveDoneDays ?? 0
+        if vault.isAdmin {
+            Section {
+                Picker("Archive done todos", selection: Binding(
+                    get: { days },
+                    set: { nextDays in
+                        var next = chat
+                        next.archiveDoneDays = nextDays > 0 ? nextDays : nil
+                        let label = Vault.ChatSettings.archiveDoneLabel(nextDays).lowercased()
+                        change(vault, VaultChanges(chat: .some(next.normalized)), done: nextDays > 0 ? "Done todos archived \(label)" : "Done todos stay where they are")
+                    }
+                )) {
+                    ForEach(Vault.ChatSettings.archiveDoneOptions, id: \.days) { opt in
+                        Text(opt.label).tag(opt.days)
+                    }
+                    if !Vault.ChatSettings.archiveDoneOptions.contains(where: { $0.days == days }) {
+                        Text("After \(days) days").tag(days)
+                    }
+                }
+            } header: {
+                Text("Todos")
+            } footer: {
+                Text("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+            }
+        } else if days > 0 {
+            Section("Todos") {
+                Text("Done todos left unchanged move to the Archive \(Vault.ChatSettings.archiveDoneLabel(days).lowercased()).")
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted)
             }
         }
     }

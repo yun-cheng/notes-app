@@ -139,18 +139,18 @@ class Repository(
 
     // The change log
 
-    private fun write(card: Card, group: String? = null, typed: Boolean = false, before: Card? = null): Card {
+    private fun write(card: Card, group: String? = null, typed: Boolean = false, auto: Boolean = false, before: Card? = null): Card {
         val record = encode(card)
         val prior = if (group == null) null else (recordMirror?.get(card.id) ?: store.getCard(card.id))
         store.putCards(listOf(record))
         mirrorPut(listOf(record))
         if (!card.sealed && !VaultCrypto.isEncrypted(record.payload)) parsed[card.id] = record.payload to card.payload
-        if (group != null) runCatching { log(group, typed, prior, before ?: prior?.let(::decode), card, record) }
+        if (group != null) runCatching { log(group, typed, auto, prior, before ?: prior?.let(::decode), card, record) }
         onChange?.invoke()
         return card
     }
 
-    private fun log(group: String, typedIn: Boolean, prior: CardRecord?, before: Card?, card: Card, record: CardRecord) {
+    private fun log(group: String, typedIn: Boolean, auto: Boolean = false, prior: CardRecord?, before: Card?, card: Card, record: CardRecord) {
         val made = prior == null || before == null || before.isBlank
         if (made && card.isBlank) return
         val fields = if (made) emptyList() else Changes.changed(before!!, card)
@@ -166,7 +166,7 @@ class Repository(
                 return
             }
         }
-        var entry = ChangeEntry(at = at, until = at, group = group, cardId = card.id, before = if (made) null else prior, after = record, fields = fields, joins = if (typed) true else null)
+        var entry = ChangeEntry(at = at, until = at, group = group, cardId = card.id, before = if (made) null else prior, after = record, fields = fields, joins = if (typed) true else null, auto = if (auto) true else null)
         if (prior != null && !made && prior.vault_id != record.vault_id) {
             // Stored the way its new vault stores cards, so a move into an encrypted vault leaves nothing readable.
             entry = entry.copy(beforeVault = prior.vault_id, before = runCatching { encode(before!!.copy(vaultId = record.vault_id)) }.getOrNull())
@@ -235,11 +235,11 @@ class Repository(
     }
 
     /** Applies `change` to the card and saves it, unless nothing changed. `typed` joins typing into one change. */
-    suspend fun update(id: String, group: String? = null, typed: Boolean = false, change: (Card) -> Card): Card? = locked {
+    suspend fun update(id: String, group: String? = null, typed: Boolean = false, auto: Boolean = false, change: (Card) -> Card): Card? = locked {
         val card = read(id)?.takeIf { !it.sealed } ?: return@locked null
         val next = change(card)
         if (next == card) return@locked card
-        write(next.copy(updatedAt = now()), group ?: action(), typed && group == null, card)
+        write(next.copy(updatedAt = now()), group ?: action(), typed && group == null, auto, card)
     }
 
     suspend fun setDone(id: String, done: Boolean, today: String = DateKey.today(), group: String? = null): String? {
@@ -275,7 +275,7 @@ class Repository(
         val after = decode(e.after)
         var before = e.before?.let(::decode)
         if (e.beforeVault != null) before = before?.copy(vaultId = e.beforeVault)
-        return Change(e.n ?: 0, e.at, e.until, e.group, e.cardId, before, after, e.fields, e.undoneAt, e.redoneAt, after.sealed || before?.sealed == true)
+        return Change(e.n ?: 0, e.at, e.until, e.group, e.cardId, before, after, e.fields, e.undoneAt, e.redoneAt, after.sealed || before?.sealed == true, auto = e.auto == true)
     }
 
     suspend fun changes(): List<Pair<Change, Card?>> = locked {

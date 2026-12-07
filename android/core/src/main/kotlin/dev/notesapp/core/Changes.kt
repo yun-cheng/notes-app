@@ -20,6 +20,7 @@ data class ChangeEntry(
     val after: CardRecord,
     val fields: List<String>,
     val joins: Boolean? = null,
+    val auto: Boolean? = null,
     val undoneAt: Long? = null,
     val redoneAt: Long? = null,
 )
@@ -38,6 +39,7 @@ data class Change(
     val redoneAt: Long?,
     val sealed: Boolean,
     val by: String? = null,
+    val auto: Boolean = false,
 )
 
 object Changes {
@@ -60,7 +62,7 @@ object Changes {
         val has = { k: String -> k in c.fields }
         return when {
             has("deleted") -> if (a.deleted) "Moved to Trash" else "Restored from Trash"
-            has("archived") -> if (a.archived) "Archived" else "Unarchived"
+            has("archived") -> if (a.archived) (if (c.auto) "Archived automatically" else "Archived") else "Unarchived"
             has("template") -> if (a.template) "Made a template" else "No longer a template"
             has("type") -> if (a.type == CardType.todo) "Turned into a todo" else "Turned into a note"
             has("vaultId") -> "Moved to another space"

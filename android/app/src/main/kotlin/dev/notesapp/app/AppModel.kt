@@ -433,6 +433,7 @@ class AppModel(private val context: Context, val site: String) {
     private suspend fun begin(account: Account, token: String) {
         this.account = account
         askedQuickNotes = false
+        autoArchiving = false
         loadVaultSeen(account.id)
         repo.setMainVault("vault-${account.id}")
         device = repo.deviceId() to deviceName
@@ -466,6 +467,7 @@ class AppModel(private val context: Context, val site: String) {
         engine.sync()
         syncStatus = engine.status.value
         ensureQuickNotes()
+        autoArchiveIfDue()
         if (engine.status.value.state == SyncEngine.State.signedOut) signOut()
         else if (liveActive) liveClient.start()
     }
@@ -622,7 +624,7 @@ class AppModel(private val context: Context, val site: String) {
         if (run != refreshes) return
         val marks = all.map { CardMark(it.id, it.vaultId, it.updatedAt, it.seq, it.deleted, it.sealed) }
         val locked = lockedVaults
-        if (marks == indexed?.first && locked == indexed?.second) { loaded = true; preview = null; return }
+        if (marks == indexed?.first && locked == indexed?.second) { loaded = true; preview = null; autoArchiveIfDue(); return }
         val prevIndex = index
         val sameLock = loaded && indexed?.second == locked
         val next = kotlinx.coroutines.withContext(Dispatchers.Default) {
@@ -653,6 +655,7 @@ class AppModel(private val context: Context, val site: String) {
             Reminders.reschedule(context, next)
         }
         Transcriber.apply(this)
+        autoArchiveIfDue()
     }
 
     private var knownCardIds = mutableSetOf<String>()
@@ -783,6 +786,7 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private var askedQuickNotes = false
+    private var autoArchiving = false
     /**
      * Makes the account's Quick notes when it hasn't one, as the web's `useQuickNotes`: the server makes it at sign-in,
      * and for an account from before it, here once a sync has said which spaces it has. Its ID comes from the account,
@@ -796,6 +800,33 @@ class AppModel(private val context: Context, val site: String) {
         scope.launch {
             runCatching { repo.createVaultLocal(owner, dev.notesapp.core.VaultChanges(id = Vault.quickNotesId(owner), name = "Quick notes")) }
             engine.schedule(scope, 0)
+        }
+    }
+
+    /**
+     * Archives done todos left unchanged as long as their space's `archiveDoneDays` setting says, as one undoable
+     * action marked "Archived automatically" in History. Runs only after the first sync so remote edits arrive first.
+     */
+    private fun autoArchiveIfDue() {
+        if (autoArchiving || !loaded || syncStatus.lastSyncedAt == null) return
+        val due = dev.notesapp.core.AutoArchive.doneTodosToArchive(index.todos, vaults, lockedVaults, System.currentTimeMillis())
+        if (due.isEmpty()) return
+        autoArchiving = true
+        val ids = due.map { it.id }
+        val r = repo
+        val group = r.action()
+        scope.launch {
+            try {
+                var archived = 0
+                for (id in ids) {
+                    if (runCatching { r.update(id, group = group, auto = true) { it.withArchived(true) } }.getOrNull() != null) archived++
+                }
+                if (archived > 0) {
+                    say(if (archived == 1) "Archived 1 done todo" else "Archived $archived done todos", undoable = true)
+                }
+            } finally {
+                autoArchiving = false
+            }
         }
     }
 
@@ -917,6 +948,7 @@ class AppModel(private val context: Context, val site: String) {
             AttachmentKeeper.sweep(this@AppModel)
             delay(60_000)
             sync?.sync()
+            autoArchiveIfDue()
         }
     }
 }

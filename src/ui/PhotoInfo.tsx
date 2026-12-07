@@ -99,6 +99,13 @@ export function PhotoInfo({
     setScanning(false);
   }, [id]);
 
+  // Leaving the caption by a key or a button that has already said what becomes of it: the blur doesn't save it again.
+  const settled = useRef(false);
+  const leaveCaption = () => {
+    settled.current = true;
+    captionRef.current?.blur();
+    settled.current = false;
+  };
   const saveCaption = () => {
     if (!editableCaption || !card) return;
     const next = captionVal.trim();
@@ -235,20 +242,20 @@ export function PhotoInfo({
                 value={captionVal}
                 onChange={(e) => setCaptionVal(e.target.value)}
                 onBlur={() => {
-                  if (captionDirty) saveCaption();
+                  if (captionDirty && !settled.current) saveCaption();
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
                     setCaptionVal(storedCaption);
-                    e.currentTarget.blur();
+                    leaveCaption();
                     return;
                   }
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     saveCaption();
-                    e.currentTarget.blur();
+                    leaveCaption();
                   }
                 }}
               />
@@ -260,7 +267,7 @@ export function PhotoInfo({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       saveCaption();
-                      captionRef.current?.blur();
+                      leaveCaption();
                     }}
                   >
                     Save
@@ -271,7 +278,7 @@ export function PhotoInfo({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       setCaptionVal(storedCaption);
-                      captionRef.current?.blur();
+                      leaveCaption();
                     }}
                   >
                     Cancel

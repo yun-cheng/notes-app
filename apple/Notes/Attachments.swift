@@ -218,15 +218,16 @@ final class Attachments {
     struct ExtractedPhotoMeta {
         var taken: String?
         var camera: PhotoCamera?
+        var place: PhotoPlace?
         var origWidth: Int?
         var origHeight: Int?
         var origMime: String
         var origExt: String
     }
 
-    /// Reads EXIF date taken (with timezone offset), camera/lens/exposure settings, and original pixel dimensions.
+    /// Reads EXIF date taken (with timezone offset), camera/lens/exposure settings, GPS coordinates, and original pixel dimensions.
     nonisolated static func extractPhotoMeta(_ raw: Data) -> ExtractedPhotoMeta {
-        var meta = ExtractedPhotoMeta(taken: nil, camera: nil, origWidth: nil, origHeight: nil, origMime: "image/jpeg", origExt: "jpg")
+        var meta = ExtractedPhotoMeta(taken: nil, camera: nil, place: nil, origWidth: nil, origHeight: nil, origMime: "image/jpeg", origExt: "jpg")
         guard let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return meta }
         if let uti = CGImageSourceGetType(source) as String?, let type = UTType(uti) {
             if let mime = type.preferredMIMEType { meta.origMime = mime }
@@ -273,6 +274,18 @@ final class Attachments {
             focal35: (exif?[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.intValue
         )
         if !cam.isEmpty { meta.camera = cam }
+        if let gps = props[kCGImagePropertyGPSDictionary] as? [CFString: Any],
+           let rawLat = (gps[kCGImagePropertyGPSLatitude] as? NSNumber)?.doubleValue,
+           let rawLng = (gps[kCGImagePropertyGPSLongitude] as? NSNumber)?.doubleValue
+        {
+            let latRef = (gps[kCGImagePropertyGPSLatitudeRef] as? String)?.uppercased() ?? "N"
+            let lngRef = (gps[kCGImagePropertyGPSLongitudeRef] as? String)?.uppercased() ?? "E"
+            let lat = latRef == "S" ? -abs(rawLat) : abs(rawLat)
+            let lng = lngRef == "W" ? -abs(rawLng) : abs(rawLng)
+            if lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180, !(lat == 0 && lng == 0) {
+                meta.place = PhotoPlace(lat: lat, lng: lng)
+            }
+        }
         return meta
     }
 
@@ -315,6 +328,9 @@ final class Attachments {
         }
         if let taken = meta.taken { attrs["taken"] = .string(taken) }
         if let cam = meta.camera { attrs["camera"] = Self.cameraJSON(cam) }
+        if given == nil, let place = meta.place {
+            model.putPhotoPlace(photoId: id, vaultId: vaultId, place: place)
+        }
 
         if keepOriginal && given == nil && raw.count <= Self.maxOriginalBytes && raw != photo.data {
             let origId = Doc.originalId(id)
@@ -345,10 +361,10 @@ final class Attachments {
         try await keep(id, data, vaultId: vaultId, model: model, seal: seal, pending: Pending(id: id, vaultId: vaultId, mime: mime, sealed: false, fileName: name, dropAfterUpload: dropAfterUpload ? true : nil))
     }
 
-    /// A video's still, size, length, creation date (`taken`) and camera make/model.
-    static func videoFacts(_ data: Data, name: String) async -> (poster: Data?, width: Double?, height: Double?, duration: Double?, taken: String?, camera: PhotoCamera?) {
+    /// A video's still, size, length, creation date (`taken`), camera make/model, and ISO 6709 location.
+    static func videoFacts(_ data: Data, name: String) async -> (poster: Data?, width: Double?, height: Double?, duration: Double?, taken: String?, camera: PhotoCamera?, place: PhotoPlace?) {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString + "-" + name)
-        guard (try? data.write(to: url)) != nil else { return (nil, nil, nil, nil, nil, nil) }
+        guard (try? data.write(to: url)) != nil else { return (nil, nil, nil, nil, nil, nil, nil) }
         defer { try? FileManager.default.removeItem(at: url) }
         let asset = AVURLAsset(url: url)
         let duration = try? await asset.load(.duration).seconds
@@ -373,14 +389,18 @@ final class Attachments {
         }
         var make: String? = nil
         var modelName: String? = nil
+        var place: PhotoPlace? = nil
         if let items = try? await asset.load(.commonMetadata) {
             for item in items {
                 if item.commonKey == .commonKeyMake, let s = try? await item.load(.stringValue) { make = s }
                 if item.commonKey == .commonKeyModel, let s = try? await item.load(.stringValue) { modelName = s }
+                if item.commonKey == .commonKeyLocation, let s = try? await item.load(.stringValue), place == nil {
+                    place = PhotoPlace.parseISO6709(s)
+                }
             }
         }
         let cam = PhotoCamera(make: make, model: modelName)
-        return (poster, rotatedSize?.0, rotatedSize?.1, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, taken, cam.isEmpty ? nil : cam)
+        return (poster, rotatedSize?.0, rotatedSize?.1, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, taken, cam.isEmpty ? nil : cam, place)
     }
 
     /// Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`.
@@ -395,6 +415,9 @@ final class Attachments {
         if let h = facts.height { extra["height"] = .double(h) }
         if let taken = facts.taken { extra["taken"] = .string(taken) }
         if let cam = facts.camera { extra["camera"] = Self.cameraJSON(cam) }
+        if let place = facts.place {
+            model.putPhotoPlace(photoId: id, vaultId: vaultId, place: place)
+        }
         return try await addFile(data, name: name, mime: mime, vaultId: vaultId, model: model, duration: facts.duration, extra: extra, id: id)
     }
 
@@ -1388,6 +1411,30 @@ struct PhotoInfoPanel: View {
                         } else {
                             let exp = PhotoInfo.exposureLine(camera)
                             if !exp.isEmpty { infoRow(icon: "camera", title: exp, detail: camera.lens ?? "") }
+                        }
+                    }
+                }
+
+                // Location (private photo_places)
+                if let known = model.photoPlaces[media.id] {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Location").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                            Spacer()
+                            if known.mine {
+                                Button("Remove") { model.removePhotoPlace(photoId: media.id) }
+                                    .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(sub)
+                            }
+                        }
+                        infoRow(icon: "mappin.and.ellipse", title: known.place.coordsLabel, detail: known.mine ? "Only visible to you unless shared in space settings" : "Shared by uploader")
+                        if let mapURL = known.place.googleMapsURL {
+                            Link(destination: mapURL) {
+                                Label("Open in Google Maps", systemImage: "map")
+                                    .font(.footnote.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     }
                 }

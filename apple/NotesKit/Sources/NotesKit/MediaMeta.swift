@@ -841,3 +841,77 @@ public enum PhotoStacks {
         return out
     }
 }
+
+/// Private photo/video location kept apart from entry payloads (`photo_places`, sealed in encrypted spaces).
+public struct PhotoPlace: Sendable, Hashable, Codable {
+    public var lat: Double
+    public var lng: Double
+
+    public init(lat: Double, lng: Double) {
+        self.lat = lat
+        self.lng = lng
+    }
+
+    public var jsonString: String {
+        let obj: JSONValue = ["lat": .double(lat), "lng": .double(lng)]
+        let data = try? JSONEncoder().encode(obj)
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"lat\":\(lat),\"lng\":\(lng)}"
+    }
+
+    public static func parse(_ text: String) -> PhotoPlace? {
+        guard let data = text.data(using: .utf8),
+              let v = try? JSONDecoder().decode(JSONValue.self, from: data)
+        else { return nil }
+        func num(_ k: String) -> Double? {
+            switch v[k] {
+            case .int(let i): Double(i)
+            case .double(let d): d
+            default: nil
+            }
+        }
+        guard let lat = num("lat"), let lng = num("lng"),
+              lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180
+        else { return nil }
+        return PhotoPlace(lat: lat, lng: lng)
+    }
+
+    /// Parses an ISO 6709 location string from video metadata (e.g., `+35.6895+139.6917/` or `+35.6895+139.6917+040.000/`).
+    public static func parseISO6709(_ raw: String) -> PhotoPlace? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let m = s.firstMatch(of: /([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/),
+              let lat = Double(m.1), let lng = Double(m.2),
+              lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180,
+              !(lat == 0 && lng == 0)
+        else { return nil }
+        return PhotoPlace(lat: lat, lng: lng)
+    }
+
+    public var googleMapsURL: URL? {
+        URL(string: "https://www.google.com/maps/search/?api=1&query=\(lat),\(lng)")
+    }
+
+    public var coordsLabel: String {
+        String(format: "%.4f, %.4f", lat, lng)
+    }
+}
+
+public struct PhotoPlaceRow: Codable, Sendable, Hashable {
+    public var photo_id: String
+    public var vault_id: String
+    public var data: String
+    public var mine: Bool
+
+    public init(photo_id: String, vault_id: String, data: String, mine: Bool) {
+        self.photo_id = photo_id; self.vault_id = vault_id; self.data = data; self.mine = mine
+    }
+}
+
+public struct KnownPhotoPlace: Sendable, Hashable {
+    public var vaultId: String
+    public var mine: Bool
+    public var place: PhotoPlace
+
+    public init(vaultId: String, mine: Bool, place: PhotoPlace) {
+        self.vaultId = vaultId; self.mine = mine; self.place = place
+    }
+}

@@ -48,10 +48,12 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.RotateLeft
 import androidx.compose.material.icons.outlined.RotateRight
@@ -768,6 +770,35 @@ private fun PhotoInfoSheet(
                             InfoRow(Icons.Outlined.CameraAlt, name, listOfNotNull(camera.lens, exp.takeIf { it.isNotEmpty() }).joinToString("\n"))
                         } else if (exp.isNotEmpty()) {
                             InfoRow(Icons.Outlined.CameraAlt, exp, camera.lens ?: "")
+                        }
+                    }
+                }
+
+                // Location (private photo_places)
+                model.photoPlaces[media.id]?.let { known ->
+                    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Location", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                            Spacer(Modifier.weight(1f))
+                            if (known.mine) {
+                                TextButton(onClick = { model.removePhotoPlace(media.id) }) {
+                                    Text("Remove", fontSize = 12.sp, color = Theme.muted)
+                                }
+                            }
+                        }
+                        InfoRow(
+                            Icons.Outlined.Place,
+                            known.place.coordsLabel,
+                            if (known.mine) "Only visible to you unless shared in space settings" else "Shared by uploader",
+                        )
+                        OutlinedButton(
+                            onClick = { runCatching { uriHandler.openUri(known.place.googleMapsUrl) } },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.Map, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open in Google Maps")
                         }
                     }
                 }

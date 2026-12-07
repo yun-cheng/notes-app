@@ -482,6 +482,22 @@ extension ServerAPI {
     public func driveStatus() async throws -> DriveStatus { try await json(DriveStatus.self, "/drive") }
     public func driveStorage() async throws -> DriveStorageStatus { try await json(DriveStorageStatus.self, "/drive/storage") }
 
+    public func listPhotoPlaces() async throws -> [PhotoPlaceRow] {
+        struct R: Decodable { let places: [PhotoPlaceRow] }
+        return try await json(R.self, "/photo-places").places
+    }
+
+    public func putPhotoPlace(_ photoId: String, vaultId: String, data: String) async throws {
+        struct Body: Encodable { let vault: String; let data: String }
+        let (_, status) = try await send("/photo-places/" + Self.part(photoId), method: "PUT", body: Body(vault: vaultId, data: data))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
+    public func removePhotoPlace(_ photoId: String) async throws {
+        let (_, status) = try await send("/photo-places/" + Self.part(photoId), method: "DELETE")
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
     /// The Google page that connects Drive, opened in Apple's sign-in sheet, which Google's answer closes at `notesapp://drive`
     /// (`notesapp-dev://drive` for a dev build).
     public func driveConnectURL(dev: Bool = false) async throws -> URL {

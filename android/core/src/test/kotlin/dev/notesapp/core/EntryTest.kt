@@ -206,4 +206,20 @@ class StackOrderTest {
         assertEquals("b", slots[0].top.id)
         assertEquals(1, slots[1].items.size)
     }
+
+    @Test fun photoPlaceParsingAndEncryption() {
+        val p = PhotoPlace(35.6895, 139.6917)
+        assertEquals(p, PhotoPlace.parse(p.jsonString))
+        assertEquals(p, PhotoPlace.parseISO6709("+35.6895+139.6917+040.000/"))
+        assertNull(PhotoPlace.parseISO6709("+00.0000+000.0000/"))
+        assertEquals("35.6895, 139.6917", p.coordsLabel)
+        assertTrue(p.googleMapsUrl.contains("35.6895,139.6917"))
+
+        val key = VaultCrypto.random(32)
+        val sealed = VaultCrypto.encryptPayload(key, p.jsonString, "p1", "v1")
+        assertTrue(VaultCrypto.isEncrypted(sealed))
+        val opened = VaultCrypto.decryptPayload(key, sealed, "p1", "v1")
+        assertEquals(p, opened?.let(PhotoPlace::parse))
+        assertNull(VaultCrypto.decryptPayload(key, sealed, "p2", "v1"))
+    }
 }

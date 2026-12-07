@@ -113,6 +113,16 @@ final class AppModel {
     private(set) var chatFolders: [ChatFolder] = []
     /// Account-wide default notification mode for shared spaces, synced from `/shared`.
     private(set) var notifyDefault: NotifyMode = .all
+    /// Decoded private photo/video locations (`photo_places`), keyed by photo/video ID.
+    private(set) var photoPlaces: [String: KnownPhotoPlace] = [:]
+    @ObservationIgnored private var rawPhotoPlaces: [PhotoPlaceRow] = []
+
+    private struct PendingPhotoPlace: Codable, Hashable {
+        var photoId: String
+        var vaultId: String
+        var data: String?
+        var deleted: Bool
+    }
 
     /// The folder picked above the list of spaces, kept on this device, as the web's: besides narrowing the list, it
     /// keeps the views across spaces (Today, a tag, the calendar, Photos, Search) to its spaces.
@@ -423,6 +433,8 @@ final class AppModel {
         lastChatNotifiedAt = [:]
         openVaults = []
         openStacks = []
+        rawPhotoPlaces = []
+        photoPlaces = [:]
         searchTask?.cancel()
         searchedVersion = -1
         readySearch = nil
@@ -470,9 +482,11 @@ final class AppModel {
         Drafts.shared.api = ServerAPI(site: site, token: token, device: device)
         phase = .signedIn
         await refresh()
+        await loadPhotoPlacesCache()
         await engine.sync()
         ensureQuickNotes()
         autoArchiveIfDue()
+        Task { await self.syncPhotoPlaces() }
         if engine.state == .signedOut {
             signOut()
         } else if liveActive {
@@ -521,6 +535,8 @@ final class AppModel {
         vaults = []
         openVaults = []
         openStacks = []
+        rawPhotoPlaces = []
+        photoPlaces = [:]
         page = .journal(StreamFilter())
         // Its todos remind no more; the next account's are scheduled once it opens.
         Reminders.reschedule(index)
@@ -705,6 +721,7 @@ final class AppModel {
         // Edits made before this device knew the vault's key are encrypted and pushed now.
         sync?.schedule(after: 0.2)
         await refresh()
+        decodePhotoPlaces()
         // Encrypting it may have stopped partway on this device: what's left is done now.
         Task { _ = await VaultEncryption(model: self).finishEncrypting(vaultId) }
     }
@@ -714,6 +731,7 @@ final class AppModel {
         openVaults.remove(vaultId)
         repo.keyring.forget(vaultId)
         Attachments.shared.forgetThumbnails()
+        decodePhotoPlaces()
         Task { await refresh() }
     }
 
@@ -724,6 +742,7 @@ final class AppModel {
         openVaults = []
         repo.keyring.forgetAll()
         Attachments.shared.forgetThumbnails()
+        decodePhotoPlaces()
         Task { await refresh() }
     }
 
@@ -1228,12 +1247,131 @@ enum Page: Hashable {
 }
 
 extension AppModel {
+    // MARK: Photo places
+
+    private func loadPhotoPlacesCache() async {
+        let cached = (try? await repo.meta("photoPlaces", as: [PhotoPlaceRow].self)) ?? []
+        rawPhotoPlaces = cached
+        decodePhotoPlaces()
+    }
+
+    func decodePhotoPlaces() {
+        let locked = lockedVaults
+        var out: [String: KnownPhotoPlace] = [:]
+        for row in rawPhotoPlaces {
+            if locked.contains(row.vault_id) { continue }
+            if vault(row.vault_id)?.isWithheld == true { continue }
+            let rawText: String?
+            if VaultCrypto.isEncrypted(row.data) {
+                guard let key = repo.keyring.key(row.vault_id) else { continue }
+                rawText = VaultCrypto.decryptPayload(key, row.data, cardId: row.photo_id, vaultId: row.vault_id)
+            } else {
+                rawText = row.data
+            }
+            if let rawText, let place = PhotoPlace.parse(rawText) {
+                out[row.photo_id] = KnownPhotoPlace(vaultId: row.vault_id, mine: row.mine, place: place)
+            }
+        }
+        if out != photoPlaces { photoPlaces = out }
+    }
+
+    func syncPhotoPlaces() async {
+        guard account != nil else { return }
+        let apiClient = api
+        let repoRef = repo
+        var pending = (try? await repoRef.meta("photoPlacesPending", as: [PendingPhotoPlace].self)) ?? []
+        if !pending.isEmpty {
+            var remaining: [PendingPhotoPlace] = []
+            for item in pending {
+                do {
+                    if item.deleted {
+                        try await apiClient.removePhotoPlace(item.photoId)
+                    } else if let data = item.data {
+                        try await apiClient.putPhotoPlace(item.photoId, vaultId: item.vaultId, data: data)
+                    }
+                } catch {
+                    remaining.append(item)
+                }
+            }
+            pending = remaining
+            try? await repoRef.setMeta("photoPlacesPending", remaining)
+        }
+        if let rows = try? await apiClient.listPhotoPlaces() {
+            var merged = Dictionary(rows.map { ($0.photo_id, $0) }, uniquingKeysWith: { _, b in b })
+            for item in pending {
+                if item.deleted {
+                    merged.removeValue(forKey: item.photoId)
+                } else if let data = item.data {
+                    merged[item.photoId] = PhotoPlaceRow(photo_id: item.photoId, vault_id: item.vaultId, data: data, mine: true)
+                }
+            }
+            let list = Array(merged.values)
+            rawPhotoPlaces = list
+            try? await repoRef.setMeta("photoPlaces", list)
+            decodePhotoPlaces()
+        }
+    }
+
+    func putPhotoPlace(photoId: String, vaultId: String, place: PhotoPlace) {
+        let encrypted = vault(vaultId)?.isEncrypted == true
+        let encoded: String
+        if encrypted {
+            guard let key = repo.keyring.key(vaultId),
+                  let sealed = try? VaultCrypto.encryptPayload(key, place.jsonString, cardId: photoId, vaultId: vaultId)
+            else { return }
+            encoded = sealed
+        } else {
+            encoded = place.jsonString
+        }
+        let row = PhotoPlaceRow(photo_id: photoId, vault_id: vaultId, data: encoded, mine: true)
+        rawPhotoPlaces.removeAll { $0.photo_id == photoId }
+        rawPhotoPlaces.append(row)
+        photoPlaces[photoId] = KnownPhotoPlace(vaultId: vaultId, mine: true, place: place)
+        let repoRef = repo
+        let apiClient = api
+        let rawCopy = rawPhotoPlaces
+        Task {
+            try? await repoRef.setMeta("photoPlaces", rawCopy)
+            do {
+                try await apiClient.putPhotoPlace(photoId, vaultId: vaultId, data: encoded)
+            } catch {
+                var pending = (try? await repoRef.meta("photoPlacesPending", as: [PendingPhotoPlace].self)) ?? []
+                pending.removeAll { $0.photoId == photoId }
+                pending.append(PendingPhotoPlace(photoId: photoId, vaultId: vaultId, data: encoded, deleted: false))
+                try? await repoRef.setMeta("photoPlacesPending", pending)
+            }
+        }
+    }
+
+    func removePhotoPlace(photoId: String) {
+        let existing = photoPlaces[photoId]
+        rawPhotoPlaces.removeAll { $0.photo_id == photoId }
+        photoPlaces.removeValue(forKey: photoId)
+        let repoRef = repo
+        let apiClient = api
+        let rawCopy = rawPhotoPlaces
+        let vaultId = existing?.vaultId ?? ""
+        Task {
+            try? await repoRef.setMeta("photoPlaces", rawCopy)
+            do {
+                try await apiClient.removePhotoPlace(photoId)
+            } catch {
+                var pending = (try? await repoRef.meta("photoPlacesPending", as: [PendingPhotoPlace].self)) ?? []
+                pending.removeAll { $0.photoId == photoId }
+                pending.append(PendingPhotoPlace(photoId: photoId, vaultId: vaultId, data: nil, deleted: true))
+                try? await repoRef.setMeta("photoPlacesPending", pending)
+            }
+        }
+        say("Location removed")
+    }
+
     /// Once a minute while the app is open, with photos and files still waiting to go up.
     func syncPeriodically() async {
         while !Task.isCancelled {
             await Attachments.shared.upload(model: self)
             await Drafts.shared.sync()
             await AttachmentKeeper.shared.sweep(model: self)
+            await syncPhotoPlaces()
             try? await Task.sleep(for: .seconds(60))
             await sync?.sync()
             autoArchiveIfDue()

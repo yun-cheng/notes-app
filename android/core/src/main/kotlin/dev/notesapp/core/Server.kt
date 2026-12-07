@@ -503,6 +503,14 @@ class ServerApi(
 
     suspend fun driveStatus() = json(DriveStatus.serializer(), "/drive")
     suspend fun driveStorage() = json(DriveStorageStatus.serializer(), "/drive/storage")
+
+    suspend fun listPhotoPlaces(): List<PhotoPlaceRow> = json(PhotoPlacesResponse.serializer(), "/photo-places").places
+    suspend fun putPhotoPlace(photoId: String, vaultId: String, data: String) {
+        ok(send("/photo-places/" + part(photoId), "PUT", jobj("vault" to j(vaultId), "data" to j(data))))
+    }
+    suspend fun removePhotoPlace(photoId: String) {
+        ok(send("/photo-places/" + part(photoId), "DELETE"))
+    }
     /** The Google page that connects Drive; opened in the browser, which comes back to the app at `notesapp://drive` (`notesapp-dev://` for a dev build). */
     suspend fun driveConnectUrl(dev: Boolean = false): String =
         obj("/drive/connect", "POST", jobj("app" to if (dev) j("dev") else j(true)))["url"].str ?: throw ApiError.Status(0)

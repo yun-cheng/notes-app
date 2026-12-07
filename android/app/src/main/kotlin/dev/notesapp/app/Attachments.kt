@@ -245,6 +245,7 @@ object Attachments {
     private data class ExtractedPhotoMeta(
         val taken: String? = null,
         val camera: dev.notesapp.core.PhotoCamera? = null,
+        val place: dev.notesapp.core.PhotoPlace? = null,
         val origWidth: Int? = null,
         val origHeight: Int? = null,
         val origMime: String = "image/jpeg",
@@ -280,6 +281,7 @@ object Attachments {
         }
         var taken: String? = null
         var camera: dev.notesapp.core.PhotoCamera? = null
+        var place: dev.notesapp.core.PhotoPlace? = null
         var ow = rawW
         var oh = rawH
         runCatching {
@@ -318,8 +320,17 @@ object Attachments {
                 focal35 = focal35,
             )
             if (!cam.isEmpty) camera = cam
+            val ll = FloatArray(2)
+            @Suppress("DEPRECATION")
+            if (exif.getLatLong(ll)) {
+                val lat = ll[0].toDouble()
+                val lng = ll[1].toDouble()
+                if (lat.isFinite() && lng.isFinite() && kotlin.math.abs(lat) <= 90.0 && kotlin.math.abs(lng) <= 180.0 && !(lat == 0.0 && lng == 0.0)) {
+                    place = dev.notesapp.core.PhotoPlace(lat, lng)
+                }
+            }
         }
-        return ExtractedPhotoMeta(taken, camera, ow, oh, origMime, origExt)
+        return ExtractedPhotoMeta(taken, camera, place, ow, oh, origMime, origExt)
     }
 
     private fun cameraJson(c: dev.notesapp.core.PhotoCamera): JsonObject {
@@ -360,6 +371,9 @@ object Attachments {
         }
         meta.taken?.let { attrs["taken"] = j(it) }
         meta.camera?.let { attrs["camera"] = cameraJson(it) }
+        if (given == null) {
+            meta.place?.let { model.putPhotoPlace(id, vaultId, it) }
+        }
 
         if (keepOriginal && given == null && raw.size <= MAX_ORIGINAL_BYTES && !raw.contentEquals(photo.data)) {
             val origId = dev.notesapp.core.PhotoMeta.originalId(id)
@@ -401,9 +415,16 @@ object Attachments {
         keep(id, data, vaultId, model, seal, Pending(id, vaultId, mime, fileName = name, dropAfterUpload = dropAfterUpload))
     }
 
-    data class VideoFacts(val poster: ByteArray?, val width: Double?, val height: Double?, val duration: Double?, val taken: String? = null)
+    data class VideoFacts(
+        val poster: ByteArray?,
+        val width: Double?,
+        val height: Double?,
+        val duration: Double?,
+        val taken: String? = null,
+        val place: dev.notesapp.core.PhotoPlace? = null,
+    )
 
-    /** A video's still, size, length and creation date (`taken`), as the web app's `video.ts` finds them when added. */
+    /** A video's still, size, length, creation date (`taken`), and ISO 6709 location, as the web app's `video.ts` finds them when added. */
     suspend fun videoFacts(data: ByteArray): VideoFacts = withContext(Dispatchers.IO) {
         val f = File(cache, "video-${newId()}")
         f.writeBytes(data)
@@ -425,15 +446,16 @@ object Attachments {
                     Regex("""^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([+-]\d{2}:\d{2}|Z)?)""").find(s)?.groupValues?.get(1)
                 }
             }?.takeIf { !it.startsWith("1904") && !it.startsWith("1970") }
+            val place = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)?.let { dev.notesapp.core.PhotoPlace.parseISO6709(it) }
             val frame = r.getFrameAtTime((minOf(0.5, (duration ?: 0.0) / 2) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             val poster = frame?.let { b ->
                 val scale = minOf(1.0, 1280.0 / maxOf(b.width, b.height))
                 val s = if (scale < 1) Bitmap.createScaledBitmap(b, (b.width * scale).toInt(), (b.height * scale).toInt(), true) else b
                 s.jpeg(82)
             }
-            VideoFacts(poster, w, h, duration?.takeIf { it.isFinite() && it > 0 }, taken)
+            VideoFacts(poster, w, h, duration?.takeIf { it.isFinite() && it > 0 }, taken, place)
         } catch (_: Exception) {
-            VideoFacts(null, null, null, null, null)
+            VideoFacts(null, null, null, null, null, null)
         } finally {
             r.release()
             f.delete()
@@ -449,6 +471,7 @@ object Attachments {
         facts.width?.let { extra = extra.with("width", j(it)) }
         facts.height?.let { extra = extra.with("height", j(it)) }
         facts.taken?.let { extra = extra.with("taken", j(it)) }
+        facts.place?.let { model.putPhotoPlace(id, vaultId, it) }
         return addFile(data, name, mime, vaultId, model, facts.duration, extra, id)
     }
 

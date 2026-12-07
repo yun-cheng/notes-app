@@ -749,3 +749,45 @@ object PhotoStacks {
         return out
     }
 }
+
+/** Private photo/video location kept apart from entry payloads (`photo_places`, sealed in encrypted spaces). */
+data class PhotoPlace(val lat: Double, val lng: Double) {
+    val jsonString: String get() = jobj("lat" to j(lat), "lng" to j(lng)).toString()
+    val googleMapsUrl: String get() = "https://www.google.com/maps/search/?api=1&query=$lat,$lng"
+    val coordsLabel: String get() = "%.4f, %.4f".format(Locale.US, lat, lng)
+
+    companion object {
+        private val ISO6709_RX = Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""")
+
+        fun parse(text: String): PhotoPlace? {
+            val v = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return null
+            val lat = v["lat"].double ?: return null
+            val lng = v["lng"].double ?: return null
+            if (!lat.isFinite() || !lng.isFinite() || abs(lat) > 90.0 || abs(lng) > 180.0) return null
+            return PhotoPlace(lat, lng)
+        }
+
+        /** Parses an ISO 6709 location string from video metadata (e.g. `+35.6895+139.6917/`). */
+        fun parseISO6709(raw: String): PhotoPlace? {
+            val m = ISO6709_RX.find(raw.trim()) ?: return null
+            val lat = m.groupValues[1].toDoubleOrNull() ?: return null
+            val lng = m.groupValues[2].toDoubleOrNull() ?: return null
+            if (!lat.isFinite() || !lng.isFinite() || abs(lat) > 90.0 || abs(lng) > 180.0) return null
+            if (lat == 0.0 && lng == 0.0) return null
+            return PhotoPlace(lat, lng)
+        }
+    }
+}
+
+@kotlinx.serialization.Serializable
+data class PhotoPlaceRow(
+    val photo_id: String,
+    val vault_id: String,
+    val data: String,
+    val mine: Boolean = false,
+)
+
+@kotlinx.serialization.Serializable
+data class PhotoPlacesResponse(val places: List<PhotoPlaceRow> = emptyList())
+
+data class KnownPhotoPlace(val vaultId: String, val mine: Boolean, val place: PhotoPlace)

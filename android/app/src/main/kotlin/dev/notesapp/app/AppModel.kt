@@ -202,6 +202,17 @@ class AppModel(private val context: Context, val site: String) {
     var chatFolders by mutableStateOf<List<dev.notesapp.core.ChatFolder>>(emptyList()); private set
     var notifyDefault by mutableStateOf("all"); private set
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
+    /** Decoded private photo/video locations (`photo_places`), keyed by photo/video ID. */
+    var photoPlaces by mutableStateOf<Map<String, dev.notesapp.core.KnownPhotoPlace>>(emptyMap()); private set
+    private var rawPhotoPlaces: List<dev.notesapp.core.PhotoPlaceRow> = emptyList()
+
+    @kotlinx.serialization.Serializable
+    private data class PendingPhotoPlace(
+        val photoId: String,
+        val vaultId: String,
+        val data: String? = null,
+        val deleted: Boolean = false,
+    )
 
     fun saveChatFolders(folders: List<dev.notesapp.core.ChatFolder>) {
         scope.launch {
@@ -469,6 +480,8 @@ class AppModel(private val context: Context, val site: String) {
         lastChatNotifiedAt.clear()
         openVaults = emptySet()
         openStacks = emptySet()
+        rawPhotoPlaces = emptyList()
+        photoPlaces = emptyMap()
         searchJob?.cancel()
         searchedIndex = null
         readySearch = null
@@ -520,10 +533,12 @@ class AppModel(private val context: Context, val site: String) {
         Drafts.start(this, account.id)
         phase = Phase.signedIn
         refresh()
+        loadPhotoPlacesCache()
         engine.sync()
         syncStatus = engine.status.value
         ensureQuickNotes()
         autoArchiveIfDue()
+        scope.launch { syncPhotoPlaces() }
         if (engine.status.value.state == SyncEngine.State.signedOut) signOut()
         else if (liveActive) liveClient.start()
     }
@@ -577,6 +592,8 @@ class AppModel(private val context: Context, val site: String) {
         vaults = emptyList()
         openVaults = emptySet()
         openStacks = emptySet()
+        rawPhotoPlaces = emptyList()
+        photoPlaces = emptyMap()
         page = Page.Journal()
         Reminders.cancelAll(context)
         scope.launch {
@@ -781,11 +798,13 @@ class AppModel(private val context: Context, val site: String) {
         touchVaults()
         sync?.schedule(scope, 200)
         refresh()
+        decodePhotoPlaces()
     }
 
     fun lock(vaultId: String) {
         openVaults = openVaults - vaultId
         repo.keyring.forget(vaultId)
+        decodePhotoPlaces()
         scope.launch { refresh() }
     }
 
@@ -794,6 +813,7 @@ class AppModel(private val context: Context, val site: String) {
         idleLock = null
         openVaults = emptySet()
         repo.keyring.forgetAll()
+        decodePhotoPlaces()
         scope.launch { refresh() }
     }
 
@@ -1170,12 +1190,123 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
+    // Photo places
+
+    private val placeRowsSer = kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.PhotoPlaceRow.serializer())
+    private val pendingPlacesSer = kotlinx.serialization.builtins.ListSerializer(PendingPhotoPlace.serializer())
+
+    private suspend fun loadPhotoPlacesCache() {
+        val raw = runCatching { repo.metaString("photoPlaces") }.getOrNull()
+        rawPhotoPlaces = raw?.let { runCatching { dev.notesapp.core.json.decodeFromString(placeRowsSer, it) }.getOrNull() } ?: emptyList()
+        decodePhotoPlaces()
+    }
+
+    fun decodePhotoPlaces() {
+        val locked = lockedVaults
+        val out = mutableMapOf<String, dev.notesapp.core.KnownPhotoPlace>()
+        for (row in rawPhotoPlaces) {
+            if (row.vault_id in locked) continue
+            if (vault(row.vault_id)?.isWithheld == true) continue
+            val text = if (dev.notesapp.core.VaultCrypto.isEncrypted(row.data)) {
+                val key = repo.keyring.key(row.vault_id) ?: continue
+                dev.notesapp.core.VaultCrypto.decryptPayload(key, row.data, row.photo_id, row.vault_id)
+            } else {
+                row.data
+            }
+            val parsed = text?.let { dev.notesapp.core.PhotoPlace.parse(it) }
+            if (parsed != null) {
+                out[row.photo_id] = dev.notesapp.core.KnownPhotoPlace(row.vault_id, row.mine, parsed)
+            }
+        }
+        if (out != photoPlaces) photoPlaces = out
+    }
+
+    suspend fun syncPhotoPlaces() {
+        if (account == null) return
+        val apiClient = api
+        val repoRef = repo
+        val pendingRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
+        var pending = pendingRaw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: emptyList()
+        if (pending.isNotEmpty()) {
+            val remaining = mutableListOf<PendingPhotoPlace>()
+            for (item in pending) {
+                val ok = runCatching {
+                    if (item.deleted) apiClient.removePhotoPlace(item.photoId)
+                    else item.data?.let { apiClient.putPhotoPlace(item.photoId, item.vaultId, it) }
+                }.isSuccess
+                if (!ok) remaining.add(item)
+            }
+            pending = remaining
+            runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, remaining)) }
+        }
+        val remote = runCatching { apiClient.listPhotoPlaces() }.getOrNull()
+        if (remote != null) {
+            val merged = remote.associateBy { it.photo_id }.toMutableMap()
+            for (item in pending) {
+                if (item.deleted) merged.remove(item.photoId)
+                else item.data?.let { merged[item.photoId] = dev.notesapp.core.PhotoPlaceRow(item.photoId, item.vaultId, it, true) }
+            }
+            val list = merged.values.toList()
+            rawPhotoPlaces = list
+            runCatching { repoRef.setMetaString("photoPlaces", dev.notesapp.core.json.encodeToString(placeRowsSer, list)) }
+            decodePhotoPlaces()
+        }
+    }
+
+    fun putPhotoPlace(photoId: String, vaultId: String, place: dev.notesapp.core.PhotoPlace) {
+        val encrypted = vault(vaultId)?.isEncrypted == true
+        val encoded = if (encrypted) {
+            val key = repo.keyring.key(vaultId) ?: return
+            dev.notesapp.core.VaultCrypto.encryptPayload(key, place.jsonString, photoId, vaultId)
+        } else {
+            place.jsonString
+        }
+        val row = dev.notesapp.core.PhotoPlaceRow(photoId, vaultId, encoded, true)
+        rawPhotoPlaces = rawPhotoPlaces.filterNot { it.photo_id == photoId } + row
+        photoPlaces = photoPlaces + (photoId to dev.notesapp.core.KnownPhotoPlace(vaultId, true, place))
+        val repoRef = repo
+        val apiClient = api
+        val rawCopy = rawPhotoPlaces
+        scope.launch {
+            runCatching { repoRef.setMetaString("photoPlaces", dev.notesapp.core.json.encodeToString(placeRowsSer, rawCopy)) }
+            val ok = runCatching { apiClient.putPhotoPlace(photoId, vaultId, encoded) }.isSuccess
+            if (!ok) {
+                val curRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
+                val cur = curRaw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: emptyList()
+                val next = cur.filterNot { it.photoId == photoId } + PendingPhotoPlace(photoId, vaultId, encoded, false)
+                runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, next)) }
+            }
+        }
+    }
+
+    fun removePhotoPlace(photoId: String) {
+        val existing = photoPlaces[photoId]
+        rawPhotoPlaces = rawPhotoPlaces.filterNot { it.photo_id == photoId }
+        photoPlaces = photoPlaces - photoId
+        val repoRef = repo
+        val apiClient = api
+        val rawCopy = rawPhotoPlaces
+        val vaultId = existing?.vaultId ?: ""
+        scope.launch {
+            runCatching { repoRef.setMetaString("photoPlaces", dev.notesapp.core.json.encodeToString(placeRowsSer, rawCopy)) }
+            val ok = runCatching { apiClient.removePhotoPlace(photoId) }.isSuccess
+            if (!ok) {
+                val curRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
+                val cur = curRaw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: emptyList()
+                val next = cur.filterNot { it.photoId == photoId } + PendingPhotoPlace(photoId, vaultId, null, true)
+                runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, next)) }
+            }
+        }
+        say("Location removed")
+    }
+
     /** Once a minute while the app is open, with photos and files still waiting to go up. */
     fun syncPeriodically() = scope.launch {
         while (isActive) {
             Attachments.upload(this@AppModel)
             Drafts.sync()
             AttachmentKeeper.sweep(this@AppModel)
+            syncPhotoPlaces()
             delay(60_000)
             sync?.sync()
             autoArchiveIfDue()

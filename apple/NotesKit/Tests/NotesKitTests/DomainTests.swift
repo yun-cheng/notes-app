@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -621,5 +622,21 @@ import Testing
         #expect(slots[0].items.count == 2)
         #expect(slots[0].top.id == "b")
         #expect(slots[1].items.count == 1)
+    }
+
+    @Test func photoPlaceParsingAndEncryption() throws {
+        let p = PhotoPlace(lat: 35.6895, lng: 139.6917)
+        #expect(PhotoPlace.parse(p.jsonString) == p)
+        #expect(PhotoPlace.parseISO6709("+35.6895+139.6917+040.000/") == p)
+        #expect(PhotoPlace.parseISO6709("+00.0000+000.0000/") == nil)
+        #expect(p.coordsLabel == "35.6895, 139.6917")
+        #expect(p.googleMapsURL?.absoluteString.contains("35.6895,139.6917") == true)
+
+        let key = SymmetricKey(size: .bits256)
+        let sealed = try VaultCrypto.encryptPayload(key, p.jsonString, cardId: "p1", vaultId: "v1")
+        #expect(VaultCrypto.isEncrypted(sealed))
+        let opened = VaultCrypto.decryptPayload(key, sealed, cardId: "p1", vaultId: "v1")
+        #expect(opened.flatMap(PhotoPlace.parse) == p)
+        #expect(VaultCrypto.decryptPayload(key, sealed, cardId: "p2", vaultId: "v1") == nil)
     }
 }

@@ -253,8 +253,11 @@ struct FilterRow<Lead: View, End: View>: View {
     // MARK: - Tag & Space Item Builders
 
     private func buildTagItems() -> [FilterPickItem] {
+        let byPhotoDay = mode == .photos
         var restFilter = model.scoped(filter)
         restFilter.tagId = nil
+        if byPhotoDay { restFilter.when = nil }
+        let range = byPhotoDay ? filter.when.map { Stream.whenRange($0, today: model.today) } : nil
         let rest = Stream.matcher(restFilter, today: model.today, sharedInto: model.sharedInto)
         let source = mode == .trash ? model.index.trash : model.index.live
         var uses: [String: Int] = [:]
@@ -263,7 +266,17 @@ struct FilterRow<Lead: View, End: View>: View {
             if mode != .history && mode != .trash {
                 if c.archived != filter.archived || c.template != filter.template { continue }
                 if mode == .dated && (c.type != .todo || c.due == nil) { continue }
-                if mode == .photos && Doc.media(c.content).isEmpty && !Doc.hasPhoto(c.content) { continue }
+                if mode == .photos {
+                    let media = ([c.content] + c.morePages).flatMap(Doc.media)
+                    if media.isEmpty { continue }
+                    if let range {
+                        let anyInRange = media.contains { m in
+                            let (d, _) = PhotoInfo.shotAt(facts: Doc.mediaFacts(in: c, id: m.id), card: c)
+                            return d >= range.0 && d <= range.1
+                        }
+                        if !anyInRange { continue }
+                    }
+                }
                 if mode == .links && Doc.linkUrls(c.content).isEmpty { continue }
                 if mode == .files && Doc.fileIds(c.content).isEmpty { continue }
             }

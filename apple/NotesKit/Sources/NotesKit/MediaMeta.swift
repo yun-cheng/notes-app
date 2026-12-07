@@ -1,0 +1,571 @@
+import Foundation
+
+/// A photo's original camera file stored beside its display copy, matching the web's `PhotoOriginal`.
+public struct PhotoOriginal: Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var mime: String
+    public var size: Int64
+    public var width: Int?
+    public var height: Int?
+
+    public init(id: String, name: String, mime: String, size: Int64, width: Int? = nil, height: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.mime = mime
+        self.size = size
+        self.width = width
+        self.height = height
+    }
+}
+
+/// Companion motion video clip of a Live Photo or Android Motion Photo.
+public struct PhotoMotion: Sendable, Hashable {
+    public var id: String
+    public var mime: String
+    public var size: Int64
+    public var duration: Double?
+
+    public init(id: String, mime: String, size: Int64, duration: Double? = nil) {
+        self.id = id
+        self.mime = mime
+        self.size = size
+        self.duration = duration
+    }
+}
+
+/// Camera make/model/lens and exposure settings read from EXIF or video metadata.
+public struct PhotoCamera: Sendable, Hashable {
+    public var make: String?
+    public var model: String?
+    public var lens: String?
+    public var f: Double?
+    public var exposure: Double?
+    public var iso: Int?
+    public var focal: Double?
+    public var focal35: Int?
+
+    public init(
+        make: String? = nil, model: String? = nil, lens: String? = nil,
+        f: Double? = nil, exposure: Double? = nil, iso: Int? = nil, focal: Double? = nil, focal35: Int? = nil
+    ) {
+        self.make = make
+        self.model = model
+        self.lens = lens
+        self.f = f
+        self.exposure = exposure
+        self.iso = iso
+        self.focal = focal
+        self.focal35 = focal35
+    }
+
+    public var isEmpty: Bool {
+        make == nil && model == nil && lens == nil && f == nil && exposure == nil && iso == nil && focal == nil && focal35 == nil
+    }
+}
+
+/// Metadata kept on a photo or video TipTap block (`taken`, `camera`, `original`, `favorite`, `motion`, `edited`).
+public struct PhotoFacts: Sendable, Hashable {
+    public var taken: String?
+    public var camera: PhotoCamera?
+    public var original: PhotoOriginal?
+    public var favorite: Bool
+    public var edited: String?
+    public var motion: PhotoMotion?
+    public var width: Int?
+    public var height: Int?
+
+    public init(
+        taken: String? = nil, camera: PhotoCamera? = nil, original: PhotoOriginal? = nil,
+        favorite: Bool = false, edited: String? = nil, motion: PhotoMotion? = nil,
+        width: Int? = nil, height: Int? = nil
+    ) {
+        self.taken = taken
+        self.camera = camera
+        self.original = original
+        self.favorite = favorite
+        self.edited = edited
+        self.motion = motion
+        self.width = width
+        self.height = height
+    }
+
+    public var isEmpty: Bool {
+        taken == nil && camera == nil && original == nil && !favorite && edited == nil && motion == nil && width == nil && height == nil
+    }
+}
+
+extension Doc {
+    public static func originalId(_ photoId: String) -> String { "\(photoId)-original" }
+    public static func motionId(_ photoId: String) -> String { "\(photoId)-motion" }
+    public static func displayPhotoId(_ photoId: String, facts: PhotoFacts?) -> String { facts?.edited ?? photoId }
+
+    private static func cleanText(_ v: JSONValue?, max: Int = 120) -> String? {
+        guard let s = v?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        return String(s.prefix(max))
+    }
+
+    private static func positiveNum(_ v: JSONValue?) -> Double? {
+        switch v {
+        case .int(let i) where i > 0: Double(i)
+        case .double(let d) where d.isFinite && d > 0: d
+        default: nil
+        }
+    }
+
+    private static func positiveInt(_ v: JSONValue?) -> Int? {
+        guard let d = positiveNum(v) else { return nil }
+        let n = Int(d.rounded())
+        return n > 0 ? n : nil
+    }
+
+    private static func parseCamera(_ obj: JSONValue?) -> PhotoCamera? {
+        guard case .object = obj else { return nil }
+        let c = PhotoCamera(
+            make: cleanText(obj?["make"]),
+            model: cleanText(obj?["model"]),
+            lens: cleanText(obj?["lens"]),
+            f: positiveNum(obj?["f"]),
+            exposure: positiveNum(obj?["exposure"]),
+            iso: positiveInt(obj?["iso"]),
+            focal: positiveNum(obj?["focal"]),
+            focal35: positiveInt(obj?["focal35"])
+        )
+        return c.isEmpty ? nil : c
+    }
+
+    /// Parses `PhotoFacts` from a `photo` or `file` node's `attrs` object.
+    public static func photoFacts(_ attrs: JSONValue) -> PhotoFacts {
+        var facts = PhotoFacts()
+        if let t = attrs["taken"]?.stringValue,
+           t.wholeMatch(of: /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?/) != nil {
+            facts.taken = t
+        }
+        facts.camera = parseCamera(attrs["camera"])
+        if let o = attrs["original"], let oid = o["id"]?.stringValue, !oid.isEmpty,
+           let size = o["size"]?.intValue, size > 0 {
+            facts.original = PhotoOriginal(
+                id: oid,
+                name: cleanText(o["name"], max: 200) ?? "Photo",
+                mime: cleanText(o["mime"], max: 100) ?? "application/octet-stream",
+                size: size,
+                width: positiveInt(o["width"]),
+                height: positiveInt(o["height"])
+            )
+        }
+        if attrs["favorite"]?.boolValue == true { facts.favorite = true }
+        if let ed = cleanText(attrs["edited"], max: 120) { facts.edited = ed }
+        if let m = attrs["motion"], let mid = m["id"]?.stringValue, !mid.isEmpty,
+           let size = m["size"]?.intValue, size > 0 {
+            facts.motion = PhotoMotion(
+                id: mid,
+                mime: cleanText(m["mime"], max: 100) ?? "video/mp4",
+                size: size,
+                duration: positiveNum(m["duration"])
+            )
+        }
+        facts.width = positiveInt(attrs["width"])
+        facts.height = positiveInt(attrs["height"])
+        return facts
+    }
+
+    /// Map of media ID -> `PhotoFacts` across a TipTap document (photos and videos).
+    public static func mediaFacts(_ content: JSONValue) -> [String: PhotoFacts] {
+        var out: [String: PhotoFacts] = [:]
+        walk(content) { n in
+            let t = n["type"]?.stringValue
+            guard (t == "photo" || t == "file"), let a = n["attrs"], let id = a["id"]?.stringValue, !id.isEmpty else { return }
+            if t == "file", !(a["mime"]?.stringValue?.hasPrefix("video/") ?? false) { return }
+            let f = photoFacts(a)
+            if !f.isEmpty { out[id] = f }
+        }
+        return out
+    }
+
+    /// Looks up `PhotoFacts` for a media ID across a card's front and extra pages.
+    public static func mediaFacts(in card: Card, id: String) -> PhotoFacts? {
+        for page in [card.content] + card.morePages {
+            if let f = mediaFacts(page)[id] { return f }
+        }
+        return nil
+    }
+}
+
+/// Human-readable formatting for a photo's EXIF/camera details and date taken, matching `photoInfo.ts`.
+public enum PhotoInfo {
+    public static func exposureLabel(_ seconds: Double) -> String {
+        if seconds >= 1 {
+            let rounded = (seconds * 10).rounded() / 10
+            return rounded.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(rounded)) s" : "\(rounded) s"
+        }
+        return "1/\(Int((1 / seconds).rounded())) s"
+    }
+
+    public static func megapixels(width: Int, height: Int) -> String {
+        let mp = Double(width * height) / 1_000_000.0
+        if mp < 100 {
+            let r = (mp * 10).rounded() / 10
+            return r.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(r)) MP" : "\(r) MP"
+        }
+        return "\(Int(mp.rounded())) MP"
+    }
+
+    public static func cameraName(_ camera: PhotoCamera) -> String? {
+        let make = camera.make?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let model = camera.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if make.isEmpty && model.isEmpty { return nil }
+        if model.isEmpty { return make }
+        if make.isEmpty || model.lowercased().hasPrefix(make.lowercased()) { return model }
+        return "\(make) \(model)"
+    }
+
+    public static func exposureLine(_ camera: PhotoCamera) -> String {
+        var parts: [String] = []
+        if let f = camera.f {
+            let r = (f * 10).rounded() / 10
+            parts.append("ƒ/\(r.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(r))" : "\(r)")")
+        }
+        if let e = camera.exposure { parts.append(exposureLabel(e)) }
+        if let iso = camera.iso { parts.append("ISO \(iso)") }
+        if let focal = camera.focal {
+            let r = (focal * 10).rounded() / 10
+            let s = r.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(r))" : "\(r)"
+            if let f35 = camera.focal35, f35 != Int(focal.rounded()) {
+                parts.append("\(s) mm (\(f35) mm)")
+            } else {
+                parts.append("\(s) mm")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Parses a `taken` ISO timestamp into epoch ms (using camera clock or local zone if zone omitted).
+    public static func parseTakenMs(_ taken: String) -> Int64? {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime, .withTimeZone]
+        if let d = iso.date(from: taken) { return Int64(d.timeIntervalSince1970 * 1000) }
+        // No zone: parse on device's local wall clock.
+        guard let m = taken.wholeMatch(of: /(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/) else { return nil }
+        var comps = DateComponents()
+        comps.year = Int(m.1); comps.month = Int(m.2); comps.day = Int(m.3)
+        comps.hour = Int(m.4); comps.minute = Int(m.5); comps.second = m.6.flatMap { Int($0) } ?? 0
+        guard let d = Calendar.current.date(from: comps) else { return nil }
+        return Int64(d.timeIntervalSince1970 * 1000)
+    }
+
+    /// When it was taken, on the camera's clock wherever it was.
+    public static func takenLabel(_ taken: String, locale: Locale = .current) -> (day: String, time: String, zone: String?)? {
+        guard let m = taken.wholeMatch(of: /(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?([+-]\d{2}:\d{2}|Z)?/) else { return nil }
+        var comps = DateComponents()
+        comps.year = Int(m.1); comps.month = Int(m.2); comps.day = Int(m.3)
+        comps.hour = Int(m.4); comps.minute = Int(m.5)
+        guard let wall = Calendar.current.date(from: comps) else { return nil }
+        let day = wall.formatted(Date.FormatStyle(locale: locale).weekday(.wide).month(.wide).day().year())
+        let time = wall.formatted(Date.FormatStyle(locale: locale).hour().minute())
+        var zone: String? = nil
+        if let rawZone = m.6 {
+            let z = String(rawZone)
+            if z == "Z" || z == "+00:00" || z == "-00:00" {
+                zone = "GMT"
+            } else if let zm = z.wholeMatch(of: /([+-])(\d{2}):(\d{2})/) {
+                let h = Int(zm.2) ?? 0
+                zone = zm.3 == "00" ? "GMT\(zm.1)\(h)" : "GMT\(zm.1)\(h):\(zm.3)"
+            }
+        }
+        return (day, time, zone)
+    }
+
+    /// Local timezone offset formatted as `+HH:MM` / `-HH:MM`.
+    public static func localOffset(_ date: Date = Date()) -> String {
+        let mins = TimeZone.current.secondsFromGMT(for: date) / 60
+        let sign = mins >= 0 ? "+" : "-"
+        let absMins = abs(mins)
+        return String(format: "%@%02d:%02d", sign, absMins / 60, absMins % 60)
+    }
+
+    /// Splits a `taken` timestamp (or fallback ms) into editable `date` (`YYYY-MM-DD`), `time` (`HH:MM`), and `zone`.
+    public static func parseTakenFields(_ taken: String?, fallbackMs: Int64? = nil) -> (date: String, time: String, zone: String) {
+        if let taken, let m = taken.wholeMatch(of: /(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?([+-]\d{2}:\d{2}|Z)?/) {
+            return (String(m.1), String(m.2), m.3.map(String.init) ?? "")
+        }
+        let d = fallbackMs.map { Date(ms: $0) } ?? Date()
+        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: d)
+        return (
+            String(format: "%04d-%02d-%02d", c.year ?? 2026, c.month ?? 1, c.day ?? 1),
+            String(format: "%02d:%02d", c.hour ?? 12, c.minute ?? 0),
+            localOffset(d)
+        )
+    }
+
+    /// Formats editable date/time/zone fields back into a valid `taken` ISO string, or nil if invalid.
+    public static func formatTakenFields(date: String, time: String, zone: String = "") -> String? {
+        let d = date.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tRaw = time.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = String((tRaw.isEmpty ? "12:00" : tRaw).prefix(5))
+        guard DateKey.isKey(d), TimeKey.isKey(t) else { return nil }
+        let z = zone.wholeMatch(of: /[+-]\d{2}:\d{2}|Z/) != nil ? zone : ""
+        let out = "\(d)T\(t):00\(z)"
+        return parseTakenMs(out) != nil ? out : nil
+    }
+
+    /// The day and moment a photo/video was shot: its `taken` date if valid, otherwise its entry's creation date.
+    public static func shotAt(facts: PhotoFacts?, card: Card) -> (day: String, at: Int64) {
+        if let taken = facts?.taken, let ms = parseTakenMs(taken) {
+            return (String(taken.prefix(10)), ms)
+        }
+        return (Stream.entryDay(card), card.createdAt)
+    }
+
+    /// Formats a byte count cleanly ("2.4 MB", "412 KB").
+    public static func fileSize(_ bytes: Int64) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        let kb = Double(bytes) / 1024.0
+        if kb < 1024 { return "\(Int(kb.rounded())) KB" }
+        let mb = kb / 1024.0
+        if mb < 1024 { return String(format: "%.1f MB", mb) }
+        return String(format: "%.2f GB", mb / 1024.0)
+    }
+}
+
+/// Pure media entry helpers, matching the web's `mediaEntry.ts` and `mediaPatch.ts`.
+public enum MediaEntry {
+    public static let validKinds: Set<String> = ["photo", "video", "audio", "file"]
+    private static let maxCaptionChars = 280
+    private static let maxCaptionParagraphs = 2
+
+    private static func nodeMediaKind(_ node: JSONValue) -> String? {
+        guard let t = node["type"]?.stringValue, let id = node["attrs"]?["id"]?.stringValue, !id.isEmpty else { return nil }
+        if t == "photo" { return "photo" }
+        if t == "file" {
+            let mime = node["attrs"]?["mime"]?.stringValue ?? ""
+            if mime.hasPrefix("video/") { return "video" }
+            if mime.hasPrefix("audio/") { return "audio" }
+            return "file"
+        }
+        return nil
+    }
+
+    private static func paragraphText(_ node: JSONValue) -> String {
+        var parts: [String] = []
+        func visit(_ n: JSONValue) {
+            if n["type"]?.stringValue == "text", let t = n["text"]?.stringValue { parts.append(t) }
+            else if n["type"]?.stringValue == "hardBreak" { parts.append("\n") }
+            for child in n["content"]?.arrayValue ?? [] { visit(child) }
+        }
+        visit(node)
+        return parts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasCardLink(_ node: JSONValue) -> Bool {
+        if node["type"]?.stringValue == "cardLink" { return true }
+        return (node["content"]?.arrayValue ?? []).contains(where: hasCardLink)
+    }
+
+    public static func detectPureMediaKind(_ content: JSONValue, title: String = "", pages: [JSONValue] = []) -> String? {
+        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pages.isEmpty { return nil }
+        let blocks = content["content"]?.arrayValue ?? []
+        var kind: String?
+        var attachments = 0
+        var captionParas = 0
+        var captionChars = 0
+        for block in blocks {
+            if let k = nodeMediaKind(block) {
+                attachments += 1
+                if attachments > 1 { return nil }
+                kind = k
+                continue
+            }
+            guard block["type"]?.stringValue == "paragraph", !hasCardLink(block) else { return nil }
+            let text = paragraphText(block)
+            if text.isEmpty { continue }
+            captionParas += 1
+            captionChars += text.count
+            if captionParas > maxCaptionParagraphs || captionChars > maxCaptionChars { return nil }
+        }
+        return attachments == 1 ? kind : nil
+    }
+
+    public static func mediaKind(of card: Card) -> String? {
+        guard card.type == .note, let m = card.media, validKinds.contains(m), card.stack == nil, !card.template else { return nil }
+        return detectPureMediaKind(card.content, title: card.title, pages: card.morePages)
+    }
+
+    public static func isPureMedia(_ card: Card) -> Bool { mediaKind(of: card) != nil }
+
+    public static func mediaCaption(_ card: Card) -> String {
+        (card.content["content"]?.arrayValue ?? [])
+            .filter { $0["type"]?.stringValue == "paragraph" }
+            .map(paragraphText)
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    public static func captionParagraph(_ caption: String) -> JSONValue? {
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lines = trimmed.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var content: [JSONValue] = []
+        for (i, line) in lines.enumerated() {
+            if i > 0 { content.append(["type": "hardBreak"]) }
+            if !line.isEmpty { content.append(["type": "text", "text": .string(line)]) }
+        }
+        return content.isEmpty ? nil : ["type": "paragraph", "content": .array(content)]
+    }
+
+    /// Updates or removes the caption paragraph on a pure media entry.
+    public static func withMediaCaption(_ card: Card, caption: String) -> JSONValue? {
+        guard isPureMedia(card) else { return nil }
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == mediaCaption(card) { return nil }
+        guard let mediaBlock = (card.content["content"]?.arrayValue ?? []).first(where: { nodeMediaKind($0) != nil }) else { return nil }
+        if let para = captionParagraph(trimmed) {
+            return ["type": "doc", "content": [mediaBlock, para]]
+        }
+        return ["type": "doc", "content": [mediaBlock]]
+    }
+
+    private static func findMediaAlt(_ node: JSONValue, mediaId: String) -> String? {
+        let t = node["type"]?.stringValue
+        if (t == "photo" || t == "file"), node["attrs"]?["id"]?.stringValue == mediaId {
+            return node["attrs"]?["alt"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        for child in node["content"]?.arrayValue ?? [] {
+            if let found = findMediaAlt(child, mediaId: mediaId) { return found }
+        }
+        return nil
+    }
+
+    /// Reads the caption for a specific photo/video: the pure media entry's caption, or the block's `alt` inside a note.
+    public static func photoCaption(in card: Card, mediaId: String) -> String {
+        if isPureMedia(card) { return mediaCaption(card) }
+        for doc in [card.content] + card.morePages {
+            if let found = findMediaAlt(doc, mediaId: mediaId) { return found }
+        }
+        return ""
+    }
+
+    /// Checks whether a composer document is empty or holds only a short plain caption (at most 2 paragraphs, 280 chars).
+    public static func extractShortCaption(_ doc: JSONValue) -> String? {
+        let blocks = doc["content"]?.arrayValue ?? []
+        var lines: [String] = []
+        var chars = 0
+        for block in blocks {
+            guard block["type"]?.stringValue == "paragraph", !hasCardLink(block) else { return nil }
+            if (block["content"]?.arrayValue ?? []).contains(where: { nodeMediaKind($0) != nil }) { return nil }
+            let text = paragraphText(block)
+            if text.isEmpty { continue }
+            lines.append(text)
+            chars += text.count
+            if lines.count > maxCaptionParagraphs || chars > maxCaptionChars { return nil }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Groups consecutive stream items on the same day sharing a `batch` ID (same vault and author) into a collage unit.
+    public enum StreamUnit: Identifiable {
+        case single(StreamItem)
+        case batch(id: String, items: [StreamItem])
+
+        public var id: String {
+            switch self {
+            case .single(let item): item.id
+            case .batch(let id, let items): "batch:\(id):\(items.first?.id ?? "")"
+            }
+        }
+    }
+
+    public static func groupBatches(_ items: [StreamItem]) -> [StreamUnit] {
+        var units: [StreamUnit] = []
+        var i = 0
+        while i < items.count {
+            let item = items[i]
+            let kind = mediaKind(of: item.card)
+            if let batch = item.card.batch, !batch.isEmpty, (kind == "photo" || kind == "video") {
+                var run = [item]
+                var j = i + 1
+                while j < items.count {
+                    let next = items[j]
+                    let nk = mediaKind(of: next.card)
+                    if next.card.batch == batch, (nk == "photo" || nk == "video"),
+                       next.card.vaultId == item.card.vaultId, next.card.author?.id == item.card.author?.id {
+                        run.append(next)
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                if run.count > 1 {
+                    units.append(.batch(id: batch, items: run))
+                    i = j
+                    continue
+                }
+            }
+            units.append(.single(item))
+            i += 1
+        }
+        return units
+    }
+}
+
+/// Non-destructive TipTap attribute patching for photo and video blocks, matching `mediaPatch.ts`.
+public enum MediaPatch {
+    private static func patchDoc(_ node: JSONValue, mediaId: String, patch: [String: JSONValue?]) -> (node: JSONValue, changed: Bool) {
+        guard case .object(var obj) = node else { return (node, false) }
+        let t = obj["type"]?.stringValue
+        if (t == "photo" || t == "file"), obj["attrs"]?["id"]?.stringValue == mediaId {
+            var attrs = obj["attrs"]?.objectValue ?? [:]
+            var changed = false
+            for (k, v) in patch {
+                let remove = v == nil || v == .null || v == .bool(false)
+                if remove {
+                    if let prev = attrs[k], prev != .null, prev != .bool(false) {
+                        attrs.removeValue(forKey: k)
+                        changed = true
+                    } else if attrs[k] != nil {
+                        attrs.removeValue(forKey: k)
+                    }
+                } else if let val = v, attrs[k] != val {
+                    attrs[k] = val
+                    changed = true
+                }
+            }
+            if changed {
+                obj["attrs"] = .object(attrs)
+                return (.object(obj), true)
+            }
+            return (node, false)
+        }
+        guard case .array(let children) = obj["content"], !children.isEmpty else { return (node, false) }
+        var changed = false
+        let nextChildren = children.map { child -> JSONValue in
+            let res = patchDoc(child, mediaId: mediaId, patch: patch)
+            if res.changed { changed = true }
+            return res.node
+        }
+        if changed {
+            obj["content"] = .array(nextChildren)
+            return (.object(obj), true)
+        }
+        return (node, false)
+    }
+
+    /// Patches `attrs` on any matching `photo` or `file` block across a card's front and extra pages in place.
+    /// Keys mapped to `nil`, `.null`, or `.bool(false)` are removed so TipTap JSON stays compact.
+    @discardableResult
+    public static func apply(to card: inout Card, mediaId: String, patch: [String: JSONValue?]) -> Bool {
+        let front = patchDoc(card.content, mediaId: mediaId, patch: patch)
+        if front.changed { card.content = front.node }
+        let pages = card.morePages
+        var pagesChanged = false
+        let nextPages = pages.map { page -> JSONValue in
+            let res = patchDoc(page, mediaId: mediaId, patch: patch)
+            if res.changed { pagesChanged = true }
+            return res.node
+        }
+        if pagesChanged {
+            card.payload["pages"] = .array(nextPages)
+            card.payload.removeValue(forKey: "back")
+        }
+        return front.changed || pagesChanged
+    }
+}

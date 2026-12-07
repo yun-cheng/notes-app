@@ -86,12 +86,18 @@ object Doc {
     }
 
     /**
-     * IDs of the originals the photos in the body were shrunk from (the web's `original`, since 2026-12-05): kept
-     * beside them on the server, so they count as held as their photos do.
+     * IDs of companion attachments beside photos (`original`, `motion` Live Photo clip, and `edited` render),
+     * kept on the server so they count as held as their photos do.
      */
     fun photoOriginalIds(node: JsonElement): List<String> {
         val ids = mutableListOf<String>()
-        walk(node) { n -> if (type(n) == "photo") n["attrs"]["original"]["id"].str?.let(ids::add) }
+        walk(node) { n ->
+            if (type(n) != "photo") return@walk
+            val a = n["attrs"]
+            a["original"]["id"].str?.takeIf { it.isNotEmpty() }?.let(ids::add)
+            a["motion"]["id"].str?.takeIf { it.isNotEmpty() }?.let(ids::add)
+            a["edited"].str?.takeIf { it.isNotEmpty() }?.let(ids::add)
+        }
         return ids
     }
 

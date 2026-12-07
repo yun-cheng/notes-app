@@ -97,6 +97,39 @@ fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -
     return days.map { HeldDay(it.first, it.second) }
 }
 
+/** Photos and videos grouped and filtered by their date taken (`PhotoInfo.shotAt`), newest first, matching `photos.ts`. */
+fun photoDays(model: AppModel, filter: StreamFilter, take: (Card) -> List<Doc.Media>): List<HeldDay<Doc.Media>> {
+    val range = filter.`when`?.let { Stream.whenRange(it, model.today) }
+    val cards = Stream.items(model.index, model.scoped(filter).copy(`when` = null, sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
+        .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
+    val seen = mutableSetOf<String>()
+    data class Placed(val item: Doc.Media, val card: Card, val day: String, val at: Long, val order: Int)
+    val placed = mutableListOf<Placed>()
+    var order = 0
+    for (card in cards) {
+        val mine = mutableSetOf<String>()
+        val found = take(card).filter { it.id !in seen && mine.add(it.id) }
+        if (found.isEmpty()) continue
+        val factsMap = HashMap<String, dev.notesapp.core.PhotoFacts>()
+        for (page in listOf(card.content) + card.morePages) {
+            for ((k, v) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) factsMap.putIfAbsent(k, v)
+        }
+        for (media in found) {
+            seen.add(media.id)
+            val (day, at) = dev.notesapp.core.PhotoInfo.shotAt(factsMap[media.id], card)
+            if (range != null && (day < range.first || day > range.second)) continue
+            placed.add(Placed(media, card, day, at, order++))
+        }
+    }
+    placed.sortWith(compareByDescending<Placed> { it.day }.thenByDescending { it.at }.thenBy { it.order })
+    val days = mutableListOf<Pair<String, MutableList<Pair<Doc.Media, Card>>>>()
+    for (p in placed) {
+        if (days.lastOrNull()?.first != p.day) days.add(p.day to mutableListOf())
+        days.last().second.add(p.item to p.card)
+    }
+    return days.map { HeldDay(it.first, it.second) }
+}
+
 /** "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries". */
 fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "$entries entries"}"
 
@@ -356,7 +389,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
-    val days = heldDays(model, filter, once = true, id = { it.id }) { card ->
+    val days = photoDays(model, filter) { card ->
         if (hits != null && card.id !in hits) emptyList()
         else (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m -> !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) }
     }

@@ -546,4 +546,54 @@ import Testing
         #expect(Stream.spanSide("2026-11-09", count: 1, unit: .week, today: "2026-11-09") == .ending)
         #expect(Stream.spanSide("2026-11-01", count: 1, unit: .week, today: "2026-11-09") == .starting)
     }
+
+    @Test func photoFactsMediaEntryAndPatch() {
+        let photoNode: JSONValue = [
+            "type": "photo",
+            "attrs": [
+                "id": "p1",
+                "width": 1200,
+                "height": 800,
+                "taken": "2024-05-03T14:22:10+09:00",
+                "favorite": true,
+                "camera": ["make": "Apple", "model": "iPhone 15 Pro", "f": .double(1.8), "exposure": .double(0.0083333), "iso": 50, "focal": .double(6.9), "focal35": 24],
+                "original": ["id": "p1-original", "name": "IMG_0001.HEIC", "mime": "image/heic", "size": 3_400_000, "width": 4032, "height": 3024],
+                "motion": ["id": "p1-motion", "mime": "video/mp4", "size": 900_000],
+                "edited": "p1-edited",
+            ],
+        ]
+        var card = Card(id: "c1", vaultId: "v1", updatedAt: 1, deleted: false, seq: 1, payload: [
+            "type": "note",
+            "title": "",
+            "media": "photo",
+            "batch": "b1",
+            "content": ["type": "doc", "content": [photoNode, ["type": "paragraph", "content": [["type": "text", "text": "Tokyo sunset"]]]]],
+            "tags": [],
+        ])
+        let facts = Doc.mediaFacts(in: card, id: "p1")
+        #expect(facts?.taken == "2024-05-03T14:22:10+09:00")
+        #expect(facts?.favorite == true)
+        #expect(facts?.original?.id == "p1-original")
+        #expect(facts?.motion?.id == "p1-motion")
+        #expect(facts?.edited == "p1-edited")
+        #expect(Doc.photoOriginalIds(card.content) == ["p1-original", "p1-motion", "p1-edited"])
+        #expect(PhotoInfo.exposureLine(facts!.camera!) == "ƒ/1.8 · 1/120 s · ISO 50 · 6.9 mm (24 mm)")
+        #expect(PhotoInfo.megapixels(width: 4032, height: 3024) == "12.2 MP")
+        #expect(PhotoInfo.shotAt(facts: facts, card: card).day == "2024-05-03")
+        #expect(PhotoInfo.formatTakenFields(date: "2024-05-03", time: "14:22", zone: "+09:00") == "2024-05-03T14:22:00+09:00")
+
+        #expect(MediaEntry.isPureMedia(card))
+        #expect(MediaEntry.photoCaption(in: card, mediaId: "p1") == "Tokyo sunset")
+        if let updatedDoc = MediaEntry.withMediaCaption(card, caption: "Shibuya dusk") {
+            card.content = updatedDoc
+        }
+        #expect(MediaEntry.photoCaption(in: card, mediaId: "p1") == "Shibuya dusk")
+
+        let changed = MediaPatch.apply(to: &card, mediaId: "p1", patch: ["favorite": .bool(false), "taken": .string("2024-05-04T09:00:00+09:00")])
+        #expect(changed)
+        let after = Doc.mediaFacts(in: card, id: "p1")
+        #expect(after?.favorite == false)
+        #expect(after?.taken == "2024-05-04T09:00:00+09:00")
+        #expect(after?.original?.id == "p1-original")
+    }
 }

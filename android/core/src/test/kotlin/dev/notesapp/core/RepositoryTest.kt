@@ -538,4 +538,51 @@ class AttachmentSweepTest {
         assertEquals(DateSpanSide.ending, Stream.spanSide("2026-11-09", 1, DateSpanUnit.week, "2026-11-09"))
         assertEquals(DateSpanSide.starting, Stream.spanSide("2026-11-01", 1, DateSpanUnit.week, "2026-11-09"))
     }
+
+    @Test fun photoFactsMediaEntryAndPatch() {
+        val photoNode = jobj(
+            "type" to j("photo"),
+            "attrs" to jobj(
+                "id" to j("p1"),
+                "width" to j(1200),
+                "height" to j(800),
+                "taken" to j("2024-05-03T14:22:10+09:00"),
+                "favorite" to j(true),
+                "camera" to jobj("make" to j("Apple"), "model" to j("iPhone 15 Pro"), "f" to j(1.8), "exposure" to j(0.0083333), "iso" to j(50), "focal" to j(6.9), "focal35" to j(24)),
+                "original" to jobj("id" to j("p1-original"), "name" to j("IMG_0001.HEIC"), "mime" to j("image/heic"), "size" to j(3_400_000L), "width" to j(4032), "height" to j(3024)),
+                "motion" to jobj("id" to j("p1-motion"), "mime" to j("video/mp4"), "size" to j(900_000L)),
+                "edited" to j("p1-edited"),
+            ),
+        )
+        var card = Card("c1", "v1", 1, false, 1, jobj(
+            "type" to j("note"),
+            "title" to j(""),
+            "media" to j("photo"),
+            "batch" to j("b1"),
+            "content" to jobj("type" to j("doc"), "content" to jarr(listOf(photoNode, jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("Tokyo sunset")))))))),
+            "tags" to jarr(emptyList()),
+        ))
+        val facts = PhotoMeta.mediaFactsIn(card, "p1")!!
+        assertEquals("2024-05-03T14:22:10+09:00", facts.taken)
+        assertTrue(facts.favorite)
+        assertEquals("p1-original", facts.original?.id)
+        assertEquals("p1-motion", facts.motion?.id)
+        assertEquals("p1-edited", facts.edited)
+        assertEquals(listOf("p1-original", "p1-motion", "p1-edited"), Doc.photoOriginalIds(card.content))
+        assertEquals("ƒ/1.8 · 1/120 s · ISO 50 · 6.9 mm (24 mm)", PhotoInfo.exposureLine(facts.camera!!))
+        assertEquals("12.2 MP", PhotoInfo.megapixels(4032, 3024))
+        assertEquals("2024-05-03", PhotoInfo.shotAt(facts, card).first)
+        assertEquals("2024-05-03T14:22:00+09:00", PhotoInfo.formatTakenFields("2024-05-03", "14:22", "+09:00"))
+
+        assertTrue(MediaEntry.isPureMedia(card))
+        assertEquals("Tokyo sunset", MediaEntry.photoCaptionIn(card, "p1"))
+        card = card.withContent(MediaEntry.withMediaCaption(card, "Shibuya dusk")!!)
+        assertEquals("Shibuya dusk", MediaEntry.photoCaptionIn(card, "p1"))
+
+        card = MediaPatch.apply(card, "p1", mapOf("favorite" to j(false), "taken" to j("2024-05-04T09:00:00+09:00")))!!
+        val after = PhotoMeta.mediaFactsIn(card, "p1")!!
+        assertFalse(after.favorite)
+        assertEquals("2024-05-04T09:00:00+09:00", after.taken)
+        assertEquals("p1-original", after.original?.id)
+    }
 }

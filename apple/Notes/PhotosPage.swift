@@ -30,6 +30,47 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
         }
         return days
     }
+
+    /// Photos and videos grouped and filtered by their date taken (`PhotoInfo.shotAt`), newest first, matching `photos.ts`.
+    @MainActor
+    static func photoDays(_ model: AppModel, _ filter: StreamFilter, take: (Card) -> [Doc.Media]) -> [HeldDay<Doc.Media>] {
+        var f = model.scoped(filter)
+        let range = f.when.map { Stream.whenRange($0, today: model.today) }
+        f.when = nil
+        f.sort = .newest
+        let cards = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
+            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
+        var seen = Set<String>()
+        var placed: [(item: Doc.Media, card: Card, day: String, at: Int64, order: Int)] = []
+        var order = 0
+        for card in cards {
+            var mine = Set<String>()
+            let found = take(card).filter { !seen.contains($0.id) && mine.insert($0.id).inserted }
+            guard !found.isEmpty else { continue }
+            var factsMap: [String: PhotoFacts] = [:]
+            for page in [card.content] + card.morePages {
+                for (k, v) in Doc.mediaFacts(page) where factsMap[k] == nil { factsMap[k] = v }
+            }
+            for media in found {
+                seen.insert(media.id)
+                let (day, at) = PhotoInfo.shotAt(facts: factsMap[media.id], card: card)
+                if let range, day < range.0 || day > range.1 { continue }
+                placed.append((media, card, day, at, order))
+                order += 1
+            }
+        }
+        placed.sort { a, b in
+            if a.day != b.day { return a.day > b.day }
+            if a.at != b.at { return a.at > b.at }
+            return a.order < b.order
+        }
+        var days: [HeldDay<Doc.Media>] = []
+        for p in placed {
+            if days.last?.day != p.day { days.append(HeldDay<Doc.Media>(day: p.day, items: [])) }
+            days[days.count - 1].items.append((p.item, p.card))
+        }
+        return days
+    }
 }
 
 /// The library pages' filter row, delegating to `FilterRow` with its page's mode, optional lead control, and Layout menu when in a space.
@@ -214,7 +255,7 @@ struct PhotosPage: View {
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
-        let days = HeldDay<Doc.Media>.of(model, filter, once: true) { card in
+        let days = HeldDay<Doc.Media>.photoDays(model, filter) { card in
             if let hits, !hits.contains(card.id) { return [] }
             return ([card.content] + card.morePages).flatMap(Doc.media).filter { m in
                 switch (kind, m) {

@@ -174,6 +174,14 @@ data class Card(
     val pinnedAt: Long? get() = payload["pinnedAt"].long
     fun withPinnedAt(at: Long?) = with("pinnedAt", at?.let(::j))
 
+    /** Pure media entry kind (`"photo"`, `"video"`, `"audio"`, `"file"`), or null for regular notes/todos. */
+    val media: String? get() = payload["media"].str
+    fun withMedia(kind: String?) = with("media", kind?.let(::j))
+
+    /** Shared batch ID grouping pure photo/video entries sent together into one stream collage. */
+    val batch: String? get() = payload["batch"].str
+    fun withBatch(id: String?) = with("batch", id?.let(::j))
+
     /** Set on a stack only: the entries grouped in it, in order. */
     val stack: List<String>? get() = payload["stack"].arr?.mapNotNull { it.str }
     fun withStack(s: List<String>?) = with("stack", s?.let(::jstrings))

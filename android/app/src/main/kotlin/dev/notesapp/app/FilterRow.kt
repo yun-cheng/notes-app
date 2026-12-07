@@ -305,7 +305,9 @@ fun FilterRow(
 }
 
 private fun buildTagItems(model: AppModel, filter: StreamFilter, mode: FilterRowMode, set: (StreamFilter) -> Unit): List<FilterPickItem> {
-    val restFilter = model.scoped(filter).copy(tagId = null)
+    val byPhotoDay = mode == FilterRowMode.Photos
+    val restFilter = model.scoped(filter).copy(tagId = null, `when` = if (byPhotoDay) null else filter.`when`)
+    val range = if (byPhotoDay) filter.`when`?.let { Stream.whenRange(it, model.today) } else null
     val rest = Stream.matcher(restFilter, model.today, model.sharedInto)
     val source = if (mode == FilterRowMode.Trash) model.index.trash else model.index.live
     val uses = HashMap<String, Int>()
@@ -314,7 +316,15 @@ private fun buildTagItems(model: AppModel, filter: StreamFilter, mode: FilterRow
         if (mode != FilterRowMode.History && mode != FilterRowMode.Trash) {
             if (c.archived != filter.archived || c.template != filter.template) continue
             if (mode == FilterRowMode.Dated && (c.type != CardType.todo || c.due == null)) continue
-            if (mode == FilterRowMode.Photos && Doc.media(c.content).isEmpty() && !Doc.hasPhoto(c.content)) continue
+            if (mode == FilterRowMode.Photos) {
+                val media = (listOf(c.content) + c.morePages).flatMap { Doc.media(it) }
+                if (media.isEmpty()) continue
+                if (range != null && media.none { m ->
+                        val (d, _) = dev.notesapp.core.PhotoInfo.shotAt(dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id), c)
+                        d >= range.first && d <= range.second
+                    }
+                ) continue
+            }
             if (mode == FilterRowMode.Links && Doc.linkUrls(c.content).isEmpty()) continue
             if (mode == FilterRowMode.Files && Doc.fileIds(c.content).isEmpty()) continue
         }

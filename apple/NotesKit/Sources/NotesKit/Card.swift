@@ -280,6 +280,22 @@ public struct Card: Identifiable, Sendable, Hashable {
         }
     }
 
+    /// Pure media entry kind (`"photo"`, `"video"`, `"audio"`, `"file"`), or nil for regular notes/todos.
+    public var media: String? {
+        get { payload["media"]?.stringValue }
+        set {
+            if let newValue { payload["media"] = .string(newValue) } else { payload.removeValue(forKey: "media") }
+        }
+    }
+
+    /// Shared batch ID grouping pure photo/video entries sent together into one stream collage.
+    public var batch: String? {
+        get { payload["batch"]?.stringValue }
+        set {
+            if let newValue { payload["batch"] = .string(newValue) } else { payload.removeValue(forKey: "batch") }
+        }
+    }
+
     // Stacks
 
     /// Set on a stack only: the entries grouped in it, in order.

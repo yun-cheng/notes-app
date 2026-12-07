@@ -20,19 +20,26 @@ export interface ResealDeps {
   /** The server's photos and files (`GET /attachments`), to tell which are sealed without fetching each. */
   stored: () => Promise<StoredAttachment[]>;
   local: (id: string) => Promise<PhotoRecord | undefined>;
-  copyAs: (id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean?: boolean | 'video') => Promise<boolean | PlacePatch>;
+  /** False when it can't be had now; null when where it was taken can't be taken out of it. */
+  copyAs: (id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean?: boolean | 'video') => Promise<boolean | PlacePatch | null>;
   /** Whether the space shares where photos were taken: if not, a photo's original sealed for it has that taken out. */
   sharesPlaces?: (vaultId: string) => boolean;
   /** Moves the places of photos copied (`PhotoPlaces.moved`), with what was taken out of their originals now. */
   moved?: (pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch>, seal: boolean) => Promise<void>;
   /** Changes a card from what's stored at that moment, not from what was read before (`CardRepository.rewrite`). */
   rewrite: (id: string, change: (card: Card) => CardPatch | null) => Promise<unknown>;
-  /** Notes the old ones, each with the copy that replaced it (null for a still dropped), to delete once the copy is up. */
+  /** Notes the old ones, each with the copy that replaced it (null for one nowhere to be had, or a copy not used after all), to delete once the copy is up. */
   replaced: (pairs: { id: string; by: string | null }[]) => Promise<void>;
   /** Forgets one kept only here, never uploaded: the copy replaces it, and it mustn't go up as it was. */
   forget: (id: string) => Promise<void>;
   newId?: () => string;
+  now?: () => number;
 }
+
+type CopyFacts = Parameters<ResealDeps['copyAs']>[4];
+
+/** How long after a photo or video went up one of its files that's nowhere may still be coming. */
+const MISSING_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * The photos and files the vault's cards hold, each once: a file with what its block says of it, a photo with
@@ -136,41 +143,63 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     return seal ? !known.sealed || known.vault !== vaultId : known.sealed;
   };
   const newId = deps.newId ?? (() => crypto.randomUUID());
+  const now = deps.now ?? Date.now;
   const renamed = new Map<string, string | null>();
   const patches: Record<string, PlacePatch> = {};
   const left: ResealLeft = { failed: 0, unknown: 0 };
   for (const [id, file] of held) {
-    const needs = await wrong(id);
-    if (needs === null) left.unknown++;
-    if (!needs) continue;
     const by = newId();
-    const facts = file ? { file: true, mime: file.mime ?? undefined, name: file.name, width: file.width, height: file.height, duration: file.duration } : { file: false };
-    // A video sealed for a space that doesn't share where it was shot has that blanked first (since 2026-12-06).
-    const blankVideo = !!file && isVideo(file) && seal && !deps.sharesPlaces?.(vaultId);
-    const copied = await deps.copyAs(id, by, vaultId, seal, facts, blankVideo ? 'video' : undefined);
-    if (!copied) {
-      left.failed++;
+    const hides = seal && !deps.sharesPlaces?.(vaultId);
+    const original = file ? undefined : originals.get(id);
+    const motion = file ? undefined : motions.get(id);
+    // Its own files, under the copy's IDs: a video's still, a photo's original and Live clip. The original first, as
+    // the likeliest not to be had (a big one another member added), so a try that can't work copies nothing.
+    const parts: { id: string; by: string; facts: CopyFacts; clean?: boolean | 'video' }[] = [
+      ...(original ? [{ id: original.id, by: originalId(by), facts: { file: true, mime: original.mime, name: original.name, width: original.width, height: original.height }, clean: hides }] : []),
+      ...(motion ? [{ id: motion.id, by: motionId(by), facts: { file: true, mime: motion.mime, duration: motion.duration ?? null }, clean: hides ? ('video' as const) : undefined }] : []),
+      ...(file?.poster ? [{ id: file.poster, by: posterId(by), facts: { file: false } }] : []),
+    ];
+    const needs = await wrong(id);
+    if (needs === null) {
+      left.unknown++;
       continue;
     }
-    if (Array.isArray(copied) && copied.length) patches[by] = copied;
-    renamed.set(id, by);
-    // A video's still goes with it, under the copy's own still's ID.
-    if (file?.poster) renamed.set(file.poster, (await deps.copyAs(file.poster, posterId(by), vaultId, seal, { file: false })) ? posterId(by) : null);
-    // A photo's original too, under the copy's own original's ID; one that can't be had now is let go with the old.
-    const original = file ? undefined : originals.get(id);
-    if (original) {
-      const facts = { file: true, mime: original.mime, name: original.name, width: original.width, height: original.height };
-      const got = await deps.copyAs(original.id, originalId(by), vaultId, seal, facts, seal && !deps.sharesPlaces?.(vaultId));
-      renamed.set(original.id, got ? originalId(by) : null);
-      if (Array.isArray(got) && got.length) patches[originalId(by)] = got;
+    const states = await Promise.all(parts.map((p) => wrong(p.id)));
+    // One of its files left as it was while the rest were copied (by the native apps, until 2026-12-08) has them all copied again.
+    if (!needs && !states.some(Boolean)) continue;
+    // One that's nowhere may still be on its way up from the device that added it; after a while, it's gone for good.
+    const since = stored.get(id)?.created_at;
+    if (states.includes(null) && since !== undefined && now() - since < MISSING_AFTER_MS) {
+      left.unknown++;
+      continue;
     }
-    const motion = file ? undefined : motions.get(id);
-    if (motion) {
-      const mFacts = { file: true, mime: motion.mime, duration: motion.duration ?? null };
-      const got = await deps.copyAs(motion.id, motionId(by), vaultId, seal, mFacts, seal && !deps.sharesPlaces?.(vaultId) ? 'video' : undefined);
-      renamed.set(motion.id, got ? motionId(by) : null);
-      if (Array.isArray(got) && got.length) patches[motionId(by)] = got;
+    const facts = file ? { file: true, mime: file.mime ?? undefined, name: file.name, width: file.width, height: file.height, duration: file.duration } : { file: false };
+    // A video sealed for a space that doesn't share where it was shot has that blanked first (since 2026-12-06).
+    const going = [...parts.filter((_, i) => states[i] !== null), { id, by, facts, clean: !!file && isVideo(file) && hides ? ('video' as const) : undefined }];
+    const gone = parts.filter((_, i) => states[i] === null).map((p) => p.id);
+    const copied = new Map<string, string>();
+    const taken: Record<string, PlacePatch> = {};
+    for (const p of going) {
+      const got = await deps.copyAs(p.id, p.by, vaultId, seal, p.facts, p.clean);
+      // An original that can't be freed of where it was taken isn't kept, as when one is added to the space.
+      if (got === null && p.id !== id) {
+        gone.push(p.id);
+        continue;
+      }
+      if (!got) break;
+      copied.set(p.id, p.by);
+      if (Array.isArray(got) && got.length) taken[p.by] = got;
     }
+    // All of it or none: were one left behind, its entry would hold it unsealed, or lose it for good.
+    if (!copied.has(id)) {
+      left.failed++;
+      await deps.replaced([...copied.values()].map((made) => ({ id: made, by: null })));
+      for (const made of copied.values()) await deps.forget(made);
+      continue;
+    }
+    Object.assign(patches, taken);
+    for (const [from, to] of copied) renamed.set(from, to);
+    for (const from of gone) renamed.set(from, null);
   }
   if (!renamed.size) return left;
   // Copying can take minutes (a long video), so each card changes from what it holds then, with any edit made meanwhile.

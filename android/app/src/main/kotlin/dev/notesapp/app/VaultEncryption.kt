@@ -197,48 +197,64 @@ class VaultEncryption(private val model: AppModel) {
             for (f in Doc.files(page)) if (held[f.id] == null) held[f.id] = f
         }
         if (held.isEmpty()) return 0
-        val stored = runCatching { api.attachments() }.getOrDefault(emptyList()).associateBy { it.id }
+        Attachments.upload(model)
+        val waitingHere = Attachments.pending.map { it.id }.toSet()
+        // Without the server's list nothing can be told: an error, not nothing to do, or encryption would go off with
+        // every photo still sealed.
+        val stored = api.attachments().associateBy { it.id }
+        fun isWrong(a: dev.notesapp.core.StoredAttachment) = if (seal) !a.isSealed || a.vault_id != vaultId else a.isSealed
         val renamed = mutableMapOf<String, String?>()
         val hides = Attachments.hidesPlaces(vaultId, model, seal)
         // What was taken out of the copies' files, by their IDs, for whoever added them.
         val patches = mutableMapOf<String, dev.notesapp.core.PlacePatch>()
         var failed = 0
         for ((id, file) in held) {
-            val there = stored[id] ?: continue
-            val wrong = if (seal) !there.isSealed || there.vault_id != vaultId else there.isSealed
-            if (!wrong) continue
+            val there = stored[id]
+            if (there == null) {
+                if (id in waitingHere) failed++
+                continue
+            }
+            val facts = if (file == null) photoFactsById[id] else null
+            val partIds = listOfNotNull(facts?.original?.id, facts?.motion?.id, facts?.edited, file?.poster)
+            if (!isWrong(there) && partIds.none { p -> stored[p]?.let(::isWrong) == true }) continue
+            // All its files are had before any is copied, or it's left whole for another try. One that's nowhere may
+            // still be on its way up from the device that added it; after a week, it's gone for good.
+            val parts = mutableMapOf<String, ByteArray>()
+            var missing = false
+            for (part in partIds) {
+                val data = Attachments.data(part, model)
+                if (data != null) parts[part] = data
+                else if (part in stored || part in waitingHere || System.currentTimeMillis() - there.created_at < 7 * 86_400_000L) { missing = true; break }
+            }
             val by = java.util.UUID.randomUUID().toString().lowercase()
-            if (copy(id, vaultId, file, seal, by, hides) { patches[by] = it } == null) { failed++; continue }
+            if (missing || copy(id, vaultId, file, seal, by, hides) { patches[by] = it } == null) { failed++; continue }
             renamed[id] = by
-            file?.poster?.let { renamed[it] = copy(it, vaultId, null, seal, Doc.posterId(by)) }
-            if (file == null) {
-                val facts = photoFactsById[id]
-                facts?.original?.let { orig ->
-                    val clean = Attachments.data(orig.id, model)?.let { d ->
-                        if (hides) withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(d, strict = true) } else dev.notesapp.core.PlaceStrip.Clean(d, emptyList())
-                    }
-                    val newOrigId = dev.notesapp.core.PhotoMeta.originalId(by)
-                    renamed[orig.id] = if (clean != null && runCatching {
-                            Attachments.keepRawAttachment(clean.data, newOrigId, orig.name, orig.mime, vaultId, model, seal, dropAfterUpload = true)
-                        }.isSuccess
-                    ) newOrigId.also { patches[it] = clean.patch } else null
-                }
-                facts?.motion?.let { motion ->
-                    val clean = Attachments.data(motion.id, model)?.let { Attachments.withoutPlace(it, hides) }
-                    val newMotId = dev.notesapp.core.PhotoMeta.motionId(by)
-                    renamed[motion.id] = if (clean != null && runCatching {
-                            Attachments.keepRawAttachment(clean.data, newMotId, "live.mp4", motion.mime, vaultId, model, seal)
-                        }.isSuccess
-                    ) newMotId.also { patches[it] = clean.patch } else null
-                }
-                facts?.edited?.let { edId ->
-                    val edData = Attachments.data(edId, model)
-                    val newEdId = java.util.UUID.randomUUID().toString().lowercase()
-                    renamed[edId] = if (edData != null && runCatching {
-                            Attachments.keepRawAttachment(edData, newEdId, null, "image/jpeg", vaultId, model, seal)
-                        }.isSuccess
-                    ) newEdId else null
-                }
+            // One that can't be kept here (no room) stays as it was, still in its entry, for another try.
+            suspend fun keep(part: String, data: ByteArray, newId: String, name: String?, mime: String, drop: Boolean = false): Boolean {
+                val kept = runCatching { Attachments.keepRawAttachment(data, newId, name, mime, vaultId, model, seal, dropAfterUpload = drop) }.isSuccess
+                if (kept) renamed[part] = newId else failed++
+                return kept
+            }
+            for (part in partIds) if (part !in parts) renamed[part] = null
+            file?.poster?.takeIf { it in parts }?.let { poster ->
+                val copied = copy(poster, vaultId, null, seal, Doc.posterId(by))
+                if (copied != null) renamed[poster] = copied else failed++
+            }
+            facts?.original?.let { orig ->
+                val data = parts[orig.id] ?: return@let
+                val clean = if (hides) withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(data, strict = true) } else dev.notesapp.core.PlaceStrip.Clean(data, emptyList())
+                val newId = dev.notesapp.core.PhotoMeta.originalId(by)
+                // Where it was taken can't be taken out of it: not kept, as when one is added to the space.
+                if (clean == null) renamed[orig.id] = null
+                else if (keep(orig.id, clean.data, newId, orig.name, orig.mime, drop = true)) patches[newId] = clean.patch
+            }
+            facts?.motion?.let { motion ->
+                val clean = Attachments.withoutPlace(parts[motion.id] ?: return@let, hides)
+                val newId = dev.notesapp.core.PhotoMeta.motionId(by)
+                if (keep(motion.id, clean.data, newId, "live.mp4", motion.mime)) patches[newId] = clean.patch
+            }
+            facts?.edited?.let { edited ->
+                keep(edited, parts[edited] ?: return@let, java.util.UUID.randomUUID().toString().lowercase(), null, "image/jpeg")
             }
         }
         if (renamed.isEmpty()) return failed

@@ -151,52 +151,76 @@ struct VaultEncryption {
             }
         }
         guard !held.isEmpty else { return 0 }
-        let stored = Dictionary((try? await api.attachments())?.map { ($0.id, $0) } ?? []) { a, _ in a }
+        await Attachments.shared.upload(model: model)
+        let waitingHere = Set(Attachments.shared.pending.map(\.id))
+        // Without the server's list nothing can be told: an error, not nothing to do, or encryption would go off with
+        // every photo still sealed.
+        let stored = Dictionary(try await api.attachments().map { ($0.id, $0) }) { a, _ in a }
+        let isWrong = { (a: StoredAttachment) in seal ? !a.isSealed || a.vault_id != vaultId : a.isSealed }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var renamed: [String: String?] = [:]
         let hides = Attachments.shared.hidesPlaces(vaultId, model: model, seal: seal)
         // What was taken out of the copies' files, by their IDs, for whoever added them.
         var patches: [String: PlacePatch] = [:]
         var failed = 0
         for (id, file) in held {
-            guard let there = stored[id] else { continue }
-            let wrong = seal ? !there.isSealed || there.vault_id != vaultId : there.isSealed
-            guard wrong else { continue }
+            guard let there = stored[id] else {
+                if waitingHere.contains(id) { failed += 1 }
+                continue
+            }
+            let facts = file == nil ? photoFactsById[id] : nil
+            let partIds: [String] = [facts?.original?.id, facts?.motion?.id, facts?.edited, file?.poster].compactMap { $0 }
+            guard isWrong(there) || partIds.contains(where: { stored[$0].map(isWrong) ?? false }) else { continue }
+            // All its files are had before any is copied, or it's left whole for another try. One that's nowhere may
+            // still be on its way up from the device that added it; after a week, it's gone for good.
+            var parts: [String: Data] = [:]
+            var missing = false
+            for part in partIds {
+                if let data = await Attachments.shared.data(part, model: model) {
+                    parts[part] = data
+                } else if stored[part] != nil || waitingHere.contains(part) || nowMs - there.created_at < 7 * 86_400_000 {
+                    missing = true
+                    break
+                }
+            }
             let by = UUID().uuidString.lowercased()
-            guard await copy(id, vaultId: vaultId, file: file, seal: seal, as: by, hides: hides, onPatch: { patches[by] = $0 }) != nil else {
+            guard !missing, await copy(id, vaultId: vaultId, file: file, seal: seal, as: by, hides: hides, onPatch: { patches[by] = $0 }) != nil else {
                 failed += 1
                 continue
             }
             renamed[id] = by
-            if let poster = file?.poster { renamed[poster] = await copy(poster, vaultId: vaultId, file: nil, seal: seal, as: Doc.posterId(by)) }
-            if file == nil, let facts = photoFactsById[id] {
-                if let orig = facts.original, let origData = await Attachments.shared.data(orig.id, model: model) {
-                    let newOrigId = Doc.originalId(by)
-                    let clean: (data: Data, patch: PlacePatch)? = hides ? await Task.detached { PlaceStrip.photo(origData, strict: true) }.value : (origData, [])
-                    if let clean, (try? await Attachments.shared.keepRawAttachment(clean.data, id: newOrigId, name: orig.name, mime: orig.mime, vaultId: vaultId, model: model, seal: seal, dropAfterUpload: true)) != nil {
-                        renamed[orig.id] = newOrigId
-                        patches[newOrigId] = clean.patch
-                    } else {
-                        renamed[orig.id] = .some(nil)
-                    }
+            // One that can't be kept here (no room) stays as it was, still in its entry, for another try.
+            func keep(_ part: String, _ data: Data, as newId: String, name: String?, mime: String, drop: Bool = false) async -> Bool {
+                do {
+                    try await Attachments.shared.keepRawAttachment(data, id: newId, name: name, mime: mime, vaultId: vaultId, model: model, seal: seal, dropAfterUpload: drop)
+                    renamed[part] = newId
+                    return true
+                } catch {
+                    failed += 1
+                    return false
                 }
-                if let motion = facts.motion, let motionData = await Attachments.shared.data(motion.id, model: model) {
-                    let newMotionId = Doc.motionId(by)
-                    let clean: (data: Data, patch: PlacePatch) = hides ? await Task.detached { PlaceStrip.video(motionData) }.value ?? (motionData, []) : (motionData, [])
-                    if (try? await Attachments.shared.keepRawAttachment(clean.data, id: newMotionId, name: "live.mp4", mime: motion.mime, vaultId: vaultId, model: model, seal: seal)) != nil {
-                        renamed[motion.id] = newMotionId
-                        patches[newMotionId] = clean.patch
-                    } else {
-                        renamed[motion.id] = .some(nil)
-                    }
+            }
+            for part in partIds where parts[part] == nil { renamed[part] = .some(nil) }
+            if let poster = file?.poster, parts[poster] != nil {
+                if let copied = await copy(poster, vaultId: vaultId, file: nil, seal: seal, as: Doc.posterId(by)) { renamed[poster] = copied } else { failed += 1 }
+            }
+            if let orig = facts?.original, let data = parts[orig.id] {
+                let clean: (data: Data, patch: PlacePatch)? = hides ? await Task.detached { PlaceStrip.photo(data, strict: true) }.value : (data, [])
+                let newId = Doc.originalId(by)
+                if let clean {
+                    if await keep(orig.id, clean.data, as: newId, name: orig.name, mime: orig.mime, drop: true) { patches[newId] = clean.patch }
+                } else {
+                    // Where it was taken can't be taken out of it: not kept, as when one is added to the space.
+                    renamed[orig.id] = .some(nil)
                 }
-                if let editedId = facts.edited, let editedData = await Attachments.shared.data(editedId, model: model) {
-                    let newEditedId = UUID().uuidString.lowercased()
-                    if (try? await Attachments.shared.keepRawAttachment(editedData, id: newEditedId, name: nil, mime: "image/jpeg", vaultId: vaultId, model: model, seal: seal)) != nil {
-                        renamed[editedId] = newEditedId
-                    } else {
-                        renamed[editedId] = .some(nil)
-                    }
-                }
+            }
+            if let motion = facts?.motion, let data = parts[motion.id] {
+                let clean: (data: Data, patch: PlacePatch) = hides ? await Task.detached { PlaceStrip.video(data) }.value ?? (data, []) : (data, [])
+                let newId = Doc.motionId(by)
+                if await keep(motion.id, clean.data, as: newId, name: "live.mp4", mime: motion.mime) { patches[newId] = clean.patch }
+            }
+            if let edited = facts?.edited, let data = parts[edited] {
+                _ = await keep(edited, data, as: UUID().uuidString.lowercased(), name: nil, mime: "image/jpeg")
             }
         }
         guard !renamed.isEmpty else { return failed }

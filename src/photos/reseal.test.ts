@@ -44,31 +44,47 @@ describe('resealing a vault’s photos and files', () => {
     expect(await resealVaults(t.deps, [{ vaultId: 'diary', seal: true }])).toEqual({ failed: 0, unknown: 0 });
     expect(t.copies).toEqual([
       ['p1', 'new-1', true, { file: false }],
-      ['v1', 'new-2', true, { file: true, mime: 'video/mp4', name: 'Clip.mp4', width: 640, height: 360, duration: 3 }],
       ['v1-poster', 'new-2-poster', true, { file: false }],
+      ['v1', 'new-2', true, { file: true, mime: 'video/mp4', name: 'Clip.mp4', width: 640, height: 360, duration: 3 }],
     ]);
     expect(t.updates).toEqual([['n1', { content: doc(photo('new-1'), video('new-2', 'new-2-poster')), pages: [doc(photo('p2'))] }]]);
     expect(t.replaced).toEqual([
       { id: 'p1', by: 'new-1' },
-      { id: 'v1', by: 'new-2' },
       { id: 'v1-poster', by: 'new-2-poster' },
+      { id: 'v1', by: 'new-2' },
     ]);
   });
 
-  it('copies a photo’s original with it, and lets go of one that can’t be had', async () => {
+  it('copies a photo with its original or not at all, and lets go of an original long gone', async () => {
     const original = (id: string) => ({ id, name: 'IMG_1.HEIC', mime: 'image/heic', size: 40, width: 4032, height: 3024 });
     const shot = (id: string) => ({ type: 'photo', attrs: { id, taken: '2024-05-03T14:22:10', original: original(`${id}-original`) } });
-    const card = note('n1', 'Day', { vaultId: 'diary', content: doc(shot('p1'), shot('p2')) });
-    const t = setup([card], [stored('p1'), stored('p1-original', { name: 'IMG_1.HEIC' }), stored('p2'), stored('p2-original')], [], ['p2-original']);
-    await resealVaults(t.deps, [{ vaultId: 'diary', seal: true }]);
+    const card = note('n1', 'Day', { vaultId: 'diary', content: doc(shot('p1'), shot('p2'), shot('p3'), shot('p4')) });
+    const now = 30 * 24 * 60 * 60 * 1000;
+    const t = setup([card], [stored('p1'), stored('p1-original', { name: 'IMG_1.HEIC' }), stored('p2'), stored('p2-original'), stored('p3'), stored('p4', { created_at: now })], [], ['p2-original']);
+    // The second's can't be fetched now, the third's is nowhere, and the fourth's may still be on its way up.
+    expect(await resealVaults({ ...t.deps, now: () => now }, [{ vaultId: 'diary', seal: true }])).toEqual({ failed: 1, unknown: 1 });
     expect(t.copies).toContainEqual(['p1-original', 'new-1-original', true, { file: true, mime: 'image/heic', name: 'IMG_1.HEIC', width: 4032, height: 3024 }]);
     expect(t.updates[0][1].content).toEqual(
       doc(
         { type: 'photo', attrs: { id: 'new-1', taken: '2024-05-03T14:22:10', original: original('new-1-original') } },
-        { type: 'photo', attrs: { id: 'new-2', taken: '2024-05-03T14:22:10', original: null } },
+        shot('p2'),
+        { type: 'photo', attrs: { id: 'new-3', taken: '2024-05-03T14:22:10', original: null } },
+        shot('p4'),
       ),
     );
-    expect(t.replaced).toContainEqual({ id: 'p2-original', by: null });
+    expect(t.replaced.map((r) => r.id)).toEqual(['p1-original', 'p1', 'p3', 'p3-original']);
+  });
+
+  it('keeps a Live Photo whole when its clip can’t be copied, and seals an original left readable', async () => {
+    const live = { type: 'photo', attrs: { id: 'p1', original: { id: 'p1-original', name: 'A.HEIC', mime: 'image/heic', size: 4, width: 1, height: 1 }, motion: { id: 'p1-motion', mime: 'video/mp4', size: 4 } } };
+    const left = { type: 'photo', attrs: { id: 'p2', original: { id: 'p2-original', name: 'B.HEIC', mime: 'image/heic', size: 4, width: 1, height: 1 } } };
+    const card = note('n1', 'Day', { vaultId: 'diary', content: doc(live, left) });
+    const t = setup([card], [stored('p1'), stored('p1-original'), stored('p1-motion'), stored('p2', { sealed: 1 }), stored('p2-original')], [], ['p1-motion']);
+    expect(await resealVaults(t.deps, [{ vaultId: 'diary', seal: true }])).toEqual({ failed: 1, unknown: 0 });
+    expect(t.updates[0][1].content).toEqual(doc(live, { type: 'photo', attrs: { id: 'new-2', original: { ...left.attrs.original, id: 'new-2-original' } } }));
+    // The copy of its original made before the clip failed goes; nothing of its own does.
+    expect(t.forgotten).toEqual(['new-1-original']);
+    expect(t.replaced).toEqual([{ id: 'new-1-original', by: null }, { id: 'p2-original', by: 'new-2-original' }, { id: 'p2', by: 'new-2' }]);
   });
 
   it('takes where a photo was taken out of its original as a space that doesn’t share it is encrypted, and moves its place', async () => {
@@ -87,8 +103,8 @@ describe('resealing a vault’s photos and files', () => {
       },
       [{ vaultId: 'diary', seal: true }],
     );
-    expect(cleaned).toEqual([undefined, true]);
-    expect(moves).toEqual([[[{ id: 'p1', by: 'new-1' }, { id: 'p1-original', by: 'new-1-original' }], 'diary', { 'new-1-original': patch }, true]]);
+    expect(cleaned).toEqual([true, undefined]);
+    expect(moves).toEqual([[[{ id: 'p1-original', by: 'new-1-original' }, { id: 'p1', by: 'new-1' }], 'diary', { 'new-1-original': patch }, true]]);
   });
 
   it('opens sealed ones when a vault stops being encrypted, and says which it couldn’t do', async () => {
@@ -97,10 +113,10 @@ describe('resealing a vault’s photos and files', () => {
     const t = setup([card], [stored('p1', { sealed: 1 }), stored('p2')], [kept('p3'), kept('p5')], ['p3']);
     card.content = doc(photo('p1'), photo('p2'), photo('p3'), photo('p4'), photo('p5'));
     expect(await resealVaults(t.deps, [{ vaultId: 'diary', seal: false }])).toEqual({ failed: 1, unknown: 1 });
-    expect(t.copies.map((c) => c.slice(0, 3))).toEqual([['p1', 'new-1', false], ['p5', 'new-3', false]]);
+    expect(t.copies.map((c) => c.slice(0, 3))).toEqual([['p1', 'new-1', false], ['p5', 'new-5', false]]);
     // One kept only here, never uploaded, is forgotten for its copy, so it never goes up sealed.
     expect(t.forgotten).toEqual(['p5']);
-    expect(t.updates).toEqual([['n1', { content: doc(photo('new-1'), photo('p2'), photo('p3'), photo('p4'), photo('new-3')) }]]);
+    expect(t.updates).toEqual([['n1', { content: doc(photo('new-1'), photo('p2'), photo('p3'), photo('p4'), photo('new-5')) }]]);
   });
 
   it('keeps an edit made to an entry while its photos were being copied', async () => {

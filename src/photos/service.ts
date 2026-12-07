@@ -195,7 +195,7 @@ export class PhotoService {
    * says the rest itself. False when it can't be had now: not on the server yet, offline, or sealed in a vault
    * locked here.
    */
-  async copyAs(id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean: boolean | 'video' = false): Promise<boolean | PlacePatch> {
+  async copyAs(id: string, by: string, vaultId: string, seal: boolean, facts: { file: boolean } & Partial<Omit<SealedFacts, 'size'>>, clean: boolean | 'video' = false): Promise<boolean | PlacePatch | null> {
     const local = await this.store.getPhoto(id);
     const raw = local?.blob ?? (await this.transport.download(id).catch(() => null));
     const opened = raw && (await this.open(raw, id).catch(() => null));
@@ -209,7 +209,7 @@ export class PhotoService {
         : clean
           ? await this.inspect.clean(opened.blob, true)
           : null;
-    if (clean && !cleaned) return false;
+    if (clean && !cleaned) return null;
     const blob = cleaned?.blob ?? opened.blob;
     const told: Partial<SealedFacts> = opened.facts ?? (local ? { mime: local.mime, name: local.file?.name, width: local.width, height: local.height, duration: local.duration } : {});
     const mime = facts.mime || told.mime || blob.type || SEALED_TYPE;

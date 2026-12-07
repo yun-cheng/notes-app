@@ -18,6 +18,9 @@ struct JournalBox: View {
     @State private var picking: [PhotosPickerItem] = []
     @State private var importing = false
     @State private var pickingPhotos = false
+    @State private var stagedMedia: [StagedMediaDraft] = []
+    @State private var sendingStaged = false
+    @State private var sendProgress: (done: Int, total: Int)?
     @State private var recordNow = 0
     @State private var recording = VoiceRecording()
     @State private var ignoringImageUrl: String?
@@ -240,7 +243,7 @@ struct JournalBox: View {
         .onChange(of: picking) { _, items in
             guard !items.isEmpty else { return }
             picking = []
-            Task { for item in items { await addPicked(item) } }
+            Task { await handlePickedVisuals(items) }
         }
         // Files and pictures dropped on the box are added to it; a picture dragged from a web page comes by its address.
         .dropDestination(for: URL.self) { urls, _ in
@@ -251,6 +254,16 @@ struct JournalBox: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             for url in urls { addFile(url) }
+        }
+        .sheet(isPresented: Binding(get: { !stagedMedia.isEmpty }, set: { if !$0 && !sendingStaged { stagedMedia = [] } })) {
+            MediaSendSheet(
+                items: $stagedMedia,
+                sending: sendingStaged,
+                progress: sendProgress,
+                onSend: { drafts in Task { await sendStagedMedia(drafts) } },
+                onCancel: { if !sendingStaged { stagedMedia = [] } }
+            )
+            .interactiveDismissDisabled(sendingStaged)
         }
         .onChange(of: model.lockedVaults) { _, locked in
             if let v = unlock, !locked.contains(v.id) {
@@ -350,16 +363,94 @@ struct JournalBox: View {
     /// The space what's added goes into: the journal's, or Quick notes.
     private var targetVault: String { filter.vaultId ?? model.quickNotesVault?.id ?? "" }
 
-    /// Attaches raw image bytes as a photo and keeps focus in the writing box so typing goes on after it.
-    private func addImageData(_ data: Data) {
+    /// Whether picking/pasting/dropping visual media should open the Telegram-style Send Media sheet
+    /// instead of inserting inline into a longer note or todo.
+    private var shortCaptionForSheet: String? {
+        guard !todos, attached.isEmpty else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        if trimmed.contains("#") || trimmed.contains("@") || trimmed.hasPrefix("[]") || trimmed.hasPrefix("[ ]") { return nil }
+        return Drafts.doc(trimmed).flatMap { MediaEntry.extractShortCaption($0) }
+    }
+
+    private func stageOrAttachVisual(data: Data, name: String, mime: String, isVideo: Bool) async {
+        if !stagedMedia.isEmpty || shortCaptionForSheet != nil {
+            let cap = stagedMedia.isEmpty ? (shortCaptionForSheet ?? "") : ""
+            stagedMedia.append(StagedMediaDraft.make(data: data, name: name, mime: mime, isVideo: isVideo, caption: cap))
+            return
+        }
+        do {
+            if isVideo {
+                attached.append(try await Attachments.shared.addVideo(data, name: name, mime: mime, vaultId: targetVault, model: model))
+            } else {
+                attached.append(try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model))
+            }
+        } catch {
+            model.say(error.localizedDescription)
+        }
+    }
+
+    private func handlePickedVisuals(_ items: [PhotosPickerItem]) async {
+        for item in items {
+            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+            let type = item.supportedContentTypes.first { $0.conforms(to: isVideo ? .movie : .image) }
+            let ext = type?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")
+            let mime = type?.preferredMIMEType ?? (isVideo ? "video/quicktime" : "image/jpeg")
+            await stageOrAttachVisual(data: data, name: isVideo ? "Video.\(ext)" : "Photo.\(ext)", mime: mime, isVideo: isVideo)
+        }
+    }
+
+    private func sendStagedMedia(_ drafts: [StagedMediaDraft]) async {
+        guard !drafts.isEmpty, !sendingStaged else { return }
+        sendingStaged = true
+        sendProgress = (0, drafts.count)
+        defer {
+            sendingStaged = false
+            sendProgress = nil
+        }
         let vault = targetVault
-        focused = true
-        Task {
+        var ready: [(kind: String, node: JSONValue, caption: String)] = []
+        for (i, d) in drafts.enumerated() {
             do {
-                attached.append(try await Attachments.shared.addPhoto(data, vaultId: vault, model: model))
+                let node: JSONValue
+                if d.isVideo {
+                    node = try await Attachments.shared.addVideo(d.data, name: d.name, mime: d.mime, vaultId: vault, model: model)
+                } else {
+                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model)
+                }
+                ready.append((d.isVideo ? "video" : "photo", node, d.caption))
             } catch {
                 model.say(error.localizedDescription)
             }
+            sendProgress = (i + 1, drafts.count)
+        }
+        guard !ready.isEmpty else { return }
+        let target = model.replyingTo
+        let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
+        let loc = location
+        let ids = await model.savePureMedia(
+            items: ready,
+            vaultId: filter.vaultId,
+            tags: filter.tagId.map { [$0] } ?? [],
+            replyTo: reply,
+            location: loc,
+            toastPrefix: "Sent"
+        )
+        if !ids.isEmpty {
+            text = ""
+            pastedBox = nil
+            Drafts.shared.set("journal", draftKey, nil)
+            if location == loc { location = nil }
+            if model.replyingTo?.id == target?.id { model.replyingTo = nil }
+            stagedMedia = []
+        }
+    }
+
+    /// Attaches raw image bytes as a photo (opening Send Media sheet when the box is empty or has a short caption).
+    private func addImageData(_ data: Data) {
+        Task {
+            await stageOrAttachVisual(data: data, name: "Photo.jpg", mime: "image/jpeg", isVideo: false)
         }
     }
 
@@ -427,22 +518,6 @@ struct JournalBox: View {
     }
     #endif
 
-    private func addPicked(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-        let video = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
-        do {
-            if video {
-                let type = item.supportedContentTypes.first { $0.conforms(to: .movie) }
-                let mime = type?.preferredMIMEType ?? "video/quicktime"
-                attached.append(try await Attachments.shared.addVideo(data, name: "Video.\(type?.preferredFilenameExtension ?? "mov")", mime: mime, vaultId: targetVault, model: model))
-            } else {
-                attached.append(try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model))
-            }
-        } catch {
-            model.say(error.localizedDescription)
-        }
-    }
-
     private func addFile(_ url: URL) {
         // A picture's address from a web page: fetched by the server, since most sites don't let others fetch it.
         if url.scheme?.hasPrefix("http") == true {
@@ -466,9 +541,9 @@ struct JournalBox: View {
             }
             do {
                 if let type, type.conforms(to: .movie) {
-                    attached.append(try await Attachments.shared.addVideo(data, name: url.lastPathComponent, mime: type.preferredMIMEType ?? "video/mp4", vaultId: vault, model: model))
+                    await stageOrAttachVisual(data: data, name: url.lastPathComponent, mime: type.preferredMIMEType ?? "video/mp4", isVideo: true)
                 } else if let type, type.conforms(to: .image), !type.conforms(to: .svg) {
-                    attached.append(try await Attachments.shared.addPhoto(data, vaultId: vault, model: model))
+                    await stageOrAttachVisual(data: data, name: url.lastPathComponent, mime: type.preferredMIMEType ?? "image/jpeg", isVideo: false)
                 } else {
                     attached.append(try await Attachments.shared.addFile(data, name: url.lastPathComponent, mime: type?.preferredMIMEType ?? "application/octet-stream", vaultId: vault, model: model))
                 }
@@ -508,6 +583,32 @@ struct JournalBox: View {
         let loc = location
         guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !added.isEmpty || loc != nil else { return }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Pure media fast path: a single attached file/voice/photo/video with empty or short caption creates a pure media entry.
+        if !todos, added.count == 1,
+           let kind = MediaEntry.detectPureMediaKind(["type": "doc", "content": .array(added)]),
+           !words.contains("#"), !words.contains("@"), !words.hasPrefix("[]"), !words.hasPrefix("[ ]"),
+           let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
+            let target = model.replyingTo
+            let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
+            Task {
+                let ids = await model.savePureMedia(
+                    items: [(kind, added[0], cap)],
+                    vaultId: filter.vaultId,
+                    tags: filter.tagId.map { [$0] } ?? [],
+                    replyTo: reply,
+                    location: loc,
+                    toastPrefix: "Sent"
+                )
+                if !ids.isEmpty {
+                    if text == typed { text = ""; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
+                    if location == loc { location = nil }
+                    if model.replyingTo?.id == target?.id { model.replyingTo = nil }
+                    let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
+                    attached.removeAll { sent.contains($0["attrs"]?["id"]?.stringValue ?? "") }
+                }
+            }
+            return
+        }
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
         var entries = if let pasteChoice, !todos {

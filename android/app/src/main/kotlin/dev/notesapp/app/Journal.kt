@@ -302,14 +302,26 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val list = rememberLazyListState()
                 val scope = rememberCoroutineScope()
                 val groups = remember(visible) { dayGroups(visible) }
-                // Rows in the list, in order, for scrolling to an entry: a header and its entries.
-                val rowOf = remember(groups) {
+                val dayUnits = remember(groups) { groups.map { (day, items) -> day to dev.notesapp.core.MediaEntry.groupBatches(items) } }
+                // Rows in the list, in order, for scrolling to an entry: a header and its units (mapping every batched card ID too).
+                val rowOf = remember(dayUnits) {
                     val m = mutableMapOf<String, Int>()
                     var i = if (chat && all.size > visible.size) 1 else 0
-                    for (g in groups) { i++; for (it in g.second) m[it.card.id] = i++ }
+                    for (g in dayUnits) {
+                        i++
+                        for (u in g.second) {
+                            when (u) {
+                                is dev.notesapp.core.MediaEntry.StreamUnit.Single -> m[u.item.card.id] = i++
+                                is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> {
+                                    for (it in u.items) m[it.card.id] = i
+                                    i++
+                                }
+                            }
+                        }
+                    }
                     m
                 }
-                val rows = (if (chat && all.size > visible.size) 1 else 0) + groups.sumOf { 1 + it.second.size }
+                val rows = (if (chat && all.size > visible.size) 1 else 0) + dayUnits.sumOf { 1 + it.second.size }
                 // Opening the keyboard to write keeps the newest entries in view, as a chat does.
                 val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
                 LaunchedEffect(typing) { if (typing && chat && rows > 0) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) } }
@@ -380,33 +392,75 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
-                        for ((day, items) in groups) {
-                            stickyHeader(key = "day:$day:${items.first().id}") {
+                        for ((day, units) in dayUnits) {
+                            stickyHeader(key = "day:$day:${units.first().id}") {
                                 DayBadge(day, filter.sort) { if (DateKey.isKey(it)) pickDates = it }
                             }
-                            itemsIndexed(items, key = { _, it -> it.card.id }) { idx, item ->
-                                val prev = if (idx > 0) items[idx - 1] else null
-                                val mine = chatRoom && item.card.author?.id == model.accountId
-                                val grouped = item.card.author != null &&
-                                    prev?.card?.author?.id == item.card.author?.id &&
-                                    kotlin.math.abs(item.at - (prev?.at ?: 0L)) <= 5 * 60_000L
+                            itemsIndexed(units, key = { _, u ->
+                                when (u) {
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> u.item.card.id
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> u.id
+                                }
+                            }) { idx, unit ->
+                                val lead = when (unit) {
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> unit.item
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> unit.items.first()
+                                }
+                                val prev = if (idx > 0) when (val p = units[idx - 1]) {
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> p.item
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> p.items.last()
+                                } else null
+                                val mine = chatRoom && lead.card.author?.id == model.accountId
+                                val grouped = lead.card.author != null &&
+                                    prev?.card?.author?.id == lead.card.author?.id &&
+                                    kotlin.math.abs(lead.at - (prev?.at ?: 0L)) <= 5 * 60_000L
                                 Column(
                                     Modifier.fillMaxWidth(),
                                     horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    BubbleView(
-                                        item.card, bubbleWidth,
-                                        picked = item.card.id in picked,
-                                        picking = picked.isNotEmpty(),
-                                        mine = mine,
-                                        grouped = grouped,
-                                        highlighted = highlightedEntry == item.card.id,
-                                    ) {
-                                        picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                    when (unit) {
+                                        is dev.notesapp.core.MediaEntry.StreamUnit.Single -> {
+                                            val item = unit.item
+                                            if (dev.notesapp.core.MediaEntry.isPureMedia(item.card)) {
+                                                MediaBubbleView(
+                                                    item.card, bubbleWidth,
+                                                    picked = item.card.id in picked,
+                                                    picking = picked.isNotEmpty(),
+                                                    mine = mine,
+                                                    grouped = grouped,
+                                                    highlighted = highlightedEntry == item.card.id,
+                                                ) {
+                                                    picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                                }
+                                            } else {
+                                                BubbleView(
+                                                    item.card, bubbleWidth,
+                                                    picked = item.card.id in picked,
+                                                    picking = picked.isNotEmpty(),
+                                                    mine = mine,
+                                                    grouped = grouped,
+                                                    highlighted = highlightedEntry == item.card.id,
+                                                ) {
+                                                    picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                                }
+                                                EntryAttachments(item.card)
+                                            }
+                                            if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
+                                        }
+                                        is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> {
+                                            MediaBatchBubbleView(
+                                                unit.items, bubbleWidth,
+                                                picked = picked,
+                                                picking = picked.isNotEmpty(),
+                                                mine = mine,
+                                                grouped = grouped,
+                                                highlightedId = highlightedEntry,
+                                            ) { cid ->
+                                                picked = if (cid in picked) picked - cid else picked + cid
+                                            }
+                                        }
                                     }
-                                    EntryAttachments(item.card)
-                                    if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
                                 }
                             }
                         }

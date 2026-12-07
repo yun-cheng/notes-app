@@ -1044,6 +1044,64 @@ class AppModel(private val context: Context, val site: String) {
         say(if (taken == null) "Date removed" else "Date saved", undoable = true)
     }
 
+    /** Saves one or more pure media items (photo, video, audio, file) as independent pure media entries sharing a `batch` ID when multiple visual items are sent together. */
+    suspend fun savePureMedia(
+        items: List<Triple<String, kotlinx.serialization.json.JsonElement, String>>,
+        vaultId: String?,
+        tags: List<String> = emptyList(),
+        replyTo: dev.notesapp.core.CardReply? = null,
+        location: dev.notesapp.core.CardLocation? = null,
+        toastPrefix: String = "Added",
+    ): List<String> {
+        if (viewOnly) {
+            say("View only is on. Turn it off to change anything.")
+            return emptyList()
+        }
+        if (items.isEmpty()) return emptyList()
+        val targetVaultId = vaultId ?: quickNotesVault?.id
+        val visualCount = items.count { it.first == "photo" || it.first == "video" }
+        val batchId = if (visualCount > 1) java.util.UUID.randomUUID().toString().lowercase() else null
+        val group = repo.action()
+        val ids = mutableListOf<String>()
+        var photos = 0
+        var videos = 0
+        try {
+            items.forEachIndexed { index, (kind, node, caption) ->
+                val blocks = mutableListOf(node)
+                dev.notesapp.core.MediaEntry.captionParagraph(caption)?.let(blocks::add)
+                val extra = mutableMapOf<String, kotlinx.serialization.json.JsonElement>("media" to dev.notesapp.core.j(kind))
+                if (batchId != null && (kind == "photo" || kind == "video")) extra["batch"] = dev.notesapp.core.j(batchId)
+                account?.let { a -> extra["author"] = dev.notesapp.core.CardAuthor(a.id, a.name, a.picture).json }
+                if (index == 0 && replyTo != null) extra["replyTo"] = replyTo.json
+                if (location != null) extra["location"] = location.json
+                val card = repo.createNote(
+                    title = "",
+                    content = Doc.of(blocks),
+                    tags = tags,
+                    vaultId = targetVaultId,
+                    extra = kotlinx.serialization.json.JsonObject(extra),
+                    group = group,
+                )
+                ids.add(card.id)
+                if (kind == "photo") photos++ else if (kind == "video") videos++
+            }
+        } catch (e: Exception) {
+            say("Couldn't save: ${e.message}")
+        }
+        if (ids.isNotEmpty()) {
+            val label = when {
+                photos == ids.size -> "$toastPrefix ${if (ids.size == 1) "1 photo" else "${ids.size} photos"}"
+                videos == ids.size -> "$toastPrefix ${if (ids.size == 1) "1 video" else "${ids.size} videos"}"
+                photos + videos == ids.size -> "$toastPrefix ${if (ids.size == 1) "1 item" else "${ids.size} items"}"
+                else -> "$toastPrefix ${if (ids.size == 1) "1 file" else "${ids.size} files"}"
+            }
+            say(label, undoable = true)
+            caughtUp()
+            lastSaved = ids.last()
+        }
+        return ids
+    }
+
     /** Saves typed text as entries. Answers Unlock when a vault they need is locked, leaving the text to keep. */
     suspend fun save(entries: List<Entry>, opts: SaveOptions): SaveResult {
         if (viewOnly) {

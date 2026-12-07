@@ -242,6 +242,279 @@ fun BubbleView(
     }
 }
 
+/** A pure photo, video, voice or file entry rendered as a clean frameless media bubble in the stream. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MediaBubbleView(
+    card: Card,
+    maxWidth: Dp,
+    picked: Boolean = false,
+    picking: Boolean = false,
+    mine: Boolean = false,
+    grouped: Boolean = false,
+    highlighted: Boolean = false,
+    onPick: () -> Unit = {},
+) {
+    val model = LocalModel.current
+    var menu by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf<String?>(null) }
+    val kind = remember(card.id, card.updatedAt) { dev.notesapp.core.MediaEntry.mediaKind(card) ?: "file" }
+    val caption = remember(card.id, card.updatedAt) { dev.notesapp.core.MediaEntry.mediaCaption(card) }
+    val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
+    val files = remember(card.id, card.updatedAt) { Doc.files(card.content) }
+    val tint = card.color?.let { Theme.tint(it) }
+    val shape = if (mine) mineBubbleShape else bubbleShape
+    val background = when {
+        picked -> Theme.accentSoft
+        tint != null -> tint.copy(alpha = 0.16f)
+        mine -> Theme.accent.copy(alpha = 0.10f)
+        else -> Theme.surface
+    }
+    val borderColor = when {
+        picked || highlighted -> Theme.accent
+        tint != null -> tint.copy(alpha = 0.5f)
+        mine -> Theme.accent.copy(alpha = 0.28f)
+        else -> Theme.line
+    }
+    val limit = minOf(maxWidth, 360.dp)
+    Box(Modifier.widthIn(max = limit)) {
+        Column(
+            Modifier
+                .clip(shape)
+                .background(background)
+                .border(if (picked || highlighted) 2.dp else 1.dp, borderColor, shape)
+                .pointerInput(card.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press && e.buttons.isSecondaryPressed) menu = true
+                        }
+                    }
+                },
+        ) {
+            val showSender = !mine && !grouped && card.author != null && card.author?.id != model.accountId
+            if (showSender || card.replyTo != null) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (showSender) card.author?.let { SenderHeader(it) }
+                    card.replyTo?.let { ReplyQuote(it) }
+                }
+            }
+
+            if ((kind == "photo" || kind == "video") && media.isNotEmpty()) {
+                val m = media.first()
+                val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)
+                val aspect = PhotoShapes.ratios[m.id]
+                    ?: (facts?.width?.let { w -> facts.height?.takeIf { it > 0 }?.let { h -> w.toFloat() / h } })
+                    ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1.2f)
+                val clamped = aspect.coerceIn(0.55f, 2.0f)
+                val wDp = minOf(limit, (280f * clamped).coerceIn(200f, 360f).dp)
+                val hDp = (wDp.value / clamped).coerceIn(160f, 360f).dp
+                FillThumb(
+                    m, card.vaultId,
+                    Modifier.size(wDp, hDp).combinedClickable(
+                        onClick = { if (picking) onPick() else viewing = m.id },
+                        onLongClick = onPick,
+                    ),
+                    facts = facts,
+                )
+            } else if (kind == "audio" && files.isNotEmpty()) {
+                Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (picking) onPick() }, onLongClick = onPick)) {
+                    VoicePlayer(files.first(), card.vaultId, card)
+                }
+            } else if (files.isNotEmpty()) {
+                Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (picking) onPick() }, onLongClick = onPick)) {
+                    FileChip(files.first(), card.vaultId)
+                }
+            }
+
+            Column(
+                Modifier.padding(start = 12.dp, end = 12.dp, top = if (caption.isEmpty()) 4.dp else 6.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (caption.isNotEmpty()) {
+                    Text(caption, color = Theme.text, fontSize = Theme.entrySp(15f), lineHeight = Theme.entrySp(21f))
+                }
+                BubbleTags(card)
+                BubbleMeta(card, 0, 1, false, false) {}
+            }
+        }
+        EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+    }
+    viewing?.let { start ->
+        MediaViewer(media, start, card.vaultId, mapOf(start to card)) { viewing = null }
+    }
+}
+
+/**
+ * Multiple pure photo/video entries sent together in one batch, rendered as a Telegram/WhatsApp-style collage bubble
+ * in the stream while each photo remains its own independent entry.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MediaBatchBubbleView(
+    items: List<dev.notesapp.core.StreamItem>,
+    maxWidth: Dp,
+    picked: Set<String> = emptySet(),
+    picking: Boolean = false,
+    mine: Boolean = false,
+    grouped: Boolean = false,
+    highlightedId: String? = null,
+    onPick: (String) -> Unit = {},
+) {
+    val model = LocalModel.current
+    var menuCard by remember { mutableStateOf<Card?>(null) }
+    var viewing by remember { mutableStateOf<String?>(null) }
+    data class Tile(val card: Card, val media: Doc.Media, val facts: dev.notesapp.core.PhotoFacts?)
+    val entries = remember(items) {
+        items.mapNotNull { it ->
+            val m = Doc.media(it.card.content).firstOrNull() ?: return@mapNotNull null
+            Tile(it.card, m, dev.notesapp.core.PhotoMeta.mediaFactsIn(it.card, m.id))
+        }
+    }
+    val lead = entries.firstOrNull()?.card ?: return
+    val allMedia = entries.map { it.media }
+    val entryMap = entries.associate { it.media.id to it.card }
+    val allPicked = entries.all { it.card.id in picked }
+    val highlighted = entries.any { it.card.id == highlightedId }
+    val captions = entries.mapIndexedNotNull { idx, e ->
+        val c = dev.notesapp.core.MediaEntry.mediaCaption(e.card)
+        if (c.isEmpty()) null else idx to c
+    }
+    val firstCaption = captions.firstOrNull()?.second ?: ""
+    val extraCaptions = maxOf(0, captions.size - 1)
+    val visible = entries.take(6)
+    val extra = maxOf(0, entries.size - 6)
+    val tint = lead.color?.let { Theme.tint(it) }
+    val shape = if (mine) mineBubbleShape else bubbleShape
+    val background = when {
+        allPicked -> Theme.accentSoft
+        tint != null -> tint.copy(alpha = 0.16f)
+        mine -> Theme.accent.copy(alpha = 0.10f)
+        else -> Theme.surface
+    }
+    val borderColor = when {
+        allPicked || highlighted -> Theme.accent
+        tint != null -> tint.copy(alpha = 0.5f)
+        mine -> Theme.accent.copy(alpha = 0.28f)
+        else -> Theme.line
+    }
+    val width = minOf(maxWidth, 340.dp)
+
+    @Composable
+    fun CollageTile(tile: Tile, height: Dp, more: Int, modifier: Modifier) {
+        val isSel = tile.card.id in picked
+        Box(modifier.height(height)) {
+            FillThumb(
+                tile.media, tile.card.vaultId,
+                Modifier.fillMaxWidth().fillMaxHeight().combinedClickable(
+                    onClick = { if (picking) onPick(tile.card.id) else viewing = tile.media.id },
+                    onLongClick = { onPick(tile.card.id) },
+                ),
+                facts = tile.facts,
+            )
+            if (more > 0) {
+                Box(Modifier.matchParentSize().clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                    Text("+$more", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (isSel) {
+                Box(Modifier.matchParentSize().border(3.dp, Theme.accent, RoundedCornerShape(6.dp)))
+            }
+        }
+    }
+
+    Box(Modifier.width(width)) {
+        Column(
+            Modifier
+                .clip(shape)
+                .background(background)
+                .border(if (allPicked || highlighted) 2.dp else 1.dp, borderColor, shape)
+                .pointerInput(lead.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press && e.buttons.isSecondaryPressed) menuCard = lead
+                        }
+                    }
+                },
+        ) {
+            val showSender = !mine && !grouped && lead.author != null && lead.author?.id != model.accountId
+            if (showSender || lead.replyTo != null) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (showSender) lead.author?.let { SenderHeader(it) }
+                    lead.replyTo?.let { ReplyQuote(it) }
+                }
+            }
+
+            val gap = 2.dp
+            when (visible.size) {
+                2 -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    CollageTile(visible[0], 165.dp, 0, Modifier.weight(1f))
+                    CollageTile(visible[1], 165.dp, 0, Modifier.weight(1f))
+                }
+                3 -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    CollageTile(visible[0], 175.dp, 0, Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        CollageTile(visible[1], 125.dp, 0, Modifier.weight(1f))
+                        CollageTile(visible[2], 125.dp, 0, Modifier.weight(1f))
+                    }
+                }
+                4 -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        CollageTile(visible[0], 130.dp, 0, Modifier.weight(1f))
+                        CollageTile(visible[1], 130.dp, 0, Modifier.weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        CollageTile(visible[2], 130.dp, 0, Modifier.weight(1f))
+                        CollageTile(visible[3], 130.dp, 0, Modifier.weight(1f))
+                    }
+                }
+                else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        CollageTile(visible[0], 135.dp, 0, Modifier.weight(1f))
+                        CollageTile(visible[1], 135.dp, 0, Modifier.weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        val bottom = visible.drop(2)
+                        bottom.forEachIndexed { idx, t ->
+                            CollageTile(t, 105.dp, if (idx == bottom.lastIndex) extra else 0, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            Column(
+                Modifier.padding(start = 12.dp, end = 12.dp, top = if (firstCaption.isEmpty()) 4.dp else 6.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (firstCaption.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(firstCaption, color = Theme.text, fontSize = Theme.entrySp(15f), modifier = Modifier.weight(1f, fill = false))
+                        if (extraCaptions > 0) {
+                            Text(
+                                "+$extraCaptions more ${if (extraCaptions == 1) "caption" else "captions"}",
+                                color = Theme.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable {
+                                    val targetIdx = captions.getOrNull(1)?.first ?: 0
+                                    viewing = entries[targetIdx].media.id
+                                },
+                            )
+                        }
+                    }
+                }
+                BubbleTags(lead)
+                BubbleMeta(lead, 0, 1, false, false) {}
+            }
+        }
+        menuCard?.let { c -> EntryMenu(c, true, onDismiss = { menuCard = null }, revealHidden = {}, onPick = { onPick(c.id) }) }
+    }
+    viewing?.let { start ->
+        MediaViewer(allMedia, start, lead.vaultId, entryMap) { viewing = null }
+    }
+}
+
 /** Compact sender avatar + name shown on another member's entry in shared vaults or the unified stream. */
 @Composable
 private fun SenderHeader(author: CardAuthor) {

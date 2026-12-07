@@ -971,6 +971,76 @@ final class AppModel {
             return .nothing
         }
     }
+
+    /// Saves one or more pure media items (photo, video, audio, file) as independent pure media entries
+    /// sharing a `batch` ID when multiple visual items are sent together, in a single undoable action.
+    @discardableResult
+    func savePureMedia(
+        items: [(kind: String, node: JSONValue, caption: String)],
+        vaultId: String?,
+        tags: [String] = [],
+        replyTo: CardReply? = nil,
+        location: CardLocation? = nil,
+        toastPrefix: String = "Added"
+    ) async -> [String] {
+        guard !viewOnly else {
+            say("View only is on. Turn it off to change anything.")
+            return []
+        }
+        guard !items.isEmpty else { return [] }
+        let targetVaultId = vaultId ?? quickNotesVault?.id
+        let visualCount = items.filter { $0.kind == "photo" || $0.kind == "video" }.count
+        let batchId = visualCount > 1 ? UUID().uuidString.lowercased() : nil
+        let group = repo.action()
+        var ids: [String] = []
+        var photos = 0
+        var videos = 0
+        do {
+            for (index, item) in items.enumerated() {
+                var blocks: [JSONValue] = [item.node]
+                if let para = MediaEntry.captionParagraph(item.caption) {
+                    blocks.append(para)
+                }
+                var extra: [String: JSONValue] = ["media": .string(item.kind)]
+                if let batchId, item.kind == "photo" || item.kind == "video" {
+                    extra["batch"] = .string(batchId)
+                }
+                if let account {
+                    extra["author"] = CardAuthor(id: account.id, name: account.name, picture: account.picture).json
+                }
+                if index == 0, let replyTo {
+                    extra["replyTo"] = replyTo.json
+                }
+                if let location {
+                    extra["location"] = location.json
+                }
+                let card = try await repo.createNote(
+                    title: "",
+                    content: ["type": "doc", "content": .array(blocks)],
+                    tags: tags,
+                    vaultId: targetVaultId,
+                    extra: extra,
+                    group: group
+                )
+                ids.append(card.id)
+                if item.kind == "photo" { photos += 1 }
+                else if item.kind == "video" { videos += 1 }
+            }
+        } catch {
+            say("Couldn't save: \(error.localizedDescription)")
+        }
+        if !ids.isEmpty {
+            let label: String
+            if photos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 photo" : "\(ids.count) photos")" }
+            else if videos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 video" : "\(ids.count) videos")" }
+            else if photos + videos == ids.count { label = "\(toastPrefix) \(ids.count == 1 ? "1 item" : "\(ids.count) items")" }
+            else { label = "\(toastPrefix) \(ids.count == 1 ? "1 file" : "\(ids.count) files")" }
+            say(label, undoable: true)
+            await caughtUp()
+            lastSaved = ids.last
+        }
+        return ids
+    }
 }
 
 struct Toast: Equatable, Identifiable {

@@ -1,5 +1,6 @@
 import NotesKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// What's been moved to the Trash, as the web app's: its photos and files first, then entries as the journal shows
 /// them, under the day each was trashed, newest first, narrowed by the journal's filters. They can be read and copied
@@ -179,6 +180,8 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
     var mode: FilterRowMode = .links
     var leadOn = false
     var onClear: (() -> Void)? = nil
+    var onAdd: (() -> Void)? = nil
+    var addLabel: String = "Add files"
     @ViewBuilder var lead: Lead
     @ViewBuilder var row: (T, Card) -> Row
     @State private var query = ""
@@ -200,6 +203,10 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                     Text(q.isEmpty ? "" : "No \(noun.1) here have “\(q)” in them or their entries.")
                 } description: {
                     Text(q.isEmpty ? (filtered ? emptyFiltered : empty) : "")
+                } actions: {
+                    if let onAdd, q.isEmpty && !filtered {
+                        Button(addLabel, action: onAdd).buttonStyle(.borderedProminent)
+                    }
                 }
             } else {
                 ScrollViewReader { proxy in
@@ -253,6 +260,9 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
         // As the web's: a search button (or /) opens a field under the filters, narrowing the page as it's typed.
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                if let onAdd {
+                    Button(action: onAdd) { Label(addLabel, systemImage: "plus") }
+                }
                 Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
                     .keyboardShortcut("/", modifiers: [])
                 if !filter.across, let vaultId = filter.vaultId {
@@ -298,9 +308,16 @@ struct FilesPage: View {
     @Environment(AppModel.self) private var model
     @State private var filter: StreamFilter
     @State private var kind: FileKind?
+    @State private var addingFiles = false
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
+    }
+
+    private var inSpace: String? { !filter.across ? filter.vaultId : nil }
+    private var canUpload: Bool {
+        guard let vid = inSpace, let v = model.vault(vid) else { return false }
+        return !model.lockedVaults.contains(vid) && v.withheld != true && !model.viewOnly && v.canPost
     }
 
     var body: some View {
@@ -311,9 +328,9 @@ struct FilesPage: View {
         let kinds = FileKind.allCases.filter { held.contains($0) || $0 == kind }
         let days = kind.map { k in every.map { HeldDay(day: $0.day, items: $0.items.filter { FileKind.of($0.item) == k }) }.filter { !$0.items.isEmpty } } ?? every
         HeldList(title: "Files", noun: ("file", "files"), days: days, filter: $filter, filtered: filter.isFiltered || kind != nil, text: { $0.name },
-            empty: "No files yet. Attach one to an entry with the paperclip, or by dropping it in.",
+            empty: "No files yet. Attach one to an entry with the paperclip, or upload directly here.",
             emptyFiltered: kind.map { "No \($0 == .audio || $0 == .video ? "\($0.label.lowercased()) files" : $0.label.lowercased()) here. Pick All above, or take a filter off." } ?? "No files here match. Take a filter off above, or pick another.",
-            mode: .files, leadOn: kind != nil, onClear: { kind = nil }) {
+            mode: .files, leadOn: kind != nil, onClear: { kind = nil }, onAdd: canUpload ? { addingFiles = true } : nil, addLabel: "Add files") {
             if kinds.count > 1 || kind != nil {
                 PickMenuChip(title: "Type", label: kind?.label ?? "Type", isSet: kind != nil) {
                     [FilterPickItem(id: "any", label: "Any type", checked: kind == nil) { kind = nil }] +
@@ -324,6 +341,31 @@ struct FilesPage: View {
             }
         } row: { file, card in
             FileChip(file: file, vaultId: card.vaultId)
+        }
+        .fileImporter(isPresented: $addingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result, let vid = inSpace else { return }
+            Task {
+                var ready: [(kind: String, node: JSONValue, caption: String)] = []
+                for url in urls {
+                    let type = UTType(filenameExtension: url.pathExtension)
+                    let data = await Task.detached { () -> Data? in
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        return try? Data(contentsOf: url)
+                    }.value
+                    guard let data else { continue }
+                    let mime = type?.preferredMIMEType ?? "application/octet-stream"
+                    do {
+                        let node = try await Attachments.shared.addFile(data, name: url.lastPathComponent, mime: mime, vaultId: vid, model: model)
+                        ready.append((mime.hasPrefix("audio/") ? "audio" : "file", node, ""))
+                    } catch {
+                        model.say(error.localizedDescription)
+                    }
+                }
+                if !ready.isEmpty {
+                    await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                }
+            }
         }
     }
 }

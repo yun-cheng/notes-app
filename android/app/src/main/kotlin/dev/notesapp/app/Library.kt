@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.InsertDriveFile
@@ -168,6 +169,7 @@ fun <T> HeldList(
     title: String, noun: Pair<String, String>, days: List<HeldDay<T>>, filter: StreamFilter, setFilter: (StreamFilter) -> Unit, filtered: Boolean,
     text: (T) -> String, empty: String, emptyFiltered: String, openDrawer: (() -> Unit)?, id: (T) -> String,
     mode: FilterRowMode = FilterRowMode.Links, leadOn: Boolean = false, onClear: (() -> Unit)? = null,
+    onAdd: (() -> Unit)? = null, addLabel: String = "Add files",
     lead: @Composable () -> Unit = {}, row: @Composable (T, Card) -> Unit,
 ) {
     val model = LocalModel.current
@@ -185,6 +187,9 @@ fun <T> HeldList(
             barTitle, openDrawer, eye = false,
             search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
+            if (onAdd != null) {
+                androidx.compose.material3.IconButton(onClick = onAdd) { Icon(Icons.Outlined.Add, addLabel, tint = Theme.text) }
+            }
             androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
@@ -192,7 +197,12 @@ fun <T> HeldList(
         BackHandler(searching) { searching = false; query = "" }
         LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = leadOn, onClear = onClear, lead = lead)
         if (all.isEmpty()) {
-            Text(if (q.isNotEmpty()) "No ${noun.second} here have “$q” in them or their entries." else if (filtered) emptyFiltered else empty, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (q.isNotEmpty()) "No ${noun.second} here have “$q” in them or their entries." else if (filtered) emptyFiltered else empty, color = Theme.muted, textAlign = TextAlign.Center)
+                if (onAdd != null && q.isEmpty() && !filtered) {
+                    androidx.compose.material3.Button(onClick = onAdd) { Text(addLabel) }
+                }
+            }
         } else Box(Modifier.fillMaxSize()) {
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             // Each one's key in the list, the thing and its entry (a link can be in two), and its row there.
@@ -280,16 +290,46 @@ enum class FileKind(val label: String) {
 @Composable
 fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
+    val context = LocalContext.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var kind by remember { mutableStateOf<FileKind?>(null) }
+    val inSpace = if (!filter.across) filter.vaultId else null
+    val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
+    val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val vid = inSpace ?: return@rememberLauncherForActivityResult
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        model.scope.launch {
+            val ready = mutableListOf<Triple<String, kotlinx.serialization.json.JsonElement, String>>()
+            val resolver = context.contentResolver
+            for (uri in uris) {
+                runCatching {
+                    val mime = resolver.getType(uri) ?: "application/octet-stream"
+                    val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: "File"
+                    val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        resolver.openInputStream(uri)?.use { it.readBytes() }
+                    } ?: return@runCatching
+                    val node = Attachments.addFile(data, name, mime, vid, model)
+                    ready.add(Triple(if (mime.startsWith("audio/")) "audio" else "file", node, ""))
+                }.onFailure { model.say(it.message ?: "That file couldn't be added.") }
+            }
+            if (ready.isNotEmpty()) {
+                model.savePureMedia(items = ready, vaultId = vid, tags = listOfNotNull(filter.tagId))
+            }
+        }
+    }
     val every = heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
     val held = every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet()
     val kinds = FileKind.entries.filter { it in held || it == kind }
     val days = kind?.let { k -> every.map { d -> d.copy(items = d.items.filter { FileKind.of(it.first) == k }) }.filter { it.items.isNotEmpty() } } ?: every
     HeldList("Files", "file" to "files", days, filter, { filter = it }, filter.isFiltered || kind != null, { it.name },
-        "No files yet. Attach one to an entry with the paperclip, or by sharing it to the app.",
+        "No files yet. Attach one to an entry with the paperclip, or upload directly here.",
         kind?.let { "No ${if (it == FileKind.audio || it == FileKind.video) "${it.label.lowercase()} files" else it.label.lowercase()} here. Pick All above, or take a filter off." } ?: "No files here match. Take a filter off above, or pick another.",
         openDrawer, id = { it.id }, mode = FilterRowMode.Files, leadOn = kind != null, onClear = { kind = null },
+        onAdd = if (canUpload) ({ filePicker.launch(arrayOf("*/*")) }) else null, addLabel = "Add files",
         lead = {
             if (kinds.size > 1 || kind != null) {
                 PickMenuChip("Type", kind?.label ?: "Type", kind != null) {
@@ -391,6 +431,27 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
+    val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
+    val addVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris ->
+        val vid = inSpace ?: return@rememberLauncherForActivityResult
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        model.scope.launch {
+            val ready = mutableListOf<Triple<String, kotlinx.serialization.json.JsonElement, String>>()
+            for (uri in uris) {
+                val draft = readVisualUri(context, uri) ?: continue
+                runCatching {
+                    val node = if (draft.isVideo) Attachments.addVideo(draft.data, draft.name, draft.mime, vid, model)
+                    else Attachments.addPhoto(draft.data, vid, model)
+                    ready.add(Triple(if (draft.isVideo) "video" else "photo", node, ""))
+                }.onFailure { model.say(it.message ?: "That couldn't be added.") }
+            }
+            if (ready.isNotEmpty()) {
+                model.savePureMedia(items = ready, vaultId = vid, tags = listOfNotNull(filter.tagId))
+            }
+        }
+    }
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
     val days = photoDays(model, filter) { card ->
@@ -433,6 +494,13 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 }) { Text("Share") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
             } else {
+                if (canUpload) {
+                    androidx.compose.material3.IconButton(onClick = {
+                        addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    }) {
+                        Icon(Icons.Outlined.Add, "Add photos or videos", tint = Theme.text)
+                    }
+                }
                 androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                     Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search photos", tint = Theme.text)
                 }
@@ -474,13 +542,20 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
         }
         if (all.isEmpty()) {
-            Text(
-                if (q.isNotEmpty()) "No photos here have “$q” in their entries."
-                else if (favoritesOnly) "No favorited photos here yet. Star any photo from its viewer or menu."
-                else if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another."
-                else "No photos yet. Add one to an entry with the photo button.",
-                Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center,
-            )
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    if (q.isNotEmpty()) "No photos here have “$q” in their entries."
+                    else if (favoritesOnly) "No favorited photos here yet. Star any photo from its viewer or menu."
+                    else if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another."
+                    else "No photos yet. Add one to an entry with the photo button, or upload directly here.",
+                    color = Theme.muted, textAlign = TextAlign.Center,
+                )
+                if (canUpload && q.isEmpty() && !favoritesOnly && !filter.isFiltered && kind == "All") {
+                    androidx.compose.material3.Button(onClick = {
+                        addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    }) { Text("Add photos or videos") }
+                }
+            }
             return@Column
         }
         val scroll = rememberScrollState()

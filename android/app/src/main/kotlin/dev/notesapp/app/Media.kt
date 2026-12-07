@@ -834,3 +834,220 @@ fun fileIcon(mime: String?): androidx.compose.ui.graphics.vector.ImageVector {
         else -> Icons.Outlined.Description
     }
 }
+
+/** One staged photo or video waiting in the Telegram/WhatsApp-style Send Media sheet before upload. */
+data class StagedMediaDraft(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val data: ByteArray,
+    val name: String,
+    val mime: String,
+    val isVideo: Boolean,
+    val preview: android.graphics.Bitmap? = null,
+    val caption: String = "",
+)
+
+suspend fun decodePreviewBitmap(data: ByteArray): android.graphics.Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+    runCatching {
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+        val longest = maxOf(opts.outWidth, opts.outHeight)
+        var sample = 1
+        while (longest / sample > 1200) sample *= 2
+        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
+}
+
+suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri, caption: String = ""): StagedMediaDraft? {
+    val resolver = context.contentResolver
+    val mime = resolver.getType(uri) ?: return null
+    val isVideo = mime.startsWith("video/")
+    val isImage = mime.startsWith("image/") && mime != "image/svg+xml"
+    if (!isVideo && !isImage) return null
+    val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    } ?: if (isVideo) "Video.mp4" else "Photo.jpg"
+    val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        resolver.openInputStream(uri)?.use { it.readBytes() }
+    } ?: return null
+    val preview = if (isVideo) null else decodePreviewBitmap(data)
+    return StagedMediaDraft(data = data, name = name, mime = mime, isVideo = isVideo, preview = preview, caption = caption)
+}
+
+/**
+ * Telegram/WhatsApp-style Send Media dialog on Android: previews picked/pasted photos and videos with swipeable pager,
+ * thumbnail filmstrip, add/remove controls, and individual per-photo captions before sending as pure media entries.
+ */
+@Composable
+fun MediaSendSheet(
+    items: List<StagedMediaDraft>,
+    sending: Boolean,
+    progress: Pair<Int, Int>?,
+    onUpdate: (List<StagedMediaDraft>) -> Unit,
+    onSend: (List<StagedMediaDraft>) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var active by remember { mutableStateOf(0) }
+    val idx = active.coerceIn(0, maxOf(0, items.size - 1))
+    val addMore = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val added = uris.mapNotNull { readVisualUri(context, it) }
+            if (added.isNotEmpty()) {
+                onUpdate(items + added)
+                active = items.size
+            }
+        }
+    }
+
+    val videos = items.count { it.isVideo }
+    val photos = items.size - videos
+    fun plural(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
+    val title = when {
+        items.size == 1 -> if (videos == 1) "Send video" else "Send photo"
+        photos > 0 && videos > 0 -> "Send ${plural(photos, "photo")} and ${plural(videos, "video")}"
+        videos > 0 -> "Send ${plural(videos, "video")}"
+        else -> "Send ${plural(photos, "photo")}"
+    }
+    val captionedCount = items.count { it.caption.trim().isNotEmpty() }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (!sending) onCancel() },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.95f).widthIn(max = 520.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = Theme.bg,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text)
+                        if (items.size > 1 && captionedCount > 0) {
+                            Text(if (captionedCount == 1) "1 caption" else "$captionedCount captions", fontSize = 12.sp, color = Theme.muted)
+                        }
+                    }
+                    TextButton(onClick = onCancel, enabled = !sending) { Text("Cancel") }
+                }
+                HorizontalDivider(color = Theme.line)
+
+                val current = items.getOrNull(idx)
+                if (current != null) {
+                    // Preview stage
+                    Box(
+                        Modifier.fillMaxWidth().height(260.dp).background(Color.Black.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (current.isVideo) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Outlined.Movie, null, Modifier.size(44.dp), tint = Theme.muted)
+                                Text(current.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text, maxLines = 1)
+                                Text(dev.notesapp.core.PhotoInfo.fileSize(current.data.size.toLong()), fontSize = 12.sp, color = Theme.muted)
+                            }
+                        } else if (current.preview != null) {
+                            Image(current.preview.asImageBitmap(), null, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
+                        } else {
+                            Icon(Icons.Outlined.Photo, null, Modifier.size(40.dp), tint = Theme.muted)
+                        }
+                        if (items.size > 1) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous",
+                                Modifier.align(Alignment.CenterStart).padding(8.dp).size(34.dp).clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)).clickable { active = (idx - 1 + items.size) % items.size }.padding(6.dp),
+                                tint = Color.White,
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next",
+                                Modifier.align(Alignment.CenterEnd).padding(8.dp).size(34.dp).clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)).clickable { active = (idx + 1) % items.size }.padding(6.dp),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
+                    // Filmstrip + Add more
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        items.forEachIndexed { i, item ->
+                            val selected = i == idx
+                            val hasCap = item.caption.trim().isNotEmpty()
+                            Box {
+                                Box(
+                                    Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken)
+                                        .border(if (selected) 2.5.dp else 1.dp, if (selected) Theme.accent else Theme.line, RoundedCornerShape(8.dp))
+                                        .clickable { active = i },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (item.preview != null) Image(item.preview.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                    else Icon(if (item.isVideo) Icons.Outlined.Movie else Icons.Outlined.Photo, null, Modifier.size(22.dp), tint = Theme.muted)
+                                    if (hasCap) {
+                                        Box(Modifier.align(Alignment.BottomStart).padding(4.dp).size(7.dp).clip(CircleShape).background(Theme.accent))
+                                    }
+                                }
+                                if (!sending) {
+                                    Icon(
+                                        Icons.Outlined.Cancel, "Remove",
+                                        Modifier.align(Alignment.TopEnd).size(18.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f))
+                                            .clickable {
+                                                val next = items.filterIndexed { k, _ -> k != i }
+                                                if (next.isEmpty()) onCancel()
+                                                else {
+                                                    onUpdate(next)
+                                                    active = minOf(active, next.size - 1)
+                                                }
+                                            },
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                        if (!sending) {
+                            Box(
+                                Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken)
+                                    .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+                                    .clickable { addMore.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("+", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = Theme.line)
+
+                    // Caption + Send
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val placeholder = if (items.size == 1) "Add a caption…" else "Caption for ${if (current.isVideo) "video" else "photo"} ${idx + 1} of ${items.size}…"
+                        OutlinedTextField(
+                            value = current.caption,
+                            onValueChange = { cap ->
+                                onUpdate(items.mapIndexed { k, it -> if (k == idx) it.copy(caption = cap) else it })
+                            },
+                            placeholder = { Text(placeholder, maxLines = 1) },
+                            enabled = !sending,
+                            maxLines = 4,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { if (!sending && items.isNotEmpty()) onSend(items) },
+                            enabled = !sending && items.isNotEmpty(),
+                        ) {
+                            Text(progress?.let { "${it.first}/${it.second}" } ?: if (sending) "Sending…" else "Send")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

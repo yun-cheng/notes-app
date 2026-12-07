@@ -2,6 +2,7 @@ import AVKit
 import CryptoKit
 import ImageIO
 import NotesKit
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1227,6 +1228,243 @@ struct MediaPage: View {
             }
         }
         .onDisappear { player?.pause() }
+    }
+}
+
+/// One staged photo or video waiting in the Telegram/WhatsApp-style Send Media sheet before upload.
+struct StagedMediaDraft: Identifiable {
+    let id = UUID()
+    let data: Data
+    let name: String
+    let mime: String
+    let isVideo: Bool
+    var preview: PlatformImage?
+    var caption: String = ""
+
+    static func make(data: Data, name: String, mime: String, isVideo: Bool, caption: String = "") -> StagedMediaDraft {
+        let preview: PlatformImage? = isVideo ? nil : PlatformImage(data: data)
+        return StagedMediaDraft(data: data, name: name, mime: mime, isVideo: isVideo, preview: preview, caption: caption)
+    }
+}
+
+/// Telegram/WhatsApp-style Send Media sheet: previews picked/pasted/dropped photos and videos, supports individual
+/// per-photo captions (with item 0 seeded from the box's short caption), filmstrip navigation, add/remove controls,
+/// and sends as pure media entries sharing a batch ID when multiple.
+struct MediaSendSheet: View {
+    @Binding var items: [StagedMediaDraft]
+    let sending: Bool
+    let progress: (done: Int, total: Int)?
+    let onSend: ([StagedMediaDraft]) -> Void
+    let onCancel: () -> Void
+
+    @State private var active = 0
+    @State private var addingMore = false
+    @State private var extraPicking: [PhotosPickerItem] = []
+    @FocusState private var captionFocused: Bool
+
+    private var currentIndex: Int { min(active, max(0, items.count - 1)) }
+
+    private var titleText: String {
+        let videos = items.filter(\.isVideo).count
+        let photos = items.count - videos
+        func plural(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
+        if items.count == 1 { return videos == 1 ? "Send video" : "Send photo" }
+        if photos > 0 && videos > 0 { return "Send \(plural(photos, "photo")) and \(plural(videos, "video"))" }
+        return videos > 0 ? "Send \(plural(videos, "video"))" : "Send \(plural(photos, "photo"))"
+    }
+
+    var body: some View {
+        let idx = currentIndex
+        let captionedCount = items.filter { !$0.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(titleText).font(.headline)
+                    if items.count > 1 && captionedCount > 0 {
+                        Text(captionedCount == 1 ? "1 caption" : "\(captionedCount) captions")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                }
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(sending)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            Divider()
+
+            if items.indices.contains(idx) {
+                let current = items[idx]
+                // Stage
+                ZStack {
+                    Color.black.opacity(0.08)
+                    if current.isVideo {
+                        VStack(spacing: 8) {
+                            Image(systemName: "film").font(.system(size: 40)).foregroundStyle(Theme.muted)
+                            Text(current.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                            Text(PhotoInfo.fileSize(Int64(current.data.count))).font(.caption).foregroundStyle(Theme.muted)
+                        }
+                        .padding(20)
+                    } else if let img = current.preview {
+                        Image(platform: img).resizable().scaledToFit().padding(8)
+                    } else {
+                        VStack(spacing: 6) {
+                            Image(systemName: "photo").font(.system(size: 36)).foregroundStyle(Theme.muted)
+                            Text(current.name).font(.caption).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    if items.count > 1 {
+                        HStack {
+                            Button { active = (idx - 1 + items.count) % items.count } label: {
+                                Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                                    .frame(width: 32, height: 32).background(Circle().fill(.black.opacity(0.55))).foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                            Button { active = (idx + 1) % items.count } label: {
+                                Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
+                                    .frame(width: 32, height: 32).background(Circle().fill(.black.opacity(0.55))).foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 220, maxHeight: 340)
+                .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
+                    guard items.count > 1, !sending, abs(v.translation.width) > abs(v.translation.height), abs(v.translation.width) > 50 else { return }
+                    active = (idx + (v.translation.width < 0 ? 1 : -1) + items.count) % items.count
+                })
+
+                // Filmstrip + Add more
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                            let selected = i == idx
+                            let hasCap = !item.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ZStack(alignment: .topTrailing) {
+                                Button { active = i } label: {
+                                    ZStack {
+                                        Theme.sunken
+                                        if let img = item.preview {
+                                            Image(platform: img).resizable().scaledToFill()
+                                        } else {
+                                            Image(systemName: item.isVideo ? "film" : "photo").foregroundStyle(Theme.muted)
+                                        }
+                                    }
+                                    .frame(width: 54, height: 54)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Theme.accent : Theme.line, lineWidth: selected ? 2.5 : 1))
+                                    .overlay(alignment: .bottomLeading) {
+                                        if hasCap {
+                                            Circle().fill(Theme.accent).frame(width: 7, height: 7).padding(4)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                if !sending {
+                                    Button {
+                                        items.remove(at: i)
+                                        if items.isEmpty { onCancel() }
+                                        else { active = min(active, items.count - 1) }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(.white, .black.opacity(0.65))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .offset(x: 4, y: -4)
+                                }
+                            }
+                        }
+                        if !sending {
+                            Button { addingMore = true } label: {
+                                VStack(spacing: 2) {
+                                    Image(systemName: "plus").font(.body.weight(.semibold))
+                                }
+                                .frame(width: 54, height: 54)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sunken))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [4])))
+                                .foregroundStyle(Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Add more photos or videos")
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                }
+
+                Divider()
+
+                // Caption + Send bar
+                HStack(alignment: .bottom, spacing: 8) {
+                    let placeholder = items.count == 1 ? "Add a caption…" : "Caption for \(current.isVideo ? "video" : "photo") \(idx + 1) of \(items.count)…"
+                    TextField(placeholder, text: Binding(
+                        get: { items.indices.contains(idx) ? items[idx].caption : "" },
+                        set: { if items.indices.contains(idx) { items[idx].caption = $0 } }
+                    ), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...4)
+                        .focused($captionFocused)
+                        .disabled(sending)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.sunken))
+                        #if os(macOS)
+                        .onKeyPress(.return, phases: .down) { press in
+                            if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                                if items.indices.contains(idx) { items[idx].caption += "\n" }
+                                return .handled
+                            }
+                            if !sending && !items.isEmpty { onSend(items) }
+                            return .handled
+                        }
+                        #endif
+
+                    Button {
+                        if !sending && !items.isEmpty { onSend(items) }
+                    } label: {
+                        if let p = progress {
+                            Text("\(p.done)/\(p.total)").font(.subheadline.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                        } else {
+                            Text(sending ? "Sending…" : "Send").font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(sending || items.isEmpty)
+                }
+                .padding(14)
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 460, idealWidth: 520)
+        #endif
+        .background(Theme.bg)
+        .photosPicker(isPresented: $addingMore, selection: $extraPicking, matching: .any(of: [.images, .videos]))
+        .onChange(of: extraPicking) { _, picked in
+            guard !picked.isEmpty else { return }
+            extraPicking = []
+            Task {
+                for item in picked {
+                    guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                    let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+                    let type = item.supportedContentTypes.first { $0.conforms(to: isVideo ? .movie : .image) }
+                    let ext = type?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")
+                    let mime = type?.preferredMIMEType ?? (isVideo ? "video/quicktime" : "image/jpeg")
+                    let draft = StagedMediaDraft.make(data: data, name: isVideo ? "Video.\(ext)" : "Photo.\(ext)", mime: mime, isVideo: isVideo)
+                    items.append(draft)
+                }
+            }
+        }
+        .onAppear {
+            #if os(macOS)
+            captionFocused = true
+            #endif
+        }
     }
 }
 

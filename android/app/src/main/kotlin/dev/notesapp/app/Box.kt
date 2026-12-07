@@ -143,11 +143,89 @@ fun JournalBox(filter: StreamFilter) {
     var focused by remember { mutableStateOf(false) }
     val attached = remember { mutableStateListOf<JsonElement>() }
     val focus = remember { FocusRequester() }
-    val pickers = rememberAttachmentPickers(targetVault) { attached.add(it) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var stagedMedia by remember { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
+    var sendingStaged by remember { mutableStateOf(false) }
+    var sendProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var recordNow by remember { mutableStateOf(0) }
     val recording = remember { VoiceRecording() }
     var location by remember(draftKey) { mutableStateOf<CardLocation?>(null) }
     val locator = rememberLocationRequester { location = it }
+    val pickers = rememberAttachmentPickers(targetVault) { attached.add(it) }
+
+    fun shortCaptionForSheet(): String? {
+        if (todos || attached.isNotEmpty()) return null
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        if ("#" in trimmed || "@" in trimmed || trimmed.startsWith("[]") || trimmed.startsWith("[ ]")) return null
+        return Drafts.doc(trimmed)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
+    }
+
+    val stageVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val cap = shortCaptionForSheet()
+        if (cap == null && stagedMedia.isEmpty()) {
+            uris.forEach(pickers.addUri)
+            return@rememberLauncherForActivityResult
+        }
+        model.scope.launch {
+            val added = uris.mapIndexedNotNull { i, uri ->
+                readVisualUri(context, uri, if (stagedMedia.isEmpty() && i == 0) (cap ?: "") else "")
+            }
+            if (added.isNotEmpty()) stagedMedia = stagedMedia + added
+        }
+    }
+
+    fun pickPhotos() {
+        if (stagedMedia.isNotEmpty() || shortCaptionForSheet() != null) {
+            stageVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        } else {
+            pickers.photos()
+        }
+    }
+
+    fun sendStagedMedia(drafts: List<StagedMediaDraft>) {
+        if (drafts.isEmpty() || sendingStaged) return
+        sendingStaged = true
+        sendProgress = 0 to drafts.size
+        val target = model.replyingTo
+        val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+        val loc = location
+        model.scope.launch {
+            try {
+                val ready = mutableListOf<Triple<String, JsonElement, String>>()
+                drafts.forEachIndexed { i, d ->
+                    runCatching {
+                        val node = if (d.isVideo) Attachments.addVideo(d.data, d.name, d.mime, targetVault, model)
+                        else Attachments.addPhoto(d.data, targetVault, model)
+                        ready.add(Triple(if (d.isVideo) "video" else "photo", node, d.caption))
+                    }.onFailure { model.say(it.message ?: "That couldn't be added.") }
+                    sendProgress = (i + 1) to drafts.size
+                }
+                if (ready.isNotEmpty()) {
+                    val ids = model.savePureMedia(
+                        items = ready,
+                        vaultId = filter.vaultId,
+                        tags = listOfNotNull(filter.tagId),
+                        replyTo = reply,
+                        location = loc,
+                        toastPrefix = "Sent",
+                    )
+                    if (ids.isNotEmpty()) {
+                        previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null)
+                        if (location == loc) location = null
+                        if (model.replyingTo?.id == target?.id) model.replyingTo = null
+                        stagedMedia = emptyList()
+                    }
+                }
+            } finally {
+                sendingStaged = false
+                sendProgress = null
+            }
+        }
+    }
     // Gone from the page while recording: thrown away, as on the web.
     DisposableEffect(Unit) { onDispose { recording.finish(false) } }
 
@@ -216,6 +294,34 @@ fun JournalBox(filter: StreamFilter) {
         val added = Transcriber.fill(attached.toList())
         val loc = location
         if (typed.isBlank() && added.isEmpty() && loc == null) return
+        val wordsTrim = typed.trim()
+        // Pure media fast path for a single voice message / file / photo / video with empty or short caption.
+        if (!todos && added.size == 1 && !wordsTrim.contains("#") && !wordsTrim.contains("@") && !wordsTrim.startsWith("[]") && !wordsTrim.startsWith("[ ]")) {
+            val kind = dev.notesapp.core.MediaEntry.detectPureMediaKind(Doc.of(added))
+            val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
+            if (kind != null && cap != null) {
+                val target = model.replyingTo
+                val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+                model.scope.launch {
+                    val ids = model.savePureMedia(
+                        items = listOf(Triple(kind, added[0], cap)),
+                        vaultId = filter.vaultId,
+                        tags = listOfNotNull(filter.tagId),
+                        replyTo = reply,
+                        location = loc,
+                        toastPrefix = "Sent",
+                    )
+                    if (ids.isNotEmpty()) {
+                        if (textState.text.toString() == typed) { previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null) }
+                        if (location == loc) location = null
+                        if (model.replyingTo?.id == target?.id) model.replyingTo = null
+                        val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
+                        attached.removeAll { it["attrs"]["id"].str in sent }
+                    }
+                }
+                return
+            }
+        }
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
         var entries = if (pasteChoice != null && !todos) {
@@ -285,7 +391,7 @@ fun JournalBox(filter: StreamFilter) {
             setText(next)
             Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
             when (item.id) {
-                "photo" -> pickers.photos()
+                "photo" -> pickPhotos()
                 "file" -> pickers.files()
                 "voice" -> recordNow++
                 "location" -> locator.request()
@@ -372,7 +478,7 @@ fun JournalBox(filter: StreamFilter) {
                     DropdownMenuItem(
                         text = { Text("Photo or video") },
                         leadingIcon = { Icon(Icons.Outlined.Photo, null, tint = Theme.muted) },
-                        onClick = { plusOpen = false; pickers.photos() },
+                        onClick = { plusOpen = false; pickPhotos() },
                     )
                     DropdownMenuItem(
                         text = { Text("Attach a file") },
@@ -397,7 +503,16 @@ fun JournalBox(filter: StreamFilter) {
                         transferable.consume { item ->
                             val uri = item.uri
                             if (uri != null) {
-                                pickers.addUri(uri)
+                                val cap = shortCaptionForSheet()
+                                if (cap != null || stagedMedia.isNotEmpty()) {
+                                    model.scope.launch {
+                                        val draft = readVisualUri(context, uri, if (stagedMedia.isEmpty()) (cap ?: "") else "")
+                                        if (draft != null) stagedMedia = stagedMedia + draft
+                                        else pickers.addUri(uri)
+                                    }
+                                } else {
+                                    pickers.addUri(uri)
+                                }
                                 return@consume true
                             }
                             val html = item.htmlText
@@ -436,6 +551,16 @@ fun JournalBox(filter: StreamFilter) {
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
             }
+        }
+        if (stagedMedia.isNotEmpty()) {
+            MediaSendSheet(
+                items = stagedMedia,
+                sending = sendingStaged,
+                progress = sendProgress,
+                onUpdate = { stagedMedia = it },
+                onSend = { sendStagedMedia(it) },
+                onCancel = { if (!sendingStaged) stagedMedia = emptyList() },
+            )
         }
     }
     }

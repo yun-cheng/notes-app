@@ -230,28 +230,63 @@ struct JournalView: View {
                                     .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
                             }
                             ForEach(groups(visible), id: \.day) { group in
+                                let units = MediaEntry.groupBatches(group.items)
                                 Section {
-                                    ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
-                                        let prev = idx > 0 ? group.items[idx - 1] : nil
-                                        let mine = chatRoom && item.card.author?.id == model.accountId
-                                        let grouped = isGrouped(item, after: prev)
-                                        PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? visible.map(\.card.id) : nil) }) {
-                                            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-                                                BubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
-                                                EntryAttachments(card: item.card).streamPlace(item.card.id, part: "files")
-                                                if item.card.isStack, model.openStacks.contains(item.card.id) {
-                                                    StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
+                                    ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
+                                        let lead: StreamItem = {
+                                            switch unit {
+                                            case .single(let it): it
+                                            case .batch(_, let its): its[0]
+                                            }
+                                        }()
+                                        let prev: StreamItem? = idx > 0 ? {
+                                            switch units[idx - 1] {
+                                            case .single(let it): it
+                                            case .batch(_, let its): its.last
+                                            }
+                                        }() : nil
+                                        let mine = chatRoom && lead.card.author?.id == model.accountId
+                                        let grouped = isGrouped(lead, after: prev)
+                                        switch unit {
+                                        case .single(let item):
+                                            PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? visible.map(\.card.id) : nil) }) {
+                                                VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                                                    if MediaEntry.isPureMedia(item.card) {
+                                                        MediaBubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
+                                                    } else {
+                                                        BubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
+                                                        EntryAttachments(card: item.card).streamPlace(item.card.id, part: "files")
+                                                    }
+                                                    if item.card.isStack, model.openStacks.contains(item.card.id) {
+                                                        StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
+                                                    }
                                                 }
                                             }
+                                                .padding(.top, grouped ? -4 : 0)
+                                                .streamPlace(item.card.id)
+                                                .overlay(alignment: .leading) {
+                                                    if focusedEntry == item.card.id {
+                                                        RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3).offset(x: -8)
+                                                    }
+                                                }
+                                                .id(item.card.id)
+                                        case .batch(_, let batchItems):
+                                            let batchIds = batchItems.map(\.card.id)
+                                            let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
+                                            PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: { _ in
+                                                if allBatchPicked { picked.subtract(batchIds) } else { picked.formUnion(batchIds) }
+                                            }) {
+                                                MediaBatchBubbleView(
+                                                    items: batchItems, mine: mine, grouped: grouped, chatRoom: chatRoom,
+                                                    highlightedId: highlightedEntry, picked: picked,
+                                                    onPick: { cid in clickPick(cid, range: nil) },
+                                                    picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
+                                                )
+                                            }
+                                                .padding(.top, grouped ? -4 : 0)
+                                                .streamPlace(lead.card.id)
+                                                .id(lead.card.id)
                                         }
-                                            .padding(.top, grouped ? -4 : 0)
-                                            .streamPlace(item.card.id)
-                                            .overlay(alignment: .leading) {
-                                                if focusedEntry == item.card.id {
-                                                    RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3).offset(x: -8)
-                                                }
-                                            }
-                                            .id(item.card.id)
                                     }
                                 } header: {
                                     DayBadge(day: group.day, sort: filter.sort) { day in

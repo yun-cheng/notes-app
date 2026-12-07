@@ -1,5 +1,7 @@
 import NotesKit
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// What entries hold, for the Photos, Links and Files pages, as the web's `entryDays`: the journal's entries the filter
 /// leaves, newest first, by the day each was written; each thing in an entry's pages once, and with `once`, a thing in
@@ -230,12 +232,18 @@ struct PhotosPage: View {
     @State private var canvasTop: CGFloat = 0
     @State private var query = ""
     @State private var searching = false
+    @State private var addingMedia = false
+    @State private var addingPicked: [PhotosPickerItem] = []
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
     }
 
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
+    private var canUpload: Bool {
+        guard let vid = inSpace, let v = model.vault(vid) else { return false }
+        return !model.lockedVaults.contains(vid) && v.withheld != true && !model.viewOnly && v.canPost
+    }
 
     struct Item: Identifiable, Hashable {
         var media: Doc.Media
@@ -304,11 +312,19 @@ struct PhotosPage: View {
             }
             if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
             if all.isEmpty {
-                ContentUnavailableView(
-                    !q.isEmpty ? "No photos here have “\(q)”" : (filter.isFiltered || kind != .all ? "No photos here match" : "No photos yet"),
-                    systemImage: "photo",
-                    description: Text(!q.isEmpty ? "Try other words." : (filter.isFiltered || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button, or paste or drop it in."))
-                )
+                ContentUnavailableView {
+                    Label(
+                        !q.isEmpty ? "No photos here have “\(q)”" : (favoritesOnly ? "No favorited photos here yet" : (filter.isFiltered || kind != .all ? "No photos here match" : "No photos yet")),
+                        systemImage: "photo"
+                    )
+                } description: {
+                    Text(!q.isEmpty ? "Try other words." : (favoritesOnly ? "Star any photo from its viewer or menu." : (filter.isFiltered || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button, or upload directly here.")))
+                } actions: {
+                    if canUpload && q.isEmpty && !filter.isFiltered && kind == .all && !favoritesOnly {
+                        Button("Add photos or videos") { addingMedia = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
@@ -401,6 +417,9 @@ struct PhotosPage: View {
                     }
                     Button("Done") { picked = [] }
                 } else {
+                    if canUpload {
+                        Button { addingMedia = true } label: { Label("Add photos or videos", systemImage: "plus") }
+                    }
                     Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
                         .keyboardShortcut("/", modifiers: [])
                     if let vaultId = inSpace {
@@ -411,6 +430,68 @@ struct PhotosPage: View {
             }
         }
         .placesPhoneTail()
+        .photosPicker(isPresented: $addingMedia, selection: $addingPicked, matching: .any(of: [.images, .videos]))
+        .onChange(of: addingPicked) { _, items in
+            guard !items.isEmpty, let vid = inSpace else { return }
+            addingPicked = []
+            Task {
+                var ready: [(kind: String, node: JSONValue, caption: String)] = []
+                for item in items {
+                    guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                    let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+                    let type = item.supportedContentTypes.first { $0.conforms(to: isVideo ? .movie : .image) }
+                    do {
+                        if isVideo {
+                            let ext = type?.preferredFilenameExtension ?? "mov"
+                            let mime = type?.preferredMIMEType ?? "video/quicktime"
+                            let node = try await Attachments.shared.addVideo(data, name: "Video.\(ext)", mime: mime, vaultId: vid, model: model)
+                            ready.append(("video", node, ""))
+                        } else {
+                            let node = try await Attachments.shared.addPhoto(data, vaultId: vid, model: model)
+                            ready.append(("photo", node, ""))
+                        }
+                    } catch {
+                        model.say(error.localizedDescription)
+                    }
+                }
+                if !ready.isEmpty {
+                    await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard canUpload, let vid = inSpace, !urls.isEmpty else { return false }
+            Task {
+                var ready: [(kind: String, node: JSONValue, caption: String)] = []
+                for url in urls {
+                    let type = UTType(filenameExtension: url.pathExtension)
+                    let isVideo = type?.conforms(to: .movie) == true
+                    let isImage = type?.conforms(to: .image) == true && type?.conforms(to: .svg) != true
+                    guard isVideo || isImage else { continue }
+                    let data = await Task.detached { () -> Data? in
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        return try? Data(contentsOf: url)
+                    }.value
+                    guard let data else { continue }
+                    do {
+                        if isVideo {
+                            let node = try await Attachments.shared.addVideo(data, name: url.lastPathComponent, mime: type?.preferredMIMEType ?? "video/mp4", vaultId: vid, model: model)
+                            ready.append(("video", node, ""))
+                        } else {
+                            let node = try await Attachments.shared.addPhoto(data, vaultId: vid, model: model)
+                            ready.append(("photo", node, ""))
+                        }
+                    } catch {
+                        model.say(error.localizedDescription)
+                    }
+                }
+                if !ready.isEmpty {
+                    await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                }
+            }
+            return true
+        }
         .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
         .onChange(of: viewing) { _, start in
             guard let start else { return }

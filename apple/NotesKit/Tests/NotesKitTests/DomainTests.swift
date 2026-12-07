@@ -662,5 +662,9 @@ import Testing
         let hits = PhotoVision.semanticMatches(query: seaside, vectors: ["p-ocean": ocean, "p-office": office])
         #expect(hits["p-ocean"] != nil)
         #expect(hits["p-office"] == nil)
+
+        #expect(VaultPin.foundWithin("") == nil)
+        #expect(VaultPin.foundWithin("1234") == "under a minute")
+        #expect(VaultPin.foundWithin("correct-horse-battery-staple") == nil)
     }
 }

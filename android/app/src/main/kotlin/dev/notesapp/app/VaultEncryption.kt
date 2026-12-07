@@ -155,6 +155,19 @@ class VaultEncryption(private val model: AppModel) {
         save(vault, VaultChanges(pin = hashPin(pin), encryption = jobj("version" to j(1), "member" to member)))
     }
 
+    /** Recovers an owner's encrypted vault with its recovery key, wraps its key under a new PIN, and opens it. */
+    suspend fun recover(vault: Vault, recoveryKey: String, newPin: String): Boolean {
+        val encryption = vault.encryption ?: return false
+        if (VaultKeys.isMemberCopy(encryption)) return false
+        val key = withContext(Dispatchers.Default) { VaultCrypto.unlock(encryption, recoveryKey) } ?: return false
+        val next = withContext(Dispatchers.Default) { VaultKeys.changePin(encryption, key, newPin) }
+        val hashed = hashPin(newPin)
+        save(vault, VaultChanges(pin = hashed, encryption = next))
+        repo.keyring.set(vault.id, key)
+        model.openVault(vault.id)
+        return true
+    }
+
     /**
      * The owner lets someone in: the vault key sealed to the public key they asked with. `pin` opens the key here if
      * it isn't open. Null if that PIN is wrong.

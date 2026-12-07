@@ -109,6 +109,19 @@ struct VaultEncryption {
         try await save(vault, VaultChanges(pin: .some(VaultPin.hash(pin)), encryption: .some(["version": 1, "member": member])))
     }
 
+    /// Recovers an owner's encrypted vault with its recovery key, wraps its key under a new PIN, and opens it.
+    func recover(_ vault: Vault, recoveryKey: String, newPin: String) async throws -> Bool {
+        guard let encryption = vault.encryption, !VaultKeys.isMemberCopy(encryption) else { return false }
+        let unlocked = await Task.detached { VaultCrypto.unlock(encryption: encryption, recoveryKey: recoveryKey) }.value
+        guard let key = unlocked else { return false }
+        let next = try await Task.detached { try VaultKeys.changePin(encryption, key: key, newPin: newPin) }.value
+        let hashed = await Task.detached { VaultPin.hash(newPin) }.value
+        try await save(vault, VaultChanges(pin: .some(hashed), encryption: .some(next)))
+        repo.keyring.set(vault.id, key: key)
+        await model.open(vault.id)
+        return true
+    }
+
     /// The owner lets someone in: the vault key sealed to the public key they asked with. `pin` opens the key here if
     /// it isn't open. Nil if that PIN is wrong.
     func letIn(_ vault: Vault, userId: String, publicKey: String, pin: String?) async throws -> VaultPeople? {

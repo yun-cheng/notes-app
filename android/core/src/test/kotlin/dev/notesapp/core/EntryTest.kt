@@ -245,5 +245,9 @@ class StackOrderTest {
         val hits = PhotoVision.semanticMatches(seaside, mapOf("p-ocean" to ocean, "p-office" to office))
         assertTrue("p-ocean" in hits)
         assertTrue("p-office" !in hits)
+
+        assertNull(VaultPin.foundWithin(""))
+        assertEquals("under a minute", VaultPin.foundWithin("1234"))
+        assertNull(VaultPin.foundWithin("correct-horse-battery-staple"))
     }
 }

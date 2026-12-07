@@ -98,6 +98,27 @@ object VaultPin {
         val salt = VaultCrypto.random(16)
         return jobj("salt" to j(b64(salt)), "hash" to j(b64(pbkdf2(pin, salt, 300_000))), "iterations" to j(300_000L))
     }
+
+    /** How soon someone with a copy of the server's data could try every PIN like this one offline (`pinFoundWithin`). */
+    fun foundWithin(pin: String): String? {
+        if (pin.isEmpty()) return null
+        val kinds = when {
+            pin.all { it in '0'..'9' } -> 10.0
+            pin.all { it in 'a'..'z' } -> 26.0
+            pin.all { it in 'a'..'z' || it in 'A'..'Z' } -> 52.0
+            pin.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } -> 62.0
+            else -> 95.0
+        }
+        val seconds = Math.pow(kinds, pin.codePointCount(0, pin.length).toDouble()) / 10_000.0
+        val spans = listOf(
+            60.0 to "under a minute",
+            3_600.0 to "under an hour",
+            86_400.0 to "under a day",
+            30.0 * 86_400.0 to "under a month",
+            365.0 * 86_400.0 to "under a year",
+        )
+        return spans.firstOrNull { seconds < it.first }?.second
+    }
 }
 
 /** Making and sharing encrypted vaults' keys, as the web app's `crypto/vaultKeys.ts`, byte for byte. */

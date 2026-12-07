@@ -41,4 +41,25 @@ public enum VaultPin {
     public static func unlock(encryption: JSONValue, pin: String, vaultId: String = "") -> SymmetricKey? {
         VaultKeys.unlock(encryption, pin: pin, vaultId: vaultId)
     }
+
+    /// How soon someone with a copy of the server's data could try every PIN like this one offline (`pinFoundWithin`).
+    /// Nil when it would take years, or when empty.
+    public static func foundWithin(_ pin: String) -> String? {
+        guard !pin.isEmpty else { return nil }
+        let kinds: Double
+        if pin.allSatisfy({ $0.isASCII && $0.isNumber }) { kinds = 10 }
+        else if pin.allSatisfy({ $0.isASCII && $0.isLowercase }) { kinds = 26 }
+        else if pin.allSatisfy({ $0.isASCII && $0.isLetter }) { kinds = 52 }
+        else if pin.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) { kinds = 62 }
+        else { kinds = 95 }
+        let seconds = pow(kinds, Double(pin.count)) / 10_000.0
+        let spans: [(Double, String)] = [
+            (60, "under a minute"),
+            (60 * 60, "under an hour"),
+            (24 * 60 * 60, "under a day"),
+            (30 * 24 * 60 * 60, "under a month"),
+            (365 * 24 * 60 * 60, "under a year"),
+        ]
+        return spans.first { seconds < $0.0 }?.1
+    }
 }

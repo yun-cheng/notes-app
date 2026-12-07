@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
@@ -72,62 +73,241 @@ import dev.notesapp.core.isNull
 import dev.notesapp.core.str
 import kotlinx.coroutines.launch
 
-/** Opens a private vault with its PIN, or with its recovery key if the PIN is forgotten. */
+private enum class UnlockStep { Pin, Key, NewPin }
+private data class UnlockSaid(val id: Int, val text: String, val alert: Boolean = false)
+
+/**
+ * A vault locked by a PIN, shown as a chat stream + writing box matching the web's `LockedVault`:
+ * one entry says it's locked and to type its PIN below; the PIN goes in the usual composer dock as dots,
+ * whose `+` is a lock menu (Use fingerprint, Forgot PIN?, or Use my PIN while recovering) with no mic.
+ */
 @Composable
 fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
     val model = LocalModel.current
-    var pin by remember { mutableStateOf("") }
-    var useRecoveryKey by remember { mutableStateOf(false) }
-    var working by remember { mutableStateOf(false) }
-    /** What went wrong with the last try, in the web's words. */
-    var problem by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-    // The fingerprint is on for this vault here: it's asked for as the vault shows.
+    var step by remember(vault.id) { mutableStateOf(UnlockStep.Pin) }
+    var value by remember(vault.id) { mutableStateOf("") }
+    var recoveryKey by remember(vault.id) { mutableStateOf("") }
+    var working by remember(vault.id) { mutableStateOf(false) }
+    var nextId by remember(vault.id) { mutableStateOf(0) }
+    var said by remember(vault.id) { mutableStateOf<List<UnlockSaid>>(emptyList()) }
+    var menuOpen by remember(vault.id) { mutableStateOf(false) }
     var deviceOn by remember(vault.id) { mutableStateOf(DeviceUnlock.isOn(context, model.accountId, vault.id)) }
-    var deviceFailed by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    val isMember = vault.isEncrypted && vault.isMemberCopy
+    val hasMenuOptions = step != UnlockStep.Pin || deviceOn || vault.isEncrypted
+    val weakWarning = if (step == UnlockStep.NewPin && !isMember) VaultPin.foundWithin(value) else null
+
+    fun append(vararg texts: String, alert: Boolean = false) {
+        val added = texts.map { t -> UnlockSaid(++nextId, t, alert) }
+        said = said + added
+    }
+
+    fun ask(next: UnlockStep, vararg texts: String, alert: Boolean = false) {
+        step = next
+        value = ""
+        append(*texts, alert = alert)
+    }
+
     fun useDevice() {
         val activity = context.fragmentActivity() ?: return
         if (working) return
         working = true
-        deviceFailed = false
         model.scope.launch {
             val opened = model.unlockWithDevice(activity, vault)
             working = false
-            deviceFailed = !opened
-            if (!opened) deviceOn = DeviceUnlock.isOn(context, model.accountId, vault.id)
+            if (!opened) {
+                deviceOn = DeviceUnlock.isOn(context, model.accountId, vault.id)
+                append("Fingerprint didn't work. Use your PIN.", alert = true)
+            }
         }
     }
-    LaunchedEffect(vault.id) { if (deviceOn) useDevice() }
-    fun unlock() {
-        if (pin.isEmpty() || working) return
+
+    fun startForgot() {
+        menuOpen = false
+        recoveryKey = ""
+        if (isMember) {
+            ask(
+                UnlockStep.NewPin,
+                "Your PIN held your copy of its key. With a new one, you ask its owner again, and see nothing in it until they let you in once more.",
+                "Type a new PIN below.",
+            )
+        } else {
+            ask(UnlockStep.Key, "Type your recovery key below: the one shown when this space was encrypted.")
+        }
+    }
+
+    fun submit() {
+        val typed = if (step == UnlockStep.Key) value.trim() else value
+        if (typed.isEmpty() || working) return
+        if (step == UnlockStep.Key) {
+            recoveryKey = typed
+            ask(UnlockStep.NewPin, "Now type a new PIN for it below.")
+            return
+        }
+        if (step == UnlockStep.NewPin && typed.length < VaultPin.MIN_LENGTH) {
+            ask(UnlockStep.NewPin, "Use at least ${VaultPin.MIN_LENGTH} characters for the new PIN.", alert = true)
+            return
+        }
         working = true
-        problem = null
-        val entered = pin
-        val recovery = useRecoveryKey
+        val currentStep = step
+        val keySnapshot = recoveryKey
         model.scope.launch {
-            // A PIN counts toward the wait after five wrong ones; a recovery key doesn't, as on the web.
-            val result = if (recovery) (if (model.unlock(vault, entered, true)) PinResult.Ok else PinResult.Wrong) else model.unlockWithPin(vault, entered)
-            working = false
-            problem = if (recovery && result == PinResult.Wrong) "That recovery key isn't right." else result.problem
-            if (result == PinResult.Ok) pin = ""
+            try {
+                when {
+                    currentStep == UnlockStep.Pin -> {
+                        val result = model.unlockWithPin(vault, typed)
+                        value = ""
+                        result.problem?.let { append(it, alert = true) }
+                    }
+                    isMember -> {
+                        VaultEncryption(model).askForKey(vault, typed)
+                        value = ""
+                    }
+                    else -> {
+                        val ok = VaultEncryption(model).recover(vault, keySnapshot, typed)
+                        if (!ok) ask(UnlockStep.Key, "That recovery key isn't right. Type it again below.", alert = true)
+                    }
+                }
+            } catch (_: Exception) {
+                ask(currentStep, "Couldn't set a new PIN. Try again.", alert = true)
+            } finally {
+                working = false
+            }
         }
     }
-    Column(modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
-        Icon(Icons.Outlined.Lock, null, Modifier.size(40.dp), tint = Theme.muted)
-        Text("${vault.name} is private", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Theme.text)
-        Text(if (useRecoveryKey) "Enter the recovery key you saved when the space was encrypted." else "Enter its PIN to open it on this device.", color = Theme.muted, textAlign = TextAlign.Center)
-        PinField(pin, { pin = it }, if (useRecoveryKey) "Recovery key" else "PIN", ::unlock, Modifier.widthIn(max = 300.dp))
-        problem?.let { Text(it, color = Theme.alert) }
-        Button(onClick = ::unlock, enabled = pin.isNotEmpty() && !working) {
-            if (working) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Unlock")
+
+    LaunchedEffect(vault.id) { if (deviceOn) useDevice() }
+    LaunchedEffect(said.size, weakWarning) { scroll.animateScrollTo(scroll.maxValue) }
+
+    Column(modifier.fillMaxWidth()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            UnlockBubble("${if (vault.hidden) "This" else vault.name} is locked. Type its PIN below to open it.")
+            for (item in said) {
+                UnlockBubble(item.text, alert = item.alert)
+            }
+            if (weakWarning != null) {
+                UnlockBubble("Anyone with a copy of the server’s data could find a PIN like this in $weakWarning, by trying them all. A longer one, or a few words, keeps the space safe for years.")
+            }
         }
-        if (deviceOn && !useRecoveryKey) TextButton(onClick = ::useDevice) {
-            Icon(Icons.Outlined.Fingerprint, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Use fingerprint")
+
+        androidx.compose.material3.HorizontalDivider(color = Theme.line)
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Theme.bg)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Theme.surface)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box {
+                    IconButton(
+                        onClick = { if (hasMenuOptions) menuOpen = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Outlined.Lock, "Unlock options", Modifier.size(20.dp), tint = Theme.muted)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (step == UnlockStep.Pin) {
+                            if (deviceOn) {
+                                DropdownMenuItem(
+                                    text = { Text("Use fingerprint") },
+                                    leadingIcon = { Icon(Icons.Outlined.Fingerprint, null, Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; useDevice() },
+                                )
+                            }
+                            if (vault.isEncrypted) {
+                                DropdownMenuItem(
+                                    text = { Text("Forgot PIN?") },
+                                    leadingIcon = { Icon(Icons.Outlined.Key, null, Modifier.size(18.dp)) },
+                                    onClick = ::startForgot,
+                                )
+                            }
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Use my PIN") },
+                                leadingIcon = { Icon(Icons.Outlined.Lock, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuOpen = false
+                                    recoveryKey = ""
+                                    ask(UnlockStep.Pin, "Type its PIN below to open it.")
+                                },
+                            )
+                        }
+                    }
+                }
+
+                val isKey = step == UnlockStep.Key
+                val placeholder = when (step) {
+                    UnlockStep.Pin -> "PIN"
+                    UnlockStep.Key -> "Recovery key"
+                    UnlockStep.NewPin -> "New PIN"
+                }
+                androidx.compose.foundation.text.BasicTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 15.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
+                    visualTransformation = if (isKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = if (isKey) androidx.compose.ui.text.input.KeyboardType.Ascii else androidx.compose.ui.text.input.KeyboardType.Password,
+                        imeAction = if (isKey) androidx.compose.ui.text.input.ImeAction.Next else androidx.compose.ui.text.input.ImeAction.Done,
+                        autoCorrectEnabled = false,
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onNext = { submit() },
+                        onDone = { submit() },
+                    ),
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (value.isEmpty()) Text(placeholder, color = Theme.muted, fontSize = 15.sp)
+                            inner()
+                        }
+                    },
+                )
+
+                if (value.isNotEmpty() || working) {
+                    IconButton(onClick = ::submit, enabled = !working && value.isNotEmpty(), modifier = Modifier.size(36.dp)) {
+                        if (working) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Theme.accent)
+                        } else {
+                            Icon(
+                                androidx.compose.material.icons.Icons.AutoMirrored.Outlined.Send,
+                                if (isKey) "Next" else "Unlock",
+                                Modifier.size(20.dp),
+                                tint = Theme.accent,
+                            )
+                        }
+                    }
+                }
+            }
         }
-        if (deviceFailed) Text("Fingerprint didn't work. Use your PIN.", color = Theme.alert)
-        if (vault.isEncrypted) TextButton(onClick = { useRecoveryKey = !useRecoveryKey; pin = ""; problem = null }) { Text(if (useRecoveryKey) "Use the PIN instead" else "Forgot PIN?") }
+    }
+}
+
+@Composable
+private fun UnlockBubble(text: String, alert: Boolean = false) {
+    Box(
+        Modifier
+            .widthIn(max = 560.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Theme.surface)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(text, color = if (alert) Theme.alert else Theme.text, fontSize = 15.sp)
     }
 }
 

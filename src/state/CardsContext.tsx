@@ -152,7 +152,7 @@ function openAccount(accountId: string) {
           rewrite: (id, change) => repo.rewrite(id, change),
           replaced: (pairs) => attachments.replaced(pairs),
           sharesPlaces: (vaultId) => places.sharesPlaces(vaultId),
-          moved: (pairs, vaultId, patches) => places.moved(pairs, vaultId, patches),
+          moved: (pairs, vaultId, patches, seal) => places.moved(pairs, vaultId, patches, seal),
           forget: (id) => photos.forget(id),
         },
         vaults,

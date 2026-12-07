@@ -24,7 +24,7 @@ export interface ResealDeps {
   /** Whether the space shares where photos were taken: if not, a photo's original sealed for it has that taken out. */
   sharesPlaces?: (vaultId: string) => boolean;
   /** Moves the places of photos copied (`PhotoPlaces.moved`), with what was taken out of their originals now. */
-  moved?: (pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch>) => Promise<void>;
+  moved?: (pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch>, seal: boolean) => Promise<void>;
   /** Changes a card from what's stored at that moment, not from what was read before (`CardRepository.rewrite`). */
   rewrite: (id: string, change: (card: Card) => CardPatch | null) => Promise<unknown>;
   /** Notes the old ones, each with the copy that replaced it (null for a still dropped), to delete once the copy is up. */
@@ -176,7 +176,7 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
   // Copying can take minutes (a long video), so each card changes from what it holds then, with any edit made meanwhile.
   for (const { id } of cards) await deps.rewrite(id, (card) => withCopiesIn(card, renamed));
   await deps.replaced([...renamed].map(([id, by]) => ({ id, by })));
-  await deps.moved?.([...renamed].map(([id, by]) => ({ id, by })), vaultId, patches);
+  await deps.moved?.([...renamed].map(([id, by]) => ({ id, by })), vaultId, patches, seal);
   for (const id of renamed.keys()) if ((await deps.local(id))?.uploaded === 0) await deps.forget(id);
   return left;
 }

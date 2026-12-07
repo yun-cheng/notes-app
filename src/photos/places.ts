@@ -1,5 +1,5 @@
 import { isEncryptedPayload } from '../crypto/vaultKeys';
-import { originalId } from '../domain/content';
+import { motionId, originalId } from '../domain/content';
 import { applyPatch, type PlacePatch } from '../domain/exifPlace';
 import { parsePlace, placeJson, type PhotoPlace } from '../domain/photoPlaces';
 
@@ -133,10 +133,13 @@ export class PhotoPlaces {
     this.listeners.forEach((l) => l());
   }
 
-  /** Keeps where a photo added here was taken, sealed in an encrypted space, and sends it. */
-  async put(photoId: string, vaultId: string, place: PhotoPlace): Promise<void> {
+  /**
+   * Keeps where a photo added here was taken, sealed in an encrypted space, and sends it. `seal` says which instead,
+   * while a space's encryption goes on or off.
+   */
+  async put(photoId: string, vaultId: string, place: PhotoPlace, seal = this.sealer.isEncrypted(vaultId)): Promise<void> {
     const text = placeJson(place);
-    const data = this.sealer.isEncrypted(vaultId) ? await this.sealer.seal(vaultId, photoId, text) : text;
+    const data = seal ? await this.sealer.seal(vaultId, photoId, text) : text;
     if (!data) throw new Error('Open the space first.');
     this.pending.set(photoId, { vaultId, data });
     await this.savePending();
@@ -154,17 +157,18 @@ export class PhotoPlaces {
   }
 
   /**
-   * Moves this account's places to photos copied under new IDs (`resealVaults`), sealed or opened as the space now
-   * is, what was taken out of each original kept for the copy's, with `patches` for what was taken out now.
+   * Moves this account's places to photos copied under new IDs (`resealVaults`), sealed or opened as
+   * they are (`seal`), what was taken out of each original and clip kept for the copy's, with `patches` for what was taken out now.
    */
-  async moved(pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch> = {}): Promise<void> {
+  async moved(pairs: { id: string; by: string | null }[], vaultId: string, patches: Record<string, PlacePatch> = {}, seal?: boolean): Promise<void> {
     for (const { id, by } of pairs) {
       const had = this.known.get(id);
       if (!by || !had?.mine) continue;
       const renamed: Record<string, PlacePatch> = {};
-      for (const [att, patch] of Object.entries(had.place.patches ?? {})) renamed[att === id ? by : att === originalId(id) ? originalId(by) : att] = patch;
-      for (const [att, patch] of Object.entries(patches)) if (att === by || att === originalId(by)) renamed[att] = patch;
-      await this.put(by, vaultId, { ...had.place, patches: renamed });
+      const to: Record<string, string> = { [id]: by, [originalId(id)]: originalId(by), [motionId(id)]: motionId(by) };
+      for (const [att, patch] of Object.entries(had.place.patches ?? {})) renamed[to[att] ?? att] = patch;
+      for (const [att, patch] of Object.entries(patches)) if (Object.values(to).includes(att)) renamed[att] = patch;
+      await this.put(by, vaultId, { ...had.place, patches: renamed }, seal);
       await this.remove(id);
     }
   }

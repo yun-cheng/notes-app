@@ -88,7 +88,7 @@ describe('resealing a vault’s photos and files', () => {
       [{ vaultId: 'diary', seal: true }],
     );
     expect(cleaned).toEqual([undefined, true]);
-    expect(moves).toEqual([[[{ id: 'p1', by: 'new-1' }, { id: 'p1-original', by: 'new-1-original' }], 'diary', { 'new-1-original': patch }]]);
+    expect(moves).toEqual([[[{ id: 'p1', by: 'new-1' }, { id: 'p1-original', by: 'new-1-original' }], 'diary', { 'new-1-original': patch }, true]]);
   });
 
   it('opens sealed ones when a vault stops being encrypted, and says which it couldn’t do', async () => {

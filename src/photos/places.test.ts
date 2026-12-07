@@ -67,4 +67,14 @@ describe('where photos were taken, kept apart', () => {
     expect(Object.keys(t.places.getState().get('p2')!.place.patches!)).toEqual(['p2-original']);
     expect(t.server().find((r) => r.photo_id === 'p2')?.data.startsWith('{')).toBe(true);
   });
+
+  it('stores them readable as a space’s encryption goes off, a Live Photo clip’s too', async () => {
+    const t = setup();
+    await t.places.load(true);
+    await t.places.put('p1', 'diary', { lat: 35, lng: 135, patches: { 'p1-motion': [[1, new Uint8Array([9])]] } });
+    // The space is still encrypted while its photos are copied, and its key is gone after.
+    await t.places.moved([{ id: 'p1', by: 'p2' }], 'diary', {}, false);
+    expect(t.server().find((r) => r.photo_id === 'p2')?.data.startsWith('{')).toBe(true);
+    expect(Object.keys(t.places.getState().get('p2')!.place.patches!)).toEqual(['p2-motion']);
+  });
 });

@@ -23,7 +23,7 @@ struct TrashPage: View {
         let items = self.items
         let tags = self.tags
         VStack(spacing: 0) {
-            FilterRow(filter: $filter, pickDates: .constant(false), templates: false)
+            FilterRow(filter: $filter, pickDates: .constant(false), mode: .trash, space: filter.vaultId == nil || filter.across)
             // The rail goes by the day each entry was trashed, newest first, as the web's.
             let days = Self.days(items)
             ScrollViewReader { proxy in
@@ -153,12 +153,16 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
     let text: (T) -> String
     let empty: String
     let emptyFiltered: String
+    var mode: FilterRowMode = .links
+    var leadOn = false
+    var onClear: (() -> Void)? = nil
     @ViewBuilder var lead: Lead
     @ViewBuilder var row: (T, Card) -> Row
     @State private var query = ""
     @State private var searching = false
     @State private var rail = RailPlace()
     @State private var position = ScrollPosition()
+    @State private var datesFrom: String? = nil
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -166,7 +170,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
         let shown = days.map { d in HeldDay(day: d.day, items: d.items.filter { hits == nil || hits!.contains($0.card.id) || text($0.item).localizedCaseInsensitiveContains(q) }) }.filter { !$0.items.isEmpty }
         let all = shown.flatMap(\.items)
         VStack(spacing: 0) {
-            LibraryFilterRow(filter: $filter) { lead }
+            LibraryFilterRow(filter: $filter, mode: mode, space: filter.vaultId == nil || filter.across, leadOn: leadOn, onClear: onClear) { lead }
             if searching { PageSearchField(query: $query, close: { searching = false; query = "" }) }
             if all.isEmpty {
                 ContentUnavailableView {
@@ -181,7 +185,11 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                         Text(countLine(all.count == 1 ? "1 \(noun.0)" : "\(all.count) \(noun.1)", entries: Set(all.map(\.card.id)).count))
                             .font(.subheadline).foregroundStyle(Theme.muted).padding(.bottom, 8)
                         ForEach(shown) { day in
-                            Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).padding(.top, 12).padding(.bottom, 6)
+                            Button { datesFrom = day.day } label: {
+                                Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 12).padding(.bottom, 6)
                             ForEach(day.items, id: \.item.id) { pair in
                                 VStack(alignment: .leading, spacing: 4) {
                                     row(pair.item, pair.card)
@@ -228,6 +236,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
             }
         }
         .placesPhoneTail()
+        .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
     }
 }
 
@@ -245,7 +254,7 @@ struct LinksPage: View {
         }
         HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isFiltered, text: { $0.id },
             empty: "No links yet. Paste or type a web address into an entry and it shows here.",
-            emptyFiltered: "No links here match. Take a filter off above, or pick another.") {
+            emptyFiltered: "No links here match. Take a filter off above, or pick another.", mode: .links) {
             EmptyView()
         } row: { link, card in
             LinkCard(url: link.id, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
@@ -269,7 +278,8 @@ struct FilesPage: View {
         let days = kind.map { k in every.map { HeldDay(day: $0.day, items: $0.items.filter { FileKind.of($0.item) == k }) }.filter { !$0.items.isEmpty } } ?? every
         HeldList(title: "Files", noun: ("file", "files"), days: days, filter: $filter, filtered: filter.isFiltered || kind != nil, text: { $0.name },
             empty: "No files yet. Attach one to an entry with the paperclip, or by dropping it in.",
-            emptyFiltered: kind.map { "No \($0 == .audio || $0 == .video ? "\($0.label.lowercased()) files" : $0.label.lowercased()) here. Pick All above, or take a filter off." } ?? "No files here match. Take a filter off above, or pick another.") {
+            emptyFiltered: kind.map { "No \($0 == .audio || $0 == .video ? "\($0.label.lowercased()) files" : $0.label.lowercased()) here. Pick All above, or take a filter off." } ?? "No files here match. Take a filter off above, or pick another.",
+            mode: .files, leadOn: kind != nil, onClear: { kind = nil }) {
             if kinds.count > 1 || kind != nil {
                 Segmented(options: [(nil, "All")] + kinds.map { (Optional($0), $0.label) }, value: $kind)
             }

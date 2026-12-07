@@ -32,35 +32,19 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
     }
 }
 
-/// The library pages' filter row, as the web's: a switch of their own first (Photos' kinds, Files' kinds), then when
-/// the entries were written, and the sidebar's tag and vault.
+/// The library pages' filter row, delegating to `FilterRow` with its page's mode and optional lead control.
 struct LibraryFilterRow<Lead: View>: View {
-    @Environment(AppModel.self) private var model
     @Binding var filter: StreamFilter
+    var mode: FilterRowMode = .photos
+    var space = true
+    var leadOn = false
+    var onClear: (() -> Void)? = nil
     @ViewBuilder var lead: Lead
-    @State private var pickDates = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                lead
-                FilterChip(label: filter.when.map { StreamLabels.when($0, today: model.today) } ?? "Written", set: filter.when != nil, clear: { filter.when = nil }) {
-                    Button("Written today") { filter.when = "today" }
-                    Button("Past 7 days") { filter.when = "week" }
-                    Button("Past 30 days") { filter.when = "month" }
-                    Divider()
-                    Button("Pick dates…") { pickDates = true }
-                }
-                if let tag = filter.tagId { SetChip(label: model.card(tag)?.displayTitle ?? "Tag", icon: "tag") { filter.tagId = nil } }
-                if let vault = filter.vaultId { SetChip(label: model.vault(vault)?.name ?? "Space", icon: "tray") { filter.vaultId = nil } }
-                FolderChip(filter: filter)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+        FilterRow(filter: $filter, pickDates: .constant(false), mode: mode, space: space, leadOn: leadOn, onClear: onClear) {
+            lead
         }
-        .background(Theme.bg)
-        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
-        .sheet(isPresented: $pickDates) { DatesDialog(filter: $filter) }
     }
 }
 
@@ -226,7 +210,7 @@ struct PhotosPage: View {
             return 1
         } }
         VStack(spacing: 0) {
-            LibraryFilterRow(filter: $filter) {
+            LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all, onClear: { kind = .all }) {
                 Segmented(options: Kind.allCases.map { ($0, $0.rawValue) }, value: $kind)
             }
             if all.isEmpty {

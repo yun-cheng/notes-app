@@ -367,6 +367,15 @@ object Doc {
 
     fun hasPhoto(content: JsonElement) = photoIds(content).isNotEmpty() || linkUrls(content).any(::isImageUrl)
 
+    /** Whether the body holds a node of this type, or a text node with this mark. */
+    fun holds(content: JsonElement, type: String, mark: Boolean = false): Boolean {
+        var found = false
+        walk(content) { n ->
+            if (!found && (if (mark) type in marks(n) else type(n) == type)) found = true
+        }
+        return found
+    }
+
     fun checklistProgress(content: JsonElement): Pair<Int, Int>? {
         var done = 0
         var total = 0

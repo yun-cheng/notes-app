@@ -335,6 +335,16 @@ extension Doc {
     /// Whether the body holds a photo: one of its own, or a link straight to a picture.
     public static func hasPhoto(_ content: JSONValue) -> Bool { !photoIds(content).isEmpty || linkUrls(content).contains(where: isImageUrl) }
 
+    /// Whether the body holds a node of this type, or a text node with this mark.
+    public static func holds(_ content: JSONValue, type: String, mark: Bool = false) -> Bool {
+        var found = false
+        walk(content) { n in
+            guard !found else { return }
+            if mark ? marks(n).contains(type) : n["type"]?.stringValue == type { found = true }
+        }
+        return found
+    }
+
     /// How many items of the body's checklists are ticked, of how many; nil when it has none.
     public static func checklistProgress(_ content: JSONValue) -> (done: Int, total: Int)? {
         var done = 0

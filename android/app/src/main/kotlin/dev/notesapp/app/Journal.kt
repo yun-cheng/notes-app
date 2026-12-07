@@ -213,7 +213,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             SortMenu(filter, setFilter)
             if (openDrawer == null) BoardMenu(filter, setFilter)
         }
-        FilterRow(filter, setFilter, { pickDates = "" }, space = false)
+        FilterRow(filter, setFilter, { pickDates = "" }, mode = if (filter.archived) FilterRowMode.Archive else FilterRowMode.Journal, space = filter.vaultId == null || filter.across)
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
@@ -554,94 +554,6 @@ fun MenuCheck(label: String, checked: Boolean, onClick: () -> Unit) {
     )
 }
 
-/**
- * The row under the title bar that narrows the journal, as the web app's `FilterPanel`: a switch between All, Notes,
- * Todos and Stacks, then chips for todo status, when written and what an entry holds, and Templates. A chip in use
- * names its choice and has an × to take it off; the sidebar's tag and vault show as chips too.
- */
-@Composable
-fun FilterRow(
-    filter: StreamFilter, set: (StreamFilter) -> Unit, pickDates: () -> Unit, templates: Boolean = true,
-    /** A chip for the space it's narrowed to. A space's own journal has none: it is that space, named in the title. */
-    space: Boolean = true,
-) {
-    val model = LocalModel.current
-    Column {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Segmented(listOf("All" to null, "Notes" to StreamFilter.EntryType.note, "Todos" to StreamFilter.EntryType.todo, "Stacks" to StreamFilter.EntryType.stack), filter.effectiveType) { t -> set(filter.copy(type = t, status = if (t != StreamFilter.EntryType.todo) null else filter.status)) }
-            FilterChip(filter.status?.let { StreamLabels.status[it] } ?: "Todos", filter.status != null, { set(filter.copy(status = null)) }) { close ->
-                for (s in StreamFilter.TodoStatus.entries) DropdownMenuItem(text = { Text(StreamLabels.status[s]!!) }, onClick = { set(filter.copy(status = s)); close() })
-            }
-            FilterChip(filter.`when`?.let { StreamLabels.`when`(it, model.today) } ?: "Written", filter.`when` != null, { set(filter.copy(`when` = null)) }) { close ->
-                DropdownMenuItem(text = { Text("Written today") }, onClick = { set(filter.copy(`when` = "today")); close() })
-                DropdownMenuItem(text = { Text("Past 7 days") }, onClick = { set(filter.copy(`when` = "week")); close() })
-                DropdownMenuItem(text = { Text("Past 30 days") }, onClick = { set(filter.copy(`when` = "month")); close() })
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("Pick dates…") }, onClick = { close(); pickDates() })
-            }
-            FilterChip(filter.has?.let { StreamLabels.contains[it] } ?: "Contains", filter.has != null, { set(filter.copy(has = null)) }) { close ->
-                for (c in StreamFilter.Contains.entries) DropdownMenuItem(text = { Text(StreamLabels.contains[c]!!) }, onClick = { set(filter.copy(has = c)); close() })
-            }
-            if (templates) ToggleChip("Templates", filter.template) { set(filter.copy(template = !filter.template)) }
-            filter.tagId?.let { SetChip(model.card(it)?.displayTitle ?: "Tag", Icons.Outlined.Label) { set(filter.copy(tagId = null)) } }
-            if (space) filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
-            FolderChip(filter)
-            if (filter.archived) SetChip("Archived", Icons.Outlined.Archive) { set(filter.copy(archived = false)) }
-        }
-        HorizontalDivider(color = Theme.line)
-    }
-}
-
-/**
- * A view across spaces keeps to the folder picked above the list of spaces: said here, so nothing seems missing, with
- * an × to show every space, as the web's "In Personal ×".
- */
-@Composable
-fun FolderChip(filter: StreamFilter) {
-    val scope = LocalModel.current.folderScope
-    if (filter.vaultId == null && scope != null) SetChip("In ${scope.first.label}", Icons.Outlined.Layers) { Settings.chatFolderAs(dev.notesapp.core.FolderTab.ALL) }
-}
-
-/** A chip that opens a menu of choices; once one is picked it's tinted, names it, and has an × to take it off. */
-@Composable
-fun FilterChip(label: String, set: Boolean, clear: () -> Unit, items: @Composable (close: () -> Unit) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50)).background(if (set) Theme.accentSoft else Theme.sunken),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(Modifier.clickable { open = true }.padding(start = 10.dp, end = if (set) 2.dp else 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, fontSize = 14.sp, fontWeight = if (set) FontWeight.Medium else FontWeight.Normal, color = if (set) Theme.text else Theme.muted)
-                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = if (set) Theme.text else Theme.muted)
-            }
-            if (set) Icon(Icons.Outlined.Close, "Clear", Modifier.padding(end = 8.dp).size(14.dp).clickable(onClick = clear), tint = Theme.text)
-        }
-        DropdownMenu(open, { open = false }) { items { open = false } }
-    }
-}
-
-@Composable
-fun ToggleChip(label: String, on: Boolean, toggle: () -> Unit) {
-    Text(
-        label, Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50)).background(if (on) Theme.accentSoft else Theme.sunken).clickable(onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),
-        fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, color = if (on) Theme.text else Theme.muted,
-    )
-}
-
-/** A chip for a part of the filter set elsewhere (the sidebar's tag or vault), with an × to take it off. */
-@Composable
-fun SetChip(label: String, icon: ImageVector, clear: () -> Unit) {
-    Row(
-        Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50)).background(Theme.accentSoft).padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(14.dp), tint = Theme.text)
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text)
-        Icon(Icons.Outlined.Close, "Clear", Modifier.size(14.dp).clickable(onClick = clear), tint = Theme.text)
-    }
-}
-
 /** A day's badge over its entries, pinned under the title bar while they scroll past. Pressing it opens the date picker there. */
 /** What a day (or a group sort's tag) is called, on its badge and on the rail. */
 fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): String = when {
@@ -701,78 +613,6 @@ fun PageSearchField(query: String, set: (String) -> Unit, placeholder: String = 
             decorationBox = { inner -> if (query.isEmpty()) Text(placeholder, color = Theme.muted, fontSize = 16.sp); inner() },
         )
         Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp).clickable(onClick = close), tint = Theme.muted)
-    }
-}
-
-/** Picks a day or a range of days, as the web app's `DatesDialog`: a first press picks a day, the next the other end. */
-@Composable
-fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> Unit, dismiss: () -> Unit) {
-    val model = LocalModel.current
-    var month by remember { mutableStateOf(DateKey.monthKey(startDay ?: DateKey.today())) }
-    var from by remember { mutableStateOf<String?>(null) }
-    var to by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        val w = filter.`when`
-        if (startDay != null) from = startDay
-        else if (w != null && (DateKey.isKey(w) || Stream.dayRange(w) != null)) {
-            val (a, b) = Stream.whenRange(w, model.today)
-            from = a; to = if (b == a) null else b; month = DateKey.monthKey(a)
-        }
-    }
-    val days = remember(model.index) { model.index.live.filter { it.isEntry }.map(Stream::entryDay).toSet() }
-    val range = from?.let { f -> val e = to ?: f; minOf(f, e)..maxOf(f, e) }
-    Sheet(dismiss) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            MonthHeader(month) { month = it }
-            MonthGrid(month, days, range) { day -> if (from == null || to != null) { from = day; to = null } else to = day }
-            Text(from?.let { StreamLabels.`when`(Stream.daysWhen(it, to ?: it), model.today) } ?: "Pick a day, then another for a range.", fontSize = 14.sp, color = Theme.muted)
-            Row(Modifier.fillMaxWidth()) {
-                TextButton(onClick = dismiss) { Text("Cancel") }
-                Spacer(Modifier.weight(1f))
-                androidx.compose.material3.Button(onClick = { from?.let { set(filter.copy(`when` = Stream.daysWhen(it, to ?: it))) }; dismiss() }, enabled = from != null) { Text("Show") }
-            }
-        }
-    }
-}
-
-@Composable
-fun MonthHeader(month: String, set: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { set(DateKey.addMonths(month, -1)) }) { Icon(Icons.Outlined.ChevronLeft, "Previous month", tint = Theme.text) }
-        Text(DateKey.formatMonth(month), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        IconButton(onClick = { set(DateKey.addMonths(month, 1)) }) { Icon(Icons.Outlined.ChevronRight, "Next month", tint = Theme.text) }
-    }
-}
-
-val weekStart: DayOfWeek
-    get() = when (Settings.weekStart) {
-        "sunday" -> DayOfWeek.SUNDAY
-        "monday" -> DayOfWeek.MONDAY
-        else -> WeekFields.of(Locale.getDefault()).firstDayOfWeek
-    }
-
-/** Six weeks of a month, each day a button, days with something marked by a dot. */
-@Composable
-fun MonthGrid(month: String, marked: Set<String>, selected: ClosedRange<String>?, pick: (String) -> Unit) {
-    val days = DateKey.monthGrid(month, weekStart)
-    val today = DateKey.today()
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (i in 0 until 7) Text(weekStart.plus(i.toLong()).getDisplayName(DayStyle.NARROW, Locale.getDefault()), Modifier.width(38.dp), fontSize = 12.sp, color = Theme.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        }
-        for (row in 0 until 6) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (day in days.subList(row * 7, row * 7 + 7)) {
-                val inMonth = DateKey.monthKey(day) == month
-                val on = selected?.contains(day) == true
-                Column(
-                    Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(if (on) Theme.accentSoft else Color.Transparent).clickable { pick(day) },
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-                ) {
-                    Text("${day.takeLast(2).toInt()}", color = if (inMonth) Theme.text else Theme.muted.copy(alpha = 0.6f), fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal, fontSize = 15.sp)
-                    Box(Modifier.size(4.dp).clip(RoundedCornerShape(50)).background(if (day in marked) Theme.accent else Color.Transparent))
-                }
-            }
-        }
     }
 }
 

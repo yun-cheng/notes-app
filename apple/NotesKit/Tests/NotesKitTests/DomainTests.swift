@@ -508,4 +508,42 @@ import Testing
         #expect(SettingsChanges.revertible.contains("archiveDoneDays"))
         #expect(!SettingsChanges.revertible.contains("encrypted"))
     }
+
+    @Test func streamContainsAndWhenPresets() {
+        func card(_ content: JSONValue, location: CardLocation? = nil) -> Card {
+            var p: [String: JSONValue] = ["type": "note", "title": "", "content": content, "tags": []]
+            if let loc = location {
+                p["location"] = ["lat": .double(loc.lat), "lng": .double(loc.lng)]
+            }
+            return Card(id: "c", vaultId: "v", updatedAt: 1, deleted: false, seq: 1, payload: p)
+        }
+        let videoDoc: JSONValue = ["type": "doc", "content": [Doc.fileNode(id: "f1", name: "a.mp4", mime: "video/mp4", size: 10)]]
+        let audioDoc: JSONValue = ["type": "doc", "content": [Doc.fileNode(id: "f2", name: "a.m4a", mime: "audio/mp4", size: 10)]]
+        let codeDoc: JSONValue = ["type": "doc", "content": [["type": "paragraph", "content": [["type": "text", "text": "x", "marks": [["type": "code"]]]]]]]
+        let hiddenDoc: JSONValue = ["type": "doc", "content": [["type": "paragraph", "content": [["type": "text", "text": "s", "marks": [["type": "hidden"]]]]]]]
+        let checkDoc: JSONValue = ["type": "doc", "content": [["type": "taskList", "content": [["type": "taskItem", "attrs": ["checked": false]]]]]]
+        let entryDoc: JSONValue = ["type": "doc", "content": [["type": "paragraph", "content": [["type": "cardLink", "attrs": ["id": "other", "label": "Other"]]]]]]
+
+        #expect(Stream.contains(card(videoDoc), .video))
+        #expect(!Stream.contains(card(videoDoc), .audio))
+        #expect(Stream.contains(card(audioDoc), .audio))
+        #expect(Stream.contains(card(codeDoc), .code))
+        #expect(Stream.contains(card(hiddenDoc), .hidden))
+        #expect(Stream.contains(card(checkDoc), .checklist))
+        #expect(Stream.contains(card(entryDoc), .entry))
+        #expect(Stream.contains(card(Doc.empty, location: CardLocation(lat: 25.0, lng: 121.5)), .location))
+        #expect(!Stream.contains(card(Doc.empty), .location))
+
+        #expect(Stream.whenRange("yesterday", today: "2026-03-01") == ("2026-02-28", "2026-02-28"))
+        #expect(Stream.whenRange("this-month", today: "2026-03-15") == ("2026-03-01", "2026-03-15"))
+        #expect(Stream.whenRange("last-month", today: "2026-03-15") == ("2026-02-01", "2026-02-28"))
+        #expect(Stream.whenRange("this-year", today: "2026-03-15") == ("2026-01-01", "2026-03-15"))
+        #expect(Stream.whenRange("last-year", today: "2026-03-15") == ("2025-01-01", "2025-12-31"))
+
+        #expect(Stream.spanRange("2026-11-03", count: 1, unit: .week, side: .starting) == ("2026-11-03", "2026-11-09"))
+        #expect(Stream.spanRange("2026-11-09", count: 1, unit: .week, side: .ending) == ("2026-11-03", "2026-11-09"))
+        #expect(Stream.spanRange("2026-11-09", count: 1, unit: .week, side: .around) == ("2026-11-02", "2026-11-16"))
+        #expect(Stream.spanSide("2026-11-09", count: 1, unit: .week, today: "2026-11-09") == .ending)
+        #expect(Stream.spanSide("2026-11-01", count: 1, unit: .week, today: "2026-11-09") == .starting)
+    }
 }

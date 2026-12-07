@@ -16,7 +16,7 @@ data class StreamFilter(
     val sort: Sort = Sort.Written,
     val type: EntryType? = null,
     val status: TodoStatus? = null,
-    /** `today`, `week`, `month`, a day, or a range written `from..to`. */
+    /** A preset (`today`, `yesterday`, `week`, `month`, `this-month`, `last-month`, `this-year`, `last-year`), a day, or `from..to`. */
     val `when`: String? = null,
     val tagId: String? = null,
     val vaultId: String? = null,
@@ -30,10 +30,12 @@ data class StreamFilter(
     val template: Boolean = false,
     /** Shown as a board: a tag group's ID, or `state`. */
     val board: String? = null,
+    /** A layout across spaces (from More) that keeps its Space chip when narrowed to a space. */
+    val across: Boolean = false,
 ) {
     enum class EntryType { note, todo, stack }
     enum class TodoStatus { open, done, today, upcoming, undated, waiting }
-    enum class Contains { link, photo, file }
+    enum class Contains { link, photo, video, audio, file, checklist, code, entry, location, hidden }
     sealed class Sort {
         data object Written : Sort()
         data object Newest : Sort()
@@ -77,9 +79,47 @@ object StreamLabels {
         StreamFilter.TodoStatus.open to "Open", StreamFilter.TodoStatus.done to "Done", StreamFilter.TodoStatus.today to "Due today",
         StreamFilter.TodoStatus.upcoming to "Upcoming", StreamFilter.TodoStatus.undated to "No date", StreamFilter.TodoStatus.waiting to "Waiting",
     )
-    val contains = mapOf(StreamFilter.Contains.link to "With links", StreamFilter.Contains.photo to "With photos", StreamFilter.Contains.file to "With files")
+    val statusOrder = listOf(
+        StreamFilter.TodoStatus.open, StreamFilter.TodoStatus.today, StreamFilter.TodoStatus.upcoming,
+        StreamFilter.TodoStatus.undated, StreamFilter.TodoStatus.waiting, StreamFilter.TodoStatus.done,
+    )
+    val type = mapOf(StreamFilter.EntryType.note to "Notes", StreamFilter.EntryType.todo to "Todos", StreamFilter.EntryType.stack to "Stacks")
+    val contains = mapOf(
+        StreamFilter.Contains.link to "With links",
+        StreamFilter.Contains.photo to "With photos",
+        StreamFilter.Contains.video to "With videos",
+        StreamFilter.Contains.audio to "With voice or sound",
+        StreamFilter.Contains.file to "With files",
+        StreamFilter.Contains.checklist to "With checklists",
+        StreamFilter.Contains.code to "With code",
+        StreamFilter.Contains.entry to "With links to entries",
+        StreamFilter.Contains.location to "With a place",
+        StreamFilter.Contains.hidden to "With hidden text",
+    )
+    val containsChoice = mapOf(
+        StreamFilter.Contains.link to "Links",
+        StreamFilter.Contains.photo to "Photos",
+        StreamFilter.Contains.video to "Videos",
+        StreamFilter.Contains.audio to "Voice and sound",
+        StreamFilter.Contains.file to "Files",
+        StreamFilter.Contains.checklist to "Checklists",
+        StreamFilter.Contains.code to "Code",
+        StreamFilter.Contains.entry to "Links to entries",
+        StreamFilter.Contains.location to "A place",
+        StreamFilter.Contains.hidden to "Hidden text",
+    )
     val sorts = listOf(StreamFilter.Sort.Written to "Oldest first", StreamFilter.Sort.Newest to "Newest first", StreamFilter.Sort.Edited to "Recently edited", StreamFilter.Sort.Due to "Due date")
-    private val presets = mapOf("today" to "Written today", "week" to "Past 7 days", "month" to "Past 30 days")
+    val whenOrder = listOf(
+        "today" to "Today",
+        "yesterday" to "Yesterday",
+        "week" to "Past 7 days",
+        "month" to "Past 30 days",
+        "this-month" to "This month",
+        "last-month" to "Last month",
+        "this-year" to "This year",
+        "last-year" to "Last year",
+    )
+    val presets = whenOrder.toMap()
 
     fun sort(sort: StreamFilter.Sort, groups: List<TagGroup>): String =
         if (sort is StreamFilter.Sort.Group) groups.firstOrNull { it.id == sort.id }?.let { "By ${it.title.lowercase()}" } ?: "Oldest first"
@@ -95,6 +135,9 @@ object StreamLabels {
     }
 }
 
+enum class DateSpanUnit { day, week, month, year }
+enum class DateSpanSide { starting, ending, around }
+
 object Stream {
     fun dayRange(w: String): Pair<String, String>? {
         val m = Regex("""(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})""").matchEntire(w) ?: return null
@@ -104,11 +147,56 @@ object Stream {
 
     fun daysWhen(a: String, b: String) = if (a == b) a else if (a < b) "$a..$b" else "$b..$a"
 
+    private fun moveBy(day: String, count: Int, unit: DateSpanUnit): String = when (unit) {
+        DateSpanUnit.day -> DateKey.adding(count, day)
+        DateSpanUnit.week -> DateKey.adding(count * 7, day)
+        DateSpanUnit.month -> DateKey.addMonthsClamped(day, count)
+        DateSpanUnit.year -> DateKey.addMonthsClamped(day, count * 12)
+    }
+
+    fun spanRange(day: String, count: Int, unit: DateSpanUnit, side: DateSpanSide): Pair<String, String> = when (side) {
+        DateSpanSide.starting -> day to DateKey.adding(-1, moveBy(day, count, unit))
+        DateSpanSide.ending -> DateKey.adding(1, moveBy(day, -count, unit)) to day
+        DateSpanSide.around -> moveBy(day, -count, unit) to moveBy(day, count, unit)
+    }
+
+    fun spanSide(day: String, count: Int, unit: DateSpanUnit, today: String): DateSpanSide =
+        if (spanRange(day, count, unit, DateSpanSide.starting).second > today) DateSpanSide.ending else DateSpanSide.starting
+
     fun whenRange(w: String, today: String): Pair<String, String> = when (w) {
         "today" -> today to today
+        "yesterday" -> DateKey.adding(-1, today).let { it to it }
         "week" -> DateKey.adding(-6, today) to today
         "month" -> DateKey.adding(-29, today) to today
+        "this-month" -> "${DateKey.monthKey(today)}-01" to today
+        "last-month" -> {
+            val month = DateKey.monthKey(today)
+            val last = DateKey.addMonths(month, -1)
+            "$last-01" to DateKey.adding(-1, "$month-01")
+        }
+        "this-year" -> "${today.take(4)}-01-01" to today
+        "last-year" -> {
+            val year = (today.take(4).toIntOrNull() ?: 2026) - 1
+            "$year-01-01" to "$year-12-31"
+        }
         else -> dayRange(w) ?: (w to w)
+    }
+
+    /** Whether an entry holds what a Contains filter asks for. */
+    fun contains(card: Card, has: StreamFilter.Contains): Boolean {
+        val c = card.content
+        return when (has) {
+            StreamFilter.Contains.link -> Doc.linkUrls(c).isNotEmpty()
+            StreamFilter.Contains.photo -> Doc.hasPhoto(c)
+            StreamFilter.Contains.video -> Doc.files(c).any { it.isVideo }
+            StreamFilter.Contains.audio -> Doc.files(c).any { it.isAudio }
+            StreamFilter.Contains.file -> Doc.fileIds(c).isNotEmpty()
+            StreamFilter.Contains.checklist -> Doc.checklistProgress(c) != null
+            StreamFilter.Contains.code -> Doc.holds(c, "codeBlock") || Doc.holds(c, "code", mark = true)
+            StreamFilter.Contains.entry -> Doc.linkedCardIds(c).isNotEmpty()
+            StreamFilter.Contains.location -> card.location != null
+            StreamFilter.Contains.hidden -> Doc.holds(c, "hidden", mark = true)
+        }
     }
 
     fun entryDay(card: Card) = DateKey.ofMillis(card.createdAt)
@@ -140,11 +228,7 @@ object Stream {
             if (ok && f.vaultId != null) ok = card.vaultId == f.vaultId || (sharedInto[card.id] ?: emptyList()).contains(f.vaultId)
             if (ok && within != null) ok = card.vaultId in within || (sharedInto[card.id] ?: emptyList()).any { it in within }
             if (ok && f.status != null) ok = card.type == CardType.todo && matchesStatus(card, f.status, today)
-            if (ok && f.has != null) ok = when (f.has) {
-                StreamFilter.Contains.link -> Doc.linkUrls(card.content).isNotEmpty()
-                StreamFilter.Contains.file -> Doc.fileIds(card.content).isNotEmpty()
-                StreamFilter.Contains.photo -> Doc.hasPhoto(card.content)
-            }
+            if (ok && f.has != null) ok = contains(card, f.has)
             if (ok && f.archived) ok = card.archived
             if (ok && f.template) ok = card.template
             val d = dayIn ?: entryDay(card)

@@ -47,7 +47,7 @@ struct HistoryPage: View {
             if showSettings {
                 SettingsHistoryView(vaultId: initialVaultId ?? filter.vaultId)
             } else {
-                FilterRow(filter: $filter, pickDates: .constant(false))
+                FilterRow(filter: $filter, pickDates: .constant(false), mode: .history, space: initialVaultId == nil || filter.across)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.")

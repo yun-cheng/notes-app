@@ -502,4 +502,40 @@ class AttachmentSweepTest {
         val card = Card("c", "v1", 1, false, 0, jobj("type" to j("note"), "content" to jobj("type" to j("doc"), "content" to jarr(listOf(photo)))))
         kotlin.test.assertEquals(listOf("p1", "p1-original"), AttachmentSweep.held(card).map { it.first })
     }
+
+    @Test fun streamContainsAndWhenPresets() {
+        fun card(content: kotlinx.serialization.json.JsonElement, loc: Boolean = false): Card {
+            var p = jobj("type" to j("note"), "title" to j(""), "content" to content, "tags" to jarr(emptyList()))
+            if (loc) p = p.with("location", jobj("lat" to j(25.0), "lng" to j(121.5)))
+            return Card("c", "v1", 1, false, 1, p)
+        }
+        val videoDoc = Doc.of(listOf(Doc.fileNode("f1", "a.mp4", "video/mp4", 10)))
+        val audioDoc = Doc.of(listOf(Doc.fileNode("f2", "a.m4a", "audio/mp4", 10)))
+        val codeDoc = Doc.of(listOf(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("x"), "marks" to jarr(listOf(jobj("type" to j("code"))))))))))
+        val hiddenDoc = Doc.of(listOf(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("s"), "marks" to jarr(listOf(jobj("type" to j("hidden"))))))))))
+        val checkDoc = Doc.of(listOf(jobj("type" to j("taskList"), "content" to jarr(listOf(jobj("type" to j("taskItem"), "attrs" to jobj("checked" to j(false))))))))
+        val entryDoc = Doc.of(listOf(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("cardLink"), "attrs" to jobj("id" to j("other"), "label" to j("Other"))))))))
+
+        assertTrue(Stream.contains(card(videoDoc), StreamFilter.Contains.video))
+        assertFalse(Stream.contains(card(videoDoc), StreamFilter.Contains.audio))
+        assertTrue(Stream.contains(card(audioDoc), StreamFilter.Contains.audio))
+        assertTrue(Stream.contains(card(codeDoc), StreamFilter.Contains.code))
+        assertTrue(Stream.contains(card(hiddenDoc), StreamFilter.Contains.hidden))
+        assertTrue(Stream.contains(card(checkDoc), StreamFilter.Contains.checklist))
+        assertTrue(Stream.contains(card(entryDoc), StreamFilter.Contains.entry))
+        assertTrue(Stream.contains(card(Doc.empty, loc = true), StreamFilter.Contains.location))
+        assertFalse(Stream.contains(card(Doc.empty), StreamFilter.Contains.location))
+
+        assertEquals("2026-02-28" to "2026-02-28", Stream.whenRange("yesterday", "2026-03-01"))
+        assertEquals("2026-03-01" to "2026-03-15", Stream.whenRange("this-month", "2026-03-15"))
+        assertEquals("2026-02-01" to "2026-02-28", Stream.whenRange("last-month", "2026-03-15"))
+        assertEquals("2026-01-01" to "2026-03-15", Stream.whenRange("this-year", "2026-03-15"))
+        assertEquals("2025-01-01" to "2025-12-31", Stream.whenRange("last-year", "2026-03-15"))
+
+        assertEquals("2026-11-03" to "2026-11-09", Stream.spanRange("2026-11-03", 1, DateSpanUnit.week, DateSpanSide.starting))
+        assertEquals("2026-11-03" to "2026-11-09", Stream.spanRange("2026-11-09", 1, DateSpanUnit.week, DateSpanSide.ending))
+        assertEquals("2026-11-02" to "2026-11-16", Stream.spanRange("2026-11-09", 1, DateSpanUnit.week, DateSpanSide.around))
+        assertEquals(DateSpanSide.ending, Stream.spanSide("2026-11-09", 1, DateSpanUnit.week, "2026-11-09"))
+        assertEquals(DateSpanSide.starting, Stream.spanSide("2026-11-01", 1, DateSpanUnit.week, "2026-11-09"))
+    }
 }

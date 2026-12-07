@@ -130,7 +130,7 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
             }
         }
-        FilterRow(filter, { filter = it }, {}, templates = false)
+        FilterRow(filter, { filter = it }, mode = FilterRowMode.Trash, space = filter.vaultId == null || filter.across)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -264,16 +264,10 @@ fun AppModel.datedTodos(filter: StreamFilter): List<Card> {
     return index.todos.filter { it.span != null && match(it, null) }
 }
 
-/** The calendar's and timeline's filter: a todo status. */
+/** The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, and Clear all. */
 @Composable
-fun DatedFilter(filter: StreamFilter, set: (StreamFilter) -> Unit) {
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        FilterChip(filter.status?.let { StreamLabels.status[it] } ?: "Todos", filter.status != null, { set(filter.copy(status = null)) }) { close ->
-            for (s in listOf(StreamFilter.TodoStatus.open, StreamFilter.TodoStatus.done, StreamFilter.TodoStatus.today, StreamFilter.TodoStatus.upcoming, StreamFilter.TodoStatus.waiting)) {
-                DropdownMenuItem(text = { Text(StreamLabels.status[s]!!) }, onClick = { set(filter.copy(status = s)); close() })
-            }
-        }
-    }
+fun DatedFilter(filter: StreamFilter, space: Boolean = true, set: (StreamFilter) -> Unit) {
+    FilterRow(filter, set, mode = FilterRowMode.Dated, space = space)
 }
 
 fun shareFiles(context: android.content.Context, files: List<java.io.File>, mime: String = "*/*") {

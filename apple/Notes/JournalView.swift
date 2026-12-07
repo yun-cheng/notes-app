@@ -193,7 +193,7 @@ struct JournalView: View {
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
         VStack(spacing: 0) {
-            FilterRow(filter: $filter, pickDates: $pickDates, space: false)
+            FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across)
             if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template {
                 Text(desc)
                     .font(.caption)

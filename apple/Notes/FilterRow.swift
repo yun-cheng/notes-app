@@ -1,55 +1,607 @@
 import NotesKit
 import SwiftUI
 
-/// The row under the title bar that narrows the journal, as the web app's `FilterPanel`: a switch between All, Notes,
-/// Todos and Stacks, then chips for todo status, when written and what an entry holds, and Templates. A chip in use
-/// names its choice and has an × to take it off; the sidebar's tag and vault show as chips too.
-struct FilterRow: View {
+/// Which page hosts a `FilterRow`, controlling which chips appear and how the Tag chip scopes its tags.
+enum FilterRowMode {
+    case journal, archive, trash, history, dated, photos, links, files
+
+    var isDated: Bool { self == .dated }
+    var isLibrary: Bool { self == .photos || self == .links || self == .files }
+    var offerTemplates: Bool { self != .archive && self != .trash && !isDated && !isLibrary }
+}
+
+/// One choice inside a filter chip's menu or sheet (`PickMenuChip`).
+struct FilterPickItem: Identifiable {
+    let id: String
+    let label: String
+    let icon: String?
+    let tint: Color?
+    let headingId: String?
+    let headingTitle: String?
+    let topRank: Int?
+    let checked: Bool
+    let onPick: () -> Void
+
+    init(
+        id: String, label: String, icon: String? = nil, tint: Color? = nil,
+        headingId: String? = nil, headingTitle: String? = nil, topRank: Int? = nil,
+        checked: Bool, onPick: @escaping () -> Void
+    ) {
+        self.id = id
+        self.label = label
+        self.icon = icon
+        self.tint = tint
+        self.headingId = headingId
+        self.headingTitle = headingTitle
+        self.topRank = topRank
+        self.checked = checked
+        self.onPick = onPick
+    }
+}
+
+/// The row under the title bar that narrows a page, matching the web app's `FilterBar`:
+/// word-labeled chips (`Type`, `Status` when Todos is picked, `Contains`, `Date`, `Tag`, `Space` on cross-space views)
+/// with `Any…` first and a checkmark, `In <folder> ×` when folder-scoped, and `Clear all` once any filter is on.
+struct FilterRow<Lead: View, End: View>: View {
     @Environment(AppModel.self) private var model
     @Binding var filter: StreamFilter
     @Binding var pickDates: Bool
-    /// The Templates chip; the Trash has none.
-    var templates = true
-    /// A chip for the space it's narrowed to. A space's own journal has none: it is that space, named in the title.
+    var mode: FilterRowMode = .journal
+    /// Whether the Space chip is shown (cross-space views). A space's own pages omit it and keep `vaultId` on Clear all.
     var space = true
+    /// Whether `lead` currently has a filter active (so `Clear all` shows and runs `onClear`).
+    var leadOn = false
+    var onClear: (() -> Void)? = nil
+    @ViewBuilder var lead: () -> Lead
+    @ViewBuilder var end: () -> End
+
+    @State private var localPickDates = false
+
+    private var inSpace: Bool { !space && filter.vaultId != nil }
+
+    private var hasActiveFilter: Bool {
+        if leadOn { return true }
+        if !mode.isDated && !mode.isLibrary && (filter.effectiveType != nil || filter.template) { return true }
+        if filter.status != nil { return true }
+        if !mode.isDated && !mode.isLibrary && filter.has != nil { return true }
+        if mode == .history && filter.archived { return true }
+        if !mode.isDated && filter.when != nil { return true }
+        if filter.tagId != nil { return true }
+        if space && filter.vaultId != nil { return true }
+        return false
+    }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                TypeSwitch(type: Binding(get: { filter.effectiveType }, set: { t in
-                    filter.type = t
-                    if t != .todo { filter.status = nil }
-                }))
-                FilterChip(label: filter.status.flatMap { StreamLabels.status[$0] } ?? "Todos", set: filter.status != nil, clear: { filter.status = nil }) {
-                    ForEach(StreamFilter.TodoStatus.allCases, id: \.self) { s in
-                        Button(StreamLabels.status[s]!) { filter.status = s }
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    lead()
+                    if !mode.isDated && !mode.isLibrary {
+                        typeChip
+                    }
+                    if !mode.isLibrary && (mode.isDated || (filter.effectiveType == .todo && !filter.template)) {
+                        statusChip
+                    }
+                    if !mode.isDated && !mode.isLibrary {
+                        containsChip
+                    }
+                    if mode == .history {
+                        archivedToggleChip
+                    }
+                    if !mode.isDated {
+                        dateChip
+                    }
+                    tagChip
+                    if space {
+                        spaceChip
+                    }
+                    FolderChip(filter: filter)
+                    if hasActiveFilter {
+                        Button("Clear all") {
+                            filter = StreamFilter(
+                                sort: filter.sort,
+                                vaultId: inSpace ? filter.vaultId : nil,
+                                archived: mode == .archive,
+                                board: filter.board,
+                                across: filter.across
+                            )
+                            onClear?()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
                     }
                 }
-                FilterChip(label: filter.when.map { StreamLabels.when($0, today: model.today) } ?? "Written", set: filter.when != nil, clear: { filter.when = nil }) {
-                    Button("Written today") { filter.when = "today" }
-                    Button("Past 7 days") { filter.when = "week" }
-                    Button("Past 30 days") { filter.when = "month" }
-                    Divider()
-                    Button("Pick dates…") { pickDates = true }
-                }
-                FilterChip(label: filter.has.flatMap { StreamLabels.contains[$0] } ?? "Contains", set: filter.has != nil, clear: { filter.has = nil }) {
-                    ForEach(StreamFilter.Contains.allCases, id: \.self) { c in Button(StreamLabels.contains[c]!) { filter.has = c } }
-                }
-                if templates { ToggleChip(label: "Templates", on: filter.template) { filter.template.toggle() } }
-                if let tag = filter.tagId {
-                    SetChip(label: model.card(tag)?.displayTitle ?? "Tag", icon: "tag") { filter.tagId = nil }
-                }
-                if space, let vault = filter.vaultId {
-                    SetChip(label: model.vault(vault)?.name ?? "Space", icon: "tray") { filter.vaultId = nil }
-                }
-                FolderChip(filter: filter)
-                if filter.archived { SetChip(label: "Archived", icon: "archivebox") { filter.archived = false } }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            end()
         }
         .background(Theme.bg)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .sheet(isPresented: $localPickDates) { DatesDialog(filter: $filter) }
+    }
+
+    // MARK: - Chips
+
+    private var typeChip: some View {
+        let type = filter.effectiveType
+        let label = filter.template ? "Templates" : (type.flatMap { StreamLabels.type[$0] } ?? "Type")
+        let isSet = filter.template || type != nil
+        var items: [FilterPickItem] = [
+            FilterPickItem(id: "any", label: "Any type", checked: !isSet) {
+                filter.type = nil; filter.status = nil; filter.template = false
+            },
+            FilterPickItem(id: "note", label: "Notes", icon: "doc.text", checked: type == .note && !filter.template) {
+                filter.type = .note; filter.status = nil; filter.template = false
+            },
+            FilterPickItem(id: "todo", label: "Todos", icon: "checkmark.circle", checked: type == .todo && !filter.template) {
+                filter.type = .todo; filter.template = false
+            },
+            FilterPickItem(id: "stack", label: "Stacks", icon: "square.stack", checked: type == .stack && !filter.template) {
+                filter.type = .stack; filter.status = nil; filter.template = false
+            },
+        ]
+        if mode.offerTemplates {
+            items.append(FilterPickItem(id: "template", label: "Templates", icon: "doc.on.doc", checked: filter.template) {
+                filter.type = nil; filter.status = nil; filter.template = true
+            })
+        }
+        return PickMenuChip(title: "Type", label: label, isSet: isSet, items: { items })
+    }
+
+    private var statusChip: some View {
+        let statuses = StreamLabels.statusOrder.filter { !mode.isDated || $0 != .undated }
+        let label = filter.status.flatMap { StreamLabels.status[$0] } ?? "Status"
+        let items: [FilterPickItem] = [
+            FilterPickItem(id: "any", label: "Any status", checked: filter.status == nil) {
+                filter.status = nil
+                if !mode.isDated { filter.type = .todo }
+            }
+        ] + statuses.map { s in
+            FilterPickItem(id: s.rawValue, label: StreamLabels.status[s] ?? s.rawValue, icon: statusIcon(s), checked: filter.status == s) {
+                filter.type = .todo
+                filter.status = s
+            }
+        }
+        return PickMenuChip(title: "Status", label: label, isSet: filter.status != nil, items: { items })
+    }
+
+    private var containsChip: some View {
+        let label = filter.has.flatMap { StreamLabels.contains[$0] } ?? "Contains"
+        let items: [FilterPickItem] = [
+            FilterPickItem(id: "any", label: "Anything", checked: filter.has == nil) { filter.has = nil }
+        ] + StreamFilter.Contains.allCases.map { c in
+            FilterPickItem(id: c.rawValue, label: StreamLabels.containsChoice[c] ?? c.rawValue, icon: containsIcon(c), checked: filter.has == c) {
+                filter.has = c
+            }
+        }
+        return PickMenuChip(title: "Contains", label: label, isSet: filter.has != nil, items: { items })
+    }
+
+    private var archivedToggleChip: some View {
+        Button { filter.archived.toggle() } label: {
+            HStack(spacing: 4) {
+                if filter.archived { Image(systemName: "checkmark").imageScale(.small) }
+                Text("Archived")
+            }
+            .font(.subheadline.weight(filter.archived ? .medium : .regular))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 28)
+            .background(Capsule().fill(filter.archived ? Theme.accentSoft : Theme.sunken))
+            .foregroundStyle(filter.archived ? Theme.text : Theme.muted)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var dateChip: some View {
+        let isSet = filter.when != nil
+        let label = filter.when.map { StreamLabels.when($0, today: model.today) } ?? "Date"
+        return Button {
+            if pickDates {
+                pickDates = false
+            }
+            localPickDates = true
+        } label: {
+            HStack(spacing: 4) {
+                Text(label).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+            }
+            .font(.subheadline.weight(isSet ? .medium : .regular))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 28)
+            .background(Capsule().fill(isSet ? Theme.accentSoft : Theme.sunken))
+            .foregroundStyle(isSet ? Theme.text : Theme.muted)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var tagChip: some View {
+        let picked = filter.tagId.flatMap { model.card($0) }
+        let group = filter.tagId.flatMap { model.index.tagGroups.groupOf[$0] }
+        let label: String = {
+            guard let picked else { return "Tag" }
+            if let group { return "\(group.title): \(picked.displayTitle)" }
+            return picked.displayTitle
+        }()
+        let tint = picked?.color.map { Theme.tint($0) }
+        return PickMenuChip(
+            title: "Tag",
+            label: label,
+            isSet: filter.tagId != nil,
+            tint: tint,
+            searchNoun: "tags",
+            emptyText: "No entries shown here have tags.",
+            items: { buildTagItems() }
+        )
+    }
+
+    private var spaceChip: some View {
+        let picked = filter.vaultId.flatMap { model.vault($0) }
+        let label = picked?.name ?? "Space"
+        return PickMenuChip(
+            title: "Space",
+            label: label,
+            isSet: filter.vaultId != nil,
+            searchNoun: "spaces",
+            emptyText: "No spaces.",
+            items: { buildSpaceItems() }
+        )
+    }
+
+    // MARK: - Tag & Space Item Builders
+
+    private func buildTagItems() -> [FilterPickItem] {
+        var restFilter = model.scoped(filter)
+        restFilter.tagId = nil
+        let rest = Stream.matcher(restFilter, today: model.today, sharedInto: model.sharedInto)
+        let source = mode == .trash ? model.index.trash : model.index.live
+        var uses: [String: Int] = [:]
+        for c in source {
+            guard c.isEntry, rest(c, nil) else { continue }
+            if mode != .history && mode != .trash {
+                if c.archived != filter.archived || c.template != filter.template { continue }
+                if mode == .dated && (c.type != .todo || c.due == nil) { continue }
+                if mode == .photos && Doc.media(c.content).isEmpty && !Doc.hasPhoto(c.content) { continue }
+                if mode == .links && Doc.linkUrls(c.content).isEmpty { continue }
+                if mode == .files && Doc.fileIds(c.content).isEmpty { continue }
+            }
+            for t in c.tags { uses[t, default: 0] += 1 }
+        }
+        let keep: (Card) -> Bool = { t in uses[t.id] != nil || filter.tagId == t.id }
+        let sectionShowLimit = 5
+        func section(_ id: String, _ title: String, _ tags: [Card], ordered: Bool = false) -> [FilterPickItem] {
+            let ranked = ordered ? tags : tags.sorted {
+                let ca = uses[$0.id] ?? 0, cb = uses[$1.id] ?? 0
+                if ca != cb { return ca > cb }
+                return $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending
+            }
+            var top: [String: Int] = [:]
+            for (i, t) in ranked.prefix(sectionShowLimit).enumerated() { top[t.id] = i }
+            if let cur = filter.tagId, top[cur] == nil, ranked.contains(where: { $0.id == cur }) { top[cur] = sectionShowLimit }
+            return ranked.map { t in
+                FilterPickItem(
+                    id: t.id,
+                    label: t.displayTitle,
+                    icon: "tag",
+                    tint: t.color.map { Theme.tint($0) },
+                    headingId: id,
+                    headingTitle: title,
+                    topRank: top[t.id],
+                    checked: filter.tagId == t.id
+                ) { filter.tagId = t.id }
+            }
+        }
+        let tg = model.index.tagGroups
+        var out: [FilterPickItem] = [
+            FilterPickItem(id: "any", label: "Any tag", checked: filter.tagId == nil) { filter.tagId = nil }
+        ]
+        let pinned = model.index.pinnedTags.filter { tg.groupOf[$0.id] == nil && keep($0) }
+        out.append(contentsOf: section("pinned", "Pinned", pinned))
+        for g in tg.groups {
+            out.append(contentsOf: section("group:\(g.id)", g.title, g.members.filter(keep), ordered: g.ordered))
+        }
+        let plain = model.index.tags.filter { !$0.pinned && tg.groupOf[$0.id] == nil && keep($0) }
+        out.append(contentsOf: section("tags", "Tags", plain))
+        return out
+    }
+
+    private func buildSpaceItems() -> [FilterPickItem] {
+        let scope = model.folderScope
+        let locked = model.lockedVaults
+        let vaults = model.vaults.filter { v in
+            !(v.hidden && locked.contains(v.id)) && (scope == nil || scope!.ids.contains(v.id) || v.id == filter.vaultId)
+        }
+        var out: [FilterPickItem] = [
+            FilterPickItem(id: "any", label: "Any space", checked: filter.vaultId == nil) { filter.vaultId = nil }
+        ]
+        for v in vaults {
+            let icon = locked.contains(v.id) ? "lock" : (v.members ?? 1) > 1 ? "bubble.left.and.bubble.right" : v.isQuickNotes(of: model.accountId) ? "note.text" : "tray"
+            out.append(FilterPickItem(id: v.id, label: v.name, icon: icon, checked: filter.vaultId == v.id) {
+                filter.vaultId = v.id
+            })
+        }
+        return out
+    }
+
+    private func statusIcon(_ s: StreamFilter.TodoStatus) -> String {
+        switch s {
+        case .open: "circle"
+        case .today: "sun.max"
+        case .upcoming: "calendar"
+        case .undated: "calendar.badge.minus"
+        case .waiting: "hourglass"
+        case .done: "checkmark.circle"
+        }
+    }
+
+    private func containsIcon(_ c: StreamFilter.Contains) -> String {
+        switch c {
+        case .link: "link"
+        case .photo: "photo"
+        case .video: "video"
+        case .audio: "mic"
+        case .file: "paperclip"
+        case .checklist: "checklist"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .entry: "doc.text"
+        case .location: "mappin.and.ellipse"
+        case .hidden: "eye.slash"
+        }
+    }
+}
+
+extension FilterRow where Lead == EmptyView, End == EmptyView {
+    init(filter: Binding<StreamFilter>, pickDates: Binding<Bool>, mode: FilterRowMode = .journal, space: Bool = true) {
+        self._filter = filter
+        self._pickDates = pickDates
+        self.mode = mode
+        self.space = space
+        self.lead = { EmptyView() }
+        self.end = { EmptyView() }
+    }
+}
+
+extension FilterRow where End == EmptyView {
+    init(
+        filter: Binding<StreamFilter>, pickDates: Binding<Bool>, mode: FilterRowMode = .journal, space: Bool = true,
+        leadOn: Bool = false, onClear: (() -> Void)? = nil, @ViewBuilder lead: @escaping () -> Lead
+    ) {
+        self._filter = filter
+        self._pickDates = pickDates
+        self.mode = mode
+        self.space = space
+        self.leadOn = leadOn
+        self.onClear = onClear
+        self.lead = lead
+        self.end = { EmptyView() }
+    }
+}
+
+extension FilterRow where Lead == EmptyView {
+    init(
+        filter: Binding<StreamFilter>, pickDates: Binding<Bool>, mode: FilterRowMode = .journal, space: Bool = true,
+        @ViewBuilder end: @escaping () -> End
+    ) {
+        self._filter = filter
+        self._pickDates = pickDates
+        self.mode = mode
+        self.space = space
+        self.lead = { EmptyView() }
+        self.end = end
+    }
+}
+
+/// A word-labeled filter chip (`label ▾`) with no `×`: pressing opens a popover on Mac or a bottom sheet on iPhone,
+/// with `Any…` first, optional search when ≥ 8 choices, and collapsible tag sections with drill-down.
+struct PickMenuChip: View {
+    let title: String
+    let label: String
+    let isSet: Bool
+    var tint: Color? = nil
+    var searchNoun: String? = nil
+    var emptyText: String? = nil
+    let items: () -> [FilterPickItem]
+
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 4) {
+                Text(label).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+            }
+            .font(.subheadline.weight(isSet ? .medium : .regular))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 28)
+            .background(Capsule().fill(isSet ? (tint?.opacity(0.22) ?? Theme.accentSoft) : Theme.sunken))
+            .foregroundStyle(isSet ? Theme.text : Theme.muted)
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            PickMenuContent(title: title, searchNoun: searchNoun, emptyText: emptyText, items: items(), close: { open = false })
+                .frame(minWidth: 220, idealWidth: 250, maxWidth: 290, maxHeight: 380)
+        }
+        #else
+        .sheet(isPresented: $open) {
+            PickMenuContent(title: title, searchNoun: searchNoun, emptyText: emptyText, items: items(), close: { open = false })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        #endif
+    }
+}
+
+private struct PickMenuContent: View {
+    let title: String
+    let searchNoun: String?
+    let emptyText: String?
+    let items: [FilterPickItem]
+    let close: () -> Void
+
+    @State private var query = ""
+    @State private var sectionId: String? = nil
+
+    private var nonAnyCount: Int { items.filter { $0.id != "any" }.count }
+    private var showSearch: Bool { searchNoun != nil && nonAnyCount >= 8 }
+
+    private var filteredItems: [FilterPickItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = sectionId == nil ? items : items.filter { $0.headingId == sectionId }
+        if q.isEmpty { return base }
+        return base.filter { $0.id != "any" && $0.label.lowercased().contains(q) }
+    }
+
+    private struct SectionGroup: Identifiable {
+        let id: String
+        let title: String
+        let all: [FilterPickItem]
+    }
+
+    private var sectionGroups: [SectionGroup] {
+        var order: [String] = []
+        var titles: [String: String] = [:]
+        var map: [String: [FilterPickItem]] = [:]
+        for item in filteredItems where item.headingId != nil {
+            let sid = item.headingId!
+            if map[sid] == nil {
+                order.append(sid)
+                titles[sid] = item.headingTitle ?? sid
+            }
+            map[sid, default: []].append(item)
+        }
+        return order.map { SectionGroup(id: $0, title: titles[$0]!, all: map[$0]!) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            #if os(iOS)
+            HStack {
+                Text(activeSectionTitle ?? title).font(.headline)
+                Spacer()
+                Button("Done", action: close).font(.subheadline.weight(.medium))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+            #endif
+            if showSearch {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
+                    TextField("Search \(searchNoun ?? "items")", text: $query)
+                        .textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sunken))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            if let sid = sectionId, let name = items.first(where: { $0.headingId == sid })?.headingTitle {
+                Button { sectionId = nil; query = "" } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                        Text(name).font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+                Divider()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if nonAnyCount == 0, let emptyText {
+                        Text(emptyText).font(.subheadline).foregroundStyle(Theme.muted).padding(16)
+                    } else if !q.isEmpty {
+                        if filteredItems.isEmpty {
+                            Text("No matches.").font(.subheadline).foregroundStyle(Theme.muted).padding(16)
+                        } else {
+                            ForEach(filteredItems) { row($0) }
+                        }
+                    } else if sectionId != nil {
+                        ForEach(filteredItems) { row($0) }
+                    } else {
+                        // Top ungrouped items (e.g. Any…, or flat list like Type/Status/Contains/Space)
+                        ForEach(filteredItems.filter { $0.headingId == nil }) { row($0) }
+                        let groups = sectionGroups
+                        ForEach(groups) { g in
+                            let preview = g.all.filter { $0.topRank != nil }
+                            let shown = preview.isEmpty ? g.all : preview
+                            let hasMore = g.all.count > shown.count
+                            Button {
+                                if hasMore { sectionId = g.id }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(g.title).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                                    Spacer()
+                                    if hasMore {
+                                        Text("\(g.all.count)").font(.caption).foregroundStyle(Theme.muted)
+                                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.top, 10)
+                                .padding(.bottom, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!hasMore)
+                            ForEach(shown) { row($0) }
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .background(Theme.surface)
+    }
+
+    private var activeSectionTitle: String? {
+        guard let sid = sectionId else { return nil }
+        return items.first(where: { $0.headingId == sid })?.headingTitle
+    }
+
+    private func row(_ item: FilterPickItem) -> some View {
+        Button {
+            item.onPick()
+            close()
+        } label: {
+            HStack(spacing: 10) {
+                if let icon = item.icon {
+                    Image(systemName: icon)
+                        .frame(width: 18)
+                        .foregroundStyle(item.tint ?? Theme.muted)
+                } else {
+                    Color.clear.frame(width: 18, height: 1)
+                }
+                Text(item.label)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if item.checked {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .background(item.checked ? Theme.accentSoft.opacity(0.45) : .clear)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -67,90 +619,7 @@ struct FolderChip: View {
     }
 }
 
-/// All, Notes, Todos, Stacks.
-struct TypeSwitch: View {
-    @Binding var type: StreamFilter.EntryType?
-
-    var body: some View {
-        HStack(spacing: 2) {
-            option("All", nil)
-            option("Notes", .note)
-            option("Todos", .todo)
-            option("Stacks", .stack)
-        }
-        .padding(2)
-        .background(Capsule().fill(Theme.sunken))
-    }
-
-    private func option(_ label: String, _ value: StreamFilter.EntryType?) -> some View {
-        Button { type = value } label: {
-            Text(label)
-                .font(.subheadline.weight(type == value ? .semibold : .regular))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(type == value ? Theme.raised : .clear))
-                .foregroundStyle(type == value ? Theme.text : Theme.muted)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// A chip that opens a menu of choices; once one is picked it's tinted, names it, and has an × to take it off.
-struct FilterChip<Items: View>: View {
-    let label: String
-    let set: Bool
-    let clear: () -> Void
-    @ViewBuilder let items: () -> Items
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Menu {
-                items()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(label)
-                    Image(systemName: "chevron.down").imageScale(.small)
-                }
-                .padding(.leading, 10)
-                .padding(.trailing, set ? 2 : 8)
-                .frame(minHeight: 26)
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
-            .fixedSize()
-            if set {
-                Button(action: clear) { Image(systemName: "xmark").imageScale(.small).padding(.trailing, 8) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear")
-            }
-        }
-        .font(.subheadline.weight(set ? .medium : .regular))
-        .foregroundStyle(set ? Theme.text : Theme.muted)
-        .background(Capsule().fill(set ? Theme.accentSoft : Theme.sunken))
-    }
-}
-
-struct ToggleChip: View {
-    let label: String
-    let on: Bool
-    let toggle: () -> Void
-
-    var body: some View {
-        Button(action: toggle) {
-            Text(label)
-                .font(.subheadline.weight(on ? .medium : .regular))
-                .padding(.horizontal, 10)
-                .frame(minHeight: 26)
-                .background(Capsule().fill(on ? Theme.accentSoft : Theme.sunken))
-                .foregroundStyle(on ? Theme.text : Theme.muted)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// A chip for a part of the filter set elsewhere (the sidebar's tag or vault), with an × to take it off.
+/// A chip with an icon and × to clear (used for `In <folder> ×` which has no menu).
 struct SetChip: View {
     let label: String
     let icon: String
@@ -164,78 +633,388 @@ struct SetChip: View {
         }
         .font(.subheadline.weight(.medium))
         .padding(.horizontal, 10)
-        .frame(minHeight: 26)
+        .frame(minHeight: 28)
         .background(Capsule().fill(Theme.accentSoft))
     }
 }
 
-/// Picks a day or a range of days, as the web app's `DatesDialog`: a first press picks a day, the next the other end.
+/// Picks a date preset, a day, a range of days, or a length measured from a picked day, matching the web's `DatesDialog`.
 struct DatesDialog: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     @Binding var filter: StreamFilter
     /// A day's badge opened it: that day starts picked.
     var startDay: String? = nil
+
+    private enum PickerView { case days, months, years }
+
     @State private var month = DateKey.monthKey(DateKey.today())
     @State private var from: String?
     @State private var to: String?
+    @State private var view: PickerView = .days
+    @State private var spanning = false
+    @State private var spanCount = 1
+    @State private var spanUnit: DateSpanUnit = .week
+    @State private var spanSide: DateSpanSide? = nil
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var quickChoices: [(key: String?, label: String)] {
+        [(nil, "Any date")] + StreamLabels.whenOrder.map { ($0.key, $0.label) }
+    }
+
+    private var activeSide: DateSpanSide {
+        if let spanSide { return spanSide }
+        guard let from else { return .ending }
+        return Stream.spanSide(from, count: spanCount, unit: spanUnit, today: model.today)
+    }
+
+    private var spannedRange: (String, String)? {
+        guard spanning, let from else { return nil }
+        return Stream.spanRange(from, count: spanCount, unit: spanUnit, side: activeSide)
+    }
+
+    private var highlightedRange: ClosedRange<String>? {
+        if let s = spannedRange { return min(s.0, s.1)...max(s.0, s.1) }
+        if let from {
+            let end = to ?? from
+            return min(from, end)...max(from, end)
+        }
+        if let cur = filter.when {
+            let (a, b) = Stream.whenRange(cur, today: model.today)
+            return min(a, b)...max(a, b)
+        }
+        return nil
+    }
+
+    private var chosenWhen: String? {
+        if let s = spannedRange { return Stream.daysWhen(s.0, s.1) }
+        if let from { return Stream.daysWhen(from, to ?? from) }
+        return nil
+    }
+
+    private var picking: Bool { from != nil || spanning }
+
+    private var summary: String {
+        if let chosen = chosenWhen, spannedRange != nil || (from != nil && to != nil) {
+            return StreamLabels.when(chosen, today: model.today)
+        }
+        if let from {
+            return "\(DateKey.relativeDay(from, today: model.today)) · pick a last day, or Apply"
+        }
+        return "Pick a day or a range"
+    }
 
     var body: some View {
-        let days = Set(model.index.live.filter(\.isEntry).map(Stream.entryDay))
-        VStack(spacing: 12) {
+        let writtenDays = Set(model.index.live.filter(\.isEntry).map(Stream.entryDay))
+        let writtenMonths = Set(writtenDays.map { String($0.prefix(7)) })
+        let writtenYears = Set(writtenDays.map { String($0.prefix(4)) })
+
+        VStack(spacing: 0) {
             HStack {
-                Button { month = DateKey.addMonths(month, -1) } label: { Image(systemName: "chevron.left") }
+                Text("Date").font(.headline)
                 Spacer()
-                Text(DateKey.formatMonth(month)).font(.headline)
-                Spacer()
-                Button { month = DateKey.addMonths(month, 1) } label: { Image(systemName: "chevron.right") }
+                Button { dismiss() } label: { Image(systemName: "xmark").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
             }
-            .buttonStyle(.borderless)
-            MonthGrid(month: month, marked: days, selected: range) { day in
-                if from == nil || to != nil {
-                    from = day
-                    to = nil
-                } else {
-                    to = day
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            Divider()
+
+            if compact {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        quickHorizontal
+                        calendarSection(days: writtenDays, months: writtenMonths, years: writtenYears)
+                            .padding(.horizontal, 16)
+                    }
+                    .padding(.vertical, 12)
+                }
+            } else {
+                HStack(alignment: .top, spacing: 0) {
+                    quickSidebar
+                        .frame(width: 156)
+                    Divider()
+                    calendarSection(days: writtenDays, months: writtenMonths, years: writtenYears)
+                        .padding(16)
+                        .frame(minWidth: 290)
                 }
             }
-            Text(summary).font(.subheadline).foregroundStyle(Theme.muted)
-            HStack {
+
+            Divider()
+            HStack(spacing: 10) {
+                Text(summary)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Cancel") { dismiss() }
-                Spacer()
-                Button("Show") {
-                    if let from { filter.when = Stream.daysWhen(from, to ?? from) }
+                Button("Apply") {
+                    if let chosenWhen { filter.when = chosenWhen }
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(from == nil)
+                .disabled(chosenWhen == nil)
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
         }
-        .padding(20)
-        .frame(minWidth: 320)
-        .presentationDetents([.medium, .large])
+        .background(Theme.surface)
+        #if os(macOS)
+        .frame(minWidth: 460)
+        #endif
+        .presentationDetents([.large])
         .onAppear {
             if let startDay {
                 from = startDay
                 month = DateKey.monthKey(startDay)
-            } else if let when = filter.when, DateKey.isKey(when) || Stream.dayRange(when) != nil {
+            } else if let when = filter.when, StreamLabels.when[when] == nil, DateKey.isKey(when) || Stream.dayRange(when) != nil {
                 let (a, b) = Stream.whenRange(when, today: model.today)
                 from = a
                 to = b == a ? nil : b
-                month = DateKey.monthKey(a)
+                month = DateKey.monthKey(b)
+            } else if let when = filter.when {
+                let (_, b) = Stream.whenRange(when, today: model.today)
+                month = DateKey.monthKey(b)
             }
         }
     }
 
-    private var range: ClosedRange<String>? {
-        guard let from else { return nil }
-        let end = to ?? from
-        return min(from, end)...max(from, end)
+    private var quickSidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(quickChoices, id: \.label) { item in
+                let isOn = !picking && filter.when == item.key
+                Button {
+                    if filter.when != item.key { filter.when = item.key }
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(item.label).font(.subheadline.weight(isOn ? .semibold : .regular))
+                        Spacer()
+                        if isOn { Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent) }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(isOn ? Theme.accentSoft : .clear))
+                    .foregroundStyle(isOn ? Theme.text : Theme.muted)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
     }
 
-    private var summary: String {
-        guard let from else { return "Pick a day, then another for a range." }
-        return StreamLabels.when(Stream.daysWhen(from, to ?? from), today: model.today)
+    private var quickHorizontal: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(quickChoices, id: \.label) { item in
+                    let isOn = !picking && filter.when == item.key
+                    Button {
+                        if filter.when != item.key { filter.when = item.key }
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(item.label)
+                            if isOn { Image(systemName: "checkmark").font(.caption2.weight(.semibold)) }
+                        }
+                        .font(.subheadline.weight(isOn ? .semibold : .regular))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(isOn ? Theme.accentSoft : Theme.sunken))
+                        .foregroundStyle(isOn ? Theme.text : Theme.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    @ViewBuilder
+    private func calendarSection(days: Set<String>, months: Set<String>, years: Set<String>) -> some View {
+        let year = Int(month.prefix(4)) ?? 2026
+        let firstYear = year - (year % 12)
+        let titleText: String = {
+            switch view {
+            case .days: return DateKey.formatMonth(month)
+            case .months: return String(year)
+            case .years: return "\(firstYear) – \(firstYear + 11)"
+            }
+        }()
+        let stepMonths: Int = {
+            switch view {
+            case .days: return 1
+            case .months: return 12
+            case .years: return 144
+            }
+        }()
+        VStack(spacing: 12) {
+            HStack {
+                if view != .years {
+                    Button { view = view == .days ? .months : .years } label: {
+                        HStack(spacing: 4) {
+                            Text(titleText).font(.headline)
+                            Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.text)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(titleText).font(.headline)
+                }
+                Spacer()
+                Button { month = DateKey.addMonths(month, -stepMonths) } label: {
+                    Image(systemName: "chevron.left").frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                Button { month = DateKey.addMonths(month, stepMonths) } label: {
+                    Image(systemName: "chevron.right").frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if view == .months {
+                monthsGrid(year: year, written: months)
+            } else if view == .years {
+                yearsGrid(firstYear: firstYear, currentYear: year, written: years)
+            } else {
+                MonthGrid(month: month, marked: days, selected: highlightedRange, anchor: spanning ? from : nil) { day in
+                    if from == nil || to != nil || spanning {
+                        from = day
+                        to = nil
+                    } else {
+                        to = day
+                    }
+                }
+                if !spanning {
+                    Button("Set a length…") {
+                        if from == nil { from = model.today }
+                        to = nil
+                        spanning = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let anchor = from {
+                    spanRow(anchor: anchor)
+                }
+            }
+        }
+    }
+
+    private func monthsGrid(year: Int, written: Set<String>) -> some View {
+        let thisMonth = DateKey.monthKey(model.today)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        return LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(1...12, id: \.self) { m in
+                let key = String(format: "%04d-%02d", year, m)
+                let label = DateKey.date("\(key)-01")?.formatted(.dateTime.month(.abbreviated)) ?? "\(m)"
+                let inRange = highlightedRange.map { $0.lowerBound <= "\(key)-31" && $0.upperBound >= "\(key)-01" } ?? false
+                Button {
+                    month = key
+                    view = .days
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(label).font(.subheadline.weight(key == thisMonth ? .bold : .regular))
+                        Circle().fill(written.contains(key) ? Theme.accent : .clear).frame(width: 4, height: 4)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(inRange ? Theme.accentSoft : (key == month ? Theme.sunken : .clear)))
+                    .foregroundStyle(Theme.text)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func yearsGrid(firstYear: Int, currentYear: Int, written: Set<String>) -> some View {
+        let thisYear = String(model.today.prefix(4))
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        return LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(0..<12, id: \.self) { i in
+                let y = String(firstYear + i)
+                let inRange = highlightedRange.map { $0.lowerBound <= "\(y)-12-31" && $0.upperBound >= "\(y)-01-01" } ?? false
+                Button {
+                    month = "\(y)\(month.dropFirst(4))"
+                    view = .months
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(y).font(.subheadline.weight(y == thisYear ? .bold : .regular))
+                        Circle().fill(written.contains(y) ? Theme.accent : .clear).frame(width: 4, height: 4)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(inRange ? Theme.accentSoft : (y == String(currentYear) ? Theme.sunken : .clear)))
+                    .foregroundStyle(Theme.text)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func spanRow(anchor: String) -> some View {
+        let shortAnchor: String = {
+            if anchor == model.today { return "today" }
+            guard let d = DateKey.date(anchor) else { return anchor }
+            var s = Date.FormatStyle().month(.abbreviated).day()
+            if anchor.prefix(4) != model.today.prefix(4) { s = s.year() }
+            return d.formatted(s)
+        }()
+        let sideLabels: [DateSpanSide: String] = [.starting: "starting", .ending: "ending", .around: "either side of"]
+        return HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                Button { spanCount = max(1, spanCount - 1) } label: { Image(systemName: "minus").frame(width: 22, height: 22) }
+                    .buttonStyle(.plain).disabled(spanCount <= 1)
+                Text("\(spanCount)").font(.subheadline.monospacedDigit()).frame(minWidth: 22)
+                Button { spanCount = min(99, spanCount + 1) } label: { Image(systemName: "plus").frame(width: 22, height: 22) }
+                    .buttonStyle(.plain).disabled(spanCount >= 99)
+            }
+            .padding(.horizontal, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken))
+
+            Menu {
+                ForEach(DateSpanUnit.allCases, id: \.self) { u in
+                    Button(spanCount == 1 ? u.rawValue : "\(u.rawValue)s") { spanUnit = u }
+                }
+            } label: {
+                Text(spanCount == 1 ? spanUnit.rawValue : "\(spanUnit.rawValue)s")
+                    .font(.subheadline)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken))
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                ForEach(DateSpanSide.allCases, id: \.self) { s in
+                    Button(sideLabels[s] ?? s.rawValue) { spanSide = s }
+                }
+            } label: {
+                Text(sideLabels[activeSide] ?? activeSide.rawValue)
+                    .font(.subheadline)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken))
+            }
+            .buttonStyle(.plain)
+
+            Text(shortAnchor).font(.subheadline).foregroundStyle(Theme.text).lineLimit(1)
+            Spacer(minLength: 2)
+            Button { spanning = false } label: { Image(systemName: "xmark").font(.caption).foregroundStyle(Theme.muted) }
+                .buttonStyle(.plain)
+                .help("Pick the days instead")
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
     }
 }
 
@@ -244,6 +1023,7 @@ struct MonthGrid: View {
     let month: String
     let marked: Set<String>
     let selected: ClosedRange<String>?
+    var anchor: String? = nil
     let pick: (String) -> Void
 
     var body: some View {
@@ -258,6 +1038,7 @@ struct MonthGrid: View {
                     ForEach(days[(row * 7)..<(row * 7 + 7)], id: \.self) { day in
                         let inMonth = DateKey.monthKey(day) == month
                         let isSelected = selected?.contains(day) ?? false
+                        let isAnchor = anchor == day
                         Button { pick(day) } label: {
                             VStack(spacing: 1) {
                                 Text(String(Int(day.suffix(2)) ?? 0))
@@ -265,6 +1046,7 @@ struct MonthGrid: View {
                             }
                             .frame(width: 34, height: 34)
                             .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Theme.accentSoft : .clear))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isAnchor ? Theme.accent : .clear, lineWidth: 1.5))
                             .foregroundStyle(inMonth ? Theme.text : Theme.muted.opacity(0.6))
                             .fontWeight(day == DateKey.today() ? .bold : .regular)
                         }

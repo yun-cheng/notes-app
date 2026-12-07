@@ -387,7 +387,7 @@ fun HistoryPage(openDrawer: (() -> Unit)?, initialVaultId: String? = null, initi
             SettingsHistoryView(initialVaultId ?: filter.vaultId, Modifier.weight(1f))
             return@Column
         }
-        FilterRow(filter, { filter = it }, {})
+        FilterRow(filter, { filter = it }, mode = FilterRowMode.History, space = initialVaultId == null || filter.across)
         // Lazy, as the history can be long: only the rows on screen are laid out.
         androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             item { Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.", Modifier.padding(vertical = 8.dp), color = Theme.muted) }

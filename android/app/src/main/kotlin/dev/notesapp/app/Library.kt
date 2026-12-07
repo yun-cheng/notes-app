@@ -98,28 +98,18 @@ fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -
 /** "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries". */
 fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "$entries entries"}"
 
-/** The library pages' filter row, as the web's: a switch of their own first, then when the entries were written, and the sidebar's tag and vault. */
+/** The library pages' filter row, delegating to `FilterRow` with its page's mode and optional lead control. */
 @Composable
-fun LibraryFilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, lead: @Composable () -> Unit = {}) {
-    val model = LocalModel.current
-    var pickDates by remember { mutableStateOf(false) }
-    Column {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            lead()
-            FilterChip(filter.`when`?.let { StreamLabels.`when`(it, model.today) } ?: "Written", filter.`when` != null, { set(filter.copy(`when` = null)) }) { close ->
-                DropdownMenuItem(text = { Text("Written today") }, onClick = { set(filter.copy(`when` = "today")); close() })
-                DropdownMenuItem(text = { Text("Past 7 days") }, onClick = { set(filter.copy(`when` = "week")); close() })
-                DropdownMenuItem(text = { Text("Past 30 days") }, onClick = { set(filter.copy(`when` = "month")); close() })
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("Pick dates…") }, onClick = { close(); pickDates = true })
-            }
-            filter.tagId?.let { SetChip(model.card(it)?.displayTitle ?: "Tag", androidx.compose.material.icons.Icons.Outlined.Label) { set(filter.copy(tagId = null)) } }
-            filter.vaultId?.let { SetChip(model.vault(it)?.name ?: "Space", androidx.compose.material.icons.Icons.Outlined.Inventory2) { set(filter.copy(vaultId = null)) } }
-            FolderChip(filter)
-        }
-        HorizontalDivider(color = Theme.line)
-    }
-    if (pickDates) DatesDialog(filter, null, set) { pickDates = false }
+fun LibraryFilterRow(
+    filter: StreamFilter,
+    set: (StreamFilter) -> Unit,
+    mode: FilterRowMode = FilterRowMode.Photos,
+    space: Boolean = true,
+    leadOn: Boolean = false,
+    onClear: (() -> Unit)? = null,
+    lead: @Composable () -> Unit = {},
+) {
+    FilterRow(filter, set, mode = mode, space = space, leadOn = leadOn, onClear = onClear, lead = lead)
 }
 
 /**
@@ -129,11 +119,14 @@ fun LibraryFilterRow(filter: StreamFilter, set: (StreamFilter) -> Unit, lead: @C
 @Composable
 fun <T> HeldList(
     title: String, noun: Pair<String, String>, days: List<HeldDay<T>>, filter: StreamFilter, setFilter: (StreamFilter) -> Unit, filtered: Boolean,
-    text: (T) -> String, empty: String, emptyFiltered: String, openDrawer: (() -> Unit)?, id: (T) -> String, lead: @Composable () -> Unit = {}, row: @Composable (T, Card) -> Unit,
+    text: (T) -> String, empty: String, emptyFiltered: String, openDrawer: (() -> Unit)?, id: (T) -> String,
+    mode: FilterRowMode = FilterRowMode.Links, leadOn: Boolean = false, onClear: (() -> Unit)? = null,
+    lead: @Composable () -> Unit = {}, row: @Composable (T, Card) -> Unit,
 ) {
     val model = LocalModel.current
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var datesFrom by remember { mutableStateOf<String?>(null) }
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
     val shown = days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
@@ -145,7 +138,7 @@ fun <T> HeldList(
         if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
         // Back closes the search before it leaves the page.
         BackHandler(searching) { searching = false; query = "" }
-        LibraryFilterRow(filter, setFilter, lead)
+        LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, leadOn = leadOn, onClear = onClear, lead = lead)
         if (all.isEmpty()) {
             Text(if (q.isNotEmpty()) "No ${noun.second} here have “$q” in them or their entries." else if (filtered) emptyFiltered else empty, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
         } else Box(Modifier.fillMaxSize()) {
@@ -163,7 +156,13 @@ fun <T> HeldList(
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${all.size} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
             for (day in shown) {
-                item(key = "day:${day.day}") { Text(DateKey.relativeDay(day.day, model.today), Modifier.padding(top = 12.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text) }
+                item(key = "day:${day.day}") {
+                    Text(
+                        DateKey.relativeDay(day.day, model.today),
+                        Modifier.clickable { datesFrom = day.day }.padding(top = 12.dp, bottom = 6.dp),
+                        fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text,
+                    )
+                }
                 for ((t, card) in day.items) item(key = keyOf(t, card)) {
                     Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         row(t, card)
@@ -179,6 +178,7 @@ fun <T> HeldList(
             LazyRail(list, shown.flatMap { d -> d.items.map { d.day } }, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
         }
     }
+    datesFrom?.let { d -> DatesDialog(filter, d, setFilter) { datesFrom = null } }
 }
 
 /** Every web link in the journal's entries, as the cards under an entry show them but with each one's whole address. */
@@ -237,7 +237,7 @@ fun FilesPage(openDrawer: (() -> Unit)?) {
     HeldList("Files", "file" to "files", days, filter, { filter = it }, filter.isFiltered || kind != null, { it.name },
         "No files yet. Attach one to an entry with the paperclip, or by sharing it to the app.",
         kind?.let { "No ${if (it == FileKind.audio || it == FileKind.video) "${it.label.lowercase()} files" else it.label.lowercase()} here. Pick All above, or take a filter off." } ?: "No files here match. Take a filter off above, or pick another.",
-        openDrawer, id = { it.id },
+        openDrawer, id = { it.id }, mode = FilterRowMode.Files, leadOn = kind != null, onClear = { kind = null },
         lead = { if (kinds.size > 1 || kind != null) Segmented(listOf<Pair<String, FileKind?>>("All" to null) + kinds.map { it.label to it }, kind) { kind = it } },
     ) { file, card -> FileChip(file, card.vaultId) }
 }
@@ -342,7 +342,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?) {
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
             }
         }
-        LibraryFilterRow(filter, { filter = it }) { Segmented(listOf("All", "Photos", "Videos").map { it to it }, kind) { kind = it } }
+        LibraryFilterRow(filter, { filter = it }, mode = FilterRowMode.Photos, space = filter.vaultId == null || filter.across, leadOn = kind != "All", onClear = { kind = "All" }) { Segmented(listOf("All", "Photos", "Videos").map { it to it }, kind) { kind = it } }
         if (all.isEmpty()) {
             Text(if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another." else "No photos yet. Add one to an entry with the photo button.", Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
             return@Column

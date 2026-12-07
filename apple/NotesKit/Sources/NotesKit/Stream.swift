@@ -16,7 +16,8 @@ public struct StreamFilter: Sendable, Hashable {
     public enum EntryType: String, Sendable, CaseIterable { case note, todo, stack }
     /// Open or done, or open and due by today, after today, or with no date, or waiting.
     public enum TodoStatus: String, Sendable, CaseIterable { case open, done, today, upcoming, undated, waiting }
-    public enum Contains: String, Sendable, CaseIterable { case link, photo, file }
+    /// Entries holding something besides plain text, matching the web's `Contains`.
+    public enum Contains: String, Sendable, CaseIterable { case link, photo, video, audio, file, checklist, code, entry, location, hidden }
     /// Oldest first like a chat (the default), newest first, recently edited, by due date, or by an ordered tag group.
     public enum Sort: Sendable, Hashable {
         case written, newest, edited, due
@@ -26,7 +27,8 @@ public struct StreamFilter: Sendable, Hashable {
     public var sort: Sort = .written
     public var type: EntryType?
     public var status: TodoStatus?
-    /// `today`, `week`, `month`, a day (a date key), or a range written `from..to`.
+    /// A preset (`today`, `yesterday`, `week`, `month`, `this-month`, `last-month`, `this-year`, `last-year`),
+    /// a day (`YYYY-MM-DD`), or a range written `from..to`.
     public var when: String?
     public var tagId: String?
     public var vaultId: String?
@@ -40,10 +42,13 @@ public struct StreamFilter: Sendable, Hashable {
     public var template = false
     /// Shown as a board: a tag group's ID, `state` for Open, Waiting and Done, or `pick` to choose.
     public var board: String?
+    /// A layout across spaces (Calendar, Timeline, Photos, Links, Files, Archive, Trash, History from More) that keeps
+    /// its Space chip when narrowed to a space, as opposed to a space's own layout.
+    public var across = false
 
     public init(
         sort: Sort = .written, type: EntryType? = nil, status: TodoStatus? = nil, when: String? = nil, tagId: String? = nil, vaultId: String? = nil,
-        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, board: String? = nil
+        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, board: String? = nil, across: Bool = false
     ) {
         self.sort = sort
         self.type = type
@@ -56,6 +61,7 @@ public struct StreamFilter: Sendable, Hashable {
         self.archived = archived
         self.template = template
         self.board = board
+        self.across = across
     }
 
     /// Whether it mixes every space: no space, tag, status, day, Archive or templates. No stream does any more, as on
@@ -111,12 +117,47 @@ extension StreamFilter.Sort {
 }
 
 public enum StreamLabels {
-    public static let contains: [StreamFilter.Contains: String] = [.link: "With links", .photo: "With photos", .file: "With files"]
+    public static let contains: [StreamFilter.Contains: String] = [
+        .link: "With links",
+        .photo: "With photos",
+        .video: "With videos",
+        .audio: "With voice or sound",
+        .file: "With files",
+        .checklist: "With checklists",
+        .code: "With code",
+        .entry: "With links to entries",
+        .location: "With a place",
+        .hidden: "With hidden text",
+    ]
+    public static let containsChoice: [StreamFilter.Contains: String] = [
+        .link: "Links",
+        .photo: "Photos",
+        .video: "Videos",
+        .audio: "Voice and sound",
+        .file: "Files",
+        .checklist: "Checklists",
+        .code: "Code",
+        .entry: "Links to entries",
+        .location: "A place",
+        .hidden: "Hidden text",
+    ]
     public static let status: [StreamFilter.TodoStatus: String] = [
         .open: "Open", .done: "Done", .today: "Due today", .upcoming: "Upcoming", .undated: "No date", .waiting: "Waiting",
     ]
+    public static let statusOrder: [StreamFilter.TodoStatus] = [.open, .today, .upcoming, .undated, .waiting, .done]
     public static let type: [StreamFilter.EntryType: String] = [.note: "Notes", .todo: "Todos", .stack: "Stacks"]
-    public static let when: [String: String] = ["today": "Written today", "week": "Past 7 days", "month": "Past 30 days"]
+    /// The presets in the order the date picker offers them.
+    public static let whenOrder: [(key: String, label: String)] = [
+        ("today", "Today"),
+        ("yesterday", "Yesterday"),
+        ("week", "Past 7 days"),
+        ("month", "Past 30 days"),
+        ("this-month", "This month"),
+        ("last-month", "Last month"),
+        ("this-year", "This year"),
+        ("last-year", "Last year"),
+    ]
+    public static let when: [String: String] = Dictionary(uniqueKeysWithValues: whenOrder.map { ($0.key, $0.label) })
 
     public static func when(_ when: String, today: String) -> String {
         if let preset = Self.when[when] { return preset }
@@ -130,6 +171,10 @@ public enum StreamLabels {
         return DateKey.relativeDay(when, today: today)
     }
 }
+
+/// A length of time the date picker can measure from a picked day: "2 weeks ending Nov 9".
+public enum DateSpanUnit: String, Sendable, CaseIterable { case day, week, month, year }
+public enum DateSpanSide: String, Sendable, CaseIterable { case starting, ending, around }
 
 public enum Stream {
     /// The first and last day of a `from..to` range, or nil when it isn't one.
@@ -145,13 +190,68 @@ public enum Stream {
         return a < b ? "\(a)..\(b)" : "\(b)..\(a)"
     }
 
+    private static func moveBy(_ day: String, count: Int, unit: DateSpanUnit) -> String {
+        switch unit {
+        case .day: DateKey.adding(count, to: day)
+        case .week: DateKey.adding(count * 7, to: day)
+        case .month: DateKey.addMonthsClamped(day, count)
+        case .year: DateKey.addMonthsClamped(day, count * 12)
+        }
+    }
+
+    /// The first and last day of a span from a picked day, both included.
+    public static func spanRange(_ day: String, count: Int, unit: DateSpanUnit, side: DateSpanSide) -> (String, String) {
+        switch side {
+        case .starting: (day, DateKey.adding(-1, to: moveBy(day, count: count, unit: unit)))
+        case .ending: (DateKey.adding(1, to: moveBy(day, count: -count, unit: unit)), day)
+        case .around: (moveBy(day, count: -count, unit: unit), moveBy(day, count: count, unit: unit))
+        }
+    }
+
+    /// Starting from the day, unless that would run past today, where nothing is written yet.
+    public static func spanSide(_ day: String, count: Int, unit: DateSpanUnit, today: String) -> DateSpanSide {
+        spanRange(day, count: count, unit: unit, side: .starting).1 > today ? .ending : .starting
+    }
+
     /// The first and last day of a `when`.
     public static func whenRange(_ when: String, today: String) -> (String, String) {
         switch when {
         case "today": return (today, today)
+        case "yesterday":
+            let y = DateKey.adding(-1, to: today)
+            return (y, y)
         case "week": return (DateKey.adding(-6, to: today), today)
         case "month": return (DateKey.adding(-29, to: today), today)
+        case "this-month":
+            return ("\(DateKey.monthKey(today))-01", today)
+        case "last-month":
+            let month = DateKey.monthKey(today)
+            let last = DateKey.addMonths(month, -1)
+            return ("\(last)-01", DateKey.adding(-1, to: "\(month)-01"))
+        case "this-year":
+            let year = today.prefix(4)
+            return ("\(year)-01-01", today)
+        case "last-year":
+            let year = (Int(today.prefix(4)) ?? 2026) - 1
+            return ("\(year)-01-01", "\(year)-12-31")
         default: return dayRange(when) ?? (when, when)
+        }
+    }
+
+    /// Whether an entry holds what a Contains filter asks for.
+    public static func contains(_ card: Card, _ has: StreamFilter.Contains) -> Bool {
+        let content = card.content
+        switch has {
+        case .link: return !Doc.linkUrls(content).isEmpty
+        case .photo: return Doc.hasPhoto(content)
+        case .video: return Doc.files(content).contains(where: \.isVideo)
+        case .audio: return Doc.files(content).contains(where: \.isAudio)
+        case .file: return !Doc.fileIds(content).isEmpty
+        case .checklist: return Doc.checklistProgress(content) != nil
+        case .code: return Doc.holds(content, type: "codeBlock") || Doc.holds(content, type: "code", mark: true)
+        case .entry: return !Doc.linkedCardIds(content).isEmpty
+        case .location: return card.location != nil
+        case .hidden: return Doc.holds(content, type: "hidden", mark: true)
         }
     }
 
@@ -183,13 +283,7 @@ public enum Stream {
             if let vault = filter.vaultId, card.vaultId != vault, !(sharedInto[card.id] ?? []).contains(vault) { return false }
             if let within, !within.contains(card.vaultId), !(sharedInto[card.id] ?? []).contains(where: within.contains) { return false }
             if let status = filter.status, card.type != .todo || !matchesStatus(card, status, today: today) { return false }
-            if let has = filter.has {
-                switch has {
-                case .link: if Doc.linkUrls(card.content).isEmpty { return false }
-                case .file: if Doc.fileIds(card.content).isEmpty { return false }
-                case .photo: if !Doc.hasPhoto(card.content) { return false }
-                }
-            }
+            if let has = filter.has, !contains(card, has) { return false }
             if filter.archived && !card.archived { return false }
             if filter.template && !card.template { return false }
             let d = day ?? entryDay(card)

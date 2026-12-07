@@ -365,20 +365,13 @@ struct DayAgenda: View {
     }
 }
 
-/// The calendar's and timeline's filter: a todo status, and the sidebar's tag and vault.
+/// The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, and Clear all.
 struct FilterChipsForDated: View {
     @Binding var filter: StreamFilter
+    var space = true
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                FilterChip(label: filter.status.flatMap { StreamLabels.status[$0] } ?? "Todos", set: filter.status != nil, clear: { filter.status = nil }) {
-                    ForEach([StreamFilter.TodoStatus.open, .done, .today, .upcoming, .waiting], id: \.self) { s in Button(StreamLabels.status[s]!) { filter.status = s } }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        }
+        FilterRow(filter: $filter, pickDates: .constant(false), mode: .dated, space: space)
     }
 }
 

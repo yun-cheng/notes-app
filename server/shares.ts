@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { openCommentCounts } from './comments';
 import { parseChatFolders } from '../src/domain/chatFolders';
 import { parseNotifyMode } from '../src/domain/notifications';
-import { cardPages, fileAttachments, photoIds, walk } from '../src/domain/content';
+import { cardPages, fileAttachments, shownPhotoIds, walk } from '../src/domain/content';
 import { DAY, isTimeKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
 import type { CardPayload } from '../src/domain/types';
@@ -123,8 +123,8 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
       const card = await publicCard(c.env.DB, c.req.param('token'), at);
       const id = c.req.param('id');
       const docs = card ? [card.payload.content, ...cardPages(card.payload)] : [];
-      // A video's still is a photo too.
-      const ids = kind === 'photos' ? [...docs.flatMap(photoIds), ...docs.flatMap(fileAttachments).flatMap((f) => (f.poster ? [f.poster] : []))] : docs.flatMap(fileAttachments).map((f) => f.id);
+      // A video's still is a photo too. An edited photo goes out only as edited, never with what was cropped out of it.
+      const ids = kind === 'photos' ? [...docs.flatMap(shownPhotoIds), ...docs.flatMap(fileAttachments).flatMap((f) => (f.poster ? [f.poster] : []))] : docs.flatMap(fileAttachments).map((f) => f.id);
       if (!card || !ids.includes(id)) return c.json({ error: 'Not found' }, 404);
       const row = await c.env.DB.prepare(`SELECT id, owner_id, drive_file_id, mime, size, place_bytes FROM attachments WHERE id = ?`)
         .bind(id)

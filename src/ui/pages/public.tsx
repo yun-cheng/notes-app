@@ -27,11 +27,12 @@ function publicPhoto(token: string) {
     name: 'photo',
     group: 'block',
     atom: true,
-    addAttributes: () => ({ id: { default: null }, alt: { default: null } }),
+    addAttributes: () => ({ id: { default: null }, edited: { default: null }, alt: { default: null } }),
     renderHTML: ({ node }) => [
       'figure',
       { class: 'photo' },
-      ['img', { src: `/api/public/${encodeURIComponent(token)}/photos/${encodeURIComponent(String(node.attrs.id))}`, alt: String(node.attrs.alt || 'Photo'), loading: 'lazy' }],
+      // An edited photo shows as edited: what was cropped out of it isn't served here.
+      ['img', { src: `/api/public/${encodeURIComponent(token)}/photos/${encodeURIComponent(String(node.attrs.edited || node.attrs.id))}`, alt: String(node.attrs.alt || 'Photo'), loading: 'lazy' }],
     ],
   });
 }

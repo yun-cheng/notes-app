@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { shownPhotoIds } from '../src/domain/content';
 import type { Vault } from '../src/domain/types';
 import type { PushResult } from '../src/sync/protocol';
 import type { CardShares } from './shares';
@@ -76,6 +77,10 @@ describe('sharing one card', () => {
 });
 
 describe('public links', () => {
+  it('lets out an edited photo only as edited, never what was cropped out of it', () => {
+    const content = { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p1', edited: 'p1-cropped' } }, { type: 'photo', attrs: { id: 'p2' } }] };
+    expect(shownPhotoIds(content)).toEqual(['p1-cropped', 'p2']);
+  });
   it('shows a card to anyone with the link until it expires or is turned off', async () => {
     const { ann, ben, push, send, call, json, advance } = await people();
     await push(ann.cookie, [rec(ann.vault, 'a1', { payload: note('Open letter') })]);

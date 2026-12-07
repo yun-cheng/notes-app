@@ -256,7 +256,7 @@ _Last checked 2026-12-03._
 | Share an entry with people, a vault's members (after saying where it goes) or a read-only link; a private vault's entry asks first | ✅ | ✅ | ✅ | T |
 | Share a vault: invite by email with a role, see waiting invites, change each one's access | ✅ | ✅ | ✅ | C |
 | An entry can be in several vaults (Vaults…); one shared with a vault shows in that vault's journal | ✅ | ✅ | ✅ | C |
-| A read-only public link opens a page anyone can read, with its photos and videos | ➖ the link opens in the browser | ➖ | ➖ | C |
+| A read-only public link opens a page anyone can read, with its photos and videos (an edited photo only as edited, never what was cropped out of it, since 2026-12-08) | ➖ the link opens in the browser | ➖ | ➖ | C |
 | A comment written but not sent is kept for each entry on the device; resolved comments hide behind Hide resolved | ✅ | ✅ | ✅ | C |
 | Shared vault chat room: own entries align right with outgoing tint when viewing a shared vault in written order; other members' entries show sender avatar and name (grouped within 5 min), and also show sender name in the unified Journal | ✅ | ✅ | ✅ | C |
 | Reply / Quote any entry from its menu or bubble reply button: composer shows a reply banner, saved entry renders a clickable quoted strip that scrolls to and highlights the original (works offline and in encrypted vaults) | ✅ | ✅ | ✅ | C |

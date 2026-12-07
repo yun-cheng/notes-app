@@ -355,6 +355,15 @@ export function photoIds(content: JSONNode): string[] {
   return ids;
 }
 
+/** The photos a document shows: an edited one's edited copy, not the photo under it. */
+export function shownPhotoIds(content: JSONNode): string[] {
+  const ids: string[] = [];
+  walk(content, (n) => {
+    if (n.type === 'photo' && typeof n.attrs?.id === 'string') ids.push(displayPhotoId(n.attrs.id, photoFacts(n.attrs)));
+  });
+  return ids;
+}
+
 /**
  * A file attached in the body: its ID, and the name, type and size in bytes it was added with. A video also keeps
  * what it was found to be when added: a still from it (`poster`, a photo's ID), its size in pixels and its length in

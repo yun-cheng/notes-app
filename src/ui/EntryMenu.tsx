@@ -22,7 +22,7 @@ import { isStack, stackPlan } from '../domain/stacks';
 import { useCanChangeVaults, VaultChoices } from './VaultChoices';
 import { useTakeOut } from './useStacking';
 import { useLocation, useNavigate } from 'react-router';
-import { displayTitle, locationMapUrl, mediaItems, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
+import { displayPhotoId, displayTitle, locationMapUrl, mediaItems, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
 import { onEveryPage } from '../domain/library';
 import { useFileActions } from './files';
 import { useSaveOriginal } from './photoActions';
@@ -106,7 +106,7 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
                 const facts = photoFactsIn([card.content, ...storedPages(card)], photo);
                 return (
                   <ContextMenu at={at} label="Photo" onClose={() => setAt(null)}>
-                    <PhotoItems id={photo} original={facts.original} place={facts.place} cardId={card.id} onClose={() => setAt(null)} />
+                    <PhotoItems id={displayPhotoId(photo, facts)} photoId={photo} original={facts.original} place={facts.place} cardId={card.id} onClose={() => setAt(null)} />
                   </ContextMenu>
                 );
               })()

@@ -151,7 +151,18 @@ Sections shown below Date / Video / Edited / Live Photo / Original / Camera / Lo
 
 ---
 
-## 5. Testing & Demo Seed Contract
+## 5. Cross-Platform Consistency & Model Versioning
+
+Running different local models on Web, Apple, and Android produces different labels/OCR and **mathematically incompatible** embedding/face vectors. To keep search and People consistent across every device:
+
+1. **Canonical Cloud index for non-encrypted spaces:** Workers AI (`gemma-4-26b-a4b-it` + `bge-m3`) is the single shared index for open spaces across Web, Mac, iPhone, and Android — guaranteeing identical descriptions, labels, OCR, and semantic rankings with 0 MB client download.
+2. **No on-device Vision/OCR model on the Web:** Browser-based CLIP + Tesseract would require an ~85–120 MB download with weaker OCR and heavy mobile battery drain. Instead, when native apps add on-device OCR/labeling (Apple Vision on Mac/iPhone, ML Kit on Android) for **encrypted spaces**, they can sync the extracted `{ summary, labels, ocr }` **sealed with the space's key** (the same pattern as `photo_places`) so every device — including the Web app — searches encrypted photos consistently without re-scanning.
+3. **Version-tag every vector space:** Any synced embedding or face descriptor stored on the server must carry its model identifier (e.g. `bge-m3-v1`, `faceapi-v1`). Clients must never compute cosine/Euclidean distance between vectors produced by different models.
+4. **Shared ONNX path if synced People is desired later:** If People face clusters are ever synced across platforms rather than kept device-local, all four platforms should standardize on one identical quantized ONNX face-embedding model (via ONNX Runtime: WebGPU/WASM on Web, CoreML EP on Apple, NNAPI on Android) so face descriptors stay 100% comparable everywhere.
+
+---
+
+## 6. Testing & Demo Seed Contract
 - **Demo vision seed (`scripts/demoData.ts` + `scripts/demoEmbed.mjs`):** Seeds realistic descriptions, labels, OCR text (including Japanese `"京都駅"` / `"Shinkansen"`, whiteboard milestones, wireframe text), and deterministic topic embeddings for the demo's main non-encrypted photos (never for the encrypted `Diary` vault), leaving older history photos unindexed so **"Scan older photos"** can be tested. Dev server middleware (`vite.config.ts`) answers `/api/photo-vision/embed` for the demo account so fuzzy queries like `"seaside"` work locally without remote Cloudflare AI credentials.
 - **Demo People seed (`buildDemoPeople` in `src/photos/people.ts`):** Seeds sample `Sam` and `Ava` clusters once on the demo account's illustrative photos (without overwriting user scans or resets) so People strip filtering, Rename, Merge, Hide, search-by-name, and Details face chips can be exercised immediately.
 - **Unit test coverage:** `src/domain/photoVision.test.ts`, `server/photoVision.test.ts`, `src/photos/vision.test.ts`, `src/domain/search.test.ts`, `src/domain/photoPeople.test.ts`, `src/photos/people.test.ts`.

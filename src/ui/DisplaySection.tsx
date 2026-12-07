@@ -50,7 +50,7 @@ export function LookSection() {
         </p>
         <Choice label="Search inside photos" options={PHOTO_SEARCH} value={prefs.photoSearch} onPick={(photoSearch: PhotoSearchPref) => setDisplayPrefs({ photoSearch })} />
         <p className="prose-note">
-          Recognize things, scenes and text (OCR) inside photos in non-encrypted spaces so search finds them offline. Encrypted spaces are never sent to the server.
+          Off unless you turn it on. Photos you add are then read by AI on the app’s server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.
         </p>
         <PhotoSearchStatus enabled={prefs.photoSearch === 'on'} />
         <PeopleScanStatus />
@@ -87,7 +87,7 @@ function PhotoSearchStatus({ enabled }: { enabled: boolean }) {
   const progress = usePhotoVisionProgress();
 
   const eligible = useMemo(() => {
-    const writableOpen = new Set(vaults.filter((v) => !v.encryption && canWriteIn(v, locked)).map((v) => v.id));
+    const writableOpen = new Set(vaults.filter((v) => !v.encryption && v.lock !== 'pin' && canWriteIn(v, locked)).map((v) => v.id));
     const seen = new Set<string>();
     const out: { id: string; displayId: string; vaultId: string }[] = [];
     for (const card of index.live) {

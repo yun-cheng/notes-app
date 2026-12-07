@@ -16,6 +16,9 @@ export const EMBED_MODEL = '@cf/baai/bge-m3';
 /** Daily cap per account (UTC day) so automatic & backfill indexing stays safely within Cloudflare's free Neuron pool. */
 export const DAILY_VISION_PHOTOS = 200;
 
+/** How many searches an account can have turned into an embedding a day: far more than anyone types, a cap on the cost. */
+export const DAILY_SEARCHES = 1000;
+
 /** Maximum image payload accepted for vision indexing (client downscales to <= 768px JPEG, usually 40–120 KB). */
 export const MAX_VISION_BYTES = 1.5 * 1024 * 1024;
 
@@ -100,36 +103,44 @@ async function embedText(ai: AiBinding | undefined, text: string): Promise<strin
   }
 }
 
-/** Atomically increments today's vision indexing count for `userId` unless it would exceed `DAILY_VISION_PHOTOS`. */
-async function countPhoto(db: Database, userId: string, day: string): Promise<boolean> {
+/** Counts one more for `userId` on `day` unless that would be past `most`. Searches are counted under "<day> search". */
+async function countOne(db: Database, userId: string, day: string, most: number): Promise<boolean> {
   const row = await db
     .prepare(
       `INSERT INTO vision_counts (user_id, day, count) VALUES (?, ?, 1)
        ON CONFLICT (user_id, day) DO UPDATE SET count = count + 1 WHERE count < ?
        RETURNING count`,
     )
-    .bind(userId, day, DAILY_VISION_PHOTOS)
+    .bind(userId, day, most)
     .first<{ count: number }>();
   return !!row;
 }
 
-/** All photo vision rows readable by `userId` across non-encrypted spaces. */
-export async function visibleVision(db: Database, userId: string): Promise<VisionRow[]> {
+const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1 JOIN vaults v ON v.id = pv.vault_id
+  WHERE v.encryption IS NULL AND v.lock != 'pin'`;
+
+/** The photo vision rows `userId` may read, in spaces neither encrypted nor locked by a PIN: those changed since `since`. */
+export async function visibleVision(db: Database, userId: string, since = 0): Promise<VisionRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at
-       FROM photo_vision pv
-       JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
-       JOIN vaults v ON v.id = pv.vault_id
-       WHERE v.encryption IS NULL`,
+      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at ${VISIBLE} AND pv.updated_at >= ?2`,
     )
-    .bind(userId)
+    .bind(userId, since)
     .all<RawVisionRow>();
   return results.map(toVisionRow);
 }
 
 export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
-  app.get('/photo-vision', async (c) => c.json({ items: await visibleVision(c.env.DB, c.get('user').id) }));
+  /**
+   * With `since`, only what changed from then on, and how many there are in all (`count`), so a device asks for the
+   * whole index, megabytes of it, only when its own no longer adds up: a photo deleted, or a space joined or left.
+   */
+  app.get('/photo-vision', async (c) => {
+    const userId = c.get('user').id;
+    const since = Number(c.req.query('since')) || 0;
+    const total = await c.env.DB.prepare(`SELECT count(*) AS n ${VISIBLE}`).bind(userId).first<{ n: number }>();
+    return c.json({ items: await visibleVision(c.env.DB, userId, since), count: total?.n ?? 0 });
+  });
 
   /**
    * `POST /photo-vision/embed` turns a short search query into a quantized BGE-M3 embedding so the client can score
@@ -141,6 +152,7 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const body = await c.req.json<{ text?: unknown }>().catch(() => null);
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (!text || text.length > 300) return c.json({ error: 'Invalid query' }, 400);
+    if (!(await countOne(c.env.DB, c.get('user').id, `${utcDay(now())} search`, DAILY_SEARCHES))) return c.json({ error: 'Too many searches today' }, 429);
     const embedding = await embedText(ai, text);
     if (!embedding) return c.json({ error: 'Could not embed search query' }, 502);
     return c.json({ embedding });
@@ -160,6 +172,17 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!vault) return c.json({ error: 'Space not found' }, 404);
     if (vault.encrypted) return c.json({ error: 'Photos in an encrypted space aren’t sent to the server' }, 403);
 
+    if (vault.pinned) return c.json({ error: 'Photos in a space locked by a PIN aren’t scanned' }, 403);
+    // A photo already here, or read already, is this account's to read only in a space it's in: an ID alone, seen
+    // in a shared entry, doesn't let its description be replaced or taken elsewhere.
+    const elsewhere = await c.env.DB.prepare(
+      `SELECT 1 AS yes FROM (SELECT vault_id, sealed FROM attachments WHERE id = ?1 UNION ALL SELECT vault_id, 0 FROM photo_vision WHERE photo_id = ?1)
+       WHERE sealed = 1 OR vault_id NOT IN (SELECT vault_id FROM vault_access WHERE user_id = ?2)`,
+    )
+      .bind(id, userId)
+      .first();
+    if (elsewhere) return c.json({ error: 'Photo not found' }, 404);
+
     const force = c.req.query('force') === '1';
     if (!force) {
       const existing = await c.env.DB
@@ -171,7 +194,7 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
         if (!row.embedding && c.env.AI) {
           const emb = await embedText(c.env.AI, visionSearchText(row));
           if (emb) {
-            await c.env.DB.prepare(`UPDATE photo_vision SET embedding = ? WHERE photo_id = ?`).bind(emb, id).run();
+            await c.env.DB.prepare(`UPDATE photo_vision SET embedding = ?, updated_at = ? WHERE photo_id = ?`).bind(emb, now(), id).run();
             row.embedding = emb;
           }
         }
@@ -187,7 +210,7 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const mime = imageMime(bytes);
     if (!mime) return c.json({ error: 'Unsupported image format' }, 400);
 
-    if (!(await countPhoto(c.env.DB, userId, utcDay(now())))) {
+    if (!(await countOne(c.env.DB, userId, utcDay(now()), DAILY_VISION_PHOTOS))) {
       return c.json({ error: `Indexed ${DAILY_VISION_PHOTOS} photos today — more will resume tomorrow` }, 429);
     }
 
@@ -212,7 +235,9 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const updatedAt = now();
     await c.env.DB
       .prepare(
-        `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
+         -- Not if the space was made private while the photo was being read.
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ?2 AND encryption IS NULL AND lock != 'pin')
          ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
       )
       .bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt)

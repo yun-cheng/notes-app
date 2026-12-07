@@ -44,4 +44,47 @@ describe('PhotoPeopleStore', () => {
     expect(store.getState().people).toEqual([]);
     expect(store.getState().scanned).toEqual([]);
   });
+
+  it('keeps an encrypted space’s faces and names sealed, in memory only while it’s open', async () => {
+    const meta = new Map<string, unknown>();
+    const listeners = new Set<() => void>();
+    let open = true;
+    const make = () =>
+      new PhotoPeopleStore(
+        { get: async (k) => structuredClone(meta.get(k)), set: async (k, v) => void meta.set(k, structuredClone(v)) },
+        async (blob) => [{ box: { x: 0, y: 0, w: 1, h: 1 }, descriptor: desc((await blob.text()) === 'ava' ? 0.9 : 0.1), avatar: `face-of-${await blob.text()}` }],
+        () => 1000,
+        undefined,
+        {
+          isEncrypted: (v) => v === 'diary',
+          isOpen: () => open,
+          seal: async (_v, text) => (open ? btoa(text) : null),
+          open: async (_v, data) => (open ? atob(data) : null),
+          subscribe: (l) => (listeners.add(l), () => void listeners.delete(l)),
+        },
+      );
+    const lock = async (on: boolean) => {
+      open = !on;
+      listeners.forEach((l) => l());
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    const store = make();
+    await store.scanPhotos([{ id: 'p1', displayId: 'sam', vaultId: 'home' }, { id: 'p2', displayId: 'ava', vaultId: 'diary' }], async (id) => new Blob([id]));
+    await store.rename(store.getState().faces.find((f) => f.photoId === 'p2')!.personId, 'Ava');
+    const readable = JSON.stringify([...meta.values()]);
+    expect(readable).toContain('face-of-sam');
+    expect(readable).not.toContain('face-of-ava');
+    expect(readable).not.toContain('Ava');
+    await lock(true);
+    expect(store.getState().faces.map((f) => f.photoId)).toEqual(['p1']);
+    expect(store.getState().people).toHaveLength(1);
+    // Saved while locked, what's sealed stays; opened again, in a new session too, it's back.
+    await store.rename(store.getState().people[0].id, 'Sam');
+    await lock(false);
+    expect(store.getState().people.map((p) => p.name).sort()).toEqual(['Ava', 'Sam']);
+    const next = make();
+    await next.loadCached();
+    expect(next.getState().people.map((p) => p.name).sort()).toEqual(['Ava', 'Sam']);
+    expect([...next.getState().scanned].sort()).toEqual(['p1', 'p2']);
+  });
 });

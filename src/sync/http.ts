@@ -276,7 +276,7 @@ export const placesApi: PlacesApi = {
 
 /** What Workers AI recognized inside non-encrypted photos (`PhotoVisionStore`): descriptions, labels and OCR text. */
 export const visionApi: VisionApi = {
-  list: async () => (await request<{ items: VisionRow[] }>('/photo-vision')).items,
+  list: (since = 0) => request<{ items: VisionRow[]; count: number }>(`/photo-vision${since ? `?since=${since}` : ''}`),
   analyze: async (photoId, vaultId, blob, force = false): Promise<VisionAnalyzeResult> => {
     const query = `vault=${encodeURIComponent(vaultId)}${force ? '&force=1' : ''}`;
     const res = await rawRequest(`/photo-vision/${encodeURIComponent(photoId)}?${query}`, {

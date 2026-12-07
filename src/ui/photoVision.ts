@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { PhotoVision } from '../domain/photoVision';
 import type { VisionProgress } from '../photos/vision';
-import { useServices } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
+import { useDisplayPrefs } from './displayPrefs';
 
 const NONE: ReadonlyMap<string, PhotoVision> = new Map();
 const NO_HITS: ReadonlyMap<string, number> = new Map();
@@ -25,12 +26,18 @@ export function usePhotoVisionProgress(): VisionProgress {
 /**
  * Debounced semantic photo search (`photoId -> similarity score`) using Workers AI BGE-M3 embeddings scored locally
  * against all synced photo embeddings. Returns an empty map immediately when offline or query is short.
+ *
+ * The words searched for go to the server for it, so only with Search inside photos on, and never while a private
+ * space (encrypted, or locked by a PIN) is open among those searched: `vaultId`, or all of them (since 2026-12-08).
  */
-export function useSemanticPhotoMatches(query: string): ReadonlyMap<string, number> {
+export function useSemanticPhotoMatches(query: string, vaultId?: string): ReadonlyMap<string, number> {
   const { photos } = useServices();
   const vision = usePhotoVision();
   const [hits, setHits] = useState<ReadonlyMap<string, number>>(NO_HITS);
-  const trimmed = query.trim();
+  const { vaults, locked } = useCards();
+  const on = useDisplayPrefs().photoSearch === 'on';
+  const among = vaults.some((v) => (!vaultId || v.id === vaultId) && (v.encryption || v.lock === 'pin') && !locked.has(v.id));
+  const trimmed = on && !among ? query.trim() : '';
 
   useEffect(() => {
     const store = photos.vision;

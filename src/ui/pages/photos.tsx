@@ -125,7 +125,7 @@ export function PhotosPage() {
     }
   }, [search.field, params, setParams]);
   const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index).search(search.words).map((h) => h.card.id)) : null), [index, search.words]);
-  const semanticHits = useSemanticPhotoMatches(search.words);
+  const semanticHits = useSemanticPhotoMatches(search.words, filter.vaultId);
   const personHits = useMemo(() => (search.words ? photosMatchingPersonQuery(peopleData, unlockedVaults, search.words) : null), [peopleData, unlockedVaults, search.words]);
   const days = useMemo(() => {
     let shown = mediaShowing(found, show, favOnly);

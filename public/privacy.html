@@ -52,12 +52,14 @@
   </ul>
 
   <h2>Photos and Google Drive</h2>
-  <p>If you connect Google Drive, photos you add are shrunk on your device and saved in your own Drive, in a "Notes app photos" folder. The app asks only for access to files it creates itself (<code>drive.file</code>), so it can't see anything else in your Drive. The server keeps the access Google gives it, to save photos and show them to you and to people in a space you share. Disconnecting Drive in Settings gives that access back to Google; the photos stay in your Drive.</p>
+  <p>If you connect Google Drive, photos and videos you add are saved in your own Drive, in a "Notes app photos" folder: each photo as it came from your camera, with a smaller copy for showing. When, and on what camera, a photo was taken is kept with it. Where it was taken is kept apart, for you alone unless a space shares photo locations, and taken out of what the app sends to others. A Google Drive link you make for a video is Google's own, and sends it as it is. The app asks only for access to files it creates itself (<code>drive.file</code>), so it can't see anything else in your Drive. The server keeps the access Google gives it, to save photos and show them to you and to people in a space you share. Disconnecting Drive in Settings gives that access back to Google; the photos stay in your Drive.</p>
   <p>The app's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements: it is used only to provide these features to you.</p>
 
   <h2>What leaves the app, and when</h2>
   <ul>
     <li><strong>Translation:</strong> when you translate an entry, its text is translated on Cloudflare (Workers AI). An entry in a locked space never goes there: it's translated on your device, if your browser can. When neither works, the menu offers Google Translate, which sends the text to Google only if you pick it.</li>
+    <li><strong>Search inside photos:</strong> off unless you turn it on. Photos you add are then read by AI on Cloudflare (Workers AI) for the things, scenes and text in them, and what it found is kept on the server until the photo is deleted for good; what you search photos for goes there too. Photos in a space that's encrypted or locked by a PIN never do. Grouping photos by people happens only on your device.</li>
+    <li><strong>Maps:</strong> the map's pictures come from OpenFreeMap, which can tell which part of the world you're looking at, not your entries.</li>
     <li><strong>Link previews and pasted pictures:</strong> the server fetches the web pages you link to and pictures you paste by address, and a preview's image loads from the linked site. Links in a locked space are never previewed.</li>
     <li><strong>Reminders:</strong> if you turn them on, reminders reach you through your browser's push service.</li>
     <li><strong>AI apps:</strong> an AI app such as Claude can read or change your notes only if you connect it, and only in the spaces you choose. You can disconnect it in Settings.</li>

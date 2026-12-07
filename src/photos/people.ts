@@ -97,9 +97,26 @@ export function buildDemoPeople(items: readonly { id: string; vaultId: string }[
   return people.length ? { scanned, faces, people } : null;
 }
 
+/** Sealing what's found in an encrypted space, with its key while it's open here. */
+export interface PeopleSeal {
+  isEncrypted(vaultId: string): boolean;
+  isOpen(vaultId: string): boolean;
+  seal(vaultId: string, text: string): Promise<string | null>;
+  open(vaultId: string, data: string): Promise<string | null>;
+  subscribe(listener: () => void): () => void;
+}
+
+const SEALED = `${CACHE}:sealed`;
+/** Which space each photo scanned in an encrypted space is in, as its faces say; one with none has only this. */
+type Scanned = Record<string, string>;
+
 /**
  * On-device People / face clustering store (since 2026-12-07). Persists detected face crops, 128-dim descriptors, and
  * person names locally in IndexedDB meta — 100% private on this device, works offline, and works on encrypted spaces.
+ *
+ * What's found in an encrypted space is kept sealed with its key, apart from the rest (since 2026-12-08; before, its
+ * face crops and names were kept readable): it's in memory only while the space is open here, and a person known only
+ * from there goes with it.
  */
 export class PhotoPeopleStore {
   private data: PeopleData = EMPTY_PEOPLE;
@@ -113,7 +130,87 @@ export class PhotoPeopleStore {
     private detect: (blob: Blob) => Promise<RawDetectedFace[]> = detectFacesInBlob,
     private now: () => number = Date.now,
     private newId: () => string = () => crypto.randomUUID(),
-  ) {}
+    private sealer: PeopleSeal | null = null,
+  ) {
+    sealer?.subscribe(() => {
+      if (this.hydrated) void this.serial(() => this.matchKeys());
+    });
+  }
+
+  /** The photos scanned in encrypted spaces open now, by space; and those spaces' bundles as they're kept. */
+  private scannedIn: Scanned = {};
+  private bundles: Record<string, string> = {};
+  private opened = new Set<string>();
+  private work: Promise<unknown> = Promise.resolve();
+
+  /** One at a time, so a space locking while something's saved doesn't mix the two. */
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.work.then(work);
+    this.work = run.catch(() => undefined);
+    return run;
+  }
+
+  private spaceOf(photoId: string, faces: readonly DetectedFace[]): string | undefined {
+    return this.scannedIn[photoId] ?? faces.find((f) => f.photoId === photoId)?.vaultId;
+  }
+
+  /** Brings in what's kept of spaces opened since, and lets go of those locked. */
+  private async matchKeys() {
+    const { sealer } = this;
+    if (!sealer) return;
+    let data = this.data;
+    for (const id of [...this.opened]) {
+      if (sealer.isOpen(id)) continue;
+      this.opened.delete(id);
+      const faces = data.faces.filter((f) => f.vaultId !== id);
+      const left = new Set(faces.map((f) => f.personId));
+      const gone = new Set(data.faces.filter((f) => f.vaultId === id && !left.has(f.personId)).map((f) => f.personId));
+      data = { scanned: data.scanned.filter((p) => this.spaceOf(p, data.faces) !== id), faces, people: data.people.filter((p) => !gone.has(p.id)) };
+      for (const [p, v] of Object.entries(this.scannedIn)) if (v === id) delete this.scannedIn[p];
+    }
+    for (const [id, bundle] of Object.entries(this.bundles)) {
+      if (this.opened.has(id) || !sealer.isOpen(id)) continue;
+      const text = await sealer.open(id, bundle).catch(() => null);
+      if (!text) continue;
+      this.opened.add(id);
+      const kept = JSON.parse(text) as PeopleData;
+      const people = new Map(data.people.map((p) => [p.id, p]));
+      for (const p of kept.people) if ((people.get(p.id)?.updatedAt ?? -1) < p.updatedAt) people.set(p.id, p);
+      const had = new Set(data.faces.map((f) => f.id));
+      data = { scanned: [...new Set([...data.scanned, ...kept.scanned])], faces: [...data.faces, ...kept.faces.filter((f) => !had.has(f.id))], people: [...people.values()] };
+      for (const p of kept.scanned) this.scannedIn[p] = id;
+    }
+    if (data === this.data) return;
+    this.data = data;
+    this.emit();
+  }
+
+  /** Keeps it all: the open spaces' as it is, each encrypted space's sealed, and never one's without its key. */
+  private save(): Promise<void> {
+    return this.serial(async () => {
+      const { sealer, data } = this;
+      const parts = new Map<string, PeopleData>();
+      const open: PeopleData = { scanned: [], faces: [], people: [] };
+      const partOf = (vaultId: string | undefined) => {
+        if (!vaultId || !sealer?.isEncrypted(vaultId)) return open;
+        return parts.get(vaultId) ?? parts.set(vaultId, { scanned: [], faces: [], people: [] }).get(vaultId)!;
+      };
+      for (const p of data.scanned) partOf(this.spaceOf(p, data.faces)).scanned.push(p);
+      for (const f of data.faces) partOf(f.vaultId).faces.push(f);
+      for (const part of [open, ...parts.values()]) {
+        const here = new Set(part.faces.map((f) => f.personId));
+        part.people = data.people.filter((p) => here.has(p.id));
+      }
+      for (const [id, part] of parts) {
+        const sealed = await sealer!.seal(id, JSON.stringify(part)).catch(() => null);
+        if (!sealed) continue;
+        this.bundles[id] = sealed;
+        this.opened.add(id);
+      }
+      await this.meta.set(CACHE, open).catch(() => undefined);
+      if (sealer) await this.meta.set(SEALED, this.bundles).catch(() => undefined);
+    });
+  }
 
   getState = (): PeopleData => this.data;
 
@@ -131,7 +228,7 @@ export class PhotoPeopleStore {
   private async update(next: PeopleData) {
     this.data = next;
     this.emit();
-    await this.meta.set(CACHE, next).catch(() => undefined);
+    await this.save();
   }
 
   private setProgress(next: PeopleProgress) {
@@ -144,8 +241,19 @@ export class PhotoPeopleStore {
     this.hydrated = true;
     const saved = (await this.meta.get(CACHE).catch(() => null)) as PeopleData | null;
     if (saved && Array.isArray(saved.scanned) && Array.isArray(saved.faces) && Array.isArray(saved.people)) {
-      this.data = saved;
+      // Kept readable before 2026-12-08, an encrypted space's: let go, to be scanned again, sealed.
+      const faces = saved.faces.filter((f) => !this.sealer?.isEncrypted(f.vaultId));
+      if (faces.length !== saved.faces.length) {
+        const dropped = new Set(saved.faces.filter((f) => this.sealer?.isEncrypted(f.vaultId)).map((f) => f.photoId));
+        const here = new Set(faces.map((f) => f.personId));
+        this.data = { scanned: saved.scanned.filter((p) => !dropped.has(p)), faces, people: saved.people.filter((p) => here.has(p.id)) };
+        await this.meta.set(CACHE, this.data).catch(() => undefined);
+      } else this.data = saved;
       this.emit();
+    }
+    if (this.sealer) {
+      this.bundles = ((await this.meta.get(SEALED).catch(() => null)) as Record<string, string> | null) ?? {};
+      await this.serial(() => this.matchKeys());
     }
   }
 
@@ -207,15 +315,18 @@ export class PhotoPeopleStore {
           descriptor: f.descriptor,
           avatar: f.avatar,
         }));
+        // The space locked while it was looked at: nothing of it is kept.
+        if (this.sealer?.isEncrypted(item.vaultId) && !this.sealer.isOpen(item.vaultId)) continue;
+        if (this.sealer?.isEncrypted(item.vaultId)) this.scannedIn[item.id] = item.vaultId;
         const next = assignFacesToPeople(this.data, detected, [item.id], this.now(), () => `person-${this.newId()}`);
         this.data = next;
         done++;
         this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
         if (done % 3 === 0 || detected.length > 0) {
-          await this.meta.set(CACHE, this.data).catch(() => undefined);
+          await this.save();
         }
       }
-      await this.meta.set(CACHE, this.data).catch(() => undefined);
+      await this.save();
     } finally {
       this.setProgress({ running: false, loadingModel: false, done, total: todo.length, error });
     }
@@ -249,6 +360,8 @@ export class PhotoPeopleStore {
   async clearAll() {
     this.stopRequested = true;
     await this.meta.set(`${CACHE}:init`, true).catch(() => undefined);
+    this.bundles = {};
+    this.scannedIn = {};
     await this.update(EMPTY_PEOPLE);
     this.setProgress(IDLE);
   }

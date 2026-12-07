@@ -6,7 +6,7 @@ function makeStore(opts: { encrypted?: Set<string>; enabled?: boolean; rows?: Vi
   const encrypted = opts.encrypted ?? new Set<string>();
   const analyzed: string[] = [];
   const api: VisionApi = {
-    list: vi.fn(async () => opts.rows ?? []),
+    list: vi.fn(async (since = 0) => ({ items: (opts.rows ?? []).filter((r) => r.updated_at >= since), count: (opts.rows ?? []).length })),
     analyze: vi.fn(async (photoId: string, vaultId: string): Promise<VisionAnalyzeResult> => {
       analyzed.push(photoId);
       if (opts.failReason) return { ok: false, reason: opts.failReason };
@@ -71,5 +71,21 @@ describe('PhotoVisionStore', () => {
     expect(analyzed).toEqual(['p1']);
     expect(progress.limited).toBe(true);
     expect(progress.running).toBe(false);
+  });
+
+  it('asks only for what changed, and for everything when that doesn’t add up', async () => {
+    const row = (id: string, at: number): VisionRow => ({ photo_id: id, vault_id: 'v', summary: id, labels: [], ocr: '', updated_at: at });
+    const rows = [row('p1', 1), row('p2', 2)];
+    const { store, api } = makeStore({ rows });
+    await store.load(true);
+    rows.push(row('p3', 3));
+    await store.load(true);
+    expect(vi.mocked(api.list).mock.calls.map((c) => c[0])).toEqual([0, 2]);
+    expect(store.getState().size).toBe(3);
+    // One deleted elsewhere.
+    rows.shift();
+    await store.load(true);
+    expect(vi.mocked(api.list).mock.calls.map((c) => c[0])).toEqual([0, 2, 3, undefined]);
+    expect([...store.getState().keys()]).toEqual(['p2', 'p3']);
   });
 });

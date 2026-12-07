@@ -108,7 +108,20 @@ function openAccount(accountId: string) {
     () => getDisplayPrefs().photoSearch === 'on',
   );
   photos.vision = vision;
-  const people = new PhotoPeopleStore({ get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) });
+  // Faces found in an encrypted space are kept on this device sealed with its key, as its entries are.
+  const people = new PhotoPeopleStore({ get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) }, undefined, undefined, undefined, {
+    isEncrypted: (vaultId) => keyring.isEncrypted(vaultId),
+    isOpen: (vaultId) => !!keyring.key(vaultId),
+    seal: async (vaultId, text) => {
+      const key = keyring.key(vaultId);
+      return key ? encryptPayload(key, text, 'photoPeople', vaultId) : null;
+    },
+    open: async (vaultId, data) => {
+      const key = keyring.key(vaultId);
+      return key ? decryptPayload(key, data, 'photoPeople', vaultId) : null;
+    },
+    subscribe: (listener) => keyring.subscribe(listener),
+  });
   photos.people = people;
   // The server's list says which are sealed, so a sealed video is known without fetching its start.
   const listed = async () => {
@@ -526,8 +539,8 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     const stopVaults = repo.store.subscribeVaults((list) => {
       keyring.setVaults(list);
       // Which share where photos were taken, for photos added to them (`addPhoto`) and copied (`resealVaults`).
+      photos.vision?.setPrivate(list.filter((v) => v.encryption || v.lock === 'pin').map((v) => v.id));
       photos.places?.setShares(new Map(list.map((v) => [v.id, !!v.chat?.sharePlaces])));
-      for (const v of list) if (v.encryption) photos.vision?.purgeVault(v.id);
       // Every sync stores the list again: the same one keeps its identity, so what reads it doesn't redraw.
       const sorted = sortVaults(list);
       setVaults((was) => (was && JSON.stringify(was) === JSON.stringify(sorted) ? was : sorted));

@@ -448,7 +448,7 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         return driveError(c, err);
       }
     }
-    await c.env.DB.batch([c.env.DB.prepare(`DELETE FROM attachments WHERE id = ?`).bind(id), c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ?`).bind(id)]);
+    await c.env.DB.batch([c.env.DB.prepare(`DELETE FROM attachments WHERE id = ?`).bind(id), c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ?`).bind(id), c.env.DB.prepare(`DELETE FROM photo_vision WHERE photo_id = ?`).bind(id)]);
     return c.json({ ok: true });
   });
 

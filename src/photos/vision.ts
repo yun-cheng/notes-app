@@ -16,7 +16,8 @@ export type VisionAnalyzeResult =
   | { ok: false; reason: 'limited' | 'unavailable' | 'encrypted' | 'error'; message?: string };
 
 export interface VisionApi {
-  list(): Promise<VisionRow[]>;
+  /** Those changed since `since`, and how many there are in all. */
+  list(since?: number): Promise<{ items: VisionRow[]; count: number }>;
   analyze(photoId: string, vaultId: string, blob: Blob, force?: boolean): Promise<VisionAnalyzeResult>;
   embed(text: string): Promise<string | null>;
   remove(photoId: string): Promise<void>;
@@ -100,11 +101,21 @@ export class PhotoVisionStore {
   constructor(
     private api: VisionApi,
     private meta: { get: (key: string) => Promise<unknown>; set: (key: string, value: unknown) => Promise<void> },
-    private isEncrypted: (vaultId: string) => boolean,
+    private encrypted: (vaultId: string) => boolean,
     private isEnabled: () => boolean = () => true,
     private now: () => number = Date.now,
     private prepare: (blob: Blob) => Promise<Blob> = prepareVisionBlob,
   ) {}
+
+  private hidden: ReadonlySet<string> = new Set();
+
+  /** The private spaces, encrypted or locked by a PIN here: their photos are never scanned, nor is what was read of them kept. */
+  setPrivate(vaultIds: readonly string[]) {
+    this.hidden = new Set(vaultIds);
+    for (const id of vaultIds) this.purgeVault(id);
+  }
+
+  private isEncrypted = (vaultId: string) => this.encrypted(vaultId) || this.hidden.has(vaultId);
 
   getState = (): ReadonlyMap<string, PhotoVision> => this.known;
 
@@ -141,6 +152,8 @@ export class PhotoVisionStore {
     let qVec = this.queryCache.get(clean);
     if (qVec === undefined) {
       const b64 = await this.api.embed(clean).catch(() => null);
+      // Offline, say: asked again next time, not kept as none.
+      if (!b64) return new Map();
       qVec = decodeEmbedding(b64);
       // Cap cache size so long sessions never accumulate unbounded memory.
       if (this.queryCache.size >= 80) this.queryCache.delete(this.queryCache.keys().next().value!);
@@ -176,8 +189,17 @@ export class PhotoVisionStore {
       if (!force && this.now() - this.last < EVERY_MS) return;
       this.last = this.now();
       try {
-        const rows = await this.api.list();
-        this.rows = new Map(rows.map((r) => [r.photo_id, r]));
+        // Only what's new, unless that doesn't add up to what the server has: one deleted, or a space joined or left.
+        const since = [...this.rows.values()].reduce((most, r) => Math.max(most, r.updated_at), 0);
+        let got = await this.api.list(since);
+        const merged = new Map(since ? this.rows : []);
+        const fresh = got.items.filter((r) => merged.get(r.photo_id)?.updated_at !== r.updated_at);
+        for (const r of got.items) merged.set(r.photo_id, r);
+        if (since && merged.size !== got.count) {
+          got = await this.api.list();
+          this.rows = new Map(got.items.map((r) => [r.photo_id, r]));
+        } else if (!fresh.length) return;
+        else this.rows = merged;
         await this.persist();
         this.publish();
       } catch {
@@ -204,7 +226,7 @@ export class PhotoVisionStore {
 
   /** Indexes one photo on demand (used by Details "Scan photo" / "Rescan" and the background queue). */
   async analyze(photoId: string, vaultId: string, blob: Blob, { force = false }: { force?: boolean } = {}): Promise<VisionAnalyzeResult> {
-    if (this.isEncrypted(vaultId)) return { ok: false, reason: 'encrypted', message: 'Encrypted spaces aren’t scanned on the server.' };
+    if (this.isEncrypted(vaultId)) return { ok: false, reason: 'encrypted', message: 'Photos in a private space aren’t scanned.' };
     if (!force && this.rows.has(photoId)) return { ok: true, row: this.rows.get(photoId)! };
     const small = await this.prepare(blob);
     const res = await this.api.analyze(photoId, vaultId, small, force);

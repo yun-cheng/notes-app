@@ -133,4 +133,19 @@ describe('photo vision indexing on the server', () => {
     await removeExpired(db, 1_000_000 + DAY * 2);
     expect((await analyze(ann.cookie, 'photo-cap-2', ann.vault)).status).toBe(200);
   });
+
+  it('goes with its photo, isn’t another account’s to replace, and skips spaces locked by a PIN', async () => {
+    const { ai, calls } = fakeAi();
+    const { ann, ben, analyze, list, call, db } = await signedIn(ai);
+    db.raw.exec(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at, trashed_at) VALUES ('photo-pass-1', '${ann.user.id}', '${ann.vault}', '', 'image/jpeg', 1, 1, 1)`);
+    expect((await analyze(ann.cookie, 'photo-pass-1', ann.vault)).status).toBe(200);
+    expect((await analyze(ben.cookie, 'photo-pass-1', ben.vault, fakeJpeg(), true)).status).toBe(404);
+    expect((await list(ann.cookie)).items[0].vault_id).toBe(ann.vault);
+    expect((await call('/api/attachments/photo-pass-1', { method: 'DELETE' }, ann.cookie)).status).toBe(200);
+    expect((await list(ann.cookie)).items).toEqual([]);
+    const asked = calls.length;
+    const locked = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Health', pin }) }, ann.cookie)).json()) as Vault;
+    expect((await analyze(ann.cookie, 'photo-pin-1', locked.id)).status).toBe(403);
+    expect(calls).toHaveLength(asked);
+  });
 });

@@ -23,6 +23,9 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM translation_counts WHERE day < ?`).bind(utcDay(now - 86_400_000)),
     db.prepare(`DELETE FROM transcription_seconds WHERE day < ?`).bind(utcDay(now - 86_400_000)),
     db.prepare(`DELETE FROM vision_counts WHERE day < ?`).bind(utcDay(now - 86_400_000)),
+    // What AI read in a photo goes with it: one deleted for good takes its row along, and this takes those left from
+    // before that, or of a photo never uploaded.
+    db.prepare(`DELETE FROM photo_vision WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`).bind(now - 7 * 86_400_000),
     db.prepare(`DELETE FROM drafts WHERE updated_at < ?`).bind(now - DRAFT_DAYS * 86_400_000),
     // Drive keeps a resumable upload's session for a week.
     db.prepare(`DELETE FROM attachment_uploads WHERE created_at < ?`).bind(now - 7 * 86_400_000),

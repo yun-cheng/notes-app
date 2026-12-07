@@ -56,7 +56,7 @@ export const MAP_STYLES: Record<MapStylePref, string> = {
 };
 
 const KEY = 'notes-app:display';
-const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on', photoSearch: 'on', mapStyle: 'auto' };
+const DEFAULTS: DisplayPrefs = { links: 'card', photos: 'thumbs', rail: 'entries', theme: 'system', textSize: 'default', weekStart: 'auto', lockAfter: '5', addPlace: 'off', photoStacks: 'on', photoSearch: 'off', mapStyle: 'auto' };
 
 /** One stored choice, if it's one of `options`, else the default. */
 function pick<T extends string>(raw: unknown, options: Record<T, string>, fallback: T): T {
@@ -66,7 +66,7 @@ function pick<T extends string>(raw: unknown, options: Record<T, string>, fallba
 /** Kept on this device only: a phone and a computer may want different looks. Storage can be off; the defaults apply then. */
 function read(): DisplayPrefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Record<keyof DisplayPrefs, unknown>>;
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Record<keyof DisplayPrefs | 'photoScan', unknown>>;
     return {
       links: typeof raw.links === 'string' && raw.links in LINK_STYLES ? (raw.links as LinkStyle) : DEFAULTS.links,
       photos: typeof raw.photos === 'string' && raw.photos in PHOTO_STYLES ? (raw.photos as PhotoStyle) : DEFAULTS.photos,
@@ -77,7 +77,8 @@ function read(): DisplayPrefs {
       lockAfter: pick(raw.lockAfter, LOCK_AFTERS, DEFAULTS.lockAfter),
       addPlace: pick(raw.addPlace, ADD_PLACES, DEFAULTS.addPlace),
       photoStacks: pick(raw.photoStacks, PHOTO_STACKS, DEFAULTS.photoStacks),
-      photoSearch: pick(raw.photoSearch, PHOTO_SEARCH, DEFAULTS.photoSearch),
+      // Off until turned on, since 2026-12-08: an "on" kept from before was the default, not a choice (`photoScan` marks one).
+      photoSearch: raw.photoScan === '1' ? pick(raw.photoSearch, PHOTO_SEARCH, DEFAULTS.photoSearch) : 'off',
       mapStyle: pick(raw.mapStyle, MAP_STYLES, DEFAULTS.mapStyle),
     };
   } catch {
@@ -149,7 +150,7 @@ if (typeof window !== 'undefined') {
 export function setDisplayPrefs(patch: Partial<DisplayPrefs>) {
   current = { ...current, ...patch };
   try {
-    localStorage.setItem(KEY, JSON.stringify(current));
+    localStorage.setItem(KEY, JSON.stringify({ ...current, photoScan: '1' }));
   } catch {
     // Kept for this visit only.
   }

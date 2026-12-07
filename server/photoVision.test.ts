@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Vault } from '../src/domain/types';
 import { removeExpired } from './cleanup';
 import { DAILY_VISION_PHOTOS, EMBED_MODEL, imageMime, VISION_MODEL, type VisionRow } from './photoVision';
-import { DAY, setup } from './testHarness';
+import { DAY, notePayload, rec, setup } from './testHarness';
 import type { AiBinding } from './translate';
 
 const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
@@ -103,6 +103,21 @@ describe('photo vision indexing on the server', () => {
     const encRes = await call(`/api/vaults/${open.id}`, { method: 'PATCH', body: JSON.stringify({ pin, encryption }) }, ann.cookie);
     expect(encRes.status).toBe(200);
     expect((await list(ann.cookie)).items.map((i) => i.photo_id)).not.toContain('photo-trip-1');
+  });
+
+  it('goes with an entry moved to another space, and is deleted as it moves into a private one', async () => {
+    const { ann, analyze, list, call, push } = await signedIn(fakeAi().ai);
+    const space = async (body: object) => (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify(body) }, ann.cookie)).json()) as Vault;
+    const trips = await space({ name: 'Trips' });
+    const locked = await space({ name: 'Papers', pin });
+    const payload = notePayload('Passport', { content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-pass-1' } }] } });
+    const move = async (vault: string, seq: number) => ((await push(ann.cookie, [rec(vault, 'c1', { payload, seq, updated_at: 1_000_000 + seq })]))[0] as { seq: number }).seq;
+    const first = await move(ann.vault, 0);
+    await analyze(ann.cookie, 'photo-pass-1', ann.vault);
+    const second = await move(trips.id, first);
+    expect((await list(ann.cookie)).items.map((i) => i.vault_id)).toEqual([trips.id]);
+    await move(locked.id, second);
+    expect((await list(ann.cookie)).items).toEqual([]);
   });
 
   it('validates image bytes and reports 501 when Workers AI is unbound', async () => {

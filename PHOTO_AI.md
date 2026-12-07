@@ -10,7 +10,7 @@ _Last updated 2026-12-07._
 
 1. **Encrypted spaces never touch server AI.**
    - Clients must never send photos from an end-to-end encrypted space (`vault.encryption != null`) to `/api/photo-vision/*`.
-   - The server enforces this independently (`403` on `POST /api/photo-vision/:id`, `WHERE v.encryption IS NULL` on `GET /api/photo-vision`), and immediately executes `DELETE FROM photo_vision WHERE vault_id = ?` whenever an existing space is converted to encrypted (`server/vaults.ts`).
+   - The server enforces this independently (`403` on `POST /api/photo-vision/:id`, `WHERE v.encryption IS NULL` on `GET /api/photo-vision`), and immediately executes `DELETE FROM photo_vision WHERE vault_id = ?` whenever an existing space is converted to encrypted (`server/vaults.ts`). An entry moved to another space takes what was read in its photos with it, or has it deleted when that space is private (since 2026-12-08, migration 0036 clears what was left behind).
 2. **On-device People works everywhere — including encrypted spaces — and never leaks locked spaces.**
    - Face detection, face avatars, descriptors, and clustering run **100% locally on the device** and stay in local storage (`photoPeople`).
    - Whenever a private or encrypted space is locked, its faces and people counts must be excluded immediately from the People strip, Details panel, and search (`allowedVaults` filter).

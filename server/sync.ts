@@ -1,5 +1,7 @@
 import { isVaultAdmin, parseVaultChatSettings, type VaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
+import { cardPages, fileAttachments, photoIds } from '../src/domain/content';
 import { DAY } from '../src/domain/dates';
+import { parsePayload } from '../src/domain/payload';
 import type { CardRecord } from '../src/domain/types';
 import { MAX_PAYLOAD_BYTES, PULL_LIMIT, PUSH_LIMIT, type PullResponse, type PushResult } from '../src/sync/protocol';
 import { EDITABLE_SHARE, EDITABLE_VAULTS, ROLE_SQL, SHARED_WITH } from './access';
@@ -56,6 +58,17 @@ const MAX_CLOCK_AHEAD = DAY;
 /** Entries written this close together in one push were saved at once, so slow mode lets them through together. */
 const SAME_SAVE_MS = 2_000;
 
+/** The photos and videos a plaintext card holds; none for an encrypted one. */
+function mediaIdsIn(payload: string): string[] {
+  if (payload.startsWith('e1:')) return [];
+  try {
+    const p = parsePayload(payload);
+    return [...new Set([p.content, ...cardPages(p)].flatMap((doc) => [...photoIds(doc), ...fileAttachments(doc).map((f) => f.id)]))];
+  } catch {
+    return [];
+  }
+}
+
 /** A plaintext card's payload with its pin set to `pinnedAt` (taken off for null). */
 function withPin(payload: string, pinnedAt: number | null): string {
   try {
@@ -87,13 +100,14 @@ export async function pushRecords(
   const targets = [...new Set(records.map((r) => r.vault_id))];
   const { results: vaultRows } = await db
     .prepare(
-      `SELECT v.id, v.encryption, v.chat_settings, ${ROLE_SQL('m')} AS role, m.last_posted_at
+      `SELECT v.id, v.encryption, v.lock, v.chat_settings, ${ROLE_SQL('m')} AS role, m.last_posted_at
        FROM vaults v LEFT JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?
        WHERE v.id IN (${targets.map(() => '?').join(',')})`,
     )
     .bind(userId, ...targets)
-    .all<{ id: string; encryption: string | null; chat_settings: string | null; role: VaultRole | null; last_posted_at: number | null }>();
+    .all<{ id: string; encryption: string | null; lock: string; chat_settings: string | null; role: VaultRole | null; last_posted_at: number | null }>();
   const encrypted = new Set(vaultRows.filter((v) => !!v.encryption).map((v) => v.id));
+  const unread = new Set(vaultRows.filter((v) => !!v.encryption || v.lock === 'pin').map((v) => v.id));
   const vaultMeta = new Map<string, { isAdmin: boolean; chat: VaultChatSettings | null; lastPostedAt: number | null }>();
   for (const v of vaultRows) {
     // Not a member (a card shared in) is no admin of it.
@@ -220,6 +234,15 @@ export async function pushRecords(
       statements.push(db.prepare(`INSERT INTO card_moves (card_id, vault_id, seq) SELECT id, ?, seq FROM cards WHERE id = ? AND seq = ${seq}`).bind(from, r.id));
       // Moved into an encrypted vault, a card stops being shared, as its new vault's cards are.
       if (encrypted.has(r.vault_id)) statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));
+      // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
+      const media = mediaIdsIn(existing.get(r.id)!.payload);
+      if (!media.length) return;
+      const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
+      statements.push(
+        unread.has(r.vault_id)
+          ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, r.id)
+          : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, r.id),
+      );
     });
     const outcomes = await db.batch<{ seq: number }>(statements);
     const written: Written[] = [];

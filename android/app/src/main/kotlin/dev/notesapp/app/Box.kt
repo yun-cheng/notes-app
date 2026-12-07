@@ -199,7 +199,7 @@ fun JournalBox(filter: StreamFilter) {
                 drafts.forEachIndexed { i, d ->
                     runCatching {
                         val node = if (d.isVideo) Attachments.addVideo(d.data, d.name, d.mime, targetVault, model)
-                        else Attachments.addPhoto(d.data, targetVault, model)
+                        else Attachments.addPhoto(d.data, targetVault, model, fileName = d.name)
                         ready.add(Triple(if (d.isVideo) "video" else "photo", node, d.caption))
                     }.onFailure { model.say(it.message ?: "That couldn't be added.") }
                     sendProgress = (i + 1) to drafts.size

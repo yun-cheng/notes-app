@@ -129,9 +129,11 @@ struct VaultEncryption {
     func reseal(_ vaultId: String, seal: Bool) async throws -> Int {
         let cards = model.cards.filter { $0.vaultId == vaultId && $0.isEntry && !$0.sealed }
         var held: [String: Doc.FileInfo?] = [:]
+        var photoFactsById: [String: PhotoFacts] = [:]
         for card in cards {
             for page in [card.content] + card.morePages {
                 for id in Doc.photoIds(page) where held[id] == nil { held[id] = .some(nil) }
+                for (id, f) in Doc.mediaFacts(page) where photoFactsById[id] == nil { photoFactsById[id] = f }
                 for file in Doc.files(page) where held[file.id] == nil { held[file.id] = file }
             }
         }
@@ -149,6 +151,32 @@ struct VaultEncryption {
             }
             renamed[id] = by
             if let poster = file?.poster { renamed[poster] = await copy(poster, vaultId: vaultId, file: nil, seal: seal, as: Doc.posterId(by)) }
+            if file == nil, let facts = photoFactsById[id] {
+                if let orig = facts.original, let origData = await Attachments.shared.data(orig.id, model: model) {
+                    let newOrigId = Doc.originalId(by)
+                    if (try? await Attachments.shared.keepRawAttachment(origData, id: newOrigId, name: orig.name, mime: orig.mime, vaultId: vaultId, model: model, seal: seal, dropAfterUpload: true)) != nil {
+                        renamed[orig.id] = newOrigId
+                    } else {
+                        renamed[orig.id] = .some(nil)
+                    }
+                }
+                if let motion = facts.motion, let motionData = await Attachments.shared.data(motion.id, model: model) {
+                    let newMotionId = Doc.motionId(by)
+                    if (try? await Attachments.shared.keepRawAttachment(motionData, id: newMotionId, name: "live.mp4", mime: motion.mime, vaultId: vaultId, model: model, seal: seal)) != nil {
+                        renamed[motion.id] = newMotionId
+                    } else {
+                        renamed[motion.id] = .some(nil)
+                    }
+                }
+                if let editedId = facts.edited, let editedData = await Attachments.shared.data(editedId, model: model) {
+                    let newEditedId = UUID().uuidString.lowercased()
+                    if (try? await Attachments.shared.keepRawAttachment(editedData, id: newEditedId, name: nil, mime: "image/jpeg", vaultId: vaultId, model: model, seal: seal)) != nil {
+                        renamed[editedId] = newEditedId
+                    } else {
+                        renamed[editedId] = .some(nil)
+                    }
+                }
+            }
         }
         guard !renamed.isEmpty else { return failed }
         let map = renamed
@@ -179,7 +207,7 @@ struct VaultEncryption {
             if let file {
                 node = try await Attachments.shared.addFile(data, name: file.name, mime: file.mime ?? "application/octet-stream", vaultId: vaultId, model: model, duration: file.duration, id: newId, seal: seal)
             } else {
-                node = try await Attachments.shared.addPhoto(data, vaultId: vaultId, model: model, id: newId, seal: seal)
+                node = try await Attachments.shared.addPhoto(data, vaultId: vaultId, model: model, id: newId, seal: seal, keepOriginal: false)
             }
             return node["attrs"]?["id"]?.stringValue
         } catch {
@@ -194,8 +222,28 @@ struct VaultEncryption {
         if type == "photo" || type == "file", var attrs = o["attrs"]?.objectValue {
             if let id = attrs["id"]?.stringValue, let by = renamed[id] ?? nil {
                 attrs["id"] = .string(by)
-                // Its original isn't copied here (the web copies it): let go, the old one going to the Trash.
-                if type == "photo" { attrs.removeValue(forKey: "original") }
+            }
+            if type == "photo" {
+                if var orig = attrs["original"]?.objectValue, let oid = orig["id"]?.stringValue, let entry = renamed[oid] {
+                    if let newOid = entry {
+                        orig["id"] = .string(newOid)
+                        attrs["original"] = .object(orig)
+                    } else {
+                        attrs.removeValue(forKey: "original")
+                    }
+                }
+                if var mot = attrs["motion"]?.objectValue, let mid = mot["id"]?.stringValue, let entry = renamed[mid] {
+                    if let newMid = entry {
+                        mot["id"] = .string(newMid)
+                        attrs["motion"] = .object(mot)
+                    } else {
+                        attrs.removeValue(forKey: "motion")
+                    }
+                }
+                if let ed = attrs["edited"]?.stringValue, let entry = renamed[ed] {
+                    if let newEd = entry { attrs["edited"] = .string(newEd) }
+                    else { attrs.removeValue(forKey: "edited") }
+                }
             }
             if type == "file", let poster = attrs["poster"]?.stringValue, let by = renamed[poster] { attrs["poster"] = by.map(JSONValue.string) ?? .null }
             o["attrs"] = .object(attrs)

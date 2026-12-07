@@ -417,7 +417,7 @@ struct JournalBox: View {
                 if d.isVideo {
                     node = try await Attachments.shared.addVideo(d.data, name: d.name, mime: d.mime, vaultId: vault, model: model)
                 } else {
-                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model)
+                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model, fileName: d.name)
                 }
                 ready.append((d.isVideo ? "video" : "photo", node, d.caption))
             } catch {

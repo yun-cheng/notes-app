@@ -57,12 +57,15 @@ object Attachments {
         val width: Double? = null, val height: Double? = null, val duration: Double? = null,
         /** The account it's for; others wait until that account is open again. */
         val account: String? = null,
+        /** True for full-res originals: removed from local disk cache once the server has them. */
+        val dropAfterUpload: Boolean = false,
     )
 
     class AddError(message: String) : Exception(message)
 
-    /** The largest file the server takes, and the largest video. */
+    /** The largest file the server takes, the largest original photo, and the largest video. */
     const val MAX_FILE_BYTES = 25 * 1024 * 1024
+    const val MAX_ORIGINAL_BYTES = 200 * 1024 * 1024
     const val MAX_VIDEO_BYTES = 1024 * 1024 * 1024
 
     private lateinit var folder: File
@@ -185,20 +188,168 @@ object Attachments {
 
     private fun newId() = UUID.randomUUID().toString().lowercase()
 
-    /**
-     * Keeps a photo for an entry in `vaultId` and queues its upload. Returns the photo node to put in the entry. `seal`
-     * says whether it's sealed, which otherwise follows the vault.
-     */
-    suspend fun addPhoto(raw: ByteArray, vaultId: String, model: AppModel, given: String? = null, seal: Boolean? = null): JsonElement {
-        val photo = withContext(Dispatchers.Default) { prepare(raw) } ?: throw AddError("That isn't a picture this app can read.")
-        val id = given ?: newId()
-        keep(id, photo.data, vaultId, model, seal, Pending(id, vaultId, photo.mime, width = photo.width, height = photo.height))
-        return Doc.photoNode(id, photo.width, photo.height)
+    private data class ExtractedPhotoMeta(
+        val taken: String? = null,
+        val camera: dev.notesapp.core.PhotoCamera? = null,
+        val origWidth: Int? = null,
+        val origHeight: Int? = null,
+        val origMime: String = "image/jpeg",
+        val origExt: String = "jpg",
+    )
+
+    private fun parseRational(raw: String?): Double? {
+        val s = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        s.toDoubleOrNull()?.let { return it.takeIf { d -> d.isFinite() && d > 0 } }
+        val parts = s.split("/")
+        if (parts.size == 2) {
+            val a = parts[0].trim().toDoubleOrNull() ?: return null
+            val b = parts[1].trim().toDoubleOrNull()?.takeIf { it != 0.0 } ?: return null
+            val d = a / b
+            return d.takeIf { it.isFinite() && it > 0 }
+        }
+        return null
     }
 
-    data class VideoFacts(val poster: ByteArray?, val width: Double?, val height: Double?, val duration: Double?)
+    private fun extractPhotoMeta(raw: ByteArray, fileName: String?): ExtractedPhotoMeta {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        val rawW = bounds.outWidth.takeIf { it > 0 }
+        val rawH = bounds.outHeight.takeIf { it > 0 }
+        val origMime = bounds.outMimeType ?: "image/jpeg"
+        val origExt = when {
+            fileName?.contains('.') == true -> fileName.substringAfterLast('.').lowercase().takeIf { it.length in 1..5 } ?: "jpg"
+            origMime == "image/png" -> "png"
+            origMime == "image/webp" -> "webp"
+            origMime == "image/heic" || origMime == "image/heif" -> "heic"
+            origMime == "image/gif" -> "gif"
+            else -> "jpg"
+        }
+        var taken: String? = null
+        var camera: dev.notesapp.core.PhotoCamera? = null
+        var ow = rawW
+        var oh = rawH
+        runCatching {
+            val exif = android.media.ExifInterface(raw.inputStream())
+            val orient = exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+            if (orient == android.media.ExifInterface.ORIENTATION_ROTATE_90 ||
+                orient == android.media.ExifInterface.ORIENTATION_ROTATE_270 ||
+                orient == android.media.ExifInterface.ORIENTATION_TRANSPOSE ||
+                orient == android.media.ExifInterface.ORIENTATION_TRANSVERSE
+            ) {
+                val t = ow; ow = oh; oh = t
+            }
+            val rawDate = exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_DIGITIZED)
+                ?: exif.getAttribute(android.media.ExifInterface.TAG_DATETIME)
+            val rawOffset = exif.getAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
+                ?: exif.getAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_DIGITIZED)
+                ?: exif.getAttribute(android.media.ExifInterface.TAG_OFFSET_TIME)
+            if (rawDate != null) {
+                val m = Regex("""^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})""").find(rawDate.trim())
+                if (m != null) {
+                    val off = rawOffset?.trim()?.takeIf { Regex("""^([+-]\d{2}:\d{2}|Z)$""").matches(it) } ?: ""
+                    taken = "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}T${m.groupValues[4]}:${m.groupValues[5]}:${m.groupValues[6]}$off"
+                }
+            }
+            val iso = (exif.getAttribute("PhotographicSensitivity") ?: exif.getAttribute("ISOSpeedRatings"))?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            val focal35 = exif.getAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            val cam = dev.notesapp.core.PhotoCamera(
+                make = exif.getAttribute(android.media.ExifInterface.TAG_MAKE)?.trim()?.takeIf { it.isNotEmpty() },
+                model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL)?.trim()?.takeIf { it.isNotEmpty() },
+                lens = exif.getAttribute("LensModel")?.trim()?.takeIf { it.isNotEmpty() },
+                f = parseRational(exif.getAttribute(android.media.ExifInterface.TAG_F_NUMBER)),
+                exposure = parseRational(exif.getAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME)),
+                iso = iso,
+                focal = parseRational(exif.getAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH)),
+                focal35 = focal35,
+            )
+            if (!cam.isEmpty) camera = cam
+        }
+        return ExtractedPhotoMeta(taken, camera, ow, oh, origMime, origExt)
+    }
 
-    /** A video's still, its size and its length, as the web app's `video.ts` finds them when one is added. */
+    private fun cameraJson(c: dev.notesapp.core.PhotoCamera): JsonObject {
+        val m = mutableMapOf<String, JsonElement>()
+        c.make?.let { m["make"] = j(it) }
+        c.model?.let { m["model"] = j(it) }
+        c.lens?.let { m["lens"] = j(it) }
+        c.f?.let { m["f"] = j(it) }
+        c.exposure?.let { m["exposure"] = j(it) }
+        c.iso?.let { m["iso"] = j(it) }
+        c.focal?.let { m["focal"] = j(it) }
+        c.focal35?.let { m["focal35"] = j(it) }
+        return JsonObject(m)
+    }
+
+    /**
+     * Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB).
+     * Returns the photo node with EXIF `taken`, `camera`, and `original` attributes.
+     */
+    suspend fun addPhoto(
+        raw: ByteArray,
+        vaultId: String,
+        model: AppModel,
+        given: String? = null,
+        seal: Boolean? = null,
+        fileName: String? = null,
+        keepOriginal: Boolean = true,
+    ): JsonElement {
+        val (photo, meta) = withContext(Dispatchers.Default) { prepare(raw) to extractPhotoMeta(raw, fileName) }
+        if (photo == null) throw AddError("That isn't a picture this app can read.")
+        val id = given ?: newId()
+        keep(id, photo.data, vaultId, model, seal, Pending(id, vaultId, photo.mime, width = photo.width, height = photo.height))
+
+        val attrs = mutableMapOf<String, JsonElement>("id" to j(id))
+        if (photo.width > 0 && photo.height > 0) {
+            attrs["width"] = j(photo.width)
+            attrs["height"] = j(photo.height)
+        }
+        meta.taken?.let { attrs["taken"] = j(it) }
+        meta.camera?.let { attrs["camera"] = cameraJson(it) }
+
+        if (keepOriginal && given == null && raw.size <= MAX_ORIGINAL_BYTES && !raw.contentEquals(photo.data)) {
+            val origId = dev.notesapp.core.PhotoMeta.originalId(id)
+            val origName = fileName?.takeIf { it.isNotBlank() } ?: "Photo.${meta.origExt}"
+            runCatching {
+                keep(
+                    origId, raw, vaultId, model, seal,
+                    Pending(
+                        origId, vaultId, meta.origMime, fileName = origName,
+                        width = meta.origWidth?.toDouble(), height = meta.origHeight?.toDouble(),
+                        dropAfterUpload = true,
+                    ),
+                )
+            }
+            val origObj = mutableMapOf<String, JsonElement>(
+                "id" to j(origId),
+                "name" to j(origName),
+                "mime" to j(meta.origMime),
+                "size" to j(raw.size.toLong()),
+            )
+            meta.origWidth?.let { origObj["width"] = j(it) }
+            meta.origHeight?.let { origObj["height"] = j(it) }
+            attrs["original"] = JsonObject(origObj)
+        }
+        return jobj("type" to j("photo"), "attrs" to JsonObject(attrs))
+    }
+
+    /** Keeps a raw attachment copy under an explicit ID (used for re-sealing originals/motion/edited renders). */
+    suspend fun keepRawAttachment(
+        data: ByteArray,
+        id: String,
+        name: String?,
+        mime: String,
+        vaultId: String,
+        model: AppModel,
+        seal: Boolean?,
+        dropAfterUpload: Boolean = false,
+    ) {
+        keep(id, data, vaultId, model, seal, Pending(id, vaultId, mime, fileName = name, dropAfterUpload = dropAfterUpload))
+    }
+
+    data class VideoFacts(val poster: ByteArray?, val width: Double?, val height: Double?, val duration: Double?, val taken: String? = null)
+
+    /** A video's still, size, length and creation date (`taken`), as the web app's `video.ts` finds them when added. */
     suspend fun videoFacts(data: ByteArray): VideoFacts = withContext(Dispatchers.IO) {
         val f = File(cache, "video-${newId()}")
         f.writeBytes(data)
@@ -210,15 +361,25 @@ object Attachments {
             var h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toDoubleOrNull()
             val rotation = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             if (rotation == 90 || rotation == 270) { val t = w; w = h; h = t }
+            val rawDate = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+            val taken = rawDate?.trim()?.let { s ->
+                // Formats like 20240503T142210.000Z or 2024-05-03T14:22:10Z
+                val compact = Regex("""^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})""").find(s)
+                if (compact != null) {
+                    "${compact.groupValues[1]}-${compact.groupValues[2]}-${compact.groupValues[3]}T${compact.groupValues[4]}:${compact.groupValues[5]}:${compact.groupValues[6]}Z"
+                } else {
+                    Regex("""^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([+-]\d{2}:\d{2}|Z)?)""").find(s)?.groupValues?.get(1)
+                }
+            }?.takeIf { !it.startsWith("1904") && !it.startsWith("1970") }
             val frame = r.getFrameAtTime((minOf(0.5, (duration ?: 0.0) / 2) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             val poster = frame?.let { b ->
                 val scale = minOf(1.0, 1280.0 / maxOf(b.width, b.height))
                 val s = if (scale < 1) Bitmap.createScaledBitmap(b, (b.width * scale).toInt(), (b.height * scale).toInt(), true) else b
                 s.jpeg(82)
             }
-            VideoFacts(poster, w, h, duration?.takeIf { it.isFinite() && it > 0 })
+            VideoFacts(poster, w, h, duration?.takeIf { it.isFinite() && it > 0 }, taken)
         } catch (_: Exception) {
-            VideoFacts(null, null, null, null)
+            VideoFacts(null, null, null, null, null)
         } finally {
             r.release()
             f.delete()
@@ -230,9 +391,10 @@ object Attachments {
         val facts = videoFacts(data)
         val id = newId()
         var extra = jobj()
-        facts.poster?.let { p -> runCatching { addPhoto(p, vaultId, model, Doc.posterId(id)) }.getOrNull()?.let { extra = extra.with("poster", it["attrs"]["id"]) } }
+        facts.poster?.let { p -> runCatching { addPhoto(p, vaultId, model, Doc.posterId(id), keepOriginal = false) }.getOrNull()?.let { extra = extra.with("poster", it["attrs"]["id"]) } }
         facts.width?.let { extra = extra.with("width", j(it)) }
         facts.height?.let { extra = extra.with("height", j(it)) }
+        facts.taken?.let { extra = extra.with("taken", j(it)) }
         return addFile(data, name, mime, vaultId, model, facts.duration, extra, id)
     }
 
@@ -280,7 +442,10 @@ object Attachments {
                     model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
                 }.getOrNull()
                 when (result) {
-                    ServerApi.UploadResult.Ok, ServerApi.UploadResult.Rejected -> pending = pending.filter { it.id != item.id }
+                    ServerApi.UploadResult.Ok, ServerApi.UploadResult.Rejected -> {
+                        pending = pending.filter { it.id != item.id }
+                        if (item.dropAfterUpload) f.delete()
+                    }
                     // Kept here until Google Drive is connected; shown from this device meanwhile.
                     else -> return
                 }
@@ -344,7 +509,7 @@ fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pick
                 val data = withContext(Dispatchers.IO) { resolver.openInputStream(uri)?.use { it.readBytes() } } ?: throw Attachments.AddError("That file can't be read.")
                 val node = when {
                     mime.startsWith("video/") -> Attachments.addVideo(data, name, mime, vaultId, model)
-                    mime.startsWith("image/") && mime != "image/svg+xml" -> Attachments.addPhoto(data, vaultId, model)
+                    mime.startsWith("image/") && mime != "image/svg+xml" -> Attachments.addPhoto(data, vaultId, model, fileName = name)
                     else -> Attachments.addFile(data, name, mime, vaultId, model)
                 }
                 add(node)

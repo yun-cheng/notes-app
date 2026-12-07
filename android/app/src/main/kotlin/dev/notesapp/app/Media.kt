@@ -240,6 +240,20 @@ fun VideoMark(duration: Double?, modifier: Modifier = Modifier) {
     }
 }
 
+/** Compact LIVE pill shown on Live Photos & Motion Photos across tiles, bubbles, and the viewer. */
+@Composable
+fun LiveBadge(active: Boolean = false, modifier: Modifier = Modifier) {
+    Row(
+        modifier.padding(6.dp).clip(RoundedCornerShape(50))
+            .background(if (active) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(12.dp), tint = Color.White)
+        Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 /** A photo's menu: favorite, share, download original/photo, open entry, show in journal, public link, move to Trash. */
 @Composable
 fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
@@ -367,6 +381,8 @@ fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries:
     val model = LocalModel.current
     var trashed by remember { mutableStateOf(setOf<String>()) }
     var infoOpen by remember { mutableStateOf(false) }
+    var liveReplayToken by remember { mutableStateOf(0) }
+    var livePlaying by remember { mutableStateOf(false) }
     val active = remember(media, trashed) { media.filter { it.id !in trashed } }
     if (active.isEmpty()) {
         LaunchedEffect(Unit) { dismiss() }
@@ -404,7 +420,12 @@ fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries:
                 val m = active[i]
                 val c = cardFor(m.id)
                 val f = c?.let { dev.notesapp.core.PhotoMeta.mediaFactsIn(it, m.id) }
-                MediaPage(m, f, vaultId)
+                MediaPage(
+                    m, f, vaultId,
+                    isCurrent = i == currentIdx,
+                    liveReplayToken = liveReplayToken,
+                    onLivePlaying = { if (i == currentIdx) livePlaying = it },
+                )
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = statusBarTop() + 8.dp, start = 12.dp, end = 12.dp),
@@ -425,6 +446,19 @@ fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries:
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (currentFacts?.motion != null && currentMedia is Doc.Media.Photo) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(if (livePlaying) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
+                            .clickable { liveReplayToken++ }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Outlined.PlayCircle, "Play Live Photo", Modifier.size(15.dp), tint = Color.White)
+                        Text("LIVE", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 if (canEdit && currentMedia != null && currentCard != null) {
                     Icon(
                         if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
@@ -710,7 +744,14 @@ private fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
 }
 
 @Composable
-private fun MediaPage(media: Doc.Media, facts: dev.notesapp.core.PhotoFacts?, vaultId: String) {
+private fun MediaPage(
+    media: Doc.Media,
+    facts: dev.notesapp.core.PhotoFacts?,
+    vaultId: String,
+    isCurrent: Boolean = true,
+    liveReplayToken: Int = 0,
+    onLivePlaying: (Boolean) -> Unit = {},
+) {
     val model = LocalModel.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when (media) {
@@ -719,24 +760,57 @@ private fun MediaPage(media: Doc.Media, facts: dev.notesapp.core.PhotoFacts?, va
                 var scale by remember(media.id) { mutableFloatStateOf(1f) }
                 var offset by remember(media.id) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
                 var loadOriginal by remember(media.id) { mutableStateOf(false) }
+                val motion = if (facts?.edited == null) facts?.motion else null
+                var playMotion by remember(media.id) { mutableStateOf(motion != null && isCurrent) }
+                val motionFile by produceState<File?>(null, motion?.id, playMotion) {
+                    if (playMotion && motion != null) value = Attachments.fileFor(motion.id, "live.mp4", model)
+                }
+                LaunchedEffect(isCurrent, media.id) {
+                    playMotion = isCurrent && motion != null && scale <= 1f
+                }
+                LaunchedEffect(liveReplayToken) {
+                    if (liveReplayToken > 0 && isCurrent && motion != null) {
+                        scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero
+                        playMotion = !playMotion
+                    }
+                }
+                LaunchedEffect(playMotion) { onLivePlaying(playMotion && motionFile != null) }
                 val baseImage by produceState<android.graphics.Bitmap?>(null, displayId) { value = Attachments.bitmap(displayId, model, 2048) }
                 val origId = if (facts?.edited == null) facts?.original?.id else null
                 val origImage by produceState<android.graphics.Bitmap?>(null, origId, loadOriginal) {
                     if (loadOriginal && origId != null) value = Attachments.bitmap(origId, model, 4096)
                 }
                 LaunchedEffect(scale) {
+                    if (scale > 1f) playMotion = false
                     if (scale > 1.2f && origId != null) loadOriginal = true
                 }
                 val state = rememberTransformableState { zoom, pan, _ -> scale = (scale * zoom).coerceIn(1f, 5f); offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero }
-                val b = origImage ?: baseImage
-                if (b == null) CircularProgressIndicator(color = Color.White)
-                else Image(
-                    b.asImageBitmap(), null,
-                    Modifier.fillMaxSize().transformable(state, canPan = { scale > 1f })
-                        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = androidx.compose.ui.geometry.Offset.Zero }) }
-                        .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
-                    contentScale = ContentScale.Fit,
-                )
+                val mf = motionFile
+                if (playMotion && mf != null && scale <= 1f) {
+                    AndroidView(
+                        { c ->
+                            VideoView(c).apply {
+                                setVideoPath(mf.path)
+                                setOnCompletionListener { playMotion = false }
+                                setOnErrorListener { _, _, _ -> playMotion = false; true }
+                                setOnClickListener { playMotion = false }
+                                start()
+                            }
+                        },
+                        Modifier.fillMaxSize(),
+                        onRelease = { it.stopPlayback() },
+                    )
+                } else {
+                    val b = origImage ?: baseImage
+                    if (b == null) CircularProgressIndicator(color = Color.White)
+                    else Image(
+                        b.asImageBitmap(), null,
+                        Modifier.fillMaxSize().transformable(state, canPan = { scale > 1f })
+                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = androidx.compose.ui.geometry.Offset.Zero }) }
+                            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
             }
             is Doc.Media.Video -> {
                 val file by produceState<File?>(null, media.id) { value = Attachments.fileFor(media.file.id, media.file.name, model) }

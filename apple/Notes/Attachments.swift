@@ -38,6 +38,8 @@ final class Attachments {
         var duration: Double?
         /// The account it's for; others wait until that account is open again.
         var account: String?
+        /// True for full-res originals: removed from local disk cache once the server has them.
+        var dropAfterUpload: Bool?
     }
 
     private var loading: [String: Task<Data?, Never>] = [:]
@@ -156,9 +158,84 @@ final class Attachments {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
-    /// The largest file the server takes, and the largest video.
+    /// The largest file the server takes, the largest original photo, and the largest video.
     static let maxFileBytes = 25 * 1024 * 1024
+    static let maxOriginalBytes = 200 * 1024 * 1024
     static let maxVideoBytes = 1024 * 1024 * 1024
+
+    struct ExtractedPhotoMeta {
+        var taken: String?
+        var camera: PhotoCamera?
+        var origWidth: Int?
+        var origHeight: Int?
+        var origMime: String
+        var origExt: String
+    }
+
+    /// Reads EXIF date taken (with timezone offset), camera/lens/exposure settings, and original pixel dimensions.
+    nonisolated static func extractPhotoMeta(_ raw: Data) -> ExtractedPhotoMeta {
+        var meta = ExtractedPhotoMeta(taken: nil, camera: nil, origWidth: nil, origHeight: nil, origMime: "image/jpeg", origExt: "jpg")
+        guard let source = CGImageSourceCreateWithData(raw as CFData, nil) else { return meta }
+        if let uti = CGImageSourceGetType(source) as String?, let type = UTType(uti) {
+            if let mime = type.preferredMIMEType { meta.origMime = mime }
+            if let ext = type.preferredFilenameExtension { meta.origExt = ext }
+        }
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return meta }
+        let orient = (props[kCGImagePropertyOrientation] as? Int) ?? 1
+        let rawW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue
+        let rawH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+        if let w = rawW, let h = rawH, w > 0, h > 0 {
+            if orient >= 5 && orient <= 8 { meta.origWidth = h; meta.origHeight = w }
+            else { meta.origWidth = w; meta.origHeight = h }
+        }
+        let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let rawDate = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String)
+            ?? (exif?[kCGImagePropertyExifDateTimeDigitized] as? String)
+            ?? (tiff?[kCGImagePropertyTIFFDateTime] as? String)
+        let rawOffset = (exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String)
+            ?? (exif?[kCGImagePropertyExifOffsetTimeDigitized] as? String)
+            ?? (exif?[kCGImagePropertyExifOffsetTime] as? String)
+        if let rawDate, let m = rawDate.trimmingCharacters(in: .whitespaces).wholeMatch(of: /(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/) {
+            let offset: String
+            if let rawOffset, rawOffset.trimmingCharacters(in: .whitespaces).wholeMatch(of: /[+-]\d{2}:\d{2}|Z/) != nil {
+                offset = rawOffset.trimmingCharacters(in: .whitespaces)
+            } else {
+                offset = ""
+            }
+            meta.taken = "\(m.1)-\(m.2)-\(m.3)T\(m.4):\(m.5):\(m.6)\(offset)"
+        }
+        let isoVal: Int? = {
+            if let arr = exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber], let first = arr.first?.intValue, first > 0 { return first }
+            if let n = (exif?[kCGImagePropertyExifISOSpeedRatings] as? NSNumber)?.intValue, n > 0 { return n }
+            return nil
+        }()
+        let cam = PhotoCamera(
+            make: (tiff?[kCGImagePropertyTIFFMake] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            model: (tiff?[kCGImagePropertyTIFFModel] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            lens: (exif?[kCGImagePropertyExifLensModel] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            f: (exif?[kCGImagePropertyExifFNumber] as? NSNumber)?.doubleValue,
+            exposure: (exif?[kCGImagePropertyExifExposureTime] as? NSNumber)?.doubleValue,
+            iso: isoVal,
+            focal: (exif?[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue,
+            focal35: (exif?[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.intValue
+        )
+        if !cam.isEmpty { meta.camera = cam }
+        return meta
+    }
+
+    nonisolated static func cameraJSON(_ c: PhotoCamera) -> JSONValue {
+        var o: [String: JSONValue] = [:]
+        if let v = c.make, !v.isEmpty { o["make"] = .string(v) }
+        if let v = c.model, !v.isEmpty { o["model"] = .string(v) }
+        if let v = c.lens, !v.isEmpty { o["lens"] = .string(v) }
+        if let v = c.f, v > 0 { o["f"] = .double(v) }
+        if let v = c.exposure, v > 0 { o["exposure"] = .double(v) }
+        if let v = c.iso, v > 0 { o["iso"] = .int(Int64(v)) }
+        if let v = c.focal, v > 0 { o["focal"] = .double(v) }
+        if let v = c.focal35, v > 0 { o["focal35"] = .int(Int64(v)) }
+        return .object(o)
+    }
 
     enum AddError: LocalizedError {
         case notAPicture, tooBig(String), locked
@@ -171,31 +248,87 @@ final class Attachments {
         }
     }
 
-    /// Keeps a photo for an entry in `vaultId` and queues its upload. Returns the photo node to put in the entry.
-    /// `seal` overrides whether it's sealed, which otherwise follows the vault.
-    func addPhoto(_ raw: Data, vaultId: String, model: AppModel, id given: String? = nil, seal: Bool? = nil) async throws -> JSONValue {
-        guard let photo = await Task.detached(operation: { Self.prepare(raw) }).value else { throw AddError.notAPicture }
+    /// Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB).
+    /// Returns the photo node with EXIF `taken`, `camera`, and `original` attributes.
+    func addPhoto(_ raw: Data, vaultId: String, model: AppModel, id given: String? = nil, seal: Bool? = nil, fileName: String? = nil, keepOriginal: Bool = true) async throws -> JSONValue {
+        let (photo, meta) = await Task.detached(operation: { (Self.prepare(raw), Self.extractPhotoMeta(raw)) }).value
+        guard let photo else { throw AddError.notAPicture }
         let id = given ?? UUID().uuidString.lowercased()
         try await keep(id, photo.data, vaultId: vaultId, model: model, seal: seal, pending: Pending(id: id, vaultId: vaultId, mime: photo.mime, sealed: false, width: photo.width, height: photo.height))
-        return Doc.photoNode(id, width: photo.width, height: photo.height)
+
+        var attrs: [String: JSONValue] = ["id": .string(id)]
+        if photo.width > 0 && photo.height > 0 {
+            attrs["width"] = .double(photo.width)
+            attrs["height"] = .double(photo.height)
+        }
+        if let taken = meta.taken { attrs["taken"] = .string(taken) }
+        if let cam = meta.camera { attrs["camera"] = Self.cameraJSON(cam) }
+
+        if keepOriginal && given == nil && raw.count <= Self.maxOriginalBytes && raw != photo.data {
+            let origId = Doc.originalId(id)
+            let origName = fileName?.isEmpty == false ? fileName! : "Photo.\(meta.origExt)"
+            try? await keep(
+                origId, raw, vaultId: vaultId, model: model, seal: seal,
+                pending: Pending(
+                    id: origId, vaultId: vaultId, mime: meta.origMime, sealed: false, fileName: origName,
+                    width: meta.origWidth.map(Double.init), height: meta.origHeight.map(Double.init),
+                    dropAfterUpload: true
+                )
+            )
+            var origObj: [String: JSONValue] = [
+                "id": .string(origId),
+                "name": .string(origName),
+                "mime": .string(meta.origMime),
+                "size": .int(Int64(raw.count)),
+            ]
+            if let ow = meta.origWidth { origObj["width"] = .int(Int64(ow)) }
+            if let oh = meta.origHeight { origObj["height"] = .int(Int64(oh)) }
+            attrs["original"] = .object(origObj)
+        }
+        return ["type": "photo", "attrs": .object(attrs)]
     }
 
-    /// Keeps a file (a video, a sound, a PDF, anything) and queues its upload. Returns the file node.
-    /// A video's still, its size and its length, as the web app's `video.ts` finds them when one is added.
-    static func videoFacts(_ data: Data, name: String) async -> (poster: Data?, width: Double?, height: Double?, duration: Double?) {
+    /// Keeps a raw attachment copy under an explicit ID (used for re-sealing originals/motion/edited renders).
+    func keepRawAttachment(_ data: Data, id: String, name: String?, mime: String, vaultId: String, model: AppModel, seal: Bool?, dropAfterUpload: Bool = false) async throws {
+        try await keep(id, data, vaultId: vaultId, model: model, seal: seal, pending: Pending(id: id, vaultId: vaultId, mime: mime, sealed: false, fileName: name, dropAfterUpload: dropAfterUpload ? true : nil))
+    }
+
+    /// A video's still, size, length, creation date (`taken`) and camera make/model.
+    static func videoFacts(_ data: Data, name: String) async -> (poster: Data?, width: Double?, height: Double?, duration: Double?, taken: String?, camera: PhotoCamera?) {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString + "-" + name)
-        guard (try? data.write(to: url)) != nil else { return (nil, nil, nil, nil) }
+        guard (try? data.write(to: url)) != nil else { return (nil, nil, nil, nil, nil, nil) }
         defer { try? FileManager.default.removeItem(at: url) }
         let asset = AVURLAsset(url: url)
         let duration = try? await asset.load(.duration).seconds
         let track = try? await asset.loadTracks(withMediaType: .video).first
         let size = try? await track?.load(.naturalSize)
+        let transform = try? await track?.load(.preferredTransform)
+        let rotatedSize: (Double, Double)? = size.map { s in
+            if let t = transform, abs(t.b) > 0.5 && abs(t.c) > 0.5 { return (Double(abs(s.height)), Double(abs(s.width))) }
+            return (Double(abs(s.width)), Double(abs(s.height)))
+        }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 1280, height: 1280)
         let still = try? await generator.image(at: CMTime(seconds: min(0.5, (duration ?? 0) / 2), preferredTimescale: 600)).image
         let poster = still.flatMap { jpeg($0, quality: 0.82) }
-        return (poster, size.map { Double(abs($0.width)) }, size.map { Double(abs($0.height)) }, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+        var taken: String? = nil
+        if let creation = try? await asset.load(.creationDate)?.load(.dateValue) {
+            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: creation)
+            if let y = comps.year, y > 1970, let mo = comps.month, let d = comps.day, let h = comps.hour, let mi = comps.minute, let sc = comps.second {
+                taken = String(format: "%04d-%02d-%02dT%02d:%02d:%02d%@", y, mo, d, h, mi, sc, PhotoInfo.localOffset(creation))
+            }
+        }
+        var make: String? = nil
+        var modelName: String? = nil
+        if let items = try? await asset.load(.commonMetadata) {
+            for item in items {
+                if item.commonKey == .commonKeyMake, let s = try? await item.load(.stringValue) { make = s }
+                if item.commonKey == .commonKeyModel, let s = try? await item.load(.stringValue) { modelName = s }
+            }
+        }
+        let cam = PhotoCamera(make: make, model: modelName)
+        return (poster, rotatedSize?.0, rotatedSize?.1, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, taken, cam.isEmpty ? nil : cam)
     }
 
     /// Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`.
@@ -203,11 +336,13 @@ final class Attachments {
         let facts = await Self.videoFacts(data, name: name)
         let id = UUID().uuidString.lowercased()
         var extra: [String: JSONValue] = [:]
-        if let poster = facts.poster, let still = try? await addPhoto(poster, vaultId: vaultId, model: model, id: Doc.posterId(id)) {
+        if let poster = facts.poster, let still = try? await addPhoto(poster, vaultId: vaultId, model: model, id: Doc.posterId(id), keepOriginal: false) {
             extra["poster"] = still["attrs"]?["id"] ?? .null
         }
         if let w = facts.width { extra["width"] = .double(w) }
         if let h = facts.height { extra["height"] = .double(h) }
+        if let taken = facts.taken { extra["taken"] = .string(taken) }
+        if let cam = facts.camera { extra["camera"] = Self.cameraJSON(cam) }
         return try await addFile(data, name: name, mime: mime, vaultId: vaultId, model: model, duration: facts.duration, extra: extra, id: id)
     }
 
@@ -257,7 +392,9 @@ final class Attachments {
                 item.id, data: data, mime: item.sealed ? "application/octet-stream" : item.mime, vaultId: item.vaultId, sealed: item.sealed,
                 fileName: item.fileName, width: item.width, height: item.height, duration: item.duration)
             switch result {
-            case .ok, .rejected: pending.removeAll { $0.id == item.id }
+            case .ok, .rejected:
+                pending.removeAll { $0.id == item.id }
+                if item.dropAfterUpload == true { try? FileManager.default.removeItem(at: url) }
             case .needsDrive, .notConfigured:
                 // Kept here until Google Drive is connected; shown from this device meanwhile.
                 return
@@ -431,6 +568,23 @@ struct VideoMark: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 7).padding(.vertical, 3)
         .background(Capsule().fill(.black.opacity(0.55)))
+        .padding(6)
+    }
+}
+
+/// Compact LIVE pill shown on Live Photos & Motion Photos across tiles, bubbles, and the viewer.
+struct LiveBadge: View {
+    var active = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "livephoto").imageScale(.small)
+            Text("LIVE")
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(Capsule().fill(active ? Theme.accent.opacity(0.85) : Color.black.opacity(0.55)))
         .padding(6)
     }
 }
@@ -653,6 +807,8 @@ struct MediaViewer: View {
     let close: () -> Void
     @State private var current: String = ""
     @State private var scale: CGFloat = 1
+    @State private var liveReplayToken = 0
+    @State private var livePlaying = false
     @State private var trashed: Set<String> = []
     @AppStorage("photoInfoOpen") private var storedInfoOpen = false
     @State private var infoOpen = false
@@ -686,7 +842,7 @@ struct MediaViewer: View {
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
                 if let m = currentMedia {
-                    MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, scale: $scale)
+                    MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, scale: $scale, liveReplayToken: liveReplayToken, livePlaying: $livePlaying)
                         .id(m.id)
                         .padding(.horizontal, media.count > 1 ? 56 : 16)
                         .padding(.top, 52)
@@ -733,6 +889,23 @@ struct MediaViewer: View {
                                 .buttonStyle(.plain).foregroundStyle(.white).font(.system(size: 13))
                                 .padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.black.opacity(0.55)))
                                 .help("Fit the photo to the screen (0)")
+                        }
+                        if currentFacts?.motion != nil, case .photo = currentMedia {
+                            Button {
+                                scale = 1
+                                liveReplayToken += 1
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "livephoto").font(.system(size: 12, weight: .semibold))
+                                    Text("LIVE").font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .background(Capsule().fill(livePlaying ? Theme.accent.opacity(0.85) : Color.black.opacity(0.55)))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Play Live Photo (L)")
+                            .accessibilityLabel("Play Live Photo")
                         }
                         if canEdit, let m = currentMedia, let card = currentCard {
                             viewerIcon(isFav ? "star.fill" : "star", isFav ? "Remove from favorites" : "Add to favorites", tint: isFav ? .yellow : .white) {
@@ -814,11 +987,16 @@ struct MediaViewer: View {
             .onKeyPress(.leftArrow) { step(-1); return .handled }
             .onKeyPress(.rightArrow) { step(1); return .handled }
             .onKeyPress(.escape) { close(); return .handled }
-            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0iIfF")) { press in
+            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0iIfFlL")) { press in
                 switch press.characters {
                 case "+", "=": withAnimation { scale = min(6, scale * 1.5) }
                 case "-": withAnimation { scale = max(1, scale / 1.5) }
                 case "0": withAnimation { scale = 1 }
+                case "l", "L":
+                    if currentFacts?.motion != nil {
+                        scale = 1
+                        liveReplayToken += 1
+                    }
                 case "i", "I":
                     withAnimation(.easeInOut(duration: 0.18)) {
                         infoOpen.toggle()
@@ -1182,15 +1360,21 @@ struct MediaPage: View {
     var facts: PhotoFacts? = nil
     let vaultId: String
     @Binding var scale: CGFloat
+    var liveReplayToken: Int = 0
+    @Binding var livePlaying: Bool
     @State private var image: PlatformImage?
     @State private var loadedOriginal = false
     @State private var player: AVPlayer?
+    @State private var motionPlayer: AVPlayer?
 
     var body: some View {
         Group {
             switch media {
             case .photo:
-                if let image {
+                if livePlaying, let motionPlayer, scale <= 1 {
+                    VideoPlayer(player: motionPlayer)
+                        .onTapGesture { stopMotion() }
+                } else if let image {
                     Image(platform: image).resizable().scaledToFit()
                         .scaleEffect(scale)
                         .gesture(MagnifyGesture().onChanged { scale = max(1, $0.magnification) }.onEnded { _ in withAnimation { if scale < 1.1 { scale = 1 } } })
@@ -1205,10 +1389,14 @@ struct MediaPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: "\(media.id):\(facts?.edited ?? "")") {
             loadedOriginal = false
+            stopMotion()
             switch media {
             case .photo(let id):
                 let displayId = Doc.displayPhotoId(id, facts: facts)
                 if let data = await Attachments.shared.data(displayId, model: model) { image = PlatformImage(data: data) }
+                if let motion = facts?.motion, facts?.edited == nil, scale <= 1 {
+                    await startMotion(motion)
+                }
             case .video(let file):
                 if let url = await Attachments.shared.fileURL(file.id, name: file.name, model: model) {
                     player = AVPlayer(url: url)
@@ -1217,8 +1405,14 @@ struct MediaPage: View {
                 }
             }
         }
+        .onChange(of: liveReplayToken) { _, _ in
+            guard case .photo = media, let motion = facts?.motion else { return }
+            if livePlaying { stopMotion() }
+            else { Task { await startMotion(motion) } }
+        }
         // Zoom-to-original: zooming into an unedited photo swaps in the full-resolution original when available.
         .onChange(of: scale) { _, s in
+            if s > 1 { stopMotion() }
             guard s > 1.2, !loadedOriginal, case .photo = media, facts?.edited == nil, let origId = facts?.original?.id else { return }
             loadedOriginal = true
             Task {
@@ -1227,7 +1421,29 @@ struct MediaPage: View {
                 }
             }
         }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            player?.pause()
+            stopMotion()
+        }
+    }
+
+    private func startMotion(_ motion: PhotoMotion) async {
+        guard let url = await Attachments.shared.fileURL(motion.id, name: "live.mp4", model: model) else { return }
+        let p = AVPlayer(url: url)
+        motionPlayer = p
+        livePlaying = true
+        p.play()
+        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in
+            Task { @MainActor in
+                if motionPlayer === p { stopMotion() }
+            }
+        }
+    }
+
+    private func stopMotion() {
+        motionPlayer?.pause()
+        motionPlayer = nil
+        livePlaying = false
     }
 }
 

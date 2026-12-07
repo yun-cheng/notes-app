@@ -177,8 +177,10 @@ class VaultEncryption(private val model: AppModel) {
     suspend fun reseal(vaultId: String, seal: Boolean): Int {
         val cards = model.cards.filter { it.vaultId == vaultId && it.isEntry && !it.sealed }
         val held = linkedMapOf<String, Doc.FileInfo?>()
+        val photoFactsById = linkedMapOf<String, dev.notesapp.core.PhotoFacts>()
         for (card in cards) for (page in listOf(card.content) + card.morePages) {
             for (id in Doc.photoIds(page)) if (id !in held) held[id] = null
+            for ((id, f) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) if (id !in photoFactsById) photoFactsById[id] = f
             for (f in Doc.files(page)) if (held[f.id] == null) held[f.id] = f
         }
         if (held.isEmpty()) return 0
@@ -193,6 +195,33 @@ class VaultEncryption(private val model: AppModel) {
             if (by == null) { failed++; continue }
             renamed[id] = by
             file?.poster?.let { renamed[it] = copy(it, vaultId, null, seal, Doc.posterId(by)) }
+            if (file == null) {
+                val facts = photoFactsById[id]
+                facts?.original?.let { orig ->
+                    val origData = Attachments.data(orig.id, model)
+                    val newOrigId = dev.notesapp.core.PhotoMeta.originalId(by)
+                    renamed[orig.id] = if (origData != null && runCatching {
+                            Attachments.keepRawAttachment(origData, newOrigId, orig.name, orig.mime, vaultId, model, seal, dropAfterUpload = true)
+                        }.isSuccess
+                    ) newOrigId else null
+                }
+                facts?.motion?.let { motion ->
+                    val motData = Attachments.data(motion.id, model)
+                    val newMotId = dev.notesapp.core.PhotoMeta.motionId(by)
+                    renamed[motion.id] = if (motData != null && runCatching {
+                            Attachments.keepRawAttachment(motData, newMotId, "live.mp4", motion.mime, vaultId, model, seal)
+                        }.isSuccess
+                    ) newMotId else null
+                }
+                facts?.edited?.let { edId ->
+                    val edData = Attachments.data(edId, model)
+                    val newEdId = java.util.UUID.randomUUID().toString().lowercase()
+                    renamed[edId] = if (edData != null && runCatching {
+                            Attachments.keepRawAttachment(edData, newEdId, null, "image/jpeg", vaultId, model, seal)
+                        }.isSuccess
+                    ) newEdId else null
+                }
+            }
         }
         if (renamed.isEmpty()) return failed
         for (card in cards) repo.rewrite(card.id) { c ->
@@ -219,7 +248,7 @@ class VaultEncryption(private val model: AppModel) {
         val data = Attachments.data(id, model) ?: return null
         return runCatching {
             val node = if (file != null) Attachments.addFile(data, file.name, file.mime ?: "application/octet-stream", vaultId, model, file.duration, given = newId, seal = seal)
-            else Attachments.addPhoto(data, vaultId, model, newId, seal)
+            else Attachments.addPhoto(data, vaultId, model, newId, seal, keepOriginal = false)
             node["attrs"]["id"].str
         }.getOrNull()
     }
@@ -233,10 +262,30 @@ fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
     if ((type == "photo" || type == "file") && attrs0 != null) {
         var attrs: JsonObject = attrs0
         attrs["id"].str?.let { id ->
-            renamed[id]?.let {
-                attrs = attrs.with("id", j(it))
-                // Its original isn't copied here (the web copies it): let go, the old one going to the Trash.
-                if (type == "photo") attrs = JsonObject(attrs - "original")
+            renamed[id]?.let { attrs = attrs.with("id", j(it)) }
+        }
+        if (type == "photo") {
+            attrs["original"].obj?.let { orig ->
+                orig["id"].str?.let { oid ->
+                    if (renamed.containsKey(oid)) {
+                        val newOid = renamed[oid]
+                        attrs = if (newOid != null) attrs.with("original", orig.with("id", j(newOid))) else JsonObject(attrs - "original")
+                    }
+                }
+            }
+            attrs["motion"].obj?.let { mot ->
+                mot["id"].str?.let { mid ->
+                    if (renamed.containsKey(mid)) {
+                        val newMid = renamed[mid]
+                        attrs = if (newMid != null) attrs.with("motion", mot.with("id", j(newMid))) else JsonObject(attrs - "motion")
+                    }
+                }
+            }
+            attrs["edited"].str?.let { edId ->
+                if (renamed.containsKey(edId)) {
+                    val newEd = renamed[edId]
+                    attrs = if (newEd != null) attrs.with("edited", j(newEd)) else JsonObject(attrs - "edited")
+                }
             }
         }
         if (type == "file") attrs["poster"].str?.let { p -> if (renamed.containsKey(p)) attrs = attrs.with("poster", renamed[p]?.let(::j) ?: JsonNull) }

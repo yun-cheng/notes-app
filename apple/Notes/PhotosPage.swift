@@ -587,7 +587,10 @@ struct ShapedFill: View {
             Theme.sunken
             if let image { Image(platform: image).resizable().scaledToFill() } else { Image(systemName: "photo").foregroundStyle(Theme.muted) }
         }
-        .overlay(alignment: .topTrailing) { if case .video(let f) = media { VideoMark(duration: f.duration) } }
+        .overlay(alignment: .topTrailing) {
+            if case .video(let f) = media { VideoMark(duration: f.duration) }
+            else if facts?.motion != nil { LiveBadge() }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .task(id: "\(media.id):\(facts?.edited ?? "")") {
             let id: String =

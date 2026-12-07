@@ -443,7 +443,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 val draft = readVisualUri(context, uri) ?: continue
                 runCatching {
                     val node = if (draft.isVideo) Attachments.addVideo(draft.data, draft.name, draft.mime, vid, model)
-                    else Attachments.addPhoto(draft.data, vid, model)
+                    else Attachments.addPhoto(draft.data, vid, model, fileName = draft.name)
                     ready.add(Triple(if (draft.isVideo) "video" else "photo", node, ""))
                 }.onFailure { model.say(it.message ?: "That couldn't be added.") }
             }
@@ -669,5 +669,6 @@ fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier, facts: dev.
         if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(Icons.Outlined.Photo, null, tint = Theme.muted)
         if (media is Doc.Media.Video) VideoMark(media.file.duration, Modifier.align(Alignment.TopEnd))
+        else if (facts?.motion != null) LiveBadge(modifier = Modifier.align(Alignment.TopEnd))
     }
 }

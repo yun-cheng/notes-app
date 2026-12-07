@@ -502,6 +502,14 @@ struct VaultDetail: View {
                     change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can pin" : "Editors can pin")
                 }
             ))
+            Toggle("Share photo locations", isOn: Binding(
+                get: { chat.sharePlaces == true },
+                set: { on in
+                    var next = chat
+                    next.sharePlaces = on ? true : nil
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Photo locations shared with members" : "Photo locations private to uploader")
+                }
+            ))
             Picker("Slow mode (non-admins)", selection: Binding(
                 get: { chat.slowModeSeconds ?? 0 },
                 set: { sec in

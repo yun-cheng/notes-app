@@ -560,6 +560,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                 SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
                                     saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
                                 }
+                                SwitchRow("Share photo locations", chat.sharePlaces == true) { on ->
+                                    saveChat(chat.copy(sharePlaces = if (on) true else null), if (on) "Photo locations shared with members" else "Photo locations private to uploader")
+                                }
                                 val slowSec = chat.slowModeSeconds ?: 0
                                 val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
                                 ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->

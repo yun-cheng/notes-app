@@ -3,8 +3,8 @@ import SwiftUI
 
 /// What's been moved to the Trash, as the web app's: its photos and files first, then entries as the journal shows
 /// them, under the day each was trashed, newest first, narrowed by the journal's filters. They can be read and copied
-/// but not changed: a press picks one, and the bar for those picked restores them; Restore is in each one's menu too,
-/// and Restore all, in the title bar, restores everything shown. Trashed tags are listed after the entries.
+/// but not changed: a press picks one, and the bar for those picked restores them; Restore is in each one's menu too.
+/// Trashed tags are listed after the entries.
 struct TrashPage: View {
     @Environment(AppModel.self) private var model
     @State private var filter = StreamFilter()
@@ -22,7 +22,6 @@ struct TrashPage: View {
     var body: some View {
         let items = self.items
         let tags = self.tags
-        let restorable: [Card] = (items + tags).filter { model.canWrite($0) }
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: .constant(false), templates: false)
             // The rail goes by the day each entry was trashed, newest first, as the web's.
@@ -49,11 +48,6 @@ struct TrashPage: View {
                 }
             } else {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if restorable.count > 1 {
-                        Button { restore(restorable.map(\.id)) } label: { Label("Restore all", systemImage: "arrow.uturn.backward") }
-                            .labelStyle(.titleAndIcon)
-                            .help("Restore everything shown here")
-                    }
                     PhoneTail()
                 }
             }

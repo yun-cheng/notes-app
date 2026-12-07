@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,8 +73,10 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -807,13 +810,60 @@ fun SyncBadge() {
     val model = LocalModel.current
     val sync = model.sync ?: return
     val s = model.syncStatus
-    val (label, icon) = when (s.state) {
-        SyncEngine.State.offline -> "Offline" to Icons.Outlined.CloudOff
-        SyncEngine.State.signedOut -> "Sign in to sync" to Icons.Outlined.ErrorOutline
-        SyncEngine.State.error -> "Not synced" to Icons.Outlined.ErrorOutline
-        else -> if (s.pending > 0) "Syncing…" to Icons.Outlined.CloudSync else "Synced" to Icons.Outlined.CloudDone
+    val waiting = s.pending
+    val changes = if (waiting == 1) "1 change" else "$waiting changes"
+    data class SyncInfo(val label: String, val detail: String, val icon: ImageVector, val trouble: Boolean)
+    val info = when (s.state) {
+        SyncEngine.State.offline -> SyncInfo(
+            "Offline",
+            if (waiting > 0) "$changes saved on this device will sync when you're back online." else "What you write is saved on this device and syncs when you're back online.",
+            Icons.Outlined.CloudOff,
+            false,
+        )
+        SyncEngine.State.signedOut -> SyncInfo(
+            "Sign in to sync",
+            if (waiting > 0) "$changes saved on this device will sync once you sign in again." else "Sign in again to sync with your other devices.",
+            Icons.Outlined.ErrorOutline,
+            true,
+        )
+        SyncEngine.State.error -> SyncInfo(
+            "Not synced",
+            if (waiting > 0) "$changes couldn't be sent. They're safe on this device, and sending them will be tried again." else "The last sync didn't finish. It will be tried again.",
+            Icons.Outlined.ErrorOutline,
+            true,
+        )
+        else -> if (waiting > 0) SyncInfo("Syncing…", "Sending $changes to the server.", Icons.Outlined.CloudSync, false)
+        else SyncInfo("Synced", "Everything on this device is on the server too, for your other devices.", Icons.Outlined.CloudDone, false)
     }
-    Icon(icon, label, Modifier.size(18.dp).clickable { model.scope.launch { sync.sync() } }, tint = Theme.muted)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(
+                info.icon,
+                "Sync: ${info.label}",
+                Modifier.size(20.dp),
+                tint = if (info.trouble) Theme.alert else Theme.muted,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.background(Theme.surface).width(260.dp)) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(info.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text)
+                Text(info.detail, fontSize = 13.sp, color = Theme.muted)
+                s.lastSyncedAt?.let { whenMs ->
+                    Text("Last synced at ${formatMillis(whenMs, date = null)}", fontSize = 12.sp, color = Theme.muted)
+                }
+                if (s.state != SyncEngine.State.signedOut) {
+                    OutlinedButton(
+                        onClick = { model.scope.launch { sync.sync() } },
+                        enabled = s.state != SyncEngine.State.syncing,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(if (s.state == SyncEngine.State.syncing) "Syncing…" else "Sync now", fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** A page's top bar: the drawer's button, its title, and what it offers on the right. */

@@ -105,8 +105,7 @@ fun BubbleColumn(cards: List<Card>, empty: String, header: @Composable () -> Uni
 /**
  * What's been moved to the Trash, as the web app's: its photos and files first, then entries as the journal shows them,
  * under the day each was trashed, newest first, narrowed by the journal's filters. A press picks one, and the bar for
- * those picked restores them; Restore is in each one's menu too, and Restore all restores everything shown. Trashed tags
- * are listed after the entries.
+ * those picked restores them; Restore is in each one's menu too. Trashed tags are listed after the entries.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -119,7 +118,6 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
     val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
     val items = model.index.trash.filter { it.isEntry && match(it, null) }.sortedByDescending { it.updatedAt }
     val tags = if (filter.isFiltered) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
-    val restorable = (items + tags).filter { model.canWrite(it) }
     fun restore(ids: List<String>) {
         val ok = ids.filter { id -> model.card(id)?.let { model.canWrite(it) } == true }
         if (ok.isNotEmpty()) model.performEach(ok, if (ok.size == 1) "Restored" else "Restored ${ok.size}") { repo, id, group -> repo.setDeleted(id, false, group) }
@@ -130,7 +128,7 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
             if (picked.isNotEmpty()) {
                 TextButton(onClick = { picked = items.map { it.id }.toSet() }) { Text("Select all") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
-            } else if (restorable.size > 1) IconButton(onClick = { restore(restorable.map { it.id }) }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Restore all", tint = Theme.text) }
+            }
         }
         FilterRow(filter, { filter = it }, {}, templates = false)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {

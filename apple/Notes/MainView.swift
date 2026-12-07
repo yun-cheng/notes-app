@@ -864,27 +864,78 @@ struct ToastView: View {
 
 struct SyncBadge: View {
     @Environment(AppModel.self) private var model
+    @State private var showPanel = false
+
+    private func info(_ sync: SyncEngine) -> (label: String, detail: String, icon: String, trouble: Bool) {
+        let waiting = sync.pending
+        let changes = waiting == 1 ? "1 change" : "\(waiting) changes"
+        switch sync.state {
+        case .offline:
+            return (
+                "Offline",
+                waiting > 0
+                    ? "\(changes) saved on this device will sync when you're back online."
+                    : "What you write is saved on this device and syncs when you're back online.",
+                "icloud.slash",
+                false
+            )
+        case .signedOut:
+            return (
+                "Sign in to sync",
+                waiting > 0
+                    ? "\(changes) saved on this device will sync once you sign in again."
+                    : "Sign in again to sync with your other devices.",
+                "exclamationmark.icloud",
+                true
+            )
+        case .error:
+            return (
+                "Not synced",
+                waiting > 0
+                    ? "\(changes) couldn't be sent. They're safe on this device, and sending them will be tried again."
+                    : "The last sync didn't finish. It will be tried again.",
+                "exclamationmark.icloud",
+                true
+            )
+        case .syncing, .idle:
+            if waiting > 0 {
+                return ("Syncing…", "Sending \(changes) to the server.", "arrow.triangle.2.circlepath.icloud", false)
+            }
+            return ("Synced", "Everything on this device is on the server too, for your other devices.", "checkmark.icloud", false)
+        }
+    }
 
     var body: some View {
         if let sync = model.sync {
-            Button {
-                Task { await sync.sync() }
-            } label: {
-                let (label, icon): (String, String) =
-                    switch sync.state {
-                    case .offline: ("Offline", "icloud.slash")
-                    case .signedOut: ("Sign in to sync", "exclamationmark.icloud")
-                    case .error: ("Not synced", "exclamationmark.icloud")
-                    case .syncing, .idle: sync.pending > 0 ? ("Syncing…", "arrow.triangle.2.circlepath.icloud") : ("Synced", "checkmark.icloud")
-                    }
-                Label(label, systemImage: icon).font(.caption).foregroundStyle(Theme.muted)
-                    #if os(macOS)
-                    // Named on a computer, as the web's title bar; an icon alone on a phone.
-                    .labelStyle(.titleAndIcon)
-                    #endif
+            let state = info(sync)
+            Button { showPanel.toggle() } label: {
+                Image(systemName: state.icon)
+                    .foregroundStyle(state.trouble ? Theme.alert : Theme.muted)
             }
             .buttonStyle(.plain)
-            .help(sync.summary)
+            .accessibilityLabel("Sync: \(state.label)")
+            .help(state.label)
+            .popover(isPresented: $showPanel) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(state.label).font(.headline)
+                    Text(state.detail).font(.callout).foregroundStyle(Theme.muted)
+                    if let when = sync.lastSyncedAt {
+                        Text("Last synced at \(when.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    if sync.state != .signedOut {
+                        Button(sync.state == .syncing ? "Syncing…" : "Sync now") {
+                            Task { await sync.sync() }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(sync.state == .syncing)
+                    }
+                }
+                .padding(14)
+                .frame(width: 260, alignment: .leading)
+                .presentationCompactAdaptation(.popover)
+            }
         }
     }
 }

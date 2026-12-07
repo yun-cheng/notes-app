@@ -126,6 +126,8 @@ struct CalendarPage: View {
     @State private var month = DateKey.monthKey(DateKey.today())
     @State private var picked: String?
     @State private var filter: StreamFilter
+    @State private var query = ""
+    @State private var searching = false
     static let shownLanes = 3
 
     init(initialFilter: StreamFilter = StreamFilter(type: .todo, across: true)) {
@@ -143,7 +145,10 @@ struct CalendarPage: View {
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     var body: some View {
-        let all = Span.of(model.datedTodos(filter))
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
+        let todos = model.datedTodos(filter).filter { hits == nil || hits!.contains($0.id) }
+        let all = Span.of(todos)
         let weekStart = DisplayPrefs.shared.firstWeekday
         let grid = DateKey.monthGrid(month, weekStart: weekStart)
         let weeks = (0..<6).map { Array(grid[($0 * 7)..<($0 * 7 + 7)]) }
@@ -152,6 +157,7 @@ struct CalendarPage: View {
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Calendar"
         VStack(spacing: 0) {
             FilterChipsForDated(filter: $filter, layout: .calendar)
+            if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             nav
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
@@ -171,8 +177,10 @@ struct CalendarPage: View {
         .pageBackground()
         .navigationTitle(title)
         .toolbar {
-            if let vaultId = inSpace {
-                ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
+                    .keyboardShortcut("/", modifiers: [])
+                if let vaultId = inSpace {
                     SpaceMenuButton(vaultId: vaultId)
                 }
             }
@@ -368,6 +376,8 @@ struct TimelinePage: View {
     #endif
     @State private var from: String?
     @State private var filter: StreamFilter
+    @State private var query = ""
+    @State private var searching = false
     static let day: CGFloat = 34
     static let length = 56
     static let step = 14
@@ -397,11 +407,15 @@ struct TimelinePage: View {
     var body: some View {
         let start = from ?? DateKey.adding(-7, to: Self.weekOf(model.today))
         let days = (0..<Self.length).map { DateKey.adding($0, to: start) }
-        let rows = Span.of(model.datedTodos(filter)).compactMap { s in s.place(in: days).map { (span: s, at: $0.at, length: $0.length) } }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
+        let todos = model.datedTodos(filter).filter { hits == nil || hits!.contains($0.id) }
+        let rows = Span.of(todos).compactMap { s in s.place(in: days).map { (span: s, at: $0.at, length: $0.length) } }
         let label = "\(DateKey.formatDay(days[0])) – \(DateKey.formatDay(days[days.count - 1]))"
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Timeline"
         VStack(spacing: 0) {
             FilterChipsForDated(filter: $filter, layout: .timeline)
+            if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil })
             if rows.isEmpty {
                 ContentUnavailableView("No todos with dates in these weeks", systemImage: "align.horizontal.left", description: Text("Give a todo a due date, and a start date for one that takes days."))
@@ -456,8 +470,10 @@ struct TimelinePage: View {
         .pageBackground()
         .navigationTitle(title)
         .toolbar {
-            if let vaultId = inSpace {
-                ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
+                    .keyboardShortcut("/", modifiers: [])
+                if let vaultId = inSpace {
                     SpaceMenuButton(vaultId: vaultId)
                 }
             }

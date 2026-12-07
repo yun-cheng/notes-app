@@ -20,26 +20,42 @@ data class CardRecord(
 @Serializable
 data class VaultChatSettings(
     val description: String? = null,
+    /** Which layout opens first when opening this space (`null` or `"list"` means List). */
+    val defaultLayout: String? = null,
     val onlyAdminsPost: Boolean? = null,
     val onlyAdminsPin: Boolean? = null,
     val slowModeSeconds: Int? = null,
     /** Days a done todo is left unchanged before it moves to the Archive. */
     val archiveDoneDays: Int? = null,
+    /** Whether everyone in a shared space sees where photos were taken. */
+    val sharePlaces: Boolean? = null,
 ) {
-    /** Whether any shared-room field (not `archiveDoneDays`) is set. */
+    /** Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set. */
     val hasRoomSettings: Boolean
         get() = description != null || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?: 0) > 0
 
     fun normalized(): VaultChatSettings? {
         val desc = description?.trim()?.take(280)?.takeIf { it.isNotEmpty() }
+        val layout = defaultLayout?.takeIf { it != "list" && it.isNotEmpty() }
         val post = onlyAdminsPost?.takeIf { it }
         val pin = onlyAdminsPin?.takeIf { it }
         val slow = slowModeSeconds?.takeIf { it > 0 }
         val archive = archiveDoneDays?.takeIf { it > 0 }
-        return if (desc == null && post == null && pin == null && slow == null && archive == null) null else VaultChatSettings(desc, post, pin, slow, archive)
+        val places = sharePlaces?.takeIf { it }
+        return if (desc == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null) null
+        else VaultChatSettings(desc, layout, post, pin, slow, archive, places)
     }
 
     companion object {
+        val DEFAULT_LAYOUT_OPTIONS = listOf(
+            "list" to "List",
+            "photos" to "Photos",
+            "files" to "Files",
+            "board" to "Board",
+            "calendar" to "Calendar",
+            "timeline" to "Timeline",
+            "links" to "Links",
+        )
         val SLOW_MODE_OPTIONS = listOf(
             0 to "Off",
             10 to "10 seconds",

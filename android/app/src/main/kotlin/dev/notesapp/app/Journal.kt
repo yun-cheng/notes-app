@@ -191,6 +191,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 space -> ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) })
                 else -> null
             },
+            search = if (searching) TopBarSearch(query, "Search $title", { query = it }) { searching = false; query = "" } else null,
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
@@ -288,7 +289,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
         }
         VoiceBar()
-        if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
         // Back closes the search, and then stops picking, before it leaves the page.
         BackHandler(searching) { searching = false; query = "" }
         BackHandler(picked.isNotEmpty()) { picked = emptySet() }

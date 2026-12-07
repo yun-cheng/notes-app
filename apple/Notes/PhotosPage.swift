@@ -185,6 +185,8 @@ struct PhotosPage: View {
     @State private var near: ClosedRange<CGFloat> = 0...2000
     /// Where the photos' canvas starts in the scrolled content, under the count line.
     @State private var canvasTop: CGFloat = 0
+    @State private var query = ""
+    @State private var searching = false
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
@@ -210,8 +212,11 @@ struct PhotosPage: View {
     }
 
     var body: some View {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
         let days = HeldDay<Doc.Media>.of(model, filter, once: true) { card in
-            ([card.content] + card.morePages).flatMap(Doc.media).filter { m in
+            if let hits, !hits.contains(card.id) { return [] }
+            return ([card.content] + card.morePages).flatMap(Doc.media).filter { m in
                 switch (kind, m) {
                 case (.photos, .video), (.videos, .photo): false
                 default: true
@@ -227,13 +232,24 @@ struct PhotosPage: View {
             if case .video(let f) = pair.item, let w = f.width, let h = f.height, h > 0 { return w / h }
             return 1
         } }
+        let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
         VStack(spacing: 0) {
             LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all, onClear: { kind = .all }) {
-                Segmented(options: Kind.allCases.map { ($0, $0.rawValue) }, value: $kind)
+                PickMenuChip(title: "Type", label: kind == .all ? "Type" : kind.rawValue, isSet: kind != .all) {
+                    [
+                        FilterPickItem(id: "any", label: "Any type", checked: kind == .all) { kind = .all },
+                        FilterPickItem(id: "photos", label: "Photos", icon: "photo", checked: kind == .photos) { kind = .photos },
+                        FilterPickItem(id: "videos", label: "Videos", icon: "video", checked: kind == .videos) { kind = .videos },
+                    ]
+                }
             }
+            if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
             if all.isEmpty {
-                ContentUnavailableView(filter.isFiltered || kind != .all ? "No photos here match" : "No photos yet", systemImage: "photo",
-                    description: Text(filter.isFiltered || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button, or paste or drop it in."))
+                ContentUnavailableView(
+                    !q.isEmpty ? "No photos here have “\(q)”" : (filter.isFiltered || kind != .all ? "No photos here match" : "No photos yet"),
+                    systemImage: "photo",
+                    description: Text(!q.isEmpty ? "Try other words." : (filter.isFiltered || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button, or paste or drop it in."))
+                )
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
@@ -298,15 +314,19 @@ struct PhotosPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(inSpace.flatMap { model.vault($0)?.name } ?? "Photos")
+        .navigationTitle(pageTitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !picked.isEmpty {
                     Text("\(picked.count) picked")
                     Button("Share…") { Task { await prepareShare(all) } }
                     Button("Done") { picked = [] }
-                } else if let vaultId = inSpace {
-                    SpaceMenuButton(vaultId: vaultId)
+                } else {
+                    Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
+                    if let vaultId = inSpace {
+                        SpaceMenuButton(vaultId: vaultId)
+                    }
                 }
                 PhoneTail()
             }

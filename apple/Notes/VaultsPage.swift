@@ -384,7 +384,7 @@ struct VaultDetail: View {
             let owner = vault.isOwner
             let admin = vault.isAdmin
             Form {
-                if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0) {
+                if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0 || vault.chat?.defaultLayout != nil) {
                     Section("This space") {
                         if admin {
                             HStack {
@@ -392,6 +392,20 @@ struct VaultDetail: View {
                                 Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
                                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
                             }
+                            Picker("Default layout", selection: Binding(
+                                get: { vault.chat?.defaultLayout ?? "list" },
+                                set: { next in
+                                    var updated = vault.chat ?? Vault.ChatSettings()
+                                    updated.defaultLayout = next == "list" ? nil : next
+                                    change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                                }
+                            )) {
+                                ForEach(Vault.ChatSettings.defaultLayoutOptions, id: \.id) { opt in
+                                    Text(opt.label).tag(opt.id)
+                                }
+                            }
+                        } else if let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
+                            LabeledContent("Default layout", value: opt.label)
                         }
                         if (vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true {
                             roomControls(vault)

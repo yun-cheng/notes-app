@@ -528,11 +528,24 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                     if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
                     chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
                 )
-                if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0) {
+                if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0 || chat.defaultLayout != null) {
                     FormSection("This space") {
                         if (admin) {
                             FormField(name, { name = it }, "Space name")
                             FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
+                            val layoutId = chat.defaultLayout ?: "list"
+                            val layoutLabel = dev.notesapp.core.VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == layoutId }?.second ?: "List"
+                            ChoiceRow("Default layout", layoutLabel) { close ->
+                                for ((lid, label) in dev.notesapp.core.VaultChatSettings.DEFAULT_LAYOUT_OPTIONS) {
+                                    MenuCheck(label, layoutId == lid) {
+                                        close()
+                                        saveChat(chat.copy(defaultLayout = lid.takeIf { it != "list" }), "Default layout: $label")
+                                    }
+                                }
+                            }
+                        } else if (chat.defaultLayout != null) {
+                            val layoutLabel = dev.notesapp.core.VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == chat.defaultLayout }?.second ?: chat.defaultLayout!!
+                            FormText("Default layout: $layoutLabel", muted = false)
                         }
                         if (isRoom) {
                             if (admin) {

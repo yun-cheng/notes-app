@@ -348,7 +348,13 @@ struct HomeSpace: View {
         let home = model.homeSpace
         Color.clear
             .pageBackground()
-            .task(id: home) { if let home { model.page = .journal(filter.with { $0.vaultId = home }) } }
+            .task(id: home) {
+                if let home, let vault = model.vault(home) {
+                    model.page = Page.forSpace(vault, locked: model.lockedVaults.contains(home))
+                } else if let home {
+                    model.page = .journal(filter.with { $0.vaultId = home })
+                }
+            }
     }
 }
 
@@ -549,11 +555,10 @@ struct Sidebar: View {
             // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
             let filteredVaults = FolderTab.spaces(in: folderId, sortedVaults, model.chatFolders)
             ForEach(filteredVaults) { vault in
-                let selected = model.page.filter?.vaultId == vault.id
-                // Opens the space as it is, in the order the journal has: no stream mixes every space, so picking it
-                // again leaves it open.
+                let selected = model.page.place == "space:\(vault.id)"
+                // Opens the space on its default layout (or List when locked).
                 chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
-                    go(.journal(StreamFilter(sort: model.page.filter?.sort ?? .written, vaultId: vault.id)))
+                    go(Page.forSpace(vault, locked: model.lockedVaults.contains(vault.id)))
                 }
             }
             if filteredVaults.isEmpty {
@@ -722,7 +727,9 @@ struct Sidebar: View {
 
     private func chatVaultRow(_ vault: Vault, preview: AppModel.VaultPreview?, selected: Bool, go action: @escaping () -> Void) -> some View {
         let shared = (vault.members ?? 1) > 1
-        let icon = model.lockedVaults.contains(vault.id) ? "lock" : shared ? "bubble.left.and.bubble.right" : vault.isQuickNotes(of: model.accountId) ? "note.text" : "tray"
+        let isLocked = model.lockedVaults.contains(vault.id)
+        let layoutIcon: String? = isLocked ? nil : vault.chat?.defaultLayout.flatMap { SpaceLayout(rawValue: $0)?.icon }
+        let icon = isLocked ? "lock" : (layoutIcon ?? (shared ? "bubble.left.and.bubble.right" : vault.isQuickNotes(of: model.accountId) ? "note.text" : "tray"))
         let badge = model.unreadCount(for: vault)
         let muted = shared && (vault.notify?.isMuted() ?? false)
         let pinned = (vault.pinned_at ?? 0) > 0

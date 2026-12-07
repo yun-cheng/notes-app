@@ -215,7 +215,7 @@ struct JournalView: View {
                 pinnedBanner(pinnedEntries)
             }
             VoiceBar()
-            if searching { PageSearchField(query: $query, close: { searching = false; query = "" }) }
+            if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
             if let locked {
                 UnlockView(vault: locked)
             } else if let board = filter.board {
@@ -793,13 +793,14 @@ struct EmptyJournal: View {
 /// A page's search field, a row under the title bar.
 struct PageSearchField: View {
     @Binding var query: String
+    var placeholder = "Search"
     let close: () -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-            TextField("Search", text: $query).textFieldStyle(.plain).focused($focused)
+            TextField(placeholder, text: $query).textFieldStyle(.plain).focused($focused)
                 .onSubmit {}
                 .onKeyPress(.escape) {
                     close()

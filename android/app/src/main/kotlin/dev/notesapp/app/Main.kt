@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.CloudDone
@@ -68,8 +69,10 @@ import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -261,7 +264,12 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         // space. (A phone shows its list of spaces instead.)
         is Page.Journal -> if (page.filter.mixesSpaces) {
             val home = model.homeSpace
-            LaunchedEffect(home) { if (home != null) model.page = Page.Journal(page.filter.copy(vaultId = home)) }
+            LaunchedEffect(home) {
+                if (home != null) {
+                    val v = model.vault(home)
+                    model.page = if (v != null) Page.forSpace(v, home in model.lockedVaults) else Page.Journal(page.filter.copy(vaultId = home))
+                }
+            }
             Box(Modifier.fillMaxSize().background(Theme.bg))
         } else androidx.compose.runtime.key(page.filter) { JournalView(page.filter, openDrawer) }
         is Page.Trash -> androidx.compose.runtime.key(page.filter) { TrashPage(openDrawer, page.filter) }
@@ -413,7 +421,7 @@ fun Sidebar(
     }
     val spaceItems: androidx.compose.foundation.lazy.LazyListScope.(String) -> Unit = { folderId ->
         items(spacesIn(folderId), key = { "v:${it.id}" }) { vault ->
-            val selected = filter?.vaultId == vault.id
+            val selected = model.page.place == "space:${vault.id}"
             ChatVaultRow(
                 vault,
                 previews[vault.id],
@@ -433,9 +441,7 @@ fun Sidebar(
                     }
                 },
             ) {
-                // Opens the space as it is, in the order the journal has: no stream mixes every space, so
-                // picking it again leaves it open.
-                go(Page.Journal(StreamFilter(sort = filter?.sort ?: StreamFilter.Sort.Written, vaultId = vault.id)))
+                go(Page.forSpace(vault, vault.id in model.lockedVaults))
             }
         }
         if (spacesIn(folderId).isEmpty()) {
@@ -612,8 +618,18 @@ private fun ChatVaultRow(
     onClick: () -> Unit,
 ) {
     val shared = (vault.members ?: 1) > 1
+    val layoutIcon = if (locked) null else when (vault.chat?.defaultLayout) {
+        "board" -> Icons.Outlined.ViewKanban
+        "calendar" -> Icons.Outlined.CalendarMonth
+        "timeline" -> Icons.Outlined.Timeline
+        "photos" -> Icons.Outlined.Photo
+        "links" -> Icons.Outlined.Link
+        "files" -> Icons.Outlined.InsertDriveFile
+        else -> null
+    }
     val icon = when {
         locked -> Icons.Outlined.Lock
+        layoutIcon != null -> layoutIcon
         shared -> Icons.Outlined.ChatBubbleOutline
         vault.isQuickNotes(LocalModel.current.accountId) -> Icons.Outlined.Description
         else -> Icons.Outlined.Inbox
@@ -891,12 +907,16 @@ fun SyncBadge() {
     }
 }
 
-/** A page's top bar: the drawer's button, its title, and what it offers on the right. */
+/** Inline title-bar search state when a page's search field takes the title's place. */
+data class TopBarSearch(val query: String, val placeholder: String, val onQuery: (String) -> Unit, val onClose: () -> Unit)
+
+/** A page's top bar: the drawer's button, its title (or inline search field while searching), and what it offers on the right. */
 @Composable
 fun TopBar(
     title: String, openDrawer: (() -> Unit)?, subtitle: String? = null, filters: Boolean = true, eye: Boolean = true, status: Boolean = true,
     /** A way back before the title, as a space's back to the list of spaces on a phone. */
     back: (() -> Unit)? = null,
+    search: TopBarSearch? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val model = LocalModel.current
@@ -906,9 +926,29 @@ fun TopBar(
     ) {
         // On a phone every page but the list of spaces has its way back to it.
         val phoneBack = LocalPhoneBack.current
-        val goBack = back ?: phoneBack
-        if (goBack != null) androidx.compose.material3.IconButton(onClick = goBack) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack, "All spaces", tint = Theme.text) }
+        val goBack = if (search != null) search.onClose else (back ?: phoneBack)
+        if (goBack != null) androidx.compose.material3.IconButton(onClick = goBack) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack, if (search != null) "Close search" else "Back", tint = Theme.text) }
         else Spacer(Modifier.width(12.dp))
+        if (search != null) {
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Row(
+                Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(Theme.surface)
+                    .border(1.dp, Theme.accent, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = Theme.muted)
+                androidx.compose.foundation.text.BasicTextField(
+                    search.query, search.onQuery, Modifier.weight(1f).focusRequester(focus), singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 15.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
+                    decorationBox = { inner -> if (search.query.isEmpty()) Text(search.placeholder, color = Theme.muted, fontSize = 15.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis); inner() },
+                )
+                Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp).clickable(onClick = search.onClose), tint = Theme.muted)
+            }
+            return@Row
+        }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
             // The name first, the count or members in the room left after it.
             PageTitle(title)

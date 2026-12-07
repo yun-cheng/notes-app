@@ -11,6 +11,8 @@ struct TrashPage: View {
     @State private var picked: Set<String> = []
     @State private var rail = RailPlace()
     @State private var position = ScrollPosition()
+    @State private var query = ""
+    @State private var searching = false
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
@@ -20,10 +22,15 @@ struct TrashPage: View {
 
     private var items: [Card] {
         let match = Stream.matcher(model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
-        return model.index.trash.filter { $0.isEntry && match($0, nil) }.sorted { $0.updatedAt > $1.updatedAt }
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return model.index.trash.filter { c in
+            guard c.isEntry && match(c, nil) else { return false }
+            if q.isEmpty { return true }
+            return c.displayTitle.lowercased().contains(q) || Doc.plainText(c.content).lowercased().contains(q)
+        }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private var tags: [Card] { filter.isFiltered ? [] : model.index.trash.filter { $0.type == .tag } }
+    private var tags: [Card] { (filter.isFiltered || !query.trimmingCharacters(in: .whitespaces).isEmpty) ? [] : model.index.trash.filter { $0.type == .tag } }
 
     var body: some View {
         let items = self.items
@@ -31,6 +38,7 @@ struct TrashPage: View {
         let baseTitle = inSpace.flatMap { id in model.vault(id).map { "\($0.name) · Trash" } } ?? "Trash"
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: .constant(false), mode: .trash, space: filter.vaultId == nil || filter.across)
+            if searching { PageSearchField(query: $query, placeholder: "Search \(baseTitle)", close: { searching = false; query = "" }) }
             // The rail goes by the day each entry was trashed, newest first, as the web's.
             let days = Self.days(items)
             ScrollViewReader { proxy in
@@ -60,6 +68,8 @@ struct TrashPage: View {
                 }
             } else {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
                     if let vaultId = inSpace { SpaceMenuButton(vaultId: vaultId, here: .trash) }
                     PhoneTail()
                 }
@@ -184,7 +194,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
         let all = shown.flatMap(\.items)
         VStack(spacing: 0) {
             LibraryFilterRow(filter: $filter, mode: mode, space: filter.vaultId == nil || filter.across, leadOn: leadOn, onClear: onClear) { lead }
-            if searching { PageSearchField(query: $query, close: { searching = false; query = "" }) }
+            if searching { PageSearchField(query: $query, placeholder: "Search \((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)", close: { searching = false; query = "" }) }
             if all.isEmpty {
                 ContentUnavailableView {
                     Text(q.isEmpty ? "" : "No \(noun.1) here have “\(q)” in them or their entries.")
@@ -305,7 +315,12 @@ struct FilesPage: View {
             emptyFiltered: kind.map { "No \($0 == .audio || $0 == .video ? "\($0.label.lowercased()) files" : $0.label.lowercased()) here. Pick All above, or take a filter off." } ?? "No files here match. Take a filter off above, or pick another.",
             mode: .files, leadOn: kind != nil, onClear: { kind = nil }) {
             if kinds.count > 1 || kind != nil {
-                Segmented(options: [(nil, "All")] + kinds.map { (Optional($0), $0.label) }, value: $kind)
+                PickMenuChip(title: "Type", label: kind?.label ?? "Type", isSet: kind != nil) {
+                    [FilterPickItem(id: "any", label: "Any type", checked: kind == nil) { kind = nil }] +
+                    kinds.map { k in
+                        FilterPickItem(id: k.rawValue, label: k.label, icon: k.symbol, checked: kind == k) { kind = k }
+                    }
+                }
             }
         } row: { file, card in
             FileChip(file: file, vaultId: card.vaultId)
@@ -328,6 +343,20 @@ enum FileKind: String, CaseIterable, Hashable {
         case .video: "Video"
         case .archive: "Archives"
         case .other: "Other"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .pdf: "doc.richtext"
+        case .document: "doc.text"
+        case .spreadsheet: "tablecells"
+        case .slides: "rectangle.on.rectangle"
+        case .audio: "waveform"
+        case .image: "photo"
+        case .video: "film"
+        case .archive: "doc.zipper"
+        case .other: "doc"
         }
     }
 

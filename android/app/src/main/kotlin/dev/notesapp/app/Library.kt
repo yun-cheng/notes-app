@@ -28,11 +28,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -144,11 +146,13 @@ fun <T> HeldList(
     val all = shown.flatMap { it.items }
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: title
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(barTitle, openDrawer, eye = false) {
+        TopBar(
+            barTitle, openDrawer, eye = false,
+            search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
+        ) {
             androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
-        if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
         // Back closes the search before it leaves the page.
         BackHandler(searching) { searching = false; query = "" }
         LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = leadOn, onClear = onClear, lead = lead)
@@ -251,7 +255,16 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
         "No files yet. Attach one to an entry with the paperclip, or by sharing it to the app.",
         kind?.let { "No ${if (it == FileKind.audio || it == FileKind.video) "${it.label.lowercase()} files" else it.label.lowercase()} here. Pick All above, or take a filter off." } ?: "No files here match. Take a filter off above, or pick another.",
         openDrawer, id = { it.id }, mode = FilterRowMode.Files, leadOn = kind != null, onClear = { kind = null },
-        lead = { if (kinds.size > 1 || kind != null) Segmented(listOf<Pair<String, FileKind?>>("All" to null) + kinds.map { it.label to it }, kind) { kind = it } },
+        lead = {
+            if (kinds.size > 1 || kind != null) {
+                PickMenuChip("Type", kind?.label ?: "Type", kind != null) {
+                    listOf(FilterPickItem("any", "Any type", checked = kind == null) { kind = null }) +
+                        kinds.map { k ->
+                            FilterPickItem(k.name, k.label, androidx.compose.material.icons.Icons.Outlined.InsertDriveFile, checked = kind == k) { kind = k }
+                        }
+                }
+            }
+        },
     ) { file, card -> FileChip(file, card.vaultId) }
 }
 
@@ -338,14 +351,22 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(setOf<String>()) }
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
+    val q = query.trim()
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
     val days = heldDays(model, filter, once = true, id = { it.id }) { card ->
-        (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m -> !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) }
+        if (hits != null && card.id !in hits) emptyList()
+        else (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m -> !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) }
     }
     val all = days.flatMap { it.items }
     val baseTitle = inSpace?.let { model.vault(it)?.name } ?: "Photos"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(if (picked.isEmpty()) baseTitle else "${picked.size} picked", openDrawer, eye = false) {
+        TopBar(
+            if (picked.isEmpty()) baseTitle else "${picked.size} picked", openDrawer, eye = false,
+            search = if (searching && picked.isEmpty()) TopBarSearch(query, "Search $baseTitle", { query = it }) { searching = false; query = "" } else null,
+        ) {
             if (picked.isNotEmpty()) {
                 TextButton(onClick = {
                     val chosen = all.filter { it.first.id in picked }
@@ -355,13 +376,30 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                     }
                 }) { Text("Share") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
-            } else if (inSpace != null) {
-                SpaceMenuButton(inSpace)
+            } else {
+                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search photos", tint = Theme.text)
+                }
+                if (inSpace != null) SpaceMenuButton(inSpace)
             }
         }
-        LibraryFilterRow(filter, { filter = it }, mode = FilterRowMode.Photos, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = kind != "All", onClear = { kind = "All" }) { Segmented(listOf("All", "Photos", "Videos").map { it to it }, kind) { kind = it } }
+        BackHandler(searching) { searching = false; query = "" }
+        LibraryFilterRow(filter, { filter = it }, mode = FilterRowMode.Photos, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = kind != "All", onClear = { kind = "All" }) {
+            PickMenuChip("Type", if (kind == "All") "Type" else kind, kind != "All") {
+                listOf(
+                    FilterPickItem("any", "Any type", checked = kind == "All") { kind = "All" },
+                    FilterPickItem("photos", "Photos", Icons.Outlined.Photo, checked = kind == "Photos") { kind = "Photos" },
+                    FilterPickItem("videos", "Videos", androidx.compose.material.icons.Icons.Outlined.Videocam, checked = kind == "Videos") { kind = "Videos" },
+                )
+            }
+        }
         if (all.isEmpty()) {
-            Text(if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another." else "No photos yet. Add one to an entry with the photo button.", Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
+            Text(
+                if (q.isNotEmpty()) "No photos here have “$q” in their entries."
+                else if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another."
+                else "No photos yet. Add one to an entry with the photo button.",
+                Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center,
+            )
             return@Column
         }
         val scroll = rememberScrollState()

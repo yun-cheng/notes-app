@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -341,6 +342,8 @@ fun HistoryPage(
         mutableStateOf(if (initialVaultId != null) initialFilter.copy(vaultId = initialVaultId, across = false) else initialFilter)
     }
     var showSettings by remember(initialSettings) { mutableStateOf(initialSettings) }
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     val inSpace = initialVaultId ?: if (!filter.across) filter.vaultId else null
     var fetched by remember { mutableStateOf(0L) }
     var loadMore by remember { mutableIntStateOf(0) }
@@ -380,17 +383,31 @@ fun HistoryPage(
         }
         (mine + theirs).sortedByDescending { it.at }
     }
-    val days = rows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder())
+    val q = query.trim().lowercase()
+    val shownRows = if (q.isEmpty()) rows else rows.filter { row ->
+        row.changes.any { c ->
+            c.after.displayTitle.lowercase().contains(q) ||
+                Changes.describe(c).lowercase().contains(q) ||
+                dev.notesapp.core.Doc.plainText(c.after.content).lowercase().contains(q)
+        }
+    }
+    val days = shownRows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder())
     val baseTitle = if (showSettings) "Settings history" else "History"
     val barTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · $baseTitle" } } ?: baseTitle
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(barTitle, openDrawer, back = inSpace?.let { spaceBackAction(model, it) }) {
+        TopBar(
+            barTitle, openDrawer,
+            back = inSpace?.let { spaceBackAction(model, it) },
+            search = if (searching && !showSettings) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
+        ) {
             if (!showSettings) {
+                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search History", tint = Theme.text) }
                 androidx.compose.material3.IconButton(onClick = { model.undo() }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = Theme.text) }
                 androidx.compose.material3.IconButton(onClick = { model.redo() }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = Theme.text) }
             }
             if (inSpace != null) SpaceMenuButton(inSpace, here = SpacePlace.History)
         }
+        androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Segmented(listOf("Entries" to false, "Settings" to true), showSettings) { showSettings = it }
         }

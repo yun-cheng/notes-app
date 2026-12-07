@@ -73,6 +73,22 @@ sealed class Page {
     data object Vaults : Page()
     data object Settings : Page()
     data object Search : Page()
+
+    companion object {
+        /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List. */
+        fun forSpace(vault: Vault, locked: Boolean): Page {
+            if (locked) return Journal(StreamFilter(vaultId = vault.id))
+            return when (vault.chat?.defaultLayout) {
+                "board" -> Journal(StreamFilter(vaultId = vault.id, board = "state"))
+                "calendar" -> Calendar(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
+                "timeline" -> Timeline(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
+                "photos" -> Photos(StreamFilter(vaultId = vault.id, across = false))
+                "links" -> Links(StreamFilter(vaultId = vault.id, across = false))
+                "files" -> Files(StreamFilter(vaultId = vault.id, across = false))
+                else -> Journal(StreamFilter(vaultId = vault.id))
+            }
+        }
+    }
 }
 
 /** The list of spaces: no stream mixes every space. */

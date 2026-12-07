@@ -18,6 +18,8 @@ struct HistoryPage: View {
     @State private var filter: StreamFilter
     @State private var showSettings: Bool
     @State private var fetched = Date.distantPast
+    @State private var query = ""
+    @State private var searching = false
 
     init(initialFilter: StreamFilter = StreamFilter(across: true), initialVaultId: String? = nil, initialSettings: Bool = false) {
         self.initialVaultId = initialVaultId
@@ -42,8 +44,17 @@ struct HistoryPage: View {
     }
 
     var body: some View {
-        let rows = merged()
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let rows = merged().filter { row in
+            guard !q.isEmpty else { return true }
+            return row.changes.contains { c in
+                c.after.displayTitle.lowercased().contains(q)
+                    || Changes.describe(c).lowercased().contains(q)
+                    || Doc.plainText(c.after.content).lowercased().contains(q)
+            }
+        }
         let days = Dictionary(grouping: rows) { DateKey.of(Date(ms: $0.at)) }.sorted { $0.key > $1.key }
+        let pageTitle = inSpace.flatMap { id in model.vault(id).map { "\($0.name) · \(showSettings ? "Settings history" : "History")" } } ?? (showSettings ? "Settings history" : "History")
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Picker("Changes to", selection: $showSettings) {
@@ -62,13 +73,14 @@ struct HistoryPage: View {
                 SettingsHistoryView(vaultId: initialVaultId ?? filter.vaultId)
             } else {
                 FilterRow(filter: $filter, pickDates: .constant(false), mode: .history, space: initialVaultId == nil || filter.across)
+                if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.")
                             .foregroundStyle(Theme.muted).padding(.bottom, 8)
                         if offline { Text("Connect to the internet to see changes made elsewhere.").foregroundStyle(Theme.muted).padding(.bottom, 8) }
                         if rows.isEmpty {
-                            Text(filter.isFiltered ? "No changes here match. Take a filter off above, or pick another." : "Nothing has been changed yet.")
+                            Text(!q.isEmpty ? "No changes here match “\(query.trimmingCharacters(in: .whitespaces))”." : (filter.isFiltered ? "No changes here match. Take a filter off above, or pick another." : "Nothing has been changed yet."))
                                 .foregroundStyle(Theme.muted).padding(.vertical, 24)
                         }
                         ForEach(days, id: \.key) { day, groups in
@@ -90,7 +102,7 @@ struct HistoryPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(inSpace.flatMap { id in model.vault(id).map { "\($0.name) · \(showSettings ? "Settings history" : "History")" } } ?? (showSettings ? "Settings history" : "History"))
+        .navigationTitle(pageTitle)
         .toolbar {
             #if os(macOS)
             if let vaultId = inSpace {
@@ -99,6 +111,8 @@ struct HistoryPage: View {
             #endif
             ToolbarItemGroup(placement: .primaryAction) {
                 if !showSettings {
+                    Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .keyboardShortcut("/", modifiers: [])
                     Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.help("Undo the last change made on this device")
                     Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.help("Redo what was undone last")
                 }

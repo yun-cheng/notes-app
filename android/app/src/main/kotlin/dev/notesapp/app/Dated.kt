@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -133,18 +134,30 @@ fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     var month by remember { mutableStateOf(DateKey.monthKey(DateKey.today())) }
     var picked by remember { mutableStateOf<String?>(null) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter.copy(type = StreamFilter.EntryType.todo)) }
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     val narrow = openDrawer != null
     val inSpace = if (!filter.across) filter.vaultId else null
-    val all = Span.of(model.datedTodos(filter))
+    val q = query.trim()
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
+    val all = Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits })
     val grid = DateKey.monthGrid(month, weekStart)
     val weeks = (0 until 6).map { grid.subList(it * 7, it * 7 + 7) }
     val day = picked ?: if (DateKey.monthKey(model.today) == month) model.today else "$month-01"
     val diaryDays = remember(model.index) { model.index.live.filter { it.isEntry && it.vaultId == model.diaryVault?.id }.map(Stream::entryDay).toSet() }
     fun go(by: Int) { month = DateKey.addMonths(month, by); picked = null }
+    val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Calendar"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(inSpace?.let { model.vault(it)?.name } ?: "Calendar", openDrawer) {
+        TopBar(
+            barTitle, openDrawer,
+            search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
+        ) {
+            IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search", tint = Theme.text)
+            }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
+        androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         DatedFilter(filter, layout = SpaceLayout.Calendar, compact = narrow) { filter = it }
         DateNav(DateKey.formatMonth(month), "Previous month", "Next month", { go(-1) }, { go(1) }) { month = DateKey.monthKey(model.today); picked = model.today }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -275,16 +288,28 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val narrow = openDrawer != null
     var from by remember { mutableStateOf<String?>(null) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter.copy(type = StreamFilter.EntryType.todo)) }
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
+    val q = query.trim()
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
     val start = from ?: DateKey.adding(-7, weekOf(model.today))
     val days = (0 until 56).map { DateKey.adding(it, start) }
-    val rows = Span.of(model.datedTodos(filter)).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
+    val rows = Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits }).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
     val dayWidth = 34.dp
     val names = if (narrow) 110.dp else 180.dp
+    val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Timeline"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(inSpace?.let { model.vault(it)?.name } ?: "Timeline", openDrawer) {
+        TopBar(
+            barTitle, openDrawer,
+            search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
+        ) {
+            IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search", tint = Theme.text)
+            }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
+        androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         DatedFilter(filter, layout = SpaceLayout.Timeline, compact = narrow) { filter = it }
         DateNav("${DateKey.formatDay(days.first())} – ${DateKey.formatDay(days.last())}", "Two weeks earlier", "Two weeks later", { from = DateKey.adding(-14, start) }, { from = DateKey.adding(14, start) }) { from = null }
         if (rows.isEmpty()) {

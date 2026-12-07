@@ -36,33 +36,55 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
     public enum Role: String, Codable, Sendable { case owner, admin, editor, viewer }
 
-    /// Admin-controlled settings for a shared vault / chat room.
+    /// Admin-controlled settings for a shared vault / chat room (and space defaults).
     public struct ChatSettings: Codable, Sendable, Hashable {
         public var description: String?
+        /// Which layout opens first when opening this space (`nil` or `"list"` means List).
+        public var defaultLayout: String?
         public var onlyAdminsPost: Bool?
         public var onlyAdminsPin: Bool?
         public var slowModeSeconds: Int?
         /// Days a done todo is left unchanged before it moves to the Archive.
         public var archiveDoneDays: Int?
+        /// Whether everyone in a shared space sees where photos were taken.
+        public var sharePlaces: Bool?
 
-        public init(description: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil, slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil) {
+        public init(
+            description: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
+            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil
+        ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
+            self.defaultLayout = (defaultLayout == nil || defaultLayout == "list") ? nil : defaultLayout
             self.onlyAdminsPost = onlyAdminsPost == true ? true : nil
             self.onlyAdminsPin = onlyAdminsPin == true ? true : nil
             self.slowModeSeconds = (slowModeSeconds ?? 0) > 0 ? slowModeSeconds : nil
             self.archiveDoneDays = (archiveDoneDays ?? 0) > 0 ? archiveDoneDays : nil
+            self.sharePlaces = sharePlaces == true ? true : nil
         }
 
         public var normalized: ChatSettings? {
-            let c = ChatSettings(description: description, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin, slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays)
-            return (c.description == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil) ? nil : c
+            let c = ChatSettings(
+                description: description, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
+                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces
+            )
+            return (c.description == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil) ? nil : c
         }
 
-        /// Whether any shared-room field (not `archiveDoneDays`) is set.
+        /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.
         public var hasRoomSettings: Bool {
             description != nil || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?? 0) > 0
         }
+
+        public static let defaultLayoutOptions: [(id: String, label: String)] = [
+            ("list", "List"),
+            ("photos", "Photos"),
+            ("files", "Files"),
+            ("board", "Board"),
+            ("calendar", "Calendar"),
+            ("timeline", "Timeline"),
+            ("links", "Links"),
+        ]
 
         public static let slowModeOptions: [(seconds: Int, label: String)] = [
             (0, "Off"),

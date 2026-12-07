@@ -1057,6 +1057,20 @@ enum Page: Hashable {
         .init(key: "settings", title: "Settings", icon: "slider.horizontal.3", page: .settings, listed: false),
     ]
 
+    /// The page to open when picking a space: its configured `defaultLayout` when unlocked, else its List journal.
+    static func forSpace(_ vault: Vault, locked: Bool) -> Page {
+        if locked { return .journal(StreamFilter(vaultId: vault.id)) }
+        switch vault.chat?.defaultLayout {
+        case "board": return .journal(StreamFilter(vaultId: vault.id, board: Board.state))
+        case "calendar": return .calendar(StreamFilter(type: .todo, vaultId: vault.id, across: false))
+        case "timeline": return .timeline(StreamFilter(type: .todo, vaultId: vault.id, across: false))
+        case "photos": return .photos(StreamFilter(vaultId: vault.id, across: false))
+        case "links": return .links(StreamFilter(vaultId: vault.id, across: false))
+        case "files": return .files(StreamFilter(vaultId: vault.id, across: false))
+        default: return .journal(StreamFilter(vaultId: vault.id))
+        }
+    }
+
     static func destination(_ key: String) -> Destination { destinations.first { $0.key == key }! }
 }
 

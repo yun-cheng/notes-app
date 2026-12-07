@@ -114,11 +114,16 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     val context = androidx.compose.ui.platform.LocalContext.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var picked by remember { mutableStateOf(setOf<String>()) }
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
     LaunchedEffect(Unit) { AttachmentKeeper.sweep(model, now = true) }
     val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
-    val items = model.index.trash.filter { it.isEntry && match(it, null) }.sortedByDescending { it.updatedAt }
-    val tags = if (filter.isFiltered) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
+    val q = query.trim().lowercase()
+    val items = model.index.trash.filter { c ->
+        c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || dev.notesapp.core.Doc.plainText(c.content).lowercase().contains(q))
+    }.sortedByDescending { it.updatedAt }
+    val tags = if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
     fun restore(ids: List<String>) {
         val ok = ids.filter { id -> model.card(id)?.let { model.canWrite(it) } == true }
         if (ok.isNotEmpty()) model.performEach(ok, if (ok.size == 1) "Restored" else "Restored ${ok.size}") { repo, id, group -> repo.setDeleted(id, false, group) }
@@ -130,14 +135,19 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             if (picked.isEmpty()) baseTitle else "${picked.size} selected",
             openDrawer,
             back = inSpace?.let { spaceBackAction(model, it) },
+            search = if (searching && picked.isEmpty()) TopBarSearch(query, "Search $baseTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
             if (picked.isNotEmpty()) {
                 TextButton(onClick = { picked = items.map { it.id }.toSet() }) { Text("Select all") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
-            } else if (inSpace != null) {
-                SpaceMenuButton(inSpace, here = SpacePlace.Trash)
+            } else {
+                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search Trash", tint = Theme.text)
+                }
+                if (inSpace != null) SpaceMenuButton(inSpace, here = SpacePlace.Trash)
             }
         }
+        androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         FilterRow(filter, { filter = it }, mode = FilterRowMode.Trash, space = filter.vaultId == null || filter.across)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)

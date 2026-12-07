@@ -112,7 +112,10 @@ function pointsKey(points: readonly MapPoint[]): string {
   return out;
 }
 
-/** Shared in-memory thumbnail URL cache so markers paint synchronously on pan/zoom without flashing blank. */
+/**
+ * The last address of each thumbnail, so markers paint at once on pan and zoom without flashing blank. An address is
+ * let go once enough others are shown, or its space locks, so each is asked for again too, and put right if it changed.
+ */
 const thumbCache = new Map<string, string>();
 
 export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, initial = null, go, you = null, ringed = null, pins = true }: MapViewProps) {
@@ -175,14 +178,11 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     let drawFrame = 0;
     const resolveThumb = (id: string, apply: (url: string) => void) => {
       const cached = thumbCache.get(id);
-      if (cached) {
-        apply(cached);
-        return;
-      }
+      if (cached) apply(cached);
       void latest.current.thumb(id).then((url) => {
-        if (!url) return;
+        if (!url) return void thumbCache.delete(id);
         thumbCache.set(id, url);
-        apply(url);
+        if (url !== cached) apply(url);
       });
     };
 
@@ -414,16 +414,12 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
         if (el.dataset.thumb !== thumbId) {
           el.dataset.thumb = thumbId;
           const cached = thumbCache.get(thumbId);
-          if (cached) {
-            el.style.backgroundImage = `url("${cached}")`;
-          } else {
-            el.style.backgroundImage = '';
-            void latest.current.thumb(thumbId).then((url) => {
-              if (!url) return;
-              thumbCache.set(thumbId, url);
-              if (el.dataset.thumb === thumbId) el.style.backgroundImage = `url("${url}")`;
-            });
-          }
+          el.style.backgroundImage = cached ? `url("${cached}")` : '';
+          void latest.current.thumb(thumbId).then((url) => {
+            if (!url || url === cached) return;
+            thumbCache.set(thumbId, url);
+            if (el.dataset.thumb === thumbId) el.style.backgroundImage = `url("${url}")`;
+          });
         }
       } else {
         delete el.dataset.thumb;

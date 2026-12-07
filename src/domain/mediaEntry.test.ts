@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { displayTitle } from './content';
 import { entriesFromDoc } from './entry';
-import { captionParagraph, detectPureMediaKind, extractShortCaption, groupMediaBatches, isPureMedia, mediaCaption, mediaKindOf, pureMediaPayload, splitPureMediaEntries } from './mediaEntry';
+import { captionParagraph, detectPureMediaKind, extractShortCaption, groupMediaBatches, isPureMedia, mediaCaption, mediaKindOf, photoCaptionIn, pureMediaPayload, splitPureMediaEntries, withMediaCaption } from './mediaEntry';
 import { doc, note, p, text } from './testFixtures';
 import type { JSONNode, NoteCard } from './types';
 
@@ -116,5 +116,22 @@ describe('pure media entries', () => {
       content: [{ type: 'text', text: 'First line' }, { type: 'hardBreak' }, { type: 'text', text: 'Second line' }],
     });
     expect(captionParagraph('   ')).toBeNull();
+  });
+
+  it('adds, updates, and clears captions on pure media entries and reads alt captions on inline photos', () => {
+    const bare = note('p-bare', '', { content: doc(photo('ph1')), media: 'photo' }) as NoteCard;
+    expect(photoCaptionIn(bare, 'ph1')).toBe('');
+    const added = withMediaCaption(bare, 'Sunset pier');
+    expect(added).not.toBeNull();
+    const withCap = { ...bare, content: added! };
+    expect(mediaCaption(withCap)).toBe('Sunset pier');
+    expect(photoCaptionIn(withCap, 'ph1')).toBe('Sunset pier');
+    expect(withMediaCaption(withCap, 'Sunset pier')).toBeNull();
+    const cleared = withMediaCaption(withCap, '  ');
+    expect(cleared).toEqual({ type: 'doc', content: [photo('ph1')] });
+
+    const rich = note('n-rich', 'Trip', { content: doc(p(text('Notes')), { type: 'photo', attrs: { id: 'ph2', alt: 'Torii gate' } }) }) as NoteCard;
+    expect(photoCaptionIn(rich, 'ph2')).toBe('Torii gate');
+    expect(withMediaCaption(rich, 'New')).toBeNull();
   });
 });

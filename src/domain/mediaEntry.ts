@@ -1,7 +1,7 @@
-import { cardPages, fileAttachments, isAudio, isVideo, mediaItems, plainText, type FileInfo, type Media } from './content';
+import { cardPages, fileAttachments, isAudio, isVideo, mediaItems, plainText, storedPages, type FileInfo, type Media } from './content';
 import type { Entry } from './entry';
 import type { StreamItem } from './stream';
-import type { Card, JSONNode, MediaKind, NoteCard } from './types';
+import type { Card, JSONNode, MediaKind, NoteCard, TodoCard } from './types';
 
 export const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio', 'file'];
 export const isMediaKind = (v: unknown): v is MediaKind => typeof v === 'string' && (MEDIA_KINDS as readonly string[]).includes(v);
@@ -264,4 +264,39 @@ export function captionParagraph(caption: string): JSONNode | null {
     if (line) content.push({ type: 'text', text: line });
   });
   return content.length ? { type: 'paragraph', content } : null;
+}
+
+/**
+ * Updates or removes the caption paragraph on a pure media entry (`isPureMedia`), keeping its single attachment block
+ * untouched. Returns `null` if the entry isn't a pure media entry or the caption is unchanged.
+ */
+export function withMediaCaption(card: Card, caption: string): JSONNode | null {
+  if (!isPureMedia(card)) return null;
+  const trimmed = caption.trim();
+  if (trimmed === mediaCaption(card)) return null;
+  const mediaBlock = (card.content.content ?? []).find((b) => nodeMediaKind(b) !== null);
+  if (!mediaBlock) return null;
+  const para = captionParagraph(trimmed);
+  return { type: 'doc', content: para ? [mediaBlock, para] : [mediaBlock] };
+}
+
+function findMediaAlt(node: JSONNode, mediaId: string): string | undefined {
+  if ((node.type === 'photo' || node.type === 'file') && node.attrs?.id === mediaId) {
+    return typeof node.attrs.alt === 'string' ? node.attrs.alt.trim() : '';
+  }
+  for (const child of node.content ?? []) {
+    const found = findMediaAlt(child, mediaId);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** Reads the caption for a specific photo/video: the pure media entry's caption, or the block's `alt` inside a note. */
+export function photoCaptionIn(card: NoteCard | TodoCard, mediaId: string): string {
+  if (isPureMedia(card)) return mediaCaption(card);
+  for (const doc of [card.content, ...storedPages(card)]) {
+    const found = findMediaAlt(doc, mediaId);
+    if (found !== undefined) return found;
+  }
+  return '';
 }

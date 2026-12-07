@@ -1355,6 +1355,25 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .viewer__info-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .viewer__info-close { display: grid; place-items: center; width: 36px; height: 36px; margin-right: -8px; border: 0; border-radius: 50%; background: none; color: #fff; cursor: pointer; }
 .viewer__info-close:hover { background: rgb(255 255 255 / 12%); }
+.viewer__info-caption { display: flex; flex-direction: column; gap: 8px; }
+.viewer__caption-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  max-height: 112px;
+  padding: 8px 10px;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 7%);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  resize: none;
+}
+.viewer__caption-input::placeholder { color: rgb(255 255 255 / 45%); }
+.viewer__caption-input:focus { outline: none; border-color: #8ab4f8; background: rgb(255 255 255 / 11%); }
+.viewer__caption-read { margin: 0; font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
 .viewer__info-row { display: grid; grid-template-columns: 18px 1fr; gap: 14px; align-items: start; }
 .viewer__info-row > svg { margin-top: 1px; color: rgb(255 255 255 / 70%); }
 .viewer__info-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

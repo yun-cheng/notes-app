@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { clipLength, displayPhotoId, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
+import { isPureMedia, photoCaptionIn, withMediaCaption } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
 import { peopleInPhoto } from '../domain/photoPeople';
@@ -71,6 +72,25 @@ export function PhotoInfo({
   const [timeVal, setTimeVal] = useState('');
   const [zoneVal, setZoneVal] = useState('');
   const [pickingPlace, setPickingPlace] = useState(false);
+  const storedCaption = card ? photoCaptionIn(card, id) : '';
+  const [captionVal, setCaptionVal] = useState(storedCaption);
+  const captionRef = useRef<HTMLTextAreaElement>(null);
+  const editableCaption = canEdit && !!card;
+  const captionDirty = captionVal.trim() !== storedCaption;
+
+  // Keep caption in sync when stepping to another photo or when Undo/sync updates the card.
+  useEffect(() => {
+    setCaptionVal(storedCaption);
+  }, [id, storedCaption]);
+
+  useEffect(() => {
+    const el = captionRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const next = el.scrollHeight + 2;
+    el.style.height = `${Math.min(next, 112)}px`;
+    el.style.overflowY = next > 112 ? 'auto' : 'hidden';
+  }, [captionVal, id]);
 
   // Close inline editors when stepping to another photo.
   useEffect(() => {
@@ -78,6 +98,28 @@ export function PhotoInfo({
     setPickingPlace(false);
     setScanning(false);
   }, [id]);
+
+  const saveCaption = () => {
+    if (!editableCaption || !card) return;
+    const next = captionVal.trim();
+    if (next === storedCaption) {
+      setCaptionVal(storedCaption);
+      return;
+    }
+    if (isPureMedia(card)) {
+      const content = withMediaCaption(card, next);
+      if (!content) return;
+      const action = repo.action();
+      void repo.update(card.id, { content });
+      said(next ? 'Caption saved' : 'Caption removed', action);
+    } else {
+      const patch = patchMediaAttrs(card, id, { alt: next || null });
+      if (!patch) return;
+      const action = repo.action();
+      void repo.update(card.id, patch);
+      said(next ? 'Caption saved' : 'Caption removed', action);
+    }
+  };
 
   const scanTargetId = video ? (video.poster ?? '') : displayPhotoId(id, facts);
   const canScan = canEdit && !!card && !encryptedSpace && !!photos.vision && !!scanTargetId;
@@ -179,6 +221,69 @@ export function PhotoInfo({
           <Icon name="close" size={18} />
         </button>
       </div>
+      {(editableCaption || storedCaption) && (
+        <div className="viewer__info-caption">
+          {editableCaption ? (
+            <>
+              <textarea
+                ref={captionRef}
+                className="viewer__caption-input"
+                rows={1}
+                maxLength={280}
+                placeholder="Add a caption"
+                aria-label="Caption"
+                value={captionVal}
+                onChange={(e) => setCaptionVal(e.target.value)}
+                onBlur={() => {
+                  if (captionDirty) saveCaption();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setCaptionVal(storedCaption);
+                    e.currentTarget.blur();
+                    return;
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    saveCaption();
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              {captionDirty && (
+                <div className="viewer__info-form-actions">
+                  <button
+                    type="button"
+                    className="viewer__info-pill viewer__info-pill--primary"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      saveCaption();
+                      captionRef.current?.blur();
+                    }}
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    className="viewer__info-pill"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setCaptionVal(storedCaption);
+                      captionRef.current?.blur();
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="viewer__caption-read">{storedCaption}</p>
+          )}
+        </div>
+      )}
       {(when || editableDate) && (
         <div className="viewer__info-row">
           <Icon name="calendar" size={18} />

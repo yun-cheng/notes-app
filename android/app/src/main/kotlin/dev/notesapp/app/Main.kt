@@ -285,7 +285,7 @@ val destinations = listOf(
     Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash),
     Destination("tags", "All tags", Icons.Outlined.Label, Page.Tags, listed = false),
     Destination("vaults", "Spaces and folders", Icons.Outlined.Layers, Page.Vaults, listed = false),
-    Destination("settings", "Backup & settings", Icons.Outlined.Tune, Page.Settings, listed = false),
+    Destination("settings", "Settings", Icons.Outlined.Tune, Page.Settings, listed = false),
     Destination("search", "Search", Icons.Outlined.Search, Page.Search, listed = false),
 )
 
@@ -511,7 +511,7 @@ fun Sidebar(
                         .clickable { go(Page.Settings) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Tune, "Backup & settings", Modifier.size(19.dp), tint = if (onSettings) Theme.accent else Theme.muted)
+                    Icon(Icons.Outlined.Tune, "Settings", Modifier.size(19.dp), tint = if (onSettings) Theme.accent else Theme.muted)
                 }
             }
         }
@@ -726,7 +726,7 @@ fun AccountBadge(onPick: () -> Unit) {
             }
             DropdownMenuItem(text = { Text("Add another account") }, onClick = { open = false; model.addingAccount = true; onPick() })
             HorizontalDivider()
-            DropdownMenuItem(text = { Text("Backup & settings") }, onClick = { open = false; model.page = Page.Settings; onPick() })
+            DropdownMenuItem(text = { Text("Settings") }, onClick = { open = false; model.page = Page.Settings; onPick() })
             if (model.openVaults.isNotEmpty()) DropdownMenuItem(text = { Text("Lock private spaces") }, onClick = { open = false; model.lockAll() })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Sign out", color = Theme.alert) }, onClick = { open = false; model.signOut() })

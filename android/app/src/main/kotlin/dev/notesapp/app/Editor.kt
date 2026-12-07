@@ -395,8 +395,8 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
     Column(modifier) {
         BasicTextField(
             value, ::changed, Modifier.fillMaxWidth().heightIn(min = minHeight).onFocusChanged { if (it.isFocused) onTools(tools) },
-            decorationBox = { inner -> androidx.compose.foundation.layout.Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = 17.sp); inner() } },
-            textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 17.sp, lineHeight = 24.sp),
+            decorationBox = { inner -> androidx.compose.foundation.layout.Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f)); inner() } },
+            textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(24f)),
             cursorBrush = SolidColor(Theme.accent),
             visualTransformation = { _ -> TransformedText(styled(rich, colors), OffsetMapping.Identity) },
         )

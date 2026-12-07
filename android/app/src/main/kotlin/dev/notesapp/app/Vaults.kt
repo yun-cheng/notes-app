@@ -301,15 +301,26 @@ private fun FoldersPage(back: () -> Unit) {
 
 /** A row that opens a page: its icon, its name with a line under it, and the arrow on the right. */
 @Composable
-private fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, arrow: Boolean = true, open: () -> Unit) {
+fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, danger: Boolean = false, arrow: Boolean = true, open: () -> Unit) {
+    val iconTint = when {
+        danger -> Theme.alert
+        accent -> Theme.accent
+        else -> Theme.muted
+    }
+    val titleColor = when {
+        danger -> Theme.alert
+        accent -> Theme.accent
+        quiet -> Theme.muted
+        else -> Theme.text
+    }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = if (accent) Theme.accent else Theme.muted)
+        Icon(icon, null, Modifier.size(20.dp), tint = iconTint)
         Column(Modifier.weight(1f)) {
-            Text(title, color = if (accent) Theme.accent else if (quiet) Theme.muted else Theme.text, fontSize = 16.sp, fontWeight = if (detail != null) FontWeight.SemiBold else FontWeight.Normal)
+            Text(title, color = titleColor, fontSize = 16.sp, fontWeight = if (detail != null) FontWeight.SemiBold else FontWeight.Normal)
             if (detail != null) Text(detail, color = Theme.muted, fontSize = 13.sp)
         }
         if (arrow) Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted)
@@ -368,7 +379,7 @@ private fun NewSpacePage(back: () -> Unit) {
 
 /** A hidden space, out of the app until its PIN is typed here; back to the list once it's open. */
 @Composable
-private fun HiddenSpacePage(back: () -> Unit) {
+fun HiddenSpacePage(back: () -> Unit) {
     val model = LocalModel.current
     var pin by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }

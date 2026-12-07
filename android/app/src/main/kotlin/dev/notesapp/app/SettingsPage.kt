@@ -6,17 +6,36 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,10 +45,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -37,55 +59,35 @@ import dev.notesapp.core.AccountSummary
 import dev.notesapp.core.Backup
 import dev.notesapp.core.ConnectedApp
 import dev.notesapp.core.DateKey
-import dev.notesapp.core.DriveStatus
+import dev.notesapp.core.DriveStorage
+import dev.notesapp.core.DriveStorageStatus
 import dev.notesapp.core.MarkdownImport
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TimeKey
+import dev.notesapp.core.VaultNotify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.DateFormat
-import java.util.Date
+import kotlin.math.roundToInt
+
+private enum class SettingsRoute { Account, Notifications, Appearance, Writing, Privacy, Data }
 
 /**
- * Backup & settings, as the web app's: the account, backups and Markdown export, importing, reminders, how the journal
- * shows, copy and paste, photos and Google Drive, AI apps, and deleting the account.
+ * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
+ * own page, with Delete account apart at the end. A phone's Account tab is the same.
  */
 @Composable
 fun SettingsPage(
     openDrawer: (() -> Unit)?,
-    /** As the phone's Account tab: no title bar of its own, and who's signed in and the others to switch to first, as the web's. */
+    /** As the phone's Account tab: no title bar of its own on the root list. */
     tab: Boolean = false,
 ) {
     val model = LocalModel.current
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var drive by remember { mutableStateOf<DriveStatus?>(null) }
-    var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
-    var defaultAiAccess by remember { mutableStateOf<String?>(null) }
-    var savingAiDefault by remember { mutableStateOf(false) }
-    var aiVaultFilter by remember { mutableStateOf("") }
-    var offline by remember { mutableStateOf(false) }
+    var route by remember { mutableStateOf<SettingsRoute?>(null) }
     var deleting by remember { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
-    var remindersOn by remember { mutableStateOf(Reminders.on(context)) }
-    var remindAt by remember { mutableStateOf(Reminders.at(context)) }
-    var lead by remember { mutableIntStateOf(Reminders.lead(context)) }
-    LaunchedEffect(reload, model.driveReturned) {
-        model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
-            if (defaultAiAccess == null) defaultAiAccess = stored
-        }
-        try {
-            drive = model.api.driveStatus()
-            val info = model.api.aiAppsInfo()
-            apps = info.apps
-            defaultAiAccess = info.default_access ?: "off"
-            model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
-            offline = false
-        } catch (_: Exception) { offline = true }
-    }
     var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
         val data = pendingExport
@@ -95,85 +97,192 @@ fun SettingsPage(
                 .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
         }
     }
-    fun exportBackup() {
-        val locked = model.lockedVaults
-        pendingExport = Backup.make(model.vaults.filter { it.id !in locked }, model.cards.filter { it.vaultId !in locked && !it.sealed }).toByteArray()
-        save.launch("notes-backup-${DateKey.today()}.json")
-    }
     fun exportMarkdown() {
         pendingExport = Backup.zip(Backup.markdownFiles(model.index))
         save.launch("notes-markdown-${DateKey.today()}.zip")
     }
-    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri ?: return@rememberLauncherForActivityResult
-        model.scope.launch {
-            try {
-                val text = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
-                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
-                model.say("Restored: $added added, $updated updated, $skipped already newer")
-            } catch (e: Exception) {
-                model.say(e.message ?: "That isn't a backup this app can read.")
-            }
+
+    route?.let { current ->
+        val close = { route = null }
+        BackHandler(onBack = close)
+        when (current) {
+            SettingsRoute.Account -> SettingsAccountPage(back = close, openData = { route = SettingsRoute.Data })
+            SettingsRoute.Notifications -> SettingsNotificationsPage(back = close)
+            SettingsRoute.Appearance -> SettingsAppearancePage(back = close)
+            SettingsRoute.Writing -> SettingsWritingPage(back = close)
+            SettingsRoute.Privacy -> SettingsPrivacyPage(back = close)
+            SettingsRoute.Data -> SettingsDataPage(back = close)
         }
-    }
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        model.scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                uris.flatMap { uri ->
-                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-                    } ?: "Untitled.md"
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@flatMap emptyList()
-                    if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
-                }
-            }
-            val r = model.save(MarkdownImport.entries(files, model.today), SaveOptions())
-            if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
-        }
-    }
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index) }
-        else model.say("Notifications are off for this app. Turn them on in Android's settings.")
+        return
     }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        if (!tab) TopBar("Backup & settings", openDrawer, filters = false, eye = false)
+        if (!tab) TopBar("Settings", openDrawer, filters = false, eye = false)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            if (tab) model.account?.let { account -> AccountSwitcher(account) }
+            model.account?.let { account -> AccountSwitcher(account) }
+            FormSection {
+                OpenRow("Account and sync", Icons.Outlined.Settings, "Sync now, storage, sign out") { route = SettingsRoute.Account }
+                FormDivider()
+                OpenRow("Spaces and folders", Icons.Outlined.Layers, "Who can see a note, locks, people; the folder tabs and their order") { model.page = Page.Vaults }
+                FormDivider()
+                OpenRow("Tags", Icons.AutoMirrored.Outlined.Label, "Groups, colors and pinned tags") { model.page = Page.Tags }
+                FormDivider()
+                OpenRow("Notifications", Icons.Outlined.Notifications, "Reminders on this device, and each shared space") { route = SettingsRoute.Notifications }
+                FormDivider()
+                OpenRow("Appearance", Icons.Outlined.Image, "Theme, text size, previews, calendar") { route = SettingsRoute.Appearance }
+                FormDivider()
+                OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as") { route = SettingsRoute.Writing }
+                FormDivider()
+                OpenRow("Privacy and security", Icons.Outlined.Lock, "When private spaces lock, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
+                FormDivider()
+                OpenRow("Your data", Icons.Outlined.Archive, "Backup, restore, export, import, Google Drive") { route = SettingsRoute.Data }
+            }
+            FormSection {
+                OpenRow("Delete account", Icons.Outlined.Delete, danger = true) { deleting = true }
+            }
+        }
+    }
+    if (deleting) DeleteAccountSheet({ deleting = false }, ::exportMarkdown)
+}
+
+@Composable
+private fun DriveStorageMeter(storage: DriveStorage, appBytes: Long) {
+    val context = LocalContext.current
+    val pct = storage.limit?.takeIf { it > 0 }?.let { (storage.used.toFloat() / it.toFloat()).coerceIn(0f, 1f) }
+    val tint = when {
+        pct != null && pct >= 0.95f -> Theme.alert
+        pct != null && pct >= 0.85f -> Color(0xFFDE8A3A)
+        else -> Theme.accent
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                storage.limit?.let { "${Formatter.formatFileSize(context, storage.used)} of ${Formatter.formatFileSize(context, it)} used" }
+                    ?: "${Formatter.formatFileSize(context, storage.used)} used",
+                Modifier.weight(1f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = Theme.text,
+            )
+            if (pct != null) {
+                Text(
+                    "${(pct * 100f).roundToInt()}%",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (pct >= 0.85f) tint else Theme.muted,
+                )
+            }
+        }
+        if (pct != null) {
+            LinearProgressIndicator(
+                progress = { pct },
+                modifier = Modifier.fillMaxWidth(),
+                color = tint,
+                trackColor = Theme.sunken,
+            )
+        }
+        if (appBytes > 0) {
+            Text(
+                "About ${Formatter.formatFileSize(context, appBytes)} is from photos, videos and files in this app.",
+                fontSize = 13.sp,
+                color = Theme.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var drive by remember { mutableStateOf<DriveStorageStatus?>(null) }
+    var offline by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(reload, model.driveReturned) {
+        offline = false
+        try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
+    }
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Account and sync", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             FormSection("Account") {
                 model.account?.let { account ->
                     val synced = model.sync?.let { val s = model.syncStatus; " " + s.summary + (s.lastSyncedAt?.let { ", last synced at " + formatMillis(it, date = null) } ?: "") + "." } ?: ""
                     FormText("Signed in as ${account.name} (${account.email}).$synced", muted = false)
                     if (account.email.lowercase().endsWith(".test")) Text(
                         "This is the demo account on your local server, for trying the app. Running npm run demo puts its sample notes back as they were and keeps anything you added, but keep notes that matter in your own account: sign out, then sign in with Google.",
-                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).background(Theme.accentSoft, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(10.dp),
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).background(Theme.accentSoft, RoundedCornerShape(10.dp)).padding(10.dp),
                         fontSize = 14.sp, color = Theme.text,
                     )
                 }
                 model.sync?.let { sync -> FormButton("Sync now", enabled = model.syncStatus.state != SyncEngine.State.syncing) { model.scope.launch { sync.sync() } } }
-                if (!tab) FormButton("Add another account") { model.addingAccount = true }
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
-            FormSection("Backup", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
-                FormButton("Download backup", onClick = ::exportBackup)
-                FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
-                FormButton("Export as Markdown", onClick = ::exportMarkdown)
+            FormSection("Google Drive storage") {
+                when {
+                    offline -> FormText("Connect to the internet to check Google Drive storage.")
+                    drive == null -> FormText("Checking Google Drive storage…")
+                    !drive!!.configured -> FormText("Photo and file storage isn't set up on this server yet.")
+                    !drive!!.connected -> {
+                        FormText("Google Drive isn't connected yet. Connect it in Your data to sync photos, originals and files.")
+                        FormButton("Manage Drive", onClick = openData)
+                    }
+                    drive!!.storage != null -> {
+                        val s = drive!!.storage!!
+                        DriveStorageMeter(s, drive!!.appBytes)
+                        FormText("Connected${drive!!.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
+                        FormButton("Manage Drive", onClick = openData)
+                        val pct = s.limit?.takeIf { it > 0 }?.let { s.used.toDouble() / it.toDouble() } ?: 0.0
+                        if (pct >= 0.85) {
+                            FormButton("Manage Google storage") {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://one.google.com/storage")))
+                            }
+                        }
+                    }
+                    else -> {
+                        FormText("Connected${drive!!.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
+                        FormButton("Try again") { reload++ }
+                    }
+                }
             }
-            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.") {
-                FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
-            }
-            FormSection("Reminders & notifications") {
-                FormText("Notifications on this device for due todos and new messages or replies in shared spaces (configure mute, throttle, and quiet hours per shared space). Waiting todos don't remind. This is set for each device.")
+        }
+    }
+}
+
+@Composable
+private fun SettingsNotificationsPage(back: () -> Unit) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var remindersOn by remember { mutableStateOf(Reminders.on(context)) }
+    var remindAt by remember { mutableStateOf(Reminders.at(context)) }
+    var lead by remember { mutableIntStateOf(Reminders.lead(context)) }
+    var openVaultId by remember { mutableStateOf<String?>(null) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index) }
+        else model.say("Notifications are off for this app. Turn them on in Android's settings.")
+    }
+
+    openVaultId?.let { vid ->
+        val close = { openVaultId = null }
+        BackHandler(onBack = close)
+        VaultDetail(vid, close)
+        return
+    }
+
+    val shared = model.vaults.filter { (it.members ?: 1) > 1 && !(it.hidden && it.id in model.lockedVaults) }
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Notifications", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection("Reminders on this device") {
+                FormText("Notifications on this device for due todos and new messages or replies in shared spaces. Waiting todos don't remind. This is set for each device.")
                 FormRow("This device") {
                     if (remindersOn) {
                         TextButton(onClick = { Reminders.test(context); model.say("Sent a test reminder") }) { Text("Send a test") }
-                        androidx.compose.material3.OutlinedButton(onClick = {
+                        OutlinedButton(onClick = {
                             Reminders.set(context, on = false); remindersOn = false; BackgroundSync.plan(context); Reminders.reschedule(context, model.index)
                             model.say("Reminders are off on this device")
                         }) { Text("Turn off") }
-                    } else androidx.compose.material3.Button(onClick = {
+                    } else Button(onClick = {
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index); model.say("Reminders are on on this device") }
@@ -188,6 +297,36 @@ fun SettingsPage(
                     TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
                 })
             }
+            FormSection("Shared spaces", "Configure mute, throttle, and quiet hours per shared space.") {
+                if (shared.isEmpty()) {
+                    FormText("No shared spaces yet. Their messages and replies notify you here once you have some.")
+                } else {
+                    shared.forEachIndexed { idx, v ->
+                        if (idx > 0) FormDivider()
+                        val desc = (v.notify ?: VaultNotify()).describe()
+                        OpenRow(v.name, Icons.Outlined.ChatBubbleOutline, desc) { openVaultId = v.id }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsAppearancePage(back: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Appearance", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection("Look", "On this device. Text size changes entries' text in the journal and an open entry.") {
+                val themes = listOf("system" to "As the device", "light" to "Light", "dark" to "Dark")
+                ChoiceRow("Theme", themes.firstOrNull { it.first == Settings.theme }?.second ?: "As the device") { close ->
+                    for ((k, l) in themes) MenuCheck(l, Settings.theme == k) { Settings.themeAs(k); close() }
+                }
+                val sizes = listOf("small" to "Smaller", "default" to "Default", "large" to "Larger")
+                ChoiceRow("Text size", sizes.firstOrNull { it.first == Settings.textSize }?.second ?: "Default") { close ->
+                    for ((k, l) in sizes) MenuCheck(l, Settings.textSize == k) { Settings.textSizeAs(k); close() }
+                }
+            }
             FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
                 val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")
                 ChoiceRow("Link previews", links[Settings.linkStyle] ?: "Cards") { close -> for ((k, l) in links) MenuCheck(l, Settings.linkStyle == k) { Settings.linksAs(k); close() } }
@@ -196,6 +335,21 @@ fun SettingsPage(
                 val years = mapOf("entries" to "By entries", "near" to "Nearer years larger")
                 ChoiceRow("Rail years", years[Settings.railYears] ?: "By entries") { close -> for ((k, l) in years) MenuCheck(l, Settings.railYears == k) { Settings.railYearsAs(k); close() } }
             }
+            FormSection("Calendar") {
+                val starts = listOf("auto" to "As the language", "sunday" to "Sunday", "monday" to "Monday")
+                ChoiceRow("Weeks start on", starts.firstOrNull { it.first == Settings.weekStart }?.second ?: "As the language") { close ->
+                    for ((k, l) in starts) MenuCheck(l, Settings.weekStart == k) { Settings.weekStartAs(k); close() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsWritingPage(back: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Writing", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             val copyNote = when (Settings.copyStyle) {
                 "markdown" -> "Copied text is Markdown, with **bold**, - lists and [links](…), and copied todos read [ ] Title @date #tag."
                 "plain" -> "Copied text is just the words: lists keep their markers, links show their addresses."
@@ -207,31 +361,55 @@ fun SettingsPage(
                 ChoiceRow("Copy as", styles[Settings.copyStyle] ?: "Rich text") { close -> for ((k, l) in styles) MenuCheck(l, Settings.copyStyle == k) { Settings.copyAs(k); close() } }
                 ChoiceRow("Paste as", pasteChoice.label) { close -> for (p in PasteStyle.entries) MenuCheck(p.label, Settings.pasteStyle == p.key) { Settings.pasteAs(p.key); close() } }
             }
-            FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
-                if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
-                drive?.let { d ->
-                    when {
-                        !d.configured -> FormText("Photo and file storage isn't set up on the server yet, so they stay on the device that added them for now.")
-                        d.connected -> {
-                            FormRow("Google Drive", "Connected" + (d.email?.let { " to $it" } ?: ""))
-                            FormButton("Disconnect Google Drive") {
-                                model.scope.launch {
-                                    if (runCatching { model.api.disconnectDrive() }.isSuccess) model.say("Google Drive disconnected. Photos already there stay in your Drive.")
-                                    else model.say("Couldn't disconnect. Check your connection and try again.")
-                                    reload++
-                                }
-                            }
-                        }
-                        else -> FormButton("Connect Google Drive") {
-                            model.scope.launch {
-                                runCatching { model.api.driveConnectUrl(BuildConfig.DEBUG) }.getOrNull()?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-                                    ?: model.say("Couldn't start connecting. Check your connection and try again.")
-                            }
-                        }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPrivacyPage(back: () -> Unit) {
+    val model = LocalModel.current
+    val clipboard = LocalClipboardManager.current
+    var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
+    var defaultAiAccess by remember { mutableStateOf<String?>(null) }
+    var savingAiDefault by remember { mutableStateOf(false) }
+    var aiVaultFilter by remember { mutableStateOf("") }
+    var reload by remember { mutableIntStateOf(0) }
+    var openHidden by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reload) {
+        model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
+            if (defaultAiAccess == null) defaultAiAccess = stored
+        }
+        runCatching {
+            val info = model.api.aiAppsInfo()
+            apps = info.apps
+            defaultAiAccess = info.default_access ?: "off"
+            model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
+        }
+    }
+
+    if (openHidden) {
+        val close = { openHidden = false }
+        BackHandler(onBack = close)
+        HiddenSpacePage(close)
+        return
+    }
+
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Privacy and security", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection("Private spaces", "How long a private space stays open on this device with nothing done. It always locks when you leave the app or the screen turns off.") {
+                val options = listOf("1" to "1 minute", "5" to "5 minutes", "15" to "15 minutes", "leave" to "Leaving the app")
+                ChoiceRow("Lock after", options.firstOrNull { it.first == Settings.lockAfter }?.second ?: "5 minutes") { close ->
+                    for ((k, l) in options) MenuCheck(l, Settings.lockAfter == k) {
+                        Settings.lockAfterAs(k)
+                        model.touchVaults()
+                        close()
                     }
                 }
-                val waiting = Attachments.pending.size
-                if (waiting > 0) FormText("$waiting ${if (waiting == 1) "photo or file is" else "photos and files are"} waiting to upload.")
+            }
+            FormSection("Hidden spaces", "A hidden space stays out of the app until its PIN is entered.") {
+                OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
             }
             FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
                 FormRow("Connector address")
@@ -320,31 +498,130 @@ fun SettingsPage(
                 }
                 if (apps?.isEmpty() == true) FormText("No AI app is connected.")
             }
-            FormSection("Delete account", "Deletes this account and everything in it from the server, for good. Other accounts signed in on this device stay as they are.") { FormButton("Delete account…", color = Theme.alert) { deleting = true } }
         }
     }
-    if (deleting) DeleteAccountSheet({ deleting = false }, ::exportMarkdown)
+}
+
+@Composable
+private fun SettingsDataPage(back: () -> Unit) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var drive by remember { mutableStateOf<DriveStorageStatus?>(null) }
+    var offline by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(reload, model.driveReturned) {
+        offline = false
+        try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
+    }
+    var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
+        val data = pendingExport
+        pendingExport = null
+        if (uri != null && data != null) model.scope.launch {
+            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
+                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
+        }
+    }
+    fun exportBackup() {
+        val locked = model.lockedVaults
+        pendingExport = Backup.make(model.vaults.filter { it.id !in locked }, model.cards.filter { it.vaultId !in locked && !it.sealed }).toByteArray()
+        save.launch("notes-backup-${DateKey.today()}.json")
+    }
+    fun exportMarkdown() {
+        pendingExport = Backup.zip(Backup.markdownFiles(model.index))
+        save.launch("notes-markdown-${DateKey.today()}.zip")
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        model.scope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
+                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
+                model.say("Restored: $added added, $updated updated, $skipped already newer")
+            } catch (e: Exception) {
+                model.say(e.message ?: "That isn't a backup this app can read.")
+            }
+        }
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        model.scope.launch {
+            val files = withContext(Dispatchers.IO) {
+                uris.flatMap { uri ->
+                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+                    } ?: "Untitled.md"
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@flatMap emptyList()
+                    if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
+                }
+            }
+            val r = model.save(MarkdownImport.entries(files, model.today), SaveOptions())
+            if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Your data", null, filters = false, eye = false, back = back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            FormSection("Backup", "Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.") {
+                FormButton("Download backup", onClick = ::exportBackup)
+                FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
+                FormButton("Export as Markdown", onClick = ::exportMarkdown)
+            }
+            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.") {
+                FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
+            }
+            FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
+                if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
+                drive?.let { d ->
+                    when {
+                        !d.configured -> FormText("Photo and file storage isn't set up on the server yet, so they stay on the device that added them for now.")
+                        d.connected -> {
+                            d.storage?.let { DriveStorageMeter(it, d.appBytes) }
+                            FormRow("Google Drive", "Connected" + (d.email?.let { " to $it" } ?: ""))
+                            FormButton("Disconnect Google Drive") {
+                                model.scope.launch {
+                                    if (runCatching { model.api.disconnectDrive() }.isSuccess) model.say("Google Drive disconnected. Photos already there stay in your Drive.")
+                                    else model.say("Couldn't disconnect. Check your connection and try again.")
+                                    reload++
+                                }
+                            }
+                        }
+                        else -> FormButton("Connect Google Drive") {
+                            model.scope.launch {
+                                runCatching { model.api.driveConnectUrl(BuildConfig.DEBUG) }.getOrNull()?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                                    ?: model.say("Couldn't start connecting. Check your connection and try again.")
+                            }
+                        }
+                    }
+                }
+                val waiting = Attachments.pending.size
+                if (waiting > 0) FormText("$waiting ${if (waiting == 1) "photo or file is" else "photos and files are"} waiting to upload.")
+            }
+        }
+    }
 }
 
 private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
 
-/** The top of the phone's Account tab: who's signed in, the other accounts on this device to switch to, and Add another account. */
+/** The top of Settings and the phone's Account tab: who's signed in, the other accounts to switch to, and Add another account. */
 @Composable
 private fun AccountSwitcher(account: dev.notesapp.core.Account) {
     val model = LocalModel.current
     FormSection {
-        androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Avatar(account, 48.dp)
             Column {
-                androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                    Text(account.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1)
-                    if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.background(Theme.alert.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Theme.alert)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1)
+                    if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.background(Theme.alert.copy(alpha = 0.18f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert)
                 }
                 Text(account.email, fontSize = 14.sp, color = Theme.muted, maxLines = 1)
             }
         }
         for (other in model.accounts.filter { it.id != account.id }) {
-            androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().clickable { model.switchTo(other) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { model.switchTo(other) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Avatar(other, 28.dp)
                 Column {
                     Text(other.name, fontSize = 16.sp, color = Theme.text, maxLines = 1)

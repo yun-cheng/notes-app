@@ -247,7 +247,7 @@ struct MonthGrid: View {
     let pick: (String) -> Void
 
     var body: some View {
-        let weekStart = Calendar.current.firstWeekday
+        let weekStart = DisplayPrefs.shared.firstWeekday
         let days = DateKey.monthGrid(month, weekStart: weekStart)
         let symbols = Calendar.current.veryShortWeekdaySymbols
         let names = (0..<7).map { symbols[(weekStart - 1 + $0) % 7] }

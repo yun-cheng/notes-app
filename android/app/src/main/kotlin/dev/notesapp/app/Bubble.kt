@@ -198,8 +198,8 @@ fun BubbleView(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (card.type == CardType.todo) TodoCheck(card)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        translated.pieces.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 16.sp) }
-                        Text(translated.pieces.drop(1).joinToString("\n"), color = Theme.text, fontSize = 16.sp, lineHeight = 22.sp)
+                        translated.pieces.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f)) }
+                        Text(translated.pieces.drop(1).joinToString("\n"), color = Theme.text, fontSize = Theme.entrySp(16f), lineHeight = Theme.entrySp(22f))
                     }
                 }
             } else if (card.type == CardType.todo) {
@@ -207,7 +207,7 @@ fun BubbleView(
                     TodoCheck(card)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = 16.sp,
+                            card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
                             textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
                         )
                         if (!blank || page > 0) BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
@@ -219,11 +219,11 @@ fun BubbleView(
                     if (heading.isNotEmpty() || blank) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp), tint = Theme.accent)
-                            Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 16.sp)
+                            Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
                         }
                     }
                 } else if (card.title.isNotBlank() && page == 0) {
-                    Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 16.sp)
+                    Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
                 }
                 BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
                 if (card.isStack && card.id !in model.openStacks) StackPreview(card)
@@ -339,7 +339,7 @@ fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = fal
                     val covered = styled.getStringAnnotations("hidden-cover", 0, styled.length)
                     SelectionContainer {
                         if (covered.isEmpty()) {
-                            Text(styled, color = Theme.text, fontSize = 16.sp, lineHeight = 22.sp)
+                            Text(styled, color = Theme.text, fontSize = Theme.entrySp(16f), lineHeight = Theme.entrySp(22f))
                         } else {
                             DriftingHiddenText(styled, covered)
                         }
@@ -462,8 +462,8 @@ private fun DriftingHiddenText(styled: AnnotatedString, covered: List<AnnotatedS
             layout?.let { drawHiddenDust(it, covered, textColor, phase) }
         },
         color = textColor,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
+        fontSize = Theme.entrySp(16f),
+        lineHeight = Theme.entrySp(22f),
         onTextLayout = { layout = it },
     )
 }

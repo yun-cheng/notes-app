@@ -106,6 +106,7 @@ struct DocEditor: View {
             }
         }
         .font(DocText.bodyFont)
+        .dynamicTypeSize(DisplayPrefs.shared.entryDynamicTypeSize)
         .onChange(of: focus) { _, id in if let id { current = id } }
         // Changed elsewhere while open, as a voice message's transcript is written in: the attachments take it.
         .onChange(of: content) { _, new in refresh(from: new) }

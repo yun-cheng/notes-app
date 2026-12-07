@@ -444,6 +444,21 @@ public struct DriveStatus: Codable, Sendable {
     public var email: String?
 }
 
+public struct DriveStorage: Codable, Sendable, Equatable {
+    public var used: Int64
+    public var limit: Int64?
+    public var drive: Int64?
+}
+
+public struct DriveStorageStatus: Codable, Sendable {
+    public var configured: Bool
+    public var connected: Bool
+    public var email: String?
+    public var storage: DriveStorage?
+    public var appBytes: Int64?
+    public var failed: Bool?
+}
+
 public struct ConnectedApp: Codable, Sendable, Identifiable, Hashable {
     public var id: String
     public var name: String
@@ -465,6 +480,7 @@ public struct AccountSummary: Codable, Sendable {
 
 extension ServerAPI {
     public func driveStatus() async throws -> DriveStatus { try await json(DriveStatus.self, "/drive") }
+    public func driveStorage() async throws -> DriveStorageStatus { try await json(DriveStorageStatus.self, "/drive/storage") }
 
     /// The Google page that connects Drive, opened in Apple's sign-in sheet, which Google's answer closes at `notesapp://drive`
     /// (`notesapp-dev://drive` for a dev build).

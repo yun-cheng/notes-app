@@ -25,19 +25,19 @@ enum Theme {
         #endif
     }
 
-    static let bg = color(0xF5F2EA, 0x151817)
-    static let surface = color(0xFFFEFB, 0x232927)
-    static let sunken = color(0xE8E3D8, 0x313835)
-    static let raised = color(0xFFFFFF, 0x48514D)
-    static let line = color(0xD6CFC1, 0x454E4A)
-    static let text = color(0x22262A, 0xECE9E2)
-    static let muted = color(0x5F6563, 0xA7AEAA)
-    static let accent = color(0x1F5C57, 0x84C9BC)
-    static let accentSoft = color(0xC6E1D7, 0x2E5B53)
-    static let onAccent = color(0xFBFAF6, 0x12211E)
-    static let alert = color(0xB23A2E, 0xF0907F)
-    static let added = color(0xD6ECD2, 0x24452C)
-    static let removed = color(0xF5D9D3, 0x4D2A25)
+    static let bg = color(0xF5F2EA, 0x111312)
+    static let surface = color(0xFFFEFB, 0x1A1E1D)
+    static let sunken = color(0xE8E3D8, 0x242A28)
+    static let raised = color(0xFFFFFF, 0x333B38)
+    static let line = color(0xD6CFC1, 0x2D3431)
+    static let text = color(0x22262A, 0xF0EEE9)
+    static let muted = color(0x5F6563, 0xA1ABA7)
+    static let accent = color(0x1F5C57, 0x5DB5A6)
+    static let accentSoft = color(0xC6E1D7, 0x1C3833)
+    static let onAccent = color(0xFBFAF6, 0x0A1715)
+    static let alert = color(0xB23A2E, 0xEF8B7A)
+    static let added = color(0xD6ECD2, 0x1D3A24)
+    static let removed = color(0xF5D9D3, 0x42221E)
     static let codeKeyword = color(0x8A3F9E, 0xD19AE0)
     static let codeString = color(0x3D7A35, 0xA6D189)
     static let codeNumber = color(0xA35A12, 0xEFB37A)
@@ -64,12 +64,106 @@ enum Theme {
 
     /// The page titles' serif.
     static let mono = Font.system(.body, design: .monospaced)
-    /// An entry's text, as the web's 16-pixel body: the same on a phone, a little smaller on a Mac, whose text runs smaller.
-    #if os(macOS)
-    static let bodyFont = Font.system(size: 14)
-    #else
-    static let bodyFont = Font.system(size: 16)
-    #endif
+    /// An entry's text, scaled by Settings → Appearance → Text size.
+    @MainActor
+    static var bodyFont: Font {
+        #if os(macOS)
+        Font.system(size: (14 * DisplayPrefs.shared.entryScale).rounded())
+        #else
+        Font.system(size: (16 * DisplayPrefs.shared.entryScale).rounded())
+        #endif
+    }
+}
+
+/// Device-local display and lock preferences, matching the web app's `displayPrefs.ts`.
+@MainActor
+@Observable
+final class DisplayPrefs {
+    static let shared = DisplayPrefs()
+
+    var theme: String {
+        didSet {
+            UserDefaults.standard.set(theme, forKey: "appTheme")
+            applyMacAppearance()
+        }
+    }
+    var textSize: String {
+        didSet { UserDefaults.standard.set(textSize, forKey: "textSize") }
+    }
+    var weekStart: String {
+        didSet { UserDefaults.standard.set(weekStart, forKey: "weekStart") }
+    }
+    var lockAfter: String {
+        didSet { UserDefaults.standard.set(lockAfter, forKey: "lockAfter") }
+    }
+
+    private init() {
+        let d = UserDefaults.standard
+        theme = d.string(forKey: "appTheme") ?? "system"
+        textSize = d.string(forKey: "textSize") ?? "default"
+        weekStart = d.string(forKey: "weekStart") ?? "auto"
+        lockAfter = d.string(forKey: "lockAfter") ?? "5"
+    }
+
+    var colorScheme: ColorScheme? {
+        switch theme {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+    }
+
+    var entryScale: CGFloat {
+        switch textSize {
+        case "small": 0.9
+        case "large": 1.15
+        default: 1.0
+        }
+    }
+
+    var entryDynamicTypeSize: DynamicTypeSize {
+        switch textSize {
+        case "small": .small
+        case "large": .xLarge
+        default: .large
+        }
+    }
+
+    /// 1 = Sunday, 2 = Monday, or the device calendar's default.
+    var firstWeekday: Int {
+        switch weekStart {
+        case "sunday": 1
+        case "monday": 2
+        default: Calendar.current.firstWeekday
+        }
+    }
+
+    /// Seconds before open private vaults auto-lock while idle, or nil for "Leaving the app".
+    var lockIdleSeconds: Double? {
+        switch lockAfter {
+        case "1": 60
+        case "5": 5 * 60
+        case "15": 15 * 60
+        case "leave": nil
+        default: 5 * 60
+        }
+    }
+
+    func applyMacAppearance() {
+        #if os(macOS)
+        guard let app = NSApp else { return }
+        switch theme {
+        case "light": app.appearance = NSAppearance(named: .aqua)
+        case "dark": app.appearance = NSAppearance(named: .darkAqua)
+        default: app.appearance = nil
+        }
+        #endif
+    }
+
+    static let themes: [(String, String)] = [("system", "As the device"), ("light", "Light"), ("dark", "Dark")]
+    static let textSizes: [(String, String)] = [("small", "Smaller"), ("default", "Default"), ("large", "Larger")]
+    static let weekStarts: [(String, String)] = [("auto", "As the language"), ("sunday", "Sunday"), ("monday", "Monday")]
+    static let lockAfters: [(String, String)] = [("1", "1 minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("leave", "Leaving the app")]
 }
 
 /// A small rounded chip, as the web's `.chip--small`.

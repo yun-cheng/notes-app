@@ -488,8 +488,8 @@ struct Sidebar: View {
                                 .background(RoundedRectangle(cornerRadius: 8).fill(model.page == .settings ? Theme.accentSoft : .clear))
                         }
                         .buttonStyle(.plain)
-                        .help("Backup & settings")
-                        .accessibilityLabel("Backup & settings")
+                        .help("Settings")
+                        .accessibilityLabel("Settings")
                         .padding(.trailing, 8)
                     }
                 }
@@ -763,7 +763,7 @@ struct AccountBadge: View {
                 }
                 Button("Add another account") { model.addingAccount = true }
                 Divider()
-                Button("Backup & settings") {
+                Button("Settings") {
                     model.page = .settings
                     onPick()
                 }

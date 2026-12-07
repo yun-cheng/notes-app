@@ -10,10 +10,12 @@ import UIKit
 /// tap or key, and when the app goes to the background (`NotesApp`); after five wrong PINs, the next try waits 30
 /// seconds. Before 2026-11-25 the apps locked only when asked to.
 enum VaultGuard {
-    /// Five minutes; `-vaultIdleSeconds 10` at launch shortens it, to try it.
-    static var idle: Duration {
+    /// Configured idle lock duration (1, 5 or 15 min), nil when set to "Leaving the app"; `-vaultIdleSeconds 10` overrides.
+    @MainActor
+    static var idle: Duration? {
         let set = UserDefaults.standard.double(forKey: "vaultIdleSeconds")
-        return .seconds(set > 0 ? set : 5 * 60)
+        if set > 0 { return .seconds(set) }
+        return DisplayPrefs.shared.lockIdleSeconds.map { .seconds($0) }
     }
     static let freeTries = 5
     static let wait: TimeInterval = 30
@@ -33,12 +35,12 @@ enum PinResult: Equatable {
 }
 
 extension AppModel {
-    /// Starts the five idle minutes again, as anything done in the app does.
+    /// Starts the idle lock timer again, as anything done in the app does (no timer when set to Leaving the app).
     func touchVaults() {
         idleLock?.cancel()
-        guard !openVaults.isEmpty else { return idleLock = nil }
+        guard !openVaults.isEmpty, let idle = VaultGuard.idle else { return idleLock = nil }
         idleLock = Task { [weak self] in
-            try? await Task.sleep(for: VaultGuard.idle)
+            try? await Task.sleep(for: idle)
             guard !Task.isCancelled else { return }
             self?.lockAll()
         }

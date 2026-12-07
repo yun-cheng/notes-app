@@ -16,6 +16,10 @@ object Settings {
         photoStyle = prefs?.getString("photoStyle", null) ?: "large"
         linkStyle = prefs?.getString("linkStyle", null) ?: "card"
         railYears = prefs?.getString("railYears", null) ?: "entries"
+        theme = prefs?.getString("theme", null) ?: "system"
+        textSize = prefs?.getString("textSize", null) ?: "default"
+        weekStart = prefs?.getString("weekStart", null) ?: "auto"
+        lockAfter = prefs?.getString("lockAfter", null) ?: "5"
         voiceVolume = prefs?.getFloat("voiceVolume", 1f) ?: 1f
         voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
         folded = prefs?.getStringSet("sidebarFolded", null)?.toSet() ?: emptySet()
@@ -71,6 +75,24 @@ object Settings {
     /** How the rail spaces its years: `entries`, an equal share for each item, or `near`, more for the years nearer the one being read. */
     var railYears by mutableStateOf("entries")
         private set
+    /** `system`, `light` or `dark`. */
+    var theme by mutableStateOf("system")
+        private set
+    /** `small`, `default` or `large`, for entries' text in the journal and an open entry. */
+    var textSize by mutableStateOf("default")
+        private set
+    val entryScale: Float
+        get() = when (textSize) {
+            "small" -> 0.9f
+            "large" -> 1.15f
+            else -> 1f
+        }
+    /** `auto`, `sunday` or `monday`, for the calendar and date picker. */
+    var weekStart by mutableStateOf("auto")
+        private set
+    /** `1`, `5`, `15` minutes or `leave` (only on leaving the app). */
+    var lockAfter by mutableStateOf("5")
+        private set
 
     /** The volume all voice messages play at, 0 to 1, and whether they're muted, as the web keeps them. */
     var voiceVolume by mutableStateOf(1f)
@@ -89,4 +111,8 @@ object Settings {
     fun photosAs(v: String) { photoStyle = v; save("photoStyle", v) }
     fun linksAs(v: String) { linkStyle = v; save("linkStyle", v) }
     fun railYearsAs(v: String) { railYears = v; save("railYears", v) }
+    fun themeAs(v: String) { theme = v; save("theme", v) }
+    fun textSizeAs(v: String) { textSize = v; save("textSize", v) }
+    fun weekStartAs(v: String) { weekStart = v; save("weekStart", v) }
+    fun lockAfterAs(v: String) { lockAfter = v; save("lockAfter", v) }
 }

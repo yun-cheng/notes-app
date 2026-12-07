@@ -39,7 +39,7 @@ val LightPalette = Palette(
     c(0x8A3F9E), c(0x3D7A35), c(0xA35A12), c(0x7D837F), c(0x2160A8), c(0x1F6F74), c(0xA3434F),
 )
 val DarkPalette = Palette(
-    c(0x151817), c(0x232927), c(0x313835), c(0x48514D), c(0x454E4A), c(0xECE9E2), c(0xA7AEAA), c(0x84C9BC), c(0x2E5B53), c(0x12211E), c(0xF0907F), c(0x24452C), c(0x4D2A25),
+    c(0x111312), c(0x1A1E1D), c(0x242A28), c(0x333B38), c(0x2D3431), c(0xF0EEE9), c(0xA1ABA7), c(0x5DB5A6), c(0x1C3833), c(0x0A1715), c(0xEF8B7A), c(0x1D3A24), c(0x42221E),
     c(0xD19AE0), c(0xA6D189), c(0xEFB37A), c(0x8B938F), c(0x8CB8F0), c(0x7FD0C8), c(0xF19AA5),
 )
 
@@ -75,11 +75,17 @@ object Theme {
 
     val titleFont = FontFamily.Serif
     val mono = FontFamily.Monospace
+    /** Entry text size scaled by Settings → Appearance → Text size. */
+    fun entrySp(base: Float = 16f) = (base * Settings.entryScale).sp
 }
 
 @Composable
 fun NotesTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+    val dark = when (Settings.theme) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
     val p = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) darkColorScheme(
         primary = p.accent, onPrimary = p.onAccent, primaryContainer = p.accentSoft, onPrimaryContainer = p.text, background = p.bg, onBackground = p.text,

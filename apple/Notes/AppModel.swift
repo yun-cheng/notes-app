@@ -973,7 +973,7 @@ enum Page: Hashable {
         .init(key: "trash", title: "Trash", icon: "trash", page: .trash),
         .init(key: "tags", title: "All tags", icon: "tag", page: .tags, listed: false),
         .init(key: "vaults", title: "Spaces and folders", icon: "square.stack.3d.up", page: .vaults, listed: false),
-        .init(key: "settings", title: "Backup & settings", icon: "slider.horizontal.3", page: .settings, listed: false),
+        .init(key: "settings", title: "Settings", icon: "slider.horizontal.3", page: .settings, listed: false),
     ]
 
     static func destination(_ key: String) -> Destination { destinations.first { $0.key == key }! }

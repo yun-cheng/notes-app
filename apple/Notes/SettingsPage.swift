@@ -3,65 +3,24 @@ import NotesKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Backup & settings, as the web app's: the account, backups and Markdown export, importing, reminders, how the
-/// journal shows, copy and paste, photos and Google Drive, AI apps, and deleting the account.
+/// Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to a
+/// page of its own, with Delete account apart at the end. A phone's Account tab is the same.
 struct SettingsPage: View {
     @Environment(AppModel.self) private var model
-    /// As the phone's Account tab: who's signed in, the others to switch to and Add another account first, as the web's.
+    /// As the phone's Account tab: titled "Account" instead of "Settings".
     var switcher = false
-    @Environment(\.webAuthenticationSession) private var webAuth
-    @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
-    @AppStorage("photoStyle") private var photoStyle = "large"
-    @AppStorage(RailYears.key) private var railYears = "entries"
-    @AppStorage("copyStyle") private var copyStyle = "rich"
-    @AppStorage(PasteStyle.key) private var pasteStyle = PasteStyle.rich
-    @State private var exporting: ExportFile?
-    @State private var restoring = false
-    @State private var importing = false
-    @State private var drive: DriveStatus?
-    @State private var apps: [ConnectedApp]?
-    @State private var defaultAiAccess: Vault.AIAccess?
-    @State private var savingAiDefault = false
-    @State private var aiVaultFilter = ""
-    @State private var offline = false
+    @State private var route: Route?
     @State private var deleting = false
+    @State private var exporting: ExportFile?
 
-    /// Connects Google Drive in Apple's sign-in sheet, which closes on Google's answer, and says it as the web does.
-    private func connectDrive() async {
-        guard let url = try? await model.api.driveConnectURL(dev: AppBuild.isDev) else { return model.say("Couldn't start connecting. Check your connection and try again.") }
-        do {
-            let back = try await webAuth.authenticate(using: url, callback: .customScheme(AppBuild.scheme), additionalHeaderFields: [:])
-            let result = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "result" }?.value
-            model.say(Self.driveResult(result))
-            await load()
-            if result == "connected" { await model.sync?.sync() }
-        } catch {
-            // Closed the sheet: Drive isn't connected, and there's nothing to say.
-        }
-    }
-
-    private func disconnectDrive() async {
-        do {
-            try await model.api.disconnectDrive()
-            model.say("Google Drive disconnected. Photos already there stay in your Drive.")
-        } catch {
-            model.say("Couldn't disconnect. Check your connection and try again.")
-        }
-        await load()
-    }
-
-    static func driveResult(_ result: String?) -> String {
-        switch result {
-        case "connected": "Google Drive is connected. Waiting photos and files will upload now."
-        case "denied": "Google Drive was not connected."
-        case "expired": "That took too long. Try connecting Google Drive again."
-        default: "Google Drive couldn't be connected. Try again."
-        }
+    enum Route: Hashable, Identifiable {
+        case account, vaults, tags, notifications, appearance, writing, privacy, data
+        var id: Self { self }
     }
 
     var body: some View {
         Form {
-            if switcher, let account = model.account {
+            if let account = model.account {
                 Section {
                     HStack(spacing: 12) {
                         Avatar(account: account, size: 48)
@@ -89,6 +48,111 @@ struct SettingsPage: View {
                     Button { model.addingAccount = true } label: { Label("Add another account", systemImage: "plus") }
                 }
             }
+            Section {
+                OpenRow(title: "Account and sync", icon: "gearshape", detail: "Sync now, storage, sign out") { route = .account }
+                OpenRow(title: "Spaces and folders", icon: "square.stack.3d.up", detail: "Who can see a note, locks, people; the folder tabs and their order") { route = .vaults }
+                OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
+                OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
+                OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
+                OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as") { route = .writing }
+                OpenRow(title: "Privacy and security", icon: "lock", detail: "When private spaces lock, hidden spaces, AI apps") { route = .privacy }
+                OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
+            }
+            Section {
+                Button(role: .destructive) { deleting = true } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "trash").frame(width: 20)
+                        Text("Delete account")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6))
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(switcher ? "Account" : "Settings")
+        .navigationDestination(item: $route) { dest in
+            switch dest {
+            case .account: SettingsAccountPage(openData: { route = .data })
+            case .vaults: VaultsPage()
+            case .tags: TagsPage()
+            case .notifications: SettingsNotificationsPage()
+            case .appearance: SettingsAppearancePage()
+            case .writing: SettingsWritingPage()
+            case .privacy: SettingsPrivacyPage()
+            case .data: SettingsDataPage()
+            }
+        }
+        .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in
+            exporting = nil
+        }
+        .sheet(isPresented: $deleting) {
+            DeleteAccountSheet {
+                exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
+            }
+        }
+    }
+
+    static func driveResult(_ result: String?) -> String {
+        switch result {
+        case "connected": "Google Drive is connected. Waiting photos and files will upload now."
+        case "denied": "Google Drive was not connected."
+        case "expired": "That took too long. Try connecting Google Drive again."
+        default: "Google Drive couldn't be connected. Try again."
+        }
+    }
+}
+
+// MARK: - Drive storage meter
+
+private func formatStorageBytes(_ bytes: Int64) -> String {
+    let f = ByteCountFormatter()
+    f.countStyle = .file
+    return f.string(fromByteCount: bytes)
+}
+
+private struct DriveStorageMeter: View {
+    let storage: DriveStorage
+    let appBytes: Int64
+
+    var body: some View {
+        let pct: Double? = storage.limit.flatMap { $0 > 0 ? min(1, Double(storage.used) / Double($0)) : nil }
+        let tint: Color = if let pct, pct >= 0.95 { Theme.alert } else if let pct, pct >= 0.85 { .orange } else { Theme.accent }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(storage.limit.map { "\(formatStorageBytes(storage.used)) of \(formatStorageBytes($0)) used" } ?? "\(formatStorageBytes(storage.used)) used")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let pct {
+                    Text("\(Int((pct * 100).rounded()))%")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(pct >= 0.85 ? tint : Theme.muted)
+                }
+            }
+            if let limit = storage.limit, limit > 0 {
+                ProgressView(value: Double(min(storage.used, limit)), total: Double(limit))
+                    .tint(tint)
+            }
+            if appBytes > 0 {
+                Text("About \(formatStorageBytes(appBytes)) is from photos, videos and files in this app.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Account and sync
+
+private struct SettingsAccountPage: View {
+    @Environment(AppModel.self) private var model
+    let openData: () -> Void
+    @State private var drive: DriveStorageStatus?
+    @State private var offline = false
+
+    var body: some View {
+        Form {
             Section("Account") {
                 if let account = model.account {
                     let synced = model.sync.map { s in " " + s.summary + (s.lastSyncedAt.map { ", last synced at " + $0.formatted(date: .omitted, time: .shortened) } ?? "") + "." } ?? ""
@@ -106,25 +170,99 @@ struct SettingsPage: View {
                 }
                 .buttonStyle(.bordered)
             }
+            Section("Google Drive storage") {
+                if offline {
+                    Text("Connect to the internet to check Google Drive storage.").foregroundStyle(Theme.muted)
+                } else if let drive {
+                    if !drive.configured {
+                        Text("Photo and file storage isn't set up on this server yet.").foregroundStyle(Theme.muted)
+                    } else if !drive.connected {
+                        Text("Google Drive isn't connected yet. Connect it in Your data to sync photos, originals and files.").foregroundStyle(Theme.muted)
+                        Button("Manage Drive", action: openData)
+                    } else if let storage = drive.storage {
+                        DriveStorageMeter(storage: storage, appBytes: drive.appBytes ?? 0)
+                        let pct = storage.limit.flatMap { $0 > 0 ? Double(storage.used) / Double($0) : nil } ?? 0
+                        Text("Connected\(drive.email.map { " to \($0)" } ?? ""). Originals and videos count toward your Google storage.")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                        HStack(spacing: 12) {
+                            Button("Manage Drive", action: openData)
+                            if pct >= 0.85, let url = URL(string: "https://one.google.com/storage") {
+                                Link("Manage Google storage", destination: url)
+                            }
+                        }
+                    } else {
+                        Text("Connected\(drive.email.map { " to \($0)" } ?? ""). Couldn't check Google Drive storage right now.").foregroundStyle(Theme.muted)
+                        Button("Try again") { Task { await load() } }
+                    }
+                } else {
+                    Text("Checking Google Drive storage…").foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Account and sync")
+        .task { await load() }
+    }
+
+    private func load() async {
+        offline = false
+        do { drive = try await model.api.driveStorage() } catch { offline = true }
+    }
+}
+
+// MARK: - Notifications
+
+private struct SettingsNotificationsPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var openVaultId: String?
+
+    var body: some View {
+        let shared = model.vaults.filter { ($0.members ?? 1) > 1 && !($0.hidden && model.lockedVaults.contains($0.id)) }
+        Form {
+            RemindersSettings()
             Section {
-                HStack {
-                    Button("Download backup") { exportBackup() }.buttonStyle(.borderedProminent)
-                    Button("Restore from backup") { restoring = true }.buttonStyle(.bordered)
-                    Button("Export as Markdown") { exportMarkdown() }.buttonStyle(.bordered)
+                if shared.isEmpty {
+                    Text("No shared spaces yet. Their messages and replies notify you here once you have some.").foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(shared) { vault in
+                        let desc = (vault.notify ?? VaultNotify()).describe()
+                        OpenRow(title: vault.name, icon: "bubble.left", detail: desc) { openVaultId = vault.id }
+                    }
                 }
             } header: {
-                Text("Backup")
+                Text("Shared spaces")
             } footer: {
-                Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
+                Text("Configure mute, throttle, and quiet hours per shared space.")
             }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Notifications")
+        .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
+    }
+}
+
+// MARK: - Appearance
+
+private struct SettingsAppearancePage: View {
+    @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
+    @AppStorage("photoStyle") private var photoStyle = "large"
+    @AppStorage(RailYears.key) private var railYears = "entries"
+
+    var body: some View {
+        @Bindable var prefs = DisplayPrefs.shared
+        Form {
             Section {
-                Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+                Picker("Theme", selection: $prefs.theme) {
+                    ForEach(DisplayPrefs.themes, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                Picker("Text size", selection: $prefs.textSize) {
+                    ForEach(DisplayPrefs.textSizes, id: \.0) { Text($0.1).tag($0.0) }
+                }
             } header: {
-                Text("Import")
+                Text("Look")
             } footer: {
-                Text("Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.")
+                Text("On this device. Text size changes entries' text in the journal and an open entry.")
             }
-            RemindersSettings()
             Section {
                 Picker("Link previews", selection: $linkStyle) {
                     Text("Cards").tag("card")
@@ -144,6 +282,25 @@ struct SettingsPage: View {
             } footer: {
                 Text("How web links and photos show under entries on this device. Links in the text can always be clicked. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the pointer leaves the rail, or the rail is let go.")
             }
+            Section("Calendar") {
+                Picker("Weeks start on", selection: $prefs.weekStart) {
+                    ForEach(DisplayPrefs.weekStarts, id: \.0) { Text($0.1).tag($0.0) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Appearance")
+    }
+}
+
+// MARK: - Writing
+
+private struct SettingsWritingPage: View {
+    @AppStorage("copyStyle") private var copyStyle = "rich"
+    @AppStorage(PasteStyle.key) private var pasteStyle = PasteStyle.rich
+
+    var body: some View {
+        Form {
             Section {
                 Picker("Copy as", selection: $copyStyle) {
                     Text("Rich text").tag("rich")
@@ -158,24 +315,43 @@ struct SettingsPage: View {
             } footer: {
                 Text((copyStyle == "markdown" ? "Copied text is Markdown, with **bold**, - lists and [links](…), and copied todos read [ ] Title @date #tag." : copyStyle == "plain" ? "Copied text is just the words: lists keep their markers, links show their addresses." : "Copied text keeps its bold, lists and links in apps like Mail, Notes and Docs, and is plain words where only text goes.") + " Entries pasted back into the journal come back whole either way. " + pasteStyle.note + " Code blocks always take text as it is.")
             }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Writing")
+    }
+}
+
+// MARK: - Privacy and security
+
+private struct SettingsPrivacyPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var apps: [ConnectedApp]?
+    @State private var defaultAiAccess: Vault.AIAccess?
+    @State private var savingAiDefault = false
+    @State private var aiVaultFilter = ""
+    @State private var openHidden = false
+
+    var body: some View {
+        @Bindable var prefs = DisplayPrefs.shared
+        Form {
             Section {
-                if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }
-                if let drive {
-                    if !drive.configured {
-                        Text("Photo and file storage isn't set up on the server yet, so they stay on the device that added them for now.").foregroundStyle(Theme.muted)
-                    } else if drive.connected {
-                        LabeledContent("Google Drive", value: "Connected" + (drive.email.map { " to \($0)" } ?? ""))
-                        Button("Disconnect Google Drive") { Task { await disconnectDrive() } }
-                    } else {
-                        Button("Connect Google Drive") { Task { await connectDrive() } }
-                    }
+                Picker("Lock after", selection: Binding(
+                    get: { prefs.lockAfter },
+                    set: { next in prefs.lockAfter = next; model.touchVaults() }
+                )) {
+                    ForEach(DisplayPrefs.lockAfters, id: \.0) { Text($0.1).tag($0.0) }
                 }
-                let waiting = Attachments.shared.pending.count
-                if waiting > 0 { Text("\(waiting) \(waiting == 1 ? "photo or file is" : "photos and files are") waiting to upload.").foregroundStyle(Theme.muted) }
             } header: {
-                Text("Photos and files")
+                Text("Private spaces")
             } footer: {
-                Text("Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.")
+                Text("How long a private space stays open on this device with nothing done. It always locks when the app goes to the background.")
+            }
+            Section {
+                OpenRow(title: "Open a hidden space", icon: "lock") { openHidden = true }
+            } header: {
+                Text("Hidden spaces")
+            } footer: {
+                Text("A hidden space stays out of the app until its PIN is entered.")
             }
             Section {
                 LabeledContent("Connector address") {
@@ -250,44 +426,21 @@ struct SettingsPage: View {
             } footer: {
                 Text("Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.")
             }
-            Section {
-                Button("Delete account…", role: .destructive) { deleting = true }
-            } header: {
-                Text("Delete account")
-            } footer: {
-                Text("Deletes this account and everything in it from the server, for good. Other accounts signed in on this device stay as they are.")
-            }
         }
         .formStyle(.grouped)
-        .navigationTitle(switcher ? "Account" : "Backup & settings")
+        .navigationTitle("Privacy and security")
+        .navigationDestination(isPresented: $openHidden) { HiddenSpacePage { openHidden = false } }
         .task { await load() }
-        .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .json, defaultFilename: exporting?.name) { _ in
-            exporting = nil
-        }
-        .fileImporter(isPresented: $restoring, allowedContentTypes: [.json]) { result in
-            guard case .success(let url) = result else { return }
-            restore(url)
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, UTType(filenameExtension: "md") ?? .plainText, .zip], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            importMarkdown(urls)
-        }
-        .sheet(isPresented: $deleting) { DeleteAccountSheet(onExport: exportMarkdown) }
     }
 
     private func load() async {
         if let stored = try? await model.repo.meta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) {
             defaultAiAccess = defaultAiAccess ?? stored
         }
-        do {
-            drive = try await model.api.driveStatus()
-            let info = try await model.api.aiAppsInfo()
+        if let info = try? await model.api.aiAppsInfo() {
             apps = info.apps
             defaultAiAccess = info.default_access ?? .off
             try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
-            offline = false
-        } catch {
-            offline = true
         }
     }
 
@@ -313,8 +466,105 @@ struct SettingsPage: View {
             model.say((error as? APIError == .offline) ? "Connect to the internet to change a space." : "That change couldn't be saved.")
         }
     }
+}
+
+// MARK: - Your data
+
+private struct SettingsDataPage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.webAuthenticationSession) private var webAuth
+    @State private var exporting: ExportFile?
+    @State private var restoring = false
+    @State private var importing = false
+    @State private var drive: DriveStorageStatus?
+    @State private var offline = false
 
     private var stamp: String { DateKey.today() }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    Button("Download backup") { exportBackup() }.buttonStyle(.borderedProminent)
+                    Button("Restore from backup") { restoring = true }.buttonStyle(.bordered)
+                    Button("Export as Markdown") { exportMarkdown() }.buttonStyle(.bordered)
+                }
+            } header: {
+                Text("Backup")
+            } footer: {
+                Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
+            }
+            Section {
+                Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+            } header: {
+                Text("Import")
+            } footer: {
+                Text("Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.")
+            }
+            Section {
+                if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }
+                if let drive {
+                    if !drive.configured {
+                        Text("Photo and file storage isn't set up on the server yet, so they stay on the device that added them for now.").foregroundStyle(Theme.muted)
+                    } else if drive.connected {
+                        if let storage = drive.storage {
+                            DriveStorageMeter(storage: storage, appBytes: drive.appBytes ?? 0)
+                        }
+                        LabeledContent("Google Drive", value: "Connected" + (drive.email.map { " to \($0)" } ?? ""))
+                        Button("Disconnect Google Drive") { Task { await disconnectDrive() } }
+                    } else {
+                        Button("Connect Google Drive") { Task { await connectDrive() } }
+                    }
+                }
+                let waiting = Attachments.shared.pending.count
+                if waiting > 0 { Text("\(waiting) \(waiting == 1 ? "photo or file is" : "photos and files are") waiting to upload.").foregroundStyle(Theme.muted) }
+            } header: {
+                Text("Photos and files")
+            } footer: {
+                Text("Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Your data")
+        .task { await load() }
+        .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .json, defaultFilename: exporting?.name) { _ in
+            exporting = nil
+        }
+        .fileImporter(isPresented: $restoring, allowedContentTypes: [.json]) { result in
+            guard case .success(let url) = result else { return }
+            restore(url)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, UTType(filenameExtension: "md") ?? .plainText, .zip], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            importMarkdown(urls)
+        }
+    }
+
+    private func load() async {
+        offline = false
+        do { drive = try await model.api.driveStorage() } catch { offline = true }
+    }
+
+    private func connectDrive() async {
+        guard let url = try? await model.api.driveConnectURL(dev: AppBuild.isDev) else { return model.say("Couldn't start connecting. Check your connection and try again.") }
+        do {
+            let back = try await webAuth.authenticate(using: url, callback: .customScheme(AppBuild.scheme), additionalHeaderFields: [:])
+            let result = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "result" }?.value
+            model.say(SettingsPage.driveResult(result))
+            await load()
+            if result == "connected" { await model.sync?.sync() }
+        } catch {}
+    }
+
+    private func disconnectDrive() async {
+        do {
+            try await model.api.disconnectDrive()
+            model.say("Google Drive disconnected. Photos already there stay in your Drive.")
+        } catch {
+            model.say("Couldn't disconnect. Check your connection and try again.")
+        }
+        await load()
+    }
 
     private func exportBackup() {
         let locked = model.lockedVaults
@@ -346,7 +596,6 @@ struct SettingsPage: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             if url.pathExtension.lowercased() == "zip" {
-                // An export from this app, Obsidian or Bear: its Markdown and text files.
                 if let data = try? Data(contentsOf: url) { files += MarkdownImport.filesFromZip(data) }
             } else if let text = try? String(contentsOf: url, encoding: .utf8) {
                 files.append((url.lastPathComponent, text))

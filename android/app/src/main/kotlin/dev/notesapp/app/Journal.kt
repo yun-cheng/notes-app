@@ -744,7 +744,12 @@ fun MonthHeader(month: String, set: (String) -> Unit) {
     }
 }
 
-val weekStart: DayOfWeek get() = WeekFields.of(Locale.getDefault()).firstDayOfWeek
+val weekStart: DayOfWeek
+    get() = when (Settings.weekStart) {
+        "sunday" -> DayOfWeek.SUNDAY
+        "monday" -> DayOfWeek.MONDAY
+        else -> WeekFields.of(Locale.getDefault()).firstDayOfWeek
+    }
 
 /** Six weeks of a month, each day a button, days with something marked by a dot. */
 @Composable

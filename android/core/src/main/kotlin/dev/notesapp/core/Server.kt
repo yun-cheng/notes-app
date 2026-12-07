@@ -86,6 +86,15 @@ object UrlConnectionTransport : Transport {
 
 @Serializable data class VaultComment(val id: String, val card_id: String, val body: String)
 @Serializable data class DriveStatus(val configured: Boolean, val connected: Boolean, val email: String? = null)
+@Serializable data class DriveStorage(val used: Long, val limit: Long? = null, val drive: Long? = null)
+@Serializable data class DriveStorageStatus(
+    val configured: Boolean,
+    val connected: Boolean,
+    val email: String? = null,
+    val storage: DriveStorage? = null,
+    val appBytes: Long = 0,
+    val failed: Boolean? = null,
+)
 @Serializable data class ConnectedApp(val id: String, val name: String, val created_at: Long, val last_used_at: Long? = null)
 @Serializable data class OwnedVault(val id: String, val name: String, val cards: Int, val others: Int)
 /** What deleting an account would take: the vaults it owns, with their entries and other members. */
@@ -493,6 +502,7 @@ class ServerApi(
     // Settings
 
     suspend fun driveStatus() = json(DriveStatus.serializer(), "/drive")
+    suspend fun driveStorage() = json(DriveStorageStatus.serializer(), "/drive/storage")
     /** The Google page that connects Drive; opened in the browser, which comes back to the app at `notesapp://drive` (`notesapp-dev://` for a dev build). */
     suspend fun driveConnectUrl(dev: Boolean = false): String =
         obj("/drive/connect", "POST", jobj("app" to if (dev) j("dev") else j(true)))["url"].str ?: throw ApiError.Status(0)

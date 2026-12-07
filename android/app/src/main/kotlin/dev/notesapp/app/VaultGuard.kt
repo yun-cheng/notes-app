@@ -10,8 +10,18 @@ import kotlinx.coroutines.launch
  * next try waits 30 seconds. Before 2026-11-25 the app locked only when asked to.
  */
 object VaultGuard {
-    /** Five minutes; a debug build takes `-PvaultIdleSeconds=20` to try it sooner. */
-    val idleMs: Long get() = BuildConfig.VAULT_IDLE_SECONDS * 1000L
+    /** Configured idle timeout (1, 5 or 15 min), or null when set to "Leaving the app"; `-PvaultIdleSeconds=20` overrides. */
+    val idleMs: Long?
+        get() {
+            if (BuildConfig.VAULT_IDLE_SECONDS != 300L) return BuildConfig.VAULT_IDLE_SECONDS * 1000L
+            return when (Settings.lockAfter) {
+                "1" -> 60_000L
+                "5" -> 5 * 60_000L
+                "15" -> 15 * 60_000L
+                "leave" -> null
+                else -> 5 * 60_000L
+            }
+        }
     const val FREE_TRIES = 5
     const val WAIT_MS = 30_000L
 }
@@ -23,11 +33,12 @@ enum class PinResult(val problem: String?) {
     Throttled("Too many tries. Wait 30 seconds and try again."),
 }
 
-/** Starts the five idle minutes again, as anything done in the app does. */
+/** Starts the idle lock timer again, as anything done in the app does (no timer when set to Leaving the app). */
 fun AppModel.touchVaults() {
     idleLock?.cancel()
-    idleLock = if (openVaults.isEmpty()) null else scope.launch {
-        delay(VaultGuard.idleMs)
+    val wait = VaultGuard.idleMs
+    idleLock = if (openVaults.isEmpty() || wait == null) null else scope.launch {
+        delay(wait)
         lockAll()
     }
 }

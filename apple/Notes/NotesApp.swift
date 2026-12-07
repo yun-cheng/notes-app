@@ -18,7 +18,9 @@ struct NotesApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                .preferredColorScheme(DisplayPrefs.shared.colorScheme)
                 .task {
+                    DisplayPrefs.shared.applyMacAppearance()
                     UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
                     ReminderDelegate.shared.open = { id in model.openEntry = id }
                     ReminderDelegate.shared.openVault = { vaultId in model.page = .journal(StreamFilter(vaultId: vaultId)) }

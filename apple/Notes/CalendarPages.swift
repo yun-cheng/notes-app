@@ -165,7 +165,7 @@ struct CalendarPage: View {
 
     var body: some View {
         let all = Span.of(model.datedTodos(filter))
-        let weekStart = Calendar.current.firstWeekday
+        let weekStart = DisplayPrefs.shared.firstWeekday
         let grid = DateKey.monthGrid(month, weekStart: weekStart)
         let weeks = (0..<6).map { Array(grid[($0 * 7)..<($0 * 7 + 7)]) }
         let day = picked ?? (DateKey.monthKey(model.today) == month ? model.today : month + "-01")
@@ -406,9 +406,10 @@ struct TimelinePage: View {
 
     private var names: CGFloat { narrow ? 110 : 180 }
 
+    @MainActor
     static func weekOf(_ day: String) -> String {
         guard let date = DateKey.date(day) else { return day }
-        let offset = (Calendar.current.component(.weekday, from: date) - Calendar.current.firstWeekday + 7) % 7
+        let offset = (Calendar.current.component(.weekday, from: date) - DisplayPrefs.shared.firstWeekday + 7) % 7
         return DateKey.adding(-offset, to: day)
     }
 

@@ -531,8 +531,15 @@ struct PhotosPage: View {
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard canUpload, let vid = inSpace, !urls.isEmpty else { return false }
+            struct DroppedVisual {
+                let data: Data
+                let name: String
+                let mime: String
+                let isImage: Bool
+                let isVideo: Bool
+            }
             Task {
-                var ready: [(kind: String, node: JSONValue, caption: String)] = []
+                var loaded: [DroppedVisual] = []
                 for url in urls {
                     let type = UTType(filenameExtension: url.pathExtension)
                     let isVideo = type?.conforms(to: .movie) == true
@@ -544,12 +551,20 @@ struct PhotosPage: View {
                         return try? Data(contentsOf: url)
                     }.value
                     guard let data else { continue }
+                    let mime = type?.preferredMIMEType ?? (isVideo ? "video/mp4" : "image/jpeg")
+                    loaded.append(DroppedVisual(data: data, name: url.lastPathComponent, mime: mime, isImage: isImage, isVideo: isVideo))
+                }
+                let paired = MotionPhoto.pairLivePhotos(loaded, nameOf: \.name, isImage: \.isImage, isVideo: \.isVideo, sizeOf: { $0.data.count })
+                var ready: [(kind: String, node: JSONValue, caption: String)] = []
+                for entry in paired {
+                    let item = entry.item
+                    let motion = entry.motion.map { ($0.data, $0.mime) }
                     do {
-                        if isVideo {
-                            let node = try await Attachments.shared.addVideo(data, name: url.lastPathComponent, mime: type?.preferredMIMEType ?? "video/mp4", vaultId: vid, model: model)
+                        if item.isVideo {
+                            let node = try await Attachments.shared.addVideo(item.data, name: item.name, mime: item.mime, vaultId: vid, model: model)
                             ready.append(("video", node, ""))
                         } else {
-                            let node = try await Attachments.shared.addPhoto(data, vaultId: vid, model: model)
+                            let node = try await Attachments.shared.addPhoto(item.data, vaultId: vid, model: model, fileName: item.name, motionVideo: motion)
                             ready.append(("photo", node, ""))
                         }
                     } catch {

@@ -910,3 +910,173 @@ object PhotoVision {
         return if (body.isEmpty()) prefix else "$prefix: $body"
     }
 }
+
+/** Live Photo and Android Motion Photo extraction & upload pairing, matching `src/photos/motionPhoto.ts`. */
+object MotionPhoto {
+    const val MAX_LIVE_PAIR_BYTES = 30 * 1024 * 1024
+    const val MIN_MP4_BYTES = 1024
+    private const val MAX_SOURCE_BYTES = 80 * 1024 * 1024
+
+    private val MICRO_ATTR_RX = Regex("""MicroVideoOffset\s*=\s*["'](\d+)["']""")
+    private val MICRO_ELEM_RX = Regex("""<[^:>]*:MicroVideoOffset>\s*(\d+)\s*<""")
+    private val MOTION_FLAG_RX = Regex("""MotionPhoto\s*=\s*["']1["']|<[^:>]*:MotionPhoto>\s*1\s*<""")
+    private val ITEM_BLOCK_RX = Regex("""<[^>]*Item\b[\s\S]*?(?:/>|</[^>]*Item>)""")
+    private val VIDEO_ITEM_RX = Regex("""video/(?:mp4|quicktime)|MotionPhoto""", RegexOption.IGNORE_CASE)
+    private val LEN_ATTR_RX = Regex("""Length\s*=\s*["'](\d+)["']""")
+    private val LEN_ELEM_RX = Regex("""<[^:>]*:Length>\s*(\d+)\s*<""")
+    private val ANY_MOTION_FLAG_RX = Regex("""MotionPhoto\s*=\s*["']1["']|MicroVideo\s*=\s*["']1["']""")
+
+    private fun u32be(bytes: ByteArray, at: Int): Long =
+        ((bytes[at].toLong() and 0xFF) shl 24) or
+            ((bytes[at + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[at + 2].toLong() and 0xFF) shl 8) or
+            (bytes[at + 3].toLong() and 0xFF)
+
+    private fun isFtypBox(bytes: ByteArray, at: Int): Boolean {
+        if (at < 0 || at + 12 > bytes.size) return false
+        val size = u32be(bytes, at)
+        if (size < 16 || size > 128 || at + size > bytes.size) return false
+        return bytes[at + 4] == 0x66.toByte() &&
+            bytes[at + 5] == 0x74.toByte() &&
+            bytes[at + 6] == 0x79.toByte() &&
+            bytes[at + 7] == 0x70.toByte()
+    }
+
+    private fun indexOfAscii(bytes: ByteArray, needle: String, from: Int = 0): Int {
+        val pat = needle.toByteArray(Charsets.US_ASCII)
+        val n = pat.size
+        if (n == 0 || from < 0 || from + n > bytes.size) return -1
+        val first = pat[0]
+        val end = bytes.size - n
+        var i = from
+        outer@ while (i <= end) {
+            if (bytes[i] == first) {
+                for (j in 1 until n) if (bytes[i + j] != pat[j]) { i++; continue@outer }
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun readJpegXmp(bytes: ByteArray): String? {
+        if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) return null
+        val limit = minOf(bytes.size, 262_144)
+        var pos = 2
+        val header = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.US_ASCII)
+        while (pos + 4 <= limit && (bytes[pos].toInt() and 0xFF) == 0xFF) {
+            val marker = bytes[pos + 1].toInt() and 0xFF
+            if (marker == 0xDA || marker == 0xD9) break
+            if (marker == 0xFF) { pos++; continue }
+            val segLen = ((bytes[pos + 2].toInt() and 0xFF) shl 8) or (bytes[pos + 3].toInt() and 0xFF)
+            if (segLen < 2 || pos + 2 + segLen > bytes.size) break
+            if (marker == 0xE1 && segLen > header.size + 2) {
+                val start = pos + 4
+                var match = true
+                for (i in header.indices) {
+                    if (bytes[start + i] != header[i]) { match = false; break }
+                }
+                if (match) {
+                    val bodyStart = start + header.size
+                    val bodyLen = (pos + 2 + segLen) - bodyStart
+                    if (bodyLen > 0) return String(bytes, bodyStart, bodyLen, Charsets.UTF_8)
+                }
+            }
+            pos += 2 + segLen
+        }
+        return null
+    }
+
+    /** Finds the byte offset of an embedded Motion Photo MP4 inside JPEG/HEIC bytes, or null for regular stills. */
+    fun findMotionVideoOffset(bytes: ByteArray): Int? {
+        if (bytes.size < MIN_MP4_BYTES + 64 || bytes.size > MAX_SOURCE_BYTES) return null
+
+        // 1. Google / Android XMP metadata (MicroVideoOffset and Container:Directory MotionPhoto Length).
+        val xmp = readJpegXmp(bytes)
+        if (xmp != null) {
+            val micro = MICRO_ATTR_RX.find(xmp) ?: MICRO_ELEM_RX.find(xmp)
+            if (micro != null) {
+                val len = micro.groupValues[1].toIntOrNull()
+                if (len != null && len >= MIN_MP4_BYTES) {
+                    val start = bytes.size - len
+                    if (isFtypBox(bytes, start)) return start
+                }
+            }
+            if (MOTION_FLAG_RX.containsMatchIn(xmp)) {
+                for (m in ITEM_BLOCK_RX.findAll(xmp)) {
+                    val block = m.value
+                    if (!VIDEO_ITEM_RX.containsMatchIn(block)) continue
+                    val lm = LEN_ATTR_RX.find(block) ?: LEN_ELEM_RX.find(block) ?: continue
+                    val len = lm.groupValues[1].toIntOrNull() ?: continue
+                    val start = bytes.size - len
+                    if (len >= MIN_MP4_BYTES && isFtypBox(bytes, start)) return start
+                }
+            }
+        }
+
+        // 2. Samsung Motion Photo marker: "MotionPhoto_Data" followed immediately by MP4 ftyp box.
+        val samsung = indexOfAscii(bytes, "MotionPhoto_Data", 0)
+        if (samsung >= 0) {
+            val start = samsung + "MotionPhoto_Data".length
+            if (bytes.size - start >= MIN_MP4_BYTES && isFtypBox(bytes, start)) return start
+        }
+
+        // 3. Fallback when XMP declared MotionPhoto/MicroVideo: scan for an MP4 ftyp box after JPEG header.
+        if (xmp != null && ANY_MOTION_FLAG_RX.containsMatchIn(xmp)) {
+            var from = 64
+            while (from < bytes.size - MIN_MP4_BYTES) {
+                val hit = indexOfAscii(bytes, "ftyp", from)
+                if (hit < 4) break
+                if (isFtypBox(bytes, hit - 4)) return hit - 4
+                from = hit + 4
+            }
+        }
+
+        return null
+    }
+
+    /** Extracts an embedded Android Motion Photo MP4 clip from `bytes`, or null if not a Motion Photo. */
+    fun extractMotionVideo(bytes: ByteArray): ByteArray? {
+        val offset = findMotionVideoOffset(bytes) ?: return null
+        if (bytes.size - offset < MIN_MP4_BYTES) return null
+        return bytes.copyOfRange(offset, bytes.size)
+    }
+
+    fun stem(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val dot = base.lastIndexOf('.')
+        return (if (dot > 0) base.substring(0, dot) else base).trim().lowercase(Locale.ROOT)
+    }
+
+    /** Pairs Apple Live Photo still + companion `.MOV`/`.MP4` items uploaded together by matching lowercase filename stem. */
+    fun <T> pairLivePhotos(
+        items: List<T>,
+        nameOf: (T) -> String,
+        isImage: (T) -> Boolean,
+        isVideo: (T) -> Boolean,
+        sizeOf: (T) -> Int,
+    ): List<Pair<T, T?>> {
+        val photosByStem = LinkedHashMap<String, Int>()
+        val videosByStem = LinkedHashMap<String, Int>()
+        items.forEachIndexed { idx, item ->
+            val s = stem(nameOf(item))
+            if (s.isEmpty()) return@forEachIndexed
+            if (isImage(item) && s !in photosByStem) photosByStem[s] = idx
+            else if (isVideo(item) && sizeOf(item) in 1..MAX_LIVE_PAIR_BYTES && s !in videosByStem) videosByStem[s] = idx
+        }
+        val consumedVideos = HashSet<Int>()
+        val pairs = HashMap<Int, T>()
+        for ((s, photoIdx) in photosByStem) {
+            val videoIdx = videosByStem[s]
+            if (videoIdx != null) {
+                pairs[photoIdx] = items[videoIdx]
+                consumedVideos.add(videoIdx)
+            }
+        }
+        val out = mutableListOf<Pair<T, T?>>()
+        items.forEachIndexed { idx, item ->
+            if (idx !in consumedVideos) out.add(item to pairs[idx])
+        }
+        return out
+    }
+}

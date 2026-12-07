@@ -319,10 +319,32 @@ final class Attachments {
         }
     }
 
-    /// Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB).
-    /// Returns the photo node with EXIF `taken`, `camera`, and `original` attributes.
-    func addPhoto(_ raw: Data, vaultId: String, model: AppModel, id given: String? = nil, seal: Bool? = nil, fileName: String? = nil, keepOriginal: Bool = true) async throws -> JSONValue {
-        let (photo, meta) = await Task.detached(operation: { (Self.prepare(raw), Self.extractPhotoMeta(raw)) }).value
+    /// Reads a short video clip's duration in seconds from raw bytes (used for Live Photo / Motion Photo clips).
+    static func videoDuration(_ data: Data, ext: String = "mp4") async -> Double? {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString + "." + ext)
+        guard (try? data.write(to: url)) != nil else { return nil }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let secs = try? await AVURLAsset(url: url).load(.duration).seconds
+        return secs.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    /// Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB,
+    /// and any embedded Android Motion Photo MP4 or paired Apple Live Photo clip under `Doc.motionId(id)`).
+    /// Returns the photo node with EXIF `taken`, `camera`, `original`, and `motion` attributes.
+    func addPhoto(
+        _ raw: Data,
+        vaultId: String,
+        model: AppModel,
+        id given: String? = nil,
+        seal: Bool? = nil,
+        fileName: String? = nil,
+        keepOriginal: Bool = true,
+        motionVideo: (data: Data, mime: String)? = nil
+    ) async throws -> JSONValue {
+        let needMotionExtract = given == nil && motionVideo == nil
+        let (photo, meta, embeddedMotion) = await Task.detached(operation: {
+            (Self.prepare(raw), Self.extractPhotoMeta(raw), needMotionExtract ? MotionPhoto.extractMotionVideo(raw) : nil)
+        }).value
         guard let photo else { throw AddError.notAPicture }
         let id = given ?? UUID().uuidString.lowercased()
         try await keep(id, photo.data, vaultId: vaultId, model: model, seal: seal, pending: Pending(id: id, vaultId: vaultId, mime: photo.mime, sealed: false, width: photo.width, height: photo.height))
@@ -361,6 +383,27 @@ final class Attachments {
             if let ow = meta.origWidth { origObj["width"] = .int(Int64(ow)) }
             if let oh = meta.origHeight { origObj["height"] = .int(Int64(oh)) }
             attrs["original"] = .object(origObj)
+        }
+
+        let motionSource: (data: Data, mime: String)? = motionVideo ?? embeddedMotion.map { ($0, "video/mp4") }
+        if given == nil, let m = motionSource, !m.data.isEmpty, m.data.count <= Self.maxVideoBytes {
+            let mId = Doc.motionId(id)
+            let ext = m.mime == "video/quicktime" ? "mov" : "mp4"
+            let dur = await Self.videoDuration(m.data, ext: ext)
+            try? await keep(
+                mId, m.data, vaultId: vaultId, model: model, seal: seal,
+                pending: Pending(
+                    id: mId, vaultId: vaultId, mime: m.mime, sealed: false, fileName: "motion.\(ext)",
+                    duration: dur, dropAfterUpload: true
+                )
+            )
+            var mObj: [String: JSONValue] = [
+                "id": .string(mId),
+                "mime": .string(m.mime),
+                "size": .int(Int64(m.data.count)),
+            ]
+            if let dur { mObj["duration"] = .double(dur) }
+            attrs["motion"] = .object(mObj)
         }
         return ["type": "photo", "attrs": .object(attrs)]
     }
@@ -1733,10 +1776,12 @@ struct StagedMediaDraft: Identifiable {
     let isVideo: Bool
     var preview: PlatformImage?
     var caption: String = ""
+    /// Companion Apple Live Photo clip paired when still + `.MOV`/`.MP4` are picked or dropped together.
+    var motionVideo: (data: Data, mime: String)? = nil
 
-    static func make(data: Data, name: String, mime: String, isVideo: Bool, caption: String = "") -> StagedMediaDraft {
+    static func make(data: Data, name: String, mime: String, isVideo: Bool, caption: String = "", motionVideo: (data: Data, mime: String)? = nil) -> StagedMediaDraft {
         let preview: PlatformImage? = isVideo ? nil : PlatformImage(data: data)
-        return StagedMediaDraft(data: data, name: name, mime: mime, isVideo: isVideo, preview: preview, caption: caption)
+        return StagedMediaDraft(data: data, name: name, mime: mime, isVideo: isVideo, preview: preview, caption: caption, motionVideo: motionVideo)
     }
 }
 

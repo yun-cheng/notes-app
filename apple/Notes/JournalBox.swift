@@ -247,13 +247,13 @@ struct JournalBox: View {
         }
         // Files and pictures dropped on the box are added to it; a picture dragged from a web page comes by its address.
         .dropDestination(for: URL.self) { urls, _ in
-            urls.forEach(addFile)
+            addFiles(urls)
             return !urls.isEmpty
         }
         .photosPicker(isPresented: $pickingPhotos, selection: $picking, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
-            for url in urls { addFile(url) }
+            addFiles(urls)
         }
         .sheet(isPresented: Binding(get: { !stagedMedia.isEmpty }, set: { if !$0 && !sendingStaged { stagedMedia = [] } })) {
             MediaSendSheet(
@@ -373,17 +373,17 @@ struct JournalBox: View {
         return Drafts.doc(trimmed).flatMap { MediaEntry.extractShortCaption($0) }
     }
 
-    private func stageOrAttachVisual(data: Data, name: String, mime: String, isVideo: Bool) async {
+    private func stageOrAttachVisual(data: Data, name: String, mime: String, isVideo: Bool, motionVideo: (data: Data, mime: String)? = nil) async {
         if !stagedMedia.isEmpty || shortCaptionForSheet != nil {
             let cap = stagedMedia.isEmpty ? (shortCaptionForSheet ?? "") : ""
-            stagedMedia.append(StagedMediaDraft.make(data: data, name: name, mime: mime, isVideo: isVideo, caption: cap))
+            stagedMedia.append(StagedMediaDraft.make(data: data, name: name, mime: mime, isVideo: isVideo, caption: cap, motionVideo: motionVideo))
             return
         }
         do {
             if isVideo {
                 attached.append(try await Attachments.shared.addVideo(data, name: name, mime: mime, vaultId: targetVault, model: model))
             } else {
-                attached.append(try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model))
+                attached.append(try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model, fileName: name, motionVideo: motionVideo))
             }
         } catch {
             model.say(error.localizedDescription)
@@ -417,7 +417,7 @@ struct JournalBox: View {
                 if d.isVideo {
                     node = try await Attachments.shared.addVideo(d.data, name: d.name, mime: d.mime, vaultId: vault, model: model)
                 } else {
-                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model, fileName: d.name)
+                    node = try await Attachments.shared.addPhoto(d.data, vaultId: vault, model: model, fileName: d.name, motionVideo: d.motionVideo)
                 }
                 ready.append((d.isVideo ? "video" : "photo", node, d.caption))
             } catch {
@@ -495,7 +495,7 @@ struct JournalBox: View {
     private func pasteFromClipboard() {
         let board = NSPasteboard.general
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            urls.forEach(addFile)
+            addFiles(urls)
             focused = true
             return
         }
@@ -518,37 +518,55 @@ struct JournalBox: View {
     }
     #endif
 
-    private func addFile(_ url: URL) {
-        // A picture's address from a web page: fetched by the server, since most sites don't let others fetch it.
-        if url.scheme?.hasPrefix("http") == true {
-            Task {
-                do { attached.append(try await Attachments.shared.addPhoto(try await model.api.fetchPicture(url.absoluteString), vaultId: targetVault, model: model)) } catch { model.say(error.localizedDescription) }
-            }
-            return
-        }
-        let type = UTType(filenameExtension: url.pathExtension)
+    /// Adds one or more files/URLs, pairing Apple Live Photo still + `.MOV`/`.MP4` uploads sharing a basename.
+    private func addFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         let vault = targetVault
+        struct LoadedFile {
+            let url: URL
+            let data: Data
+            let name: String
+            let mime: String
+            let isImage: Bool
+            let isVideo: Bool
+        }
         Task {
-            // Read off the main thread: a video can be a gigabyte.
-            let data = await Task.detached { () -> Data? in
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return try? Data(contentsOf: url)
-            }.value
-            guard let data else {
-                model.say("That file can't be read. Save it to a folder first, then add it from there.")
-                return
-            }
-            do {
-                if let type, type.conforms(to: .movie) {
-                    await stageOrAttachVisual(data: data, name: url.lastPathComponent, mime: type.preferredMIMEType ?? "video/mp4", isVideo: true)
-                } else if let type, type.conforms(to: .image), !type.conforms(to: .svg) {
-                    await stageOrAttachVisual(data: data, name: url.lastPathComponent, mime: type.preferredMIMEType ?? "image/jpeg", isVideo: false)
-                } else {
-                    attached.append(try await Attachments.shared.addFile(data, name: url.lastPathComponent, mime: type?.preferredMIMEType ?? "application/octet-stream", vaultId: vault, model: model))
+            var local: [LoadedFile] = []
+            for url in urls {
+                if url.scheme?.hasPrefix("http") == true {
+                    do { attached.append(try await Attachments.shared.addPhoto(try await model.api.fetchPicture(url.absoluteString), vaultId: vault, model: model)) } catch { model.say(error.localizedDescription) }
+                    continue
                 }
-            } catch {
-                model.say(error.localizedDescription)
+                let type = UTType(filenameExtension: url.pathExtension)
+                let data = await Task.detached { () -> Data? in
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
+                }.value
+                guard let data else {
+                    model.say("That file can't be read. Save it to a folder first, then add it from there.")
+                    continue
+                }
+                let isVideo = type?.conforms(to: .movie) == true
+                let isImage = type?.conforms(to: .image) == true && type?.conforms(to: .svg) != true
+                let mime = type?.preferredMIMEType ?? (isVideo ? "video/mp4" : isImage ? "image/jpeg" : "application/octet-stream")
+                local.append(LoadedFile(url: url, data: data, name: url.lastPathComponent, mime: mime, isImage: isImage, isVideo: isVideo))
+            }
+            let paired = MotionPhoto.pairLivePhotos(local, nameOf: \.name, isImage: \.isImage, isVideo: \.isVideo, sizeOf: { $0.data.count })
+            for entry in paired {
+                let f = entry.item
+                let motion = entry.motion.map { ($0.data, $0.mime) }
+                do {
+                    if f.isVideo {
+                        await stageOrAttachVisual(data: f.data, name: f.name, mime: f.mime, isVideo: true)
+                    } else if f.isImage {
+                        await stageOrAttachVisual(data: f.data, name: f.name, mime: f.mime, isVideo: false, motionVideo: motion)
+                    } else {
+                        attached.append(try await Attachments.shared.addFile(f.data, name: f.name, mime: f.mime, vaultId: vault, model: model))
+                    }
+                } catch {
+                    model.say(error.localizedDescription)
+                }
             }
         }
     }

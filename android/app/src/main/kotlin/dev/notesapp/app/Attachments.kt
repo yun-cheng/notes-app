@@ -352,9 +352,25 @@ object Attachments {
         return JsonObject(m)
     }
 
+    private suspend fun videoDuration(data: ByteArray): Double? = withContext(Dispatchers.IO) {
+        val f = File(cache, "motion-${newId()}")
+        val r = MediaMetadataRetriever()
+        try {
+            f.writeBytes(data)
+            r.setDataSource(f.path)
+            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()?.div(1000.0)?.takeIf { it.isFinite() && it > 0.0 }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+            f.delete()
+        }
+    }
+
     /**
-     * Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB).
-     * Returns the photo node with EXIF `taken`, `camera`, and `original` attributes.
+     * Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB,
+     * and any embedded Android Motion Photo MP4 or paired Apple Live Photo clip under `PhotoMeta.motionId(id)`).
+     * Returns the photo node with EXIF `taken`, `camera`, `original`, and `motion` attributes.
      */
     suspend fun addPhoto(
         raw: ByteArray,
@@ -364,8 +380,12 @@ object Attachments {
         seal: Boolean? = null,
         fileName: String? = null,
         keepOriginal: Boolean = true,
+        motionVideo: Pair<ByteArray, String>? = null,
     ): JsonElement {
-        val (photo, meta) = withContext(Dispatchers.Default) { prepare(raw) to extractPhotoMeta(raw, fileName) }
+        val needMotionExtract = given == null && motionVideo == null
+        val (photo, meta, embeddedMotion) = withContext(Dispatchers.Default) {
+            Triple(prepare(raw), extractPhotoMeta(raw, fileName), if (needMotionExtract) dev.notesapp.core.MotionPhoto.extractMotionVideo(raw) else null)
+        }
         if (photo == null) throw AddError("That isn't a picture this app can read.")
         val id = given ?: newId()
         keep(id, photo.data, vaultId, model, seal, Pending(id, vaultId, photo.mime, width = photo.width, height = photo.height))
@@ -404,6 +424,30 @@ object Attachments {
             meta.origWidth?.let { origObj["width"] = j(it) }
             meta.origHeight?.let { origObj["height"] = j(it) }
             attrs["original"] = JsonObject(origObj)
+        }
+
+        val motionSource: Pair<ByteArray, String>? = motionVideo ?: embeddedMotion?.let { it to "video/mp4" }
+        if (given == null && motionSource != null && motionSource.first.isNotEmpty() && motionSource.first.size <= MAX_VIDEO_BYTES) {
+            val (mBytes, mMime) = motionSource
+            val mId = dev.notesapp.core.PhotoMeta.motionId(id)
+            val ext = if (mMime == "video/quicktime") "mov" else "mp4"
+            val dur = videoDuration(mBytes)
+            runCatching {
+                keep(
+                    mId, mBytes, vaultId, model, seal,
+                    Pending(
+                        mId, vaultId, mMime, fileName = "motion.$ext",
+                        duration = dur, dropAfterUpload = true,
+                    ),
+                )
+            }
+            val mObj = mutableMapOf<String, JsonElement>(
+                "id" to j(mId),
+                "mime" to j(mMime),
+                "size" to j(mBytes.size.toLong()),
+            )
+            dur?.let { mObj["duration"] = j(it) }
+            attrs["motion"] = JsonObject(mObj)
         }
         return jobj("type" to j("photo"), "attrs" to JsonObject(attrs))
     }

@@ -250,4 +250,40 @@ class StackOrderTest {
         assertEquals("under a minute", VaultPin.foundWithin("1234"))
         assertNull(VaultPin.foundWithin("correct-horse-battery-staple"))
     }
+
+    @Test fun motionPhotoExtractionAndLivePhotoPairing() {
+        val mp4 = ByteArray(1200)
+        mp4[3] = 20
+        mp4[4] = 0x66; mp4[5] = 0x74; mp4[6] = 0x79; mp4[7] = 0x70 // "ftyp"
+
+        // 1. Google MicroVideoOffset XMP inside JPEG APP1
+        val xmp = "<x:xmpmeta GCamera:MicroVideoOffset=\"${mp4.size}\"/>"
+        val header = ("http://ns.adobe.com/xap/1.0/\u0000" + xmp).toByteArray(Charsets.UTF_8)
+        val segLen = header.size + 2
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE1.toByte(), ((segLen shr 8) and 0xFF).toByte(), (segLen and 0xFF).toByte()) +
+            header + ByteArray(80) { 0xAA.toByte() } + mp4
+        assertTrue(mp4.contentEquals(MotionPhoto.extractMotionVideo(jpeg)))
+
+        // 2. Samsung MotionPhoto_Data marker
+        val samsung = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + ByteArray(80) { 0x11 } + "MotionPhoto_Data".toByteArray() + mp4
+        assertTrue(mp4.contentEquals(MotionPhoto.extractMotionVideo(samsung)))
+
+        // 3. Ordinary JPEG without motion clip
+        val plain = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + ByteArray(2000) { 0x22 }
+        assertNull(MotionPhoto.extractMotionVideo(plain))
+
+        // 4. Apple Live Photo HEIC + MOV pairing
+        data class Upload(val name: String, val img: Boolean, val vid: Boolean, val size: Int)
+        val items = listOf(
+            Upload("IMG_4127.HEIC", img = true, vid = false, size = 2_000_000),
+            Upload("IMG_4127.MOV", img = false, vid = true, size = 3_000_000),
+            Upload("clip.mp4", img = false, vid = true, size = 5_000_000),
+        )
+        val paired = MotionPhoto.pairLivePhotos(items, { it.name }, { it.img }, { it.vid }, { it.size })
+        assertEquals(2, paired.size)
+        assertEquals("IMG_4127.HEIC", paired[0].first.name)
+        assertEquals("IMG_4127.MOV", paired[0].second?.name)
+        assertEquals("clip.mp4", paired[1].first.name)
+        assertNull(paired[1].second)
+    }
 }

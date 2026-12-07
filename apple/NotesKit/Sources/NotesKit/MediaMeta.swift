@@ -1037,3 +1037,166 @@ public enum PhotoVision {
         return body.isEmpty ? prefix : "\(prefix): \(body)"
     }
 }
+
+/// Live Photo and Android Motion Photo extraction & upload pairing, matching `src/photos/motionPhoto.ts`.
+public enum MotionPhoto {
+    public static let maxLivePairBytes = 30 * 1024 * 1024
+    public static let minMp4Bytes = 1024
+    private static let maxSourceBytes = 80 * 1024 * 1024
+
+    private static func u32be(_ bytes: [UInt8], _ at: Int) -> UInt32 {
+        (UInt32(bytes[at]) << 24) | (UInt32(bytes[at + 1]) << 16) | (UInt32(bytes[at + 2]) << 8) | UInt32(bytes[at + 3])
+    }
+
+    private static func isFtypBox(_ bytes: [UInt8], at: Int) -> Bool {
+        guard at >= 0, at + 12 <= bytes.count else { return false }
+        let size = Int(u32be(bytes, at))
+        guard size >= 16, size <= 128, at + size <= bytes.count else { return false }
+        return bytes[at + 4] == 0x66 && bytes[at + 5] == 0x74 && bytes[at + 6] == 0x79 && bytes[at + 7] == 0x70
+    }
+
+    private static func indexOfAscii(_ bytes: [UInt8], _ needle: String, from: Int = 0) -> Int? {
+        let pat = Array(needle.utf8)
+        let n = pat.count
+        guard n > 0, from >= 0, from + n <= bytes.count else { return nil }
+        let first = pat[0]
+        var i = from
+        let end = bytes.count - n
+        while i <= end {
+            if bytes[i] == first {
+                var ok = true
+                for j in 1..<n where bytes[i + j] != pat[j] {
+                    ok = false
+                    break
+                }
+                if ok { return i }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func readJpegXmp(_ bytes: [UInt8]) -> String? {
+        guard bytes.count >= 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
+        let limit = min(bytes.count, 262_144)
+        var pos = 2
+        let header = Array("http://ns.adobe.com/xap/1.0/\0".utf8)
+        while pos + 4 <= limit && bytes[pos] == 0xFF {
+            let marker = bytes[pos + 1]
+            if marker == 0xDA || marker == 0xD9 { break }
+            if marker == 0xFF { pos += 1; continue }
+            let segLen = (Int(bytes[pos + 2]) << 8) | Int(bytes[pos + 3])
+            if segLen < 2 || pos + 2 + segLen > bytes.count { break }
+            if marker == 0xE1 && segLen > header.count + 2 {
+                let start = pos + 4
+                var match = true
+                for i in 0..<header.count where bytes[start + i] != header[i] {
+                    match = false
+                    break
+                }
+                if match {
+                    let slice = bytes[(start + header.count)..<(pos + 2 + segLen)]
+                    return String(decoding: slice, as: UTF8.self)
+                }
+            }
+            pos += 2 + segLen
+        }
+        return nil
+    }
+
+    /// Finds the byte offset of an embedded Motion Photo MP4 inside JPEG/HEIC bytes, or nil for regular stills.
+    public static func findMotionVideoOffset(_ data: Data) -> Int? {
+        guard data.count >= minMp4Bytes + 64, data.count <= maxSourceBytes else { return nil }
+        let bytes = [UInt8](data)
+
+        // 1. Google / Android XMP metadata (MicroVideoOffset and Container:Directory MotionPhoto Length).
+        let xmp = readJpegXmp(bytes)
+        if let xmp {
+            if let m = xmp.firstMatch(of: /MicroVideoOffset\s*=\s*["'](\d+)["']/) ?? xmp.firstMatch(of: /<[^:>]*:MicroVideoOffset>\s*(\d+)\s*</),
+               let len = Int(m.1), len >= minMp4Bytes {
+                let start = bytes.count - len
+                if isFtypBox(bytes, at: start) { return start }
+            }
+            let hasMotionFlag = xmp.firstMatch(of: /MotionPhoto\s*=\s*["']1["']/) != nil
+                || xmp.firstMatch(of: /<[^:>]*:MotionPhoto>\s*1\s*</) != nil
+            if hasMotionFlag {
+                for m in xmp.matches(of: /<[^>]*Item\b[\s\S]*?(?:\/>|<\/[^>]*Item>)/) {
+                    let block = String(m.0)
+                    guard block.range(of: #"video/(?:mp4|quicktime)|MotionPhoto"#, options: [.regularExpression, .caseInsensitive]) != nil else { continue }
+                    if let lm = block.firstMatch(of: /Length\s*=\s*["'](\d+)["']/) ?? block.firstMatch(of: /<[^:>]*:Length>\s*(\d+)\s*</),
+                       let len = Int(lm.1), len >= minMp4Bytes {
+                        let start = bytes.count - len
+                        if isFtypBox(bytes, at: start) { return start }
+                    }
+                }
+            }
+        }
+
+        // 2. Samsung Motion Photo marker: "MotionPhoto_Data" followed immediately by MP4 ftyp box.
+        if let samsung = indexOfAscii(bytes, "MotionPhoto_Data", from: 0) {
+            let start = samsung + "MotionPhoto_Data".utf8.count
+            if bytes.count - start >= minMp4Bytes && isFtypBox(bytes, at: start) { return start }
+        }
+
+        // 3. Fallback when XMP declared MotionPhoto/MicroVideo: scan for an MP4 ftyp box after JPEG header.
+        if let xmp, xmp.firstMatch(of: /MotionPhoto\s*=\s*["']1["']|MicroVideo\s*=\s*["']1["']/) != nil {
+            var from = 64
+            while from < bytes.count - minMp4Bytes {
+                guard let hit = indexOfAscii(bytes, "ftyp", from: from), hit >= 4 else { break }
+                if isFtypBox(bytes, at: hit - 4) { return hit - 4 }
+                from = hit + 4
+            }
+        }
+
+        return nil
+    }
+
+    /// Extracts an embedded Android Motion Photo MP4 clip from `data`, or nil if not a Motion Photo.
+    public static func extractMotionVideo(_ data: Data) -> Data? {
+        guard let offset = findMotionVideoOffset(data), data.count - offset >= minMp4Bytes else { return nil }
+        return data.subdata(in: offset..<data.count)
+    }
+
+    public static func stem(of name: String) -> String {
+        let base = (name as NSString).lastPathComponent
+        if let dot = base.lastIndex(of: "."), dot > base.startIndex {
+            return base[..<dot].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        return base.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Pairs Apple Live Photo still + companion `.MOV`/`.MP4` items uploaded together by matching lowercase filename stem.
+    public static func pairLivePhotos<T>(
+        _ items: [T],
+        nameOf: (T) -> String,
+        isImage: (T) -> Bool,
+        isVideo: (T) -> Bool,
+        sizeOf: (T) -> Int
+    ) -> [(item: T, motion: T?)] {
+        var photosByStem: [String: Int] = [:]
+        var videosByStem: [String: Int] = [:]
+        for (idx, item) in items.enumerated() {
+            let s = stem(of: nameOf(item))
+            guard !s.isEmpty else { continue }
+            if isImage(item), photosByStem[s] == nil {
+                photosByStem[s] = idx
+            } else if isVideo(item), sizeOf(item) > 0, sizeOf(item) <= maxLivePairBytes, videosByStem[s] == nil {
+                videosByStem[s] = idx
+            }
+        }
+        var consumedVideos: Set<Int> = []
+        var pairs: [Int: T] = [:]
+        for (s, photoIdx) in photosByStem {
+            if let videoIdx = videosByStem[s] {
+                pairs[photoIdx] = items[videoIdx]
+                consumedVideos.insert(videoIdx)
+            }
+        }
+        var out: [(item: T, motion: T?)] = []
+        for (idx, item) in items.enumerated() {
+            if consumedVideos.contains(idx) { continue }
+            out.append((item, pairs[idx]))
+        }
+        return out
+    }
+}

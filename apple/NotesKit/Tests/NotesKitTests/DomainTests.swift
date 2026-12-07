@@ -667,4 +667,44 @@ import Testing
         #expect(VaultPin.foundWithin("1234") == "under a minute")
         #expect(VaultPin.foundWithin("correct-horse-battery-staple") == nil)
     }
+
+    @Test func motionPhotoExtractionAndLivePhotoPairing() {
+        // Fake MP4 (>= 1024 bytes starting with 20-byte ftyp box)
+        var mp4 = Data(repeating: 0, count: 1200)
+        mp4[3] = 20
+        mp4[4] = 0x66; mp4[5] = 0x74; mp4[6] = 0x79; mp4[7] = 0x70 // "ftyp"
+
+        // 1. Google MicroVideoOffset XMP inside JPEG APP1
+        let xmp = "<x:xmpmeta GCamera:MicroVideoOffset=\"\(mp4.count)\"/>"
+        let header = Data("http://ns.adobe.com/xap/1.0/\0".utf8) + Data(xmp.utf8)
+        let segLen = header.count + 2
+        var jpeg = Data([0xFF, 0xD8, 0xFF, 0xE1, UInt8((segLen >> 8) & 0xFF), UInt8(segLen & 0xFF)])
+        jpeg.append(header)
+        jpeg.append(Data(repeating: 0xAA, count: 80))
+        jpeg.append(mp4)
+        let extracted = MotionPhoto.extractMotionVideo(jpeg)
+        #expect(extracted == mp4)
+
+        // 2. Samsung MotionPhoto_Data marker
+        let samsung = Data([0xFF, 0xD8]) + Data(repeating: 0x11, count: 80) + Data("MotionPhoto_Data".utf8) + mp4
+        #expect(MotionPhoto.extractMotionVideo(samsung) == mp4)
+
+        // 3. Ordinary JPEG without motion clip
+        let plain = Data([0xFF, 0xD8]) + Data(repeating: 0x22, count: 2000)
+        #expect(MotionPhoto.extractMotionVideo(plain) == nil)
+
+        // 4. Apple Live Photo HEIC + MOV pairing
+        struct Upload { let name: String; let img: Bool; let vid: Bool; let size: Int }
+        let items = [
+            Upload(name: "IMG_4127.HEIC", img: true, vid: false, size: 2_000_000),
+            Upload(name: "IMG_4127.MOV", img: false, vid: true, size: 3_000_000),
+            Upload(name: "clip.mp4", img: false, vid: true, size: 5_000_000),
+        ]
+        let paired = MotionPhoto.pairLivePhotos(items, nameOf: \.name, isImage: \.img, isVideo: \.vid, sizeOf: \.size)
+        #expect(paired.count == 2)
+        #expect(paired[0].item.name == "IMG_4127.HEIC")
+        #expect(paired[0].motion?.name == "IMG_4127.MOV")
+        #expect(paired[1].item.name == "clip.mp4")
+        #expect(paired[1].motion == nil)
+    }
 }

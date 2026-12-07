@@ -1110,7 +1110,20 @@ data class StagedMediaDraft(
     val isVideo: Boolean,
     val preview: android.graphics.Bitmap? = null,
     val caption: String = "",
+    val motionVideo: Pair<ByteArray, String>? = null,
 )
+
+/** Pairs Apple Live Photo still + `.MOV`/`.MP4` drafts sharing a lowercase basename. */
+fun pairStagedDrafts(drafts: List<StagedMediaDraft>): List<StagedMediaDraft> =
+    dev.notesapp.core.MotionPhoto.pairLivePhotos(
+        drafts,
+        nameOf = { it.name },
+        isImage = { !it.isVideo },
+        isVideo = { it.isVideo },
+        sizeOf = { it.data.size },
+    ).map { (item, motion) ->
+        if (motion != null) item.copy(motionVideo = motion.data to motion.mime) else item
+    }
 
 suspend fun decodePreviewBitmap(data: ByteArray): android.graphics.Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
     runCatching {
@@ -1161,7 +1174,7 @@ fun MediaSendSheet(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val added = uris.mapNotNull { readVisualUri(context, it) }
+            val added = pairStagedDrafts(uris.mapNotNull { readVisualUri(context, it) })
             if (added.isNotEmpty()) {
                 onUpdate(items + added)
                 active = items.size

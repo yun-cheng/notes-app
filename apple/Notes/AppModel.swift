@@ -132,6 +132,8 @@ final class AppModel {
     private(set) var notifyDefault: NotifyMode = .all
     /// Decoded private photo/video locations (`photo_places`), keyed by photo/video ID.
     private(set) var photoPlaces: [String: KnownPhotoPlace] = [:]
+    /// What was taken out of each of this account's photos' and videos' files before they were sealed, by attachment ID.
+    private(set) var placePatches: [String: PlacePatch] = [:]
     @ObservationIgnored private var rawPhotoPlaces: [PhotoPlaceRow] = []
 
     /// Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID.
@@ -469,6 +471,7 @@ final class AppModel {
         openStacks = []
         rawPhotoPlaces = []
         photoPlaces = [:]
+        placePatches = [:]
         photoVision = [:]
         photoVisionVectors = [:]
         visionQueryCache = [:]
@@ -580,6 +583,7 @@ final class AppModel {
         openStacks = []
         rawPhotoPlaces = []
         photoPlaces = [:]
+        placePatches = [:]
         photoVision = [:]
         photoVisionVectors = [:]
         visionQueryCache = [:]
@@ -1306,6 +1310,7 @@ extension AppModel {
     func decodePhotoPlaces() {
         let locked = lockedVaults
         var out: [String: KnownPhotoPlace] = [:]
+        var patches: [String: PlacePatch] = [:]
         for row in rawPhotoPlaces {
             if locked.contains(row.vault_id) { continue }
             if vault(row.vault_id)?.isWithheld == true { continue }
@@ -1316,11 +1321,12 @@ extension AppModel {
             } else {
                 rawText = row.data
             }
-            if let rawText, let place = PhotoPlace.parse(rawText) {
-                out[row.photo_id] = KnownPhotoPlace(vaultId: row.vault_id, mine: row.mine, place: place)
-            }
+            guard let record = rawText.flatMap(PlaceRecord.parse) else { continue }
+            if let place = record.place { out[row.photo_id] = KnownPhotoPlace(vaultId: row.vault_id, mine: row.mine, place: place) }
+            if row.mine { patches.merge(record.patches) { _, b in b } }
         }
         if out != photoPlaces { photoPlaces = out }
+        if patches != placePatches { placePatches = patches }
     }
 
     func syncPhotoPlaces() async {
@@ -1360,21 +1366,26 @@ extension AppModel {
         }
     }
 
-    func putPhotoPlace(photoId: String, vaultId: String, place: PhotoPlace) {
-        let encrypted = vault(vaultId)?.isEncrypted == true
+    /// Keeps where a photo added here was taken, with what was taken out of its files. Sealed in an encrypted space, or
+    /// as `seal` says while its encryption goes on or off.
+    func putPhotoPlace(photoId: String, vaultId: String, place: PhotoPlace?, patches: [String: PlacePatch] = [:], seal: Bool? = nil) {
+        let record = PlaceRecord(place: place, patches: patches)
+        guard !record.isEmpty else { return }
+        let encrypted = seal ?? (vault(vaultId)?.isEncrypted == true)
         let encoded: String
         if encrypted {
             guard let key = repo.keyring.key(vaultId),
-                  let sealed = try? VaultCrypto.encryptPayload(key, place.jsonString, cardId: photoId, vaultId: vaultId)
+                  let sealed = try? VaultCrypto.encryptPayload(key, record.jsonString, cardId: photoId, vaultId: vaultId)
             else { return }
             encoded = sealed
         } else {
-            encoded = place.jsonString
+            encoded = record.jsonString
         }
         let row = PhotoPlaceRow(photo_id: photoId, vault_id: vaultId, data: encoded, mine: true)
         rawPhotoPlaces.removeAll { $0.photo_id == photoId }
         rawPhotoPlaces.append(row)
-        photoPlaces[photoId] = KnownPhotoPlace(vaultId: vaultId, mine: true, place: place)
+        if let place { photoPlaces[photoId] = KnownPhotoPlace(vaultId: vaultId, mine: true, place: place) }
+        placePatches.merge(record.patches) { _, b in b }
         let repoRef = repo
         let apiClient = api
         let rawCopy = rawPhotoPlaces
@@ -1391,8 +1402,21 @@ extension AppModel {
         }
     }
 
-    func removePhotoPlace(photoId: String) {
+    /// Moves this account's place for a photo or video to its copy under another ID (`reseal`), sealed or not as the copy
+    /// is, with `patches` for what was taken out of the copy's files now.
+    func movePhotoPlace(_ id: String, to by: String, vaultId: String, patches: [String: PlacePatch], seal: Bool) {
+        guard rawPhotoPlaces.contains(where: { $0.photo_id == id && $0.mine }) else { return }
+        var moved: [String: PlacePatch] = [:]
+        for (old, new) in [(id, by), (Doc.originalId(id), Doc.originalId(by)), (Doc.motionId(id), Doc.motionId(by))] {
+            moved[new] = patches[new] ?? placePatches[old]
+        }
+        putPhotoPlace(photoId: by, vaultId: vaultId, place: photoPlaces[id]?.place, patches: moved, seal: seal)
+        removePhotoPlace(photoId: id, quiet: true)
+    }
+
+    func removePhotoPlace(photoId: String, quiet: Bool = false) {
         let existing = photoPlaces[photoId]
+        for id in [photoId, Doc.originalId(photoId), Doc.motionId(photoId)] { placePatches.removeValue(forKey: id) }
         rawPhotoPlaces.removeAll { $0.photo_id == photoId }
         photoPlaces.removeValue(forKey: photoId)
         let repoRef = repo
@@ -1410,7 +1434,7 @@ extension AppModel {
                 try? await repoRef.setMeta("photoPlacesPending", pending)
             }
         }
-        say("Location removed")
+        if !quiet { say("Location removed") }
     }
 
     // MARK: Photo vision

@@ -87,9 +87,14 @@ final class Attachments {
     /// The photo's or file's own bytes: opened with its vault's key when sealed. Nil while that key isn't open.
     func data(_ id: String, model: AppModel) async -> Data? {
         guard let stored = await stored(id, api: model.api) else { return nil }
-        guard let vault = AttachmentSeal.sealedVault(stored) else { return stored }
+        // Where it was taken, put back for whoever added it.
+        let patch = model.placePatches[id]
+        guard let vault = AttachmentSeal.sealedVault(stored) else { return patch.map { PlaceStrip.restore(stored, $0) } ?? stored }
         guard let key = model.repo.keyring.key(vault) else { return nil }
-        return await Task.detached { AttachmentSeal.open(stored, id: id, key: key)?.data }.value
+        return await Task.detached {
+            guard let data = AttachmentSeal.open(stored, id: id, key: key)?.data else { return nil }
+            return patch.map { PlaceStrip.restore(data, $0) } ?? data
+        }.value
     }
 
     private let thumbs = NSCache<NSString, PlatformImage>()
@@ -309,12 +314,13 @@ final class Attachments {
     }
 
     enum AddError: LocalizedError {
-        case notAPicture, tooBig(String), locked
+        case notAPicture, tooBig(String), locked, placeStays
         var errorDescription: String? {
             switch self {
             case .notAPicture: "That isn't a picture this app can read."
             case .tooBig(let s): s
             case .locked: "Open the space first."
+            case .placeStays: "This photo says where it was taken, and that couldn’t be taken out of it, so it wasn’t added."
             }
         }
     }
@@ -330,7 +336,9 @@ final class Attachments {
 
     /// Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB,
     /// and any embedded Android Motion Photo MP4 or paired Apple Live Photo clip under `Doc.motionId(id)`).
-    /// Returns the photo node with EXIF `taken`, `camera`, `original`, and `motion` attributes.
+    /// Returns the photo node with EXIF `taken`, `camera`, `original`, and `motion` attributes. Where it was taken is taken
+    /// out of a photo kept as it is, and, sealed for a space that doesn't share it, of its original and clip (`PlaceStrip`);
+    /// `onPatch` gets what was taken out of the photo itself when the ID was given, as its place is then the caller's.
     func addPhoto(
         _ raw: Data,
         vaultId: String,
@@ -339,14 +347,24 @@ final class Attachments {
         seal: Bool? = nil,
         fileName: String? = nil,
         keepOriginal: Bool = true,
-        motionVideo: (data: Data, mime: String)? = nil
+        motionVideo: (data: Data, mime: String)? = nil,
+        onPatch: ((PlacePatch) -> Void)? = nil
     ) async throws -> JSONValue {
         let needMotionExtract = given == nil && motionVideo == nil
         let (photo, meta, embeddedMotion) = await Task.detached(operation: {
             (Self.prepare(raw), Self.extractPhotoMeta(raw), needMotionExtract ? MotionPhoto.extractMotionVideo(raw) : nil)
         }).value
-        guard let photo else { throw AddError.notAPicture }
+        guard var photo else { throw AddError.notAPicture }
+        let asIs = raw == photo.data
+        let hides = hidesPlaces(vaultId, model: model, seal: seal)
+        var patches: [String: PlacePatch] = [:]
         let id = given ?? UUID().uuidString.lowercased()
+        if asIs {
+            guard let clean = await Task.detached(operation: { PlaceStrip.photo(raw) }).value else { throw AddError.placeStays }
+            photo.data = clean.data
+            patches[id] = clean.patch
+            onPatch?(clean.patch)
+        }
         try await keep(id, photo.data, vaultId: vaultId, model: model, seal: seal, pending: Pending(id: id, vaultId: vaultId, mime: photo.mime, sealed: false, width: photo.width, height: photo.height))
 
         var attrs: [String: JSONValue] = ["id": .string(id)]
@@ -356,18 +374,20 @@ final class Attachments {
         }
         if let taken = meta.taken { attrs["taken"] = .string(taken) }
         if let cam = meta.camera { attrs["camera"] = Self.cameraJSON(cam) }
-        if given == nil, let place = meta.place {
-            model.putPhotoPlace(photoId: id, vaultId: vaultId, place: place)
-        }
         if given == nil {
             model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: photo.data)
         }
 
-        if keepOriginal && given == nil && raw.count <= Self.maxOriginalBytes && raw != photo.data {
+        // One whose place can't be taken out isn't kept: the photo shown is.
+        let original: (data: Data, patch: PlacePatch)? =
+            if !keepOriginal || given != nil || raw.count > Self.maxOriginalBytes || asIs { nil }
+            else if hides { await Task.detached { PlaceStrip.photo(raw, strict: true) }.value }
+            else { (raw, []) }
+        if let original {
             let origId = Doc.originalId(id)
             let origName = fileName?.isEmpty == false ? fileName! : "Photo.\(meta.origExt)"
-            try? await keep(
-                origId, raw, vaultId: vaultId, model: model, seal: seal,
+            let kept: Void? = try? await keep(
+                origId, original.data, vaultId: vaultId, model: model, seal: seal,
                 pending: Pending(
                     id: origId, vaultId: vaultId, mime: meta.origMime, sealed: false, fileName: origName,
                     width: meta.origWidth.map(Double.init), height: meta.origHeight.map(Double.init),
@@ -382,7 +402,10 @@ final class Attachments {
             ]
             if let ow = meta.origWidth { origObj["width"] = .int(Int64(ow)) }
             if let oh = meta.origHeight { origObj["height"] = .int(Int64(oh)) }
-            attrs["original"] = .object(origObj)
+            if kept != nil {
+                attrs["original"] = .object(origObj)
+                patches[origId] = original.patch
+            }
         }
 
         let motionSource: (data: Data, mime: String)? = motionVideo ?? embeddedMotion.map { ($0, "video/mp4") }
@@ -390,8 +413,9 @@ final class Attachments {
             let mId = Doc.motionId(id)
             let ext = m.mime == "video/quicktime" ? "mov" : "mp4"
             let dur = await Self.videoDuration(m.data, ext: ext)
-            try? await keep(
-                mId, m.data, vaultId: vaultId, model: model, seal: seal,
+            let clip: (data: Data, patch: PlacePatch) = hides ? await Task.detached { PlaceStrip.video(m.data) }.value ?? (m.data, []) : (m.data, [])
+            let kept: Void? = try? await keep(
+                mId, clip.data, vaultId: vaultId, model: model, seal: seal,
                 pending: Pending(
                     id: mId, vaultId: vaultId, mime: m.mime, sealed: false, fileName: "motion.\(ext)",
                     duration: dur, dropAfterUpload: true
@@ -403,9 +427,20 @@ final class Attachments {
                 "size": .int(Int64(m.data.count)),
             ]
             if let dur { mObj["duration"] = .double(dur) }
-            attrs["motion"] = .object(mObj)
+            if kept != nil {
+                attrs["motion"] = .object(mObj)
+                patches[mId] = clip.patch
+            }
         }
+        if given == nil { model.putPhotoPlace(photoId: id, vaultId: vaultId, place: meta.place, patches: patches) }
         return ["type": "photo", "attrs": .object(attrs)]
+    }
+
+    /// Whether what's sealed for the space has where it was taken taken out first: everyone in it gets the same file, so
+    /// unless it shares photo locations.
+    func hidesPlaces(_ vaultId: String, model: AppModel, seal: Bool? = nil) -> Bool {
+        let vault = model.vault(vaultId)
+        return (seal ?? (vault?.isEncrypted == true)) && vault?.chat?.sharePlaces != true
     }
 
     /// Keeps a raw attachment copy under an explicit ID (used for re-sealing originals/motion/edited renders).
@@ -467,13 +502,12 @@ final class Attachments {
         if let h = facts.height { extra["height"] = .double(h) }
         if let taken = facts.taken { extra["taken"] = .string(taken) }
         if let cam = facts.camera { extra["camera"] = Self.cameraJSON(cam) }
-        if let place = facts.place {
-            model.putPhotoPlace(photoId: id, vaultId: vaultId, place: place)
-        }
+        let video: (data: Data, patch: PlacePatch) = hidesPlaces(vaultId, model: model) ? await Task.detached { PlaceStrip.video(data) }.value ?? (data, []) : (data, [])
+        model.putPhotoPlace(photoId: id, vaultId: vaultId, place: facts.place, patches: [id: video.patch])
         if let poster = facts.poster {
             model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: poster)
         }
-        return try await addFile(data, name: name, mime: mime, vaultId: vaultId, model: model, duration: facts.duration, extra: extra, id: id)
+        return try await addFile(video.data, name: name, mime: mime, vaultId: vaultId, model: model, duration: facts.duration, extra: extra, id: id)
     }
 
     func addFile(_ data: Data, name: String, mime: String, vaultId: String, model: AppModel, duration: Double? = nil, extra: [String: JSONValue] = [:], id given: String? = nil, seal: Bool? = nil) async throws -> JSONValue {
@@ -483,6 +517,12 @@ final class Attachments {
             throw AddError.tooBig("\(name) is \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)). \(video ? "Videos" : "Files") can be up to \(ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file)).")
         }
         let id = given ?? UUID().uuidString.lowercased()
+        var data = data
+        // A video attached as a file says where it was shot too.
+        if given == nil, video, hidesPlaces(vaultId, model: model, seal: seal), let clean = await Task.detached(operation: { [data] in PlaceStrip.video(data) }).value {
+            data = clean.data
+            model.putPhotoPlace(photoId: id, vaultId: vaultId, place: nil, patches: [id: clean.patch])
+        }
         try await keep(id, data, vaultId: vaultId, model: model, seal: seal, pending: Pending(id: id, vaultId: vaultId, mime: mime, sealed: false, fileName: name, duration: duration))
         return Doc.fileNode(id: id, name: name, mime: mime, size: Int64(data.count), duration: duration, extra: extra)
     }

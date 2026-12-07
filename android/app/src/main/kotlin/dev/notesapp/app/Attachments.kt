@@ -115,9 +115,11 @@ object Attachments {
     /** The photo's or file's own bytes: opened with its vault's key when sealed. Null while that key isn't open. */
     suspend fun data(id: String, model: AppModel): ByteArray? {
         val stored = stored(id, model.api) ?: return null
-        val vault = AttachmentSeal.sealedVault(stored) ?: return stored
+        // Where it was taken, put back for whoever added it.
+        val patch = model.placePatches[id].orEmpty()
+        val vault = AttachmentSeal.sealedVault(stored) ?: return dev.notesapp.core.PlaceStrip.restore(stored, patch)
         val key = model.repo.keyring.key(vault) ?: return null
-        return withContext(Dispatchers.Default) { AttachmentSeal.open(stored, id, key)?.first }
+        return withContext(Dispatchers.Default) { AttachmentSeal.open(stored, id, key)?.first?.let { dev.notesapp.core.PlaceStrip.restore(it, patch) } }
     }
 
     /** The bytes in a file of their own, with the name given, for a player or for opening in another app. */
@@ -370,7 +372,9 @@ object Attachments {
     /**
      * Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB,
      * and any embedded Android Motion Photo MP4 or paired Apple Live Photo clip under `PhotoMeta.motionId(id)`).
-     * Returns the photo node with EXIF `taken`, `camera`, `original`, and `motion` attributes.
+     * Returns the photo node with EXIF `taken`, `camera`, `original`, and `motion` attributes. Where it was taken is taken
+     * out of a photo kept as it is, and, sealed for a space that doesn't share it, of its original and clip (`PlaceStrip`);
+     * `onPatch` gets what was taken out of the photo itself when the ID was given, as its place is then the caller's.
      */
     suspend fun addPhoto(
         raw: ByteArray,
@@ -381,13 +385,24 @@ object Attachments {
         fileName: String? = null,
         keepOriginal: Boolean = true,
         motionVideo: Pair<ByteArray, String>? = null,
+        onPatch: (dev.notesapp.core.PlacePatch) -> Unit = {},
     ): JsonElement {
         val needMotionExtract = given == null && motionVideo == null
-        val (photo, meta, embeddedMotion) = withContext(Dispatchers.Default) {
+        val (prepared, meta, embeddedMotion) = withContext(Dispatchers.Default) {
             Triple(prepare(raw), extractPhotoMeta(raw, fileName), if (needMotionExtract) dev.notesapp.core.MotionPhoto.extractMotionVideo(raw) else null)
         }
-        if (photo == null) throw AddError("That isn't a picture this app can read.")
+        if (prepared == null) throw AddError("That isn't a picture this app can read.")
         val id = given ?: newId()
+        val asIs = raw.contentEquals(prepared.data)
+        val hides = hidesPlaces(vaultId, model, seal)
+        val patches = mutableMapOf<String, dev.notesapp.core.PlacePatch>()
+        val photo = if (!asIs) prepared else {
+            val clean = withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(raw) }
+                ?: throw AddError("This photo says where it was taken, and that couldn’t be taken out of it, so it wasn’t added.")
+            patches[id] = clean.patch
+            onPatch(clean.patch)
+            prepared.copy(data = clean.data)
+        }
         keep(id, photo.data, vaultId, model, seal, Pending(id, vaultId, photo.mime, width = photo.width, height = photo.height))
 
         val attrs = mutableMapOf<String, JsonElement>("id" to j(id))
@@ -397,17 +412,20 @@ object Attachments {
         }
         meta.taken?.let { attrs["taken"] = j(it) }
         meta.camera?.let { attrs["camera"] = cameraJson(it) }
-        if (given == null) {
-            meta.place?.let { model.putPhotoPlace(id, vaultId, it) }
-            model.enqueuePhotoVision(id, vaultId, photo.data)
-        }
+        if (given == null) model.enqueuePhotoVision(id, vaultId, photo.data)
 
-        if (keepOriginal && given == null && raw.size <= MAX_ORIGINAL_BYTES && !raw.contentEquals(photo.data)) {
+        // One whose place can't be taken out isn't kept: the photo shown is.
+        val original = when {
+            !keepOriginal || given != null || raw.size > MAX_ORIGINAL_BYTES || asIs -> null
+            hides -> withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(raw, strict = true) }
+            else -> dev.notesapp.core.PlaceStrip.Clean(raw, emptyList())
+        }
+        if (original != null) {
             val origId = dev.notesapp.core.PhotoMeta.originalId(id)
             val origName = fileName?.takeIf { it.isNotBlank() } ?: "Photo.${meta.origExt}"
-            runCatching {
+            val kept = runCatching {
                 keep(
-                    origId, raw, vaultId, model, seal,
+                    origId, original.data, vaultId, model, seal,
                     Pending(
                         origId, vaultId, meta.origMime, fileName = origName,
                         width = meta.origWidth?.toDouble(), height = meta.origHeight?.toDouble(),
@@ -423,7 +441,10 @@ object Attachments {
             )
             meta.origWidth?.let { origObj["width"] = j(it) }
             meta.origHeight?.let { origObj["height"] = j(it) }
-            attrs["original"] = JsonObject(origObj)
+            if (kept.isSuccess) {
+                attrs["original"] = JsonObject(origObj)
+                patches[origId] = original.patch
+            }
         }
 
         val motionSource: Pair<ByteArray, String>? = motionVideo ?: embeddedMotion?.let { it to "video/mp4" }
@@ -432,9 +453,10 @@ object Attachments {
             val mId = dev.notesapp.core.PhotoMeta.motionId(id)
             val ext = if (mMime == "video/quicktime") "mov" else "mp4"
             val dur = videoDuration(mBytes)
-            runCatching {
+            val clip = withoutPlace(mBytes, hides)
+            val kept = runCatching {
                 keep(
-                    mId, mBytes, vaultId, model, seal,
+                    mId, clip.data, vaultId, model, seal,
                     Pending(
                         mId, vaultId, mMime, fileName = "motion.$ext",
                         duration = dur, dropAfterUpload = true,
@@ -447,10 +469,27 @@ object Attachments {
                 "size" to j(mBytes.size.toLong()),
             )
             dur?.let { mObj["duration"] = j(it) }
-            attrs["motion"] = JsonObject(mObj)
+            if (kept.isSuccess) {
+                attrs["motion"] = JsonObject(mObj)
+                patches[mId] = clip.patch
+            }
         }
+        if (given == null) model.putPhotoPlace(id, vaultId, meta.place, patches)
         return jobj("type" to j("photo"), "attrs" to JsonObject(attrs))
     }
+
+    /**
+     * Whether what's sealed for the space has where it was taken taken out first: everyone in it gets the same file, so
+     * unless it shares photo locations.
+     */
+    fun hidesPlaces(vaultId: String, model: AppModel, seal: Boolean? = null): Boolean {
+        val vault = model.vault(vaultId)
+        return (seal ?: (vault?.isEncrypted == true)) && vault?.chat?.sharePlaces != true
+    }
+
+    /** A video or clip without where it was shot, when `hides`. */
+    suspend fun withoutPlace(video: ByteArray, hides: Boolean): dev.notesapp.core.PlaceStrip.Clean =
+        (if (hides) withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.video(video) } else null) ?: dev.notesapp.core.PlaceStrip.Clean(video, emptyList())
 
     /** Keeps a raw attachment copy under an explicit ID (used for re-sealing originals/motion/edited renders). */
     suspend fun keepRawAttachment(
@@ -522,9 +561,10 @@ object Attachments {
         facts.width?.let { extra = extra.with("width", j(it)) }
         facts.height?.let { extra = extra.with("height", j(it)) }
         facts.taken?.let { extra = extra.with("taken", j(it)) }
-        facts.place?.let { model.putPhotoPlace(id, vaultId, it) }
+        val video = withoutPlace(data, hidesPlaces(vaultId, model))
+        model.putPhotoPlace(id, vaultId, facts.place, mapOf(id to video.patch))
         facts.poster?.let { model.enqueuePhotoVision(id, vaultId, it) }
-        return addFile(data, name, mime, vaultId, model, facts.duration, extra, id)
+        return addFile(video.data, name, mime, vaultId, model, facts.duration, extra, id)
     }
 
     /** Keeps a file (a video, a sound, a PDF, anything) and queues its upload. Returns the file node. */
@@ -533,6 +573,8 @@ object Attachments {
         val limit = if (video) MAX_VIDEO_BYTES else MAX_FILE_BYTES
         if (data.size > limit) throw AddError("$name is ${size(data.size.toLong())}. ${if (video) "Videos" else "Files"} can be up to ${size(limit.toLong())}.")
         val id = given ?: newId()
+        // A video attached as a file says where it was shot too: taken out of `data` in place.
+        if (given == null && video) model.putPhotoPlace(id, vaultId, null, mapOf(id to withoutPlace(data, hidesPlaces(vaultId, model, seal)).patch))
         keep(id, data, vaultId, model, seal, Pending(id, vaultId, mime, fileName = name, duration = duration))
         return Doc.fileNode(id, name, mime, data.size.toLong(), duration = duration, extra = extra)
     }

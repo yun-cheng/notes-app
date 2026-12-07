@@ -153,12 +153,16 @@ struct VaultEncryption {
         guard !held.isEmpty else { return 0 }
         let stored = Dictionary((try? await api.attachments())?.map { ($0.id, $0) } ?? []) { a, _ in a }
         var renamed: [String: String?] = [:]
+        let hides = Attachments.shared.hidesPlaces(vaultId, model: model, seal: seal)
+        // What was taken out of the copies' files, by their IDs, for whoever added them.
+        var patches: [String: PlacePatch] = [:]
         var failed = 0
         for (id, file) in held {
             guard let there = stored[id] else { continue }
             let wrong = seal ? !there.isSealed || there.vault_id != vaultId : there.isSealed
             guard wrong else { continue }
-            guard let by = await copy(id, vaultId: vaultId, file: file, seal: seal) else {
+            let by = UUID().uuidString.lowercased()
+            guard await copy(id, vaultId: vaultId, file: file, seal: seal, as: by, hides: hides, onPatch: { patches[by] = $0 }) != nil else {
                 failed += 1
                 continue
             }
@@ -167,16 +171,20 @@ struct VaultEncryption {
             if file == nil, let facts = photoFactsById[id] {
                 if let orig = facts.original, let origData = await Attachments.shared.data(orig.id, model: model) {
                     let newOrigId = Doc.originalId(by)
-                    if (try? await Attachments.shared.keepRawAttachment(origData, id: newOrigId, name: orig.name, mime: orig.mime, vaultId: vaultId, model: model, seal: seal, dropAfterUpload: true)) != nil {
+                    let clean: (data: Data, patch: PlacePatch)? = hides ? await Task.detached { PlaceStrip.photo(origData, strict: true) }.value : (origData, [])
+                    if let clean, (try? await Attachments.shared.keepRawAttachment(clean.data, id: newOrigId, name: orig.name, mime: orig.mime, vaultId: vaultId, model: model, seal: seal, dropAfterUpload: true)) != nil {
                         renamed[orig.id] = newOrigId
+                        patches[newOrigId] = clean.patch
                     } else {
                         renamed[orig.id] = .some(nil)
                     }
                 }
                 if let motion = facts.motion, let motionData = await Attachments.shared.data(motion.id, model: model) {
                     let newMotionId = Doc.motionId(by)
-                    if (try? await Attachments.shared.keepRawAttachment(motionData, id: newMotionId, name: "live.mp4", mime: motion.mime, vaultId: vaultId, model: model, seal: seal)) != nil {
+                    let clean: (data: Data, patch: PlacePatch) = hides ? await Task.detached { PlaceStrip.video(motionData) }.value ?? (motionData, []) : (motionData, [])
+                    if (try? await Attachments.shared.keepRawAttachment(clean.data, id: newMotionId, name: "live.mp4", mime: motion.mime, vaultId: vaultId, model: model, seal: seal)) != nil {
                         renamed[motion.id] = newMotionId
+                        patches[newMotionId] = clean.patch
                     } else {
                         renamed[motion.id] = .some(nil)
                     }
@@ -200,6 +208,7 @@ struct VaultEncryption {
                 if pages != c.morePages { c.morePages = pages }
             }
         }
+        for id in held.keys { if let by = renamed[id] ?? nil { model.movePhotoPlace(id, to: by, vaultId: vaultId, patches: patches, seal: seal) } }
         // The old ones go once their copies are up. One whose copy is still waiting stays on the server until then;
         // no entry holds it any more, so the attachment sweep sends it to the Trash later.
         await Attachments.shared.upload(model: model)
@@ -213,14 +222,18 @@ struct VaultEncryption {
 
     /// One photo or file copied under a new ID, sealed or opened as `seal` says (not as the vault is now: while
     /// encryption goes off, the vault is still encrypted), and queued to upload.
-    private func copy(_ id: String, vaultId: String, file: Doc.FileInfo?, seal: Bool, as newId: String? = nil) async -> String? {
-        guard let data = await Attachments.shared.data(id, model: model) else { return nil }
+    private func copy(_ id: String, vaultId: String, file: Doc.FileInfo?, seal: Bool, as newId: String, hides: Bool = false, onPatch: ((PlacePatch) -> Void)? = nil) async -> String? {
+        guard var data = await Attachments.shared.data(id, model: model) else { return nil }
         do {
             let node: JSONValue
             if let file {
+                if hides, file.mime?.hasPrefix("video/") == true, let clean = await Task.detached(operation: { [data] in PlaceStrip.video(data) }).value {
+                    data = clean.data
+                    onPatch?(clean.patch)
+                }
                 node = try await Attachments.shared.addFile(data, name: file.name, mime: file.mime ?? "application/octet-stream", vaultId: vaultId, model: model, duration: file.duration, id: newId, seal: seal)
             } else {
-                node = try await Attachments.shared.addPhoto(data, vaultId: vaultId, model: model, id: newId, seal: seal, keepOriginal: false)
+                node = try await Attachments.shared.addPhoto(data, vaultId: vaultId, model: model, id: newId, seal: seal, keepOriginal: false, onPatch: onPatch)
             }
             return node["attrs"]?["id"]?.stringValue
         } catch {

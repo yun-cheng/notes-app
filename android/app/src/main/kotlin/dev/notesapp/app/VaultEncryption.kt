@@ -199,32 +199,37 @@ class VaultEncryption(private val model: AppModel) {
         if (held.isEmpty()) return 0
         val stored = runCatching { api.attachments() }.getOrDefault(emptyList()).associateBy { it.id }
         val renamed = mutableMapOf<String, String?>()
+        val hides = Attachments.hidesPlaces(vaultId, model, seal)
+        // What was taken out of the copies' files, by their IDs, for whoever added them.
+        val patches = mutableMapOf<String, dev.notesapp.core.PlacePatch>()
         var failed = 0
         for ((id, file) in held) {
             val there = stored[id] ?: continue
             val wrong = if (seal) !there.isSealed || there.vault_id != vaultId else there.isSealed
             if (!wrong) continue
-            val by = copy(id, vaultId, file, seal)
-            if (by == null) { failed++; continue }
+            val by = java.util.UUID.randomUUID().toString().lowercase()
+            if (copy(id, vaultId, file, seal, by, hides) { patches[by] = it } == null) { failed++; continue }
             renamed[id] = by
             file?.poster?.let { renamed[it] = copy(it, vaultId, null, seal, Doc.posterId(by)) }
             if (file == null) {
                 val facts = photoFactsById[id]
                 facts?.original?.let { orig ->
-                    val origData = Attachments.data(orig.id, model)
+                    val clean = Attachments.data(orig.id, model)?.let { d ->
+                        if (hides) withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(d, strict = true) } else dev.notesapp.core.PlaceStrip.Clean(d, emptyList())
+                    }
                     val newOrigId = dev.notesapp.core.PhotoMeta.originalId(by)
-                    renamed[orig.id] = if (origData != null && runCatching {
-                            Attachments.keepRawAttachment(origData, newOrigId, orig.name, orig.mime, vaultId, model, seal, dropAfterUpload = true)
+                    renamed[orig.id] = if (clean != null && runCatching {
+                            Attachments.keepRawAttachment(clean.data, newOrigId, orig.name, orig.mime, vaultId, model, seal, dropAfterUpload = true)
                         }.isSuccess
-                    ) newOrigId else null
+                    ) newOrigId.also { patches[it] = clean.patch } else null
                 }
                 facts?.motion?.let { motion ->
-                    val motData = Attachments.data(motion.id, model)
+                    val clean = Attachments.data(motion.id, model)?.let { Attachments.withoutPlace(it, hides) }
                     val newMotId = dev.notesapp.core.PhotoMeta.motionId(by)
-                    renamed[motion.id] = if (motData != null && runCatching {
-                            Attachments.keepRawAttachment(motData, newMotId, "live.mp4", motion.mime, vaultId, model, seal)
+                    renamed[motion.id] = if (clean != null && runCatching {
+                            Attachments.keepRawAttachment(clean.data, newMotId, "live.mp4", motion.mime, vaultId, model, seal)
                         }.isSuccess
-                    ) newMotId else null
+                    ) newMotId.also { patches[it] = clean.patch } else null
                 }
                 facts?.edited?.let { edId ->
                     val edData = Attachments.data(edId, model)
@@ -242,6 +247,7 @@ class VaultEncryption(private val model: AppModel) {
             val next = c.withContent(withCopies(c.content, renamed))
             if (pages != c.morePages) next.withMorePages(pages) else next
         }
+        for (id in held.keys) renamed[id]?.let { model.movePhotoPlace(id, it, vaultId, patches, seal) }
         // The old ones go once their copies are up. One whose copy still waits stays on the server; no entry holds it
         // any more, so the attachment sweep sends it to the Trash later.
         Attachments.upload(model)
@@ -257,11 +263,13 @@ class VaultEncryption(private val model: AppModel) {
      * One photo or file copied under a new ID, sealed or opened as `seal` says (not as the vault is now: while encryption
      * goes off, the vault is still encrypted), and queued to upload.
      */
-    private suspend fun copy(id: String, vaultId: String, file: Doc.FileInfo?, seal: Boolean, newId: String? = null): String? {
+    private suspend fun copy(id: String, vaultId: String, file: Doc.FileInfo?, seal: Boolean, newId: String, hides: Boolean = false, onPatch: (dev.notesapp.core.PlacePatch) -> Unit = {}): String? {
         val data = Attachments.data(id, model) ?: return null
         return runCatching {
+            // A video's is taken out in place.
+            if (file?.mime?.startsWith("video/") == true) onPatch(Attachments.withoutPlace(data, hides).patch)
             val node = if (file != null) Attachments.addFile(data, file.name, file.mime ?: "application/octet-stream", vaultId, model, file.duration, given = newId, seal = seal)
-            else Attachments.addPhoto(data, vaultId, model, newId, seal, keepOriginal = false)
+            else Attachments.addPhoto(data, vaultId, model, newId, seal, keepOriginal = false, onPatch = onPatch)
             node["attrs"]["id"].str
         }.getOrNull()
     }

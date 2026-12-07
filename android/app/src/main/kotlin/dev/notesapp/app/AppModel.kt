@@ -204,6 +204,8 @@ class AppModel(private val context: Context, val site: String) {
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
     /** Decoded private photo/video locations (`photo_places`), keyed by photo/video ID. */
     var photoPlaces by mutableStateOf<Map<String, dev.notesapp.core.KnownPhotoPlace>>(emptyMap()); private set
+    /** What was taken out of each of this account's photos' and videos' files before they were sealed, by attachment ID. */
+    var placePatches: Map<String, dev.notesapp.core.PlacePatch> = emptyMap(); private set
     private var rawPhotoPlaces: List<dev.notesapp.core.PhotoPlaceRow> = emptyList()
 
     /** Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID. */
@@ -518,6 +520,7 @@ class AppModel(private val context: Context, val site: String) {
         openStacks = emptySet()
         rawPhotoPlaces = emptyList()
         photoPlaces = emptyMap()
+        placePatches = emptyMap()
         photoVision = emptyMap()
         photoVisionVectors = emptyMap()
         visionQueryCache.clear()
@@ -639,6 +642,7 @@ class AppModel(private val context: Context, val site: String) {
         openStacks = emptySet()
         rawPhotoPlaces = emptyList()
         photoPlaces = emptyMap()
+        placePatches = emptyMap()
         photoVision = emptyMap()
         photoVisionVectors = emptyMap()
         visionQueryCache.clear()
@@ -1254,6 +1258,7 @@ class AppModel(private val context: Context, val site: String) {
     fun decodePhotoPlaces() {
         val locked = lockedVaults
         val out = mutableMapOf<String, dev.notesapp.core.KnownPhotoPlace>()
+        val patches = mutableMapOf<String, dev.notesapp.core.PlacePatch>()
         for (row in rawPhotoPlaces) {
             if (row.vault_id in locked) continue
             if (vault(row.vault_id)?.isWithheld == true) continue
@@ -1263,11 +1268,11 @@ class AppModel(private val context: Context, val site: String) {
             } else {
                 row.data
             }
-            val parsed = text?.let { dev.notesapp.core.PhotoPlace.parse(it) }
-            if (parsed != null) {
-                out[row.photo_id] = dev.notesapp.core.KnownPhotoPlace(row.vault_id, row.mine, parsed)
-            }
+            val record = text?.let { dev.notesapp.core.PlaceRecord.parse(it) } ?: continue
+            record.place?.let { out[row.photo_id] = dev.notesapp.core.KnownPhotoPlace(row.vault_id, row.mine, it) }
+            if (row.mine) patches += record.patches
         }
+        placePatches = patches
         if (out != photoPlaces) photoPlaces = out
     }
 
@@ -1303,17 +1308,24 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
-    fun putPhotoPlace(photoId: String, vaultId: String, place: dev.notesapp.core.PhotoPlace) {
-        val encrypted = vault(vaultId)?.isEncrypted == true
+    /**
+     * Keeps where a photo added here was taken, with what was taken out of its files. Sealed in an encrypted space, or as
+     * `seal` says while its encryption goes on or off.
+     */
+    fun putPhotoPlace(photoId: String, vaultId: String, place: dev.notesapp.core.PhotoPlace?, patches: Map<String, dev.notesapp.core.PlacePatch> = emptyMap(), seal: Boolean? = null) {
+        val record = dev.notesapp.core.PlaceRecord(place, patches)
+        if (record.isEmpty) return
+        val encrypted = seal ?: (vault(vaultId)?.isEncrypted == true)
         val encoded = if (encrypted) {
             val key = repo.keyring.key(vaultId) ?: return
-            dev.notesapp.core.VaultCrypto.encryptPayload(key, place.jsonString, photoId, vaultId)
+            dev.notesapp.core.VaultCrypto.encryptPayload(key, record.jsonString, photoId, vaultId)
         } else {
-            place.jsonString
+            record.jsonString
         }
         val row = dev.notesapp.core.PhotoPlaceRow(photoId, vaultId, encoded, true)
         rawPhotoPlaces = rawPhotoPlaces.filterNot { it.photo_id == photoId } + row
-        photoPlaces = photoPlaces + (photoId to dev.notesapp.core.KnownPhotoPlace(vaultId, true, place))
+        if (place != null) photoPlaces = photoPlaces + (photoId to dev.notesapp.core.KnownPhotoPlace(vaultId, true, place))
+        placePatches = placePatches + patches.filterValues { it.isNotEmpty() }
         val repoRef = repo
         val apiClient = api
         val rawCopy = rawPhotoPlaces
@@ -1329,8 +1341,23 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
-    fun removePhotoPlace(photoId: String) {
+    /** A photo's attachments: itself, its original and its clip. */
+    private fun placeFiles(id: String) = listOf(id, dev.notesapp.core.PhotoMeta.originalId(id), dev.notesapp.core.PhotoMeta.motionId(id))
+
+    /**
+     * Moves this account's place for a photo or video to its copy under another ID (`reseal`), sealed or not as the copy
+     * is, with `patches` for what was taken out of the copy's files now.
+     */
+    fun movePhotoPlace(id: String, by: String, vaultId: String, patches: Map<String, dev.notesapp.core.PlacePatch>, seal: Boolean) {
+        if (rawPhotoPlaces.none { it.photo_id == id && it.mine }) return
+        val moved = placeFiles(id).zip(placeFiles(by)).mapNotNull { (old, new) -> (patches[new] ?: placePatches[old])?.let { new to it } }.toMap()
+        putPhotoPlace(by, vaultId, photoPlaces[id]?.place, moved, seal)
+        removePhotoPlace(id, quiet = true)
+    }
+
+    fun removePhotoPlace(photoId: String, quiet: Boolean = false) {
         val existing = photoPlaces[photoId]
+        placePatches = placePatches - placeFiles(photoId).toSet()
         rawPhotoPlaces = rawPhotoPlaces.filterNot { it.photo_id == photoId }
         photoPlaces = photoPlaces - photoId
         val repoRef = repo
@@ -1347,7 +1374,7 @@ class AppModel(private val context: Context, val site: String) {
                 runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, next)) }
             }
         }
-        say("Location removed")
+        if (!quiet) say("Location removed")
     }
 
     // Photo vision

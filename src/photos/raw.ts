@@ -31,6 +31,14 @@ export const RAW_ACCEPT = Object.keys(RAW_MIME_BY_EXT)
   .map((ext) => `.${ext}`)
   .join(',');
 
+/** Whether this is a web browser on Android, where Android strips EXIF GPS from media handed to browsers. */
+export function isAndroidBrowser(userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : ''): boolean {
+  return /Android/i.test(userAgent);
+}
+
+/** Notice shown on Android web when uploaded photos/videos arrive without EXIF GPS location. */
+export const ANDROID_LOCATION_NOTE = 'Android removes photo locations from browser uploads. You can add a location in photo Details (ⓘ).';
+
 /**
  * File-picker `accept` attribute for "Photo or video" inputs:
  * - On mobile (iOS, iPadOS, Android), strictly `image/*,video/*` so browsers open the native Photo Library / Photo

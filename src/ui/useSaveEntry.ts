@@ -54,6 +54,17 @@ export function journalDefaults(filter: StreamFilter, today: string): SaveOption
   return { due: filter.status === 'today' ? today : undefined, waiting: filter.status === 'waiting' || undefined, tagId: filter.tagId, vaultId: filter.vaultId, date, template: filter.template };
 }
 
+/**
+ * Whether an entry written here should automatically receive the device's current GPS when "Add location to new
+ * entries" is on. Pure photo and video uploads carry their own place (from EXIF/video metadata) and are often older
+ * camera shots uploaded from elsewhere, so they skip auto-location unless the user explicitly attached one via
+ * `+ → Current location` (`opts.location`).
+ */
+export function wantsAutoLocation(entry: Pick<Entry, 'media'>, writtenHere: boolean | undefined, wantedInVault: boolean): boolean {
+  if (writtenHere === false || !wantedInVault) return false;
+  return entry.media !== 'photo' && entry.media !== 'video';
+}
+
 /** The moment `date` shows the clock's time, so entries written for another day keep the order they're written in. */
 function onDay(date: string, now = new Date()): number {
   const day = parseDateKey(date);
@@ -87,8 +98,8 @@ export function useSaveEntries() {
     const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));
     if (lockedIn) return { saved: 0, ids: [], unlock: lockedIn };
     // Where they're written, for the spaces with Add location on: asked for before the writes, which go together as
-    // one action, and only when one of them wants it.
-    const wants = (entry: Entry) => opts.writtenHere !== false && placeWanted(vaultOf(entry));
+    // one action, and only when one of them wants it (skipping pure photo/video uploads, which keep their own place).
+    const wants = (entry: Entry) => wantsAutoLocation(entry, opts.writtenHere, placeWanted(vaultOf(entry)));
     const found = !opts.location && entries.some(wants) ? await placeForNewEntry() : undefined;
     const placeOf = (entry: Entry) => opts.location ?? (wants(entry) ? found : undefined);
 

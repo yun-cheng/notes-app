@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { journalDefaults } from './useSaveEntry';
+import { journalDefaults, wantsAutoLocation } from './useSaveEntry';
 
 describe('what the journal is narrowed to, as defaults for what is written', () => {
   const TODAY = '2026-11-16';
@@ -15,5 +15,17 @@ describe('what the journal is narrowed to, as defaults for what is written', () 
   it('makes templates under Templates', () => {
     expect(journalDefaults({ template: true }, TODAY).template).toBe(true);
     expect(journalDefaults({}, TODAY).template).toBeUndefined();
+  });
+});
+
+describe('wantsAutoLocation', () => {
+  it('skips pure photo and video uploads so older shots are not stamped with the upload location', () => {
+    expect(wantsAutoLocation({ media: 'photo' }, true, true)).toBe(false);
+    expect(wantsAutoLocation({ media: 'video' }, true, true)).toBe(false);
+    expect(wantsAutoLocation({ media: 'audio' }, true, true)).toBe(true);
+    expect(wantsAutoLocation({ media: 'file' }, true, true)).toBe(true);
+    expect(wantsAutoLocation({}, true, true)).toBe(true);
+    expect(wantsAutoLocation({}, false, true)).toBe(false);
+    expect(wantsAutoLocation({}, true, false)).toBe(false);
   });
 });

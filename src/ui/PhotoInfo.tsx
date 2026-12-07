@@ -7,6 +7,7 @@ import { peopleInPhoto } from '../domain/photoPeople';
 import { pointOf } from '../domain/photoPlaces';
 import type { CardLocation, NoteCard, TodoCard } from '../domain/types';
 import { cameraName } from '../photos/exif';
+import { isAndroidBrowser } from '../photos/raw';
 import { fileSize } from '../photos/service';
 import { useCards, useServices } from '../state/CardsContext';
 import { Icon } from './Icon';
@@ -329,6 +330,9 @@ export function PhotoInfo({
                   Open in Google Maps
                 </a>
               </div>
+            )}
+            {!place && editablePlace && isAndroidBrowser() && (
+              <div className="viewer__info-sub">Android removes photo locations from browser uploads. Tap Add to set it on the map.</div>
             )}
             {who && <div className="viewer__info-sub">{who}</div>}
           </div>

@@ -6,7 +6,7 @@ import type { JSONNode, MediaKind } from '../domain/types';
 import { isAudioFile, probeAudio } from '../photos/audio';
 import { isHeicFile } from '../photos/heic';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
-import { isRawFile, mediaPickerAccept } from '../photos/raw';
+import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isRawFile, mediaPickerAccept } from '../photos/raw';
 import { fileProblem } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useCards } from '../state/CardsContext';
@@ -77,6 +77,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
     let saved = 0;
     let photoCount = 0;
     let videoCount = 0;
+    let missingPlace = 0;
     setProgress({ done: 0, total: paired.length });
 
     try {
@@ -88,12 +89,14 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
           if (mode === 'media' && isPicture(file)) {
             const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces, motionVideo });
             if (place) await photos.places?.put(id, vault.id, place);
+            if (!place?.lat && !place?.lng) missingPlace++;
             media = 'photo';
             node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
             photoCount++;
           } else if (mode === 'media' && isVideoFile(file)) {
             const { place, ...attrs } = await photos.addVideo(file, vault.id, { sharePlaces });
             if (place) await photos.places?.put(attrs.id, vault.id, place);
+            if (!place?.lat && !place?.lng) missingPlace++;
             media = 'video';
             node = { type: 'file', attrs: { ...attrs } };
             videoCount++;
@@ -137,7 +140,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
           : videoCount === saved
             ? `Added ${plural(saved, 'video')}`
             : `Added ${plural(saved, 'item')}`;
-    said(label, action);
+    said(missingPlace > 0 && isAndroidBrowser() ? `${label} · ${ANDROID_LOCATION_NOTE}` : label, action);
 
     await photos.upload();
     const { problem } = photos.getState();

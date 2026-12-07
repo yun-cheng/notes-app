@@ -18,6 +18,7 @@ import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation } from '../domain/content';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
+import { isAndroidBrowser } from '../photos/raw';
 import { PlacePicker } from './PlacePicker';
 import { usePlaceName } from './placeNames';
 import { useCards, useToday } from '../state/CardsContext';
@@ -509,6 +510,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
                   <span>Choose on map</span>
                 </button>
               </div>
+              {isAndroidBrowser() && <span className="context-menu__note">Android removes photo locations from browser uploads</span>}
             </div>
           )}
         </div>

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { extractRawPreview, isRawBytes, isRawFile, jpegHasOrientation, mediaPickerAccept, RAW_ACCEPT, rawMime } from './raw';
+import { extractRawPreview, isAndroidBrowser, isRawBytes, isRawFile, jpegHasOrientation, mediaPickerAccept, RAW_ACCEPT, rawMime } from './raw';
 
 const ascii = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -38,6 +38,8 @@ describe('recognising camera RAW photos', () => {
     expect(mediaPickerAccept('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/141.0.0.0 Mobile Safari/537.36', 5)).toBe('image/*,video/*');
     expect(mediaPickerAccept('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/141.0.0.0 Safari/537.36', 0)).toBe(desktop);
     expect(mediaPickerAccept('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0.0.0 Safari/537.36', 10)).toBe(desktop);
+    expect(isAndroidBrowser('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36')).toBe(true);
+    expect(isAndroidBrowser('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)')).toBe(false);
   });
 });
 

@@ -8,7 +8,7 @@ import type { JSONNode } from '../../domain/types';
 import { picturesInHtml } from '../../photos/pasted';
 import { isHeicFile } from '../../photos/heic';
 import { pairLivePhotoFiles } from '../../photos/motionPhoto';
-import { isRawFile, mediaPickerAccept } from '../../photos/raw';
+import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isRawFile, mediaPickerAccept } from '../../photos/raw';
 import { isVideoFile } from '../../photos/video';
 import { isAudioFile, probeAudio } from '../../photos/audio';
 import { fileProblem } from '../../photos/service';
@@ -35,7 +35,8 @@ async function pictureAt(src: string): Promise<Blob> {
 }
 
 /** Something to add: a photo, or a file of another kind kept as it is. Saving it gives the block for the text. */
-type Adding = () => Promise<JSONNode>;
+type AddedNode = { node: JSONNode; missingPlace?: boolean };
+type Adding = () => Promise<AddedNode>;
 
 /**
  * Photos, videos and files added to an editor: pasted, dropped where they land, or picked from the device. A picture
@@ -56,7 +57,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     const vault = vaultId()!;
     const { id, width, height, facts, place } = await photos.addPhoto(await picture(), vault, { sharePlaces: !!photos.places?.sharesPlaces(vault), motionVideo });
     if (place) await photos.places?.put(id, vault, place);
-    return { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
+    return { node: { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } }, missingPlace: !place?.lat && !place?.lng };
   };
 
   /** Adds each in turn, in order: at the cursor, or from `at` on. */
@@ -66,15 +67,17 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     let files = 0;
     let videos = 0;
     let voices = 0;
+    let missingPlace = 0;
     for (const add of adding) {
       try {
-        const node = await add();
+        const { node, missingPlace: noPlace } = await add();
         const ed = editor.current;
         if (!ed || ed.isDestroyed) return;
         const mime = String(node.attrs?.mime);
         if (node.type === 'file') files += isVideo({ mime }) || isAudio({ mime }) ? 0 : 1;
         if (isVideo({ mime })) videos++;
         if (isAudio({ mime })) voices++;
+        if (noPlace) missingPlace++;
         // At the start of a line with words on it, the picture goes before the line rather than splitting it.
         const { $from, empty } = ed.state.selection;
         // With a photo, a file or a voice message picked (pressing its buttons picks it), it goes after it, not in its place.
@@ -111,6 +114,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     const these = added > 1 ? `These ${what[1]} stay` : `This ${what[0]} stays`;
     if (problem === 'needs_drive') toast(`${these} on this device until Google Drive is connected.`, { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
     else if (problem === 'not_configured') toast(`${these} on this device for now: storage isn't set up on the server yet.`);
+    else if (missingPlace > 0 && isAndroidBrowser()) toast(ANDROID_LOCATION_NOTE);
   };
   /** A sound, kept as it is, with its length and how loud it is along it, to play where it is. */
   const sound = (file: File, recorded?: Recording): Adding => async () => {
@@ -121,7 +125,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     const attrs = await photos.addFile(file, vaultId()!, facts.duration ?? recorded?.seconds ?? null);
     // Held for transcribing only where it will be: not in an encrypted vault, whose sound reaches the server only sealed.
     if (recorded && canChangeInTheOpen(vaults.find((v) => v.id === vaultId()))) recordedHere.set(attrs.id, facts.samples);
-    return { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
+    return { node: { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } } };
   };
   /** Pictures as photos (pairing Apple Live Photo still + MOV), videos and sounds to play where they are, and any other file as it is, in the order given. */
   const add = (files: File[], at?: number) =>
@@ -135,11 +139,11 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
                 const vault = vaultId()!;
                 const { place, ...attrs } = await photos.addVideo(file, vault, { sharePlaces: !!photos.places?.sharesPlaces(vault) });
                 if (place) await photos.places?.put(attrs.id, vault, place);
-                return { type: 'file', attrs: { ...attrs } };
+                return { node: { type: 'file', attrs: { ...attrs } }, missingPlace: !place?.lat && !place?.lng };
               }
             : isAudioFile(file)
               ? sound(file)
-              : async () => ({ type: 'file', attrs: await photos.addFile(file, vaultId()!) }),
+              : async () => ({ node: { type: 'file', attrs: await photos.addFile(file, vaultId()!) } }),
       ),
       at,
     );

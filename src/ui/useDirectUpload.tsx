@@ -1,6 +1,6 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
-import { canPostWithRole } from '../domain/chatSettings';
+import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import type { JSONNode, MediaKind } from '../domain/types';
 import { isAudioFile, probeAudio } from '../photos/audio';
@@ -10,6 +10,7 @@ import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isRawFile, mediaPickerAccept }
 import { fileProblem } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useCards } from '../state/CardsContext';
+import { PUSH_LIMIT } from '../sync/protocol';
 import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
@@ -71,6 +72,14 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
       return;
     }
 
+    // Slow mode lets several through only as one message, saved together and sent in one push.
+    const together = slowSecondsFor(vault.role, vault.chat) > 0;
+    if (together && paired.length > PUSH_LIMIT) {
+      toast(`Slow mode is on: add up to ${PUSH_LIMIT} at once.`);
+      return;
+    }
+    const waiting: (() => Promise<unknown>)[] = [];
+
     const sharePlaces = !!photos.places?.sharesPlaces(vault.id);
     const visualCount = mode === 'media' ? paired.length : 0;
     const batch = visualCount > 1 ? crypto.randomUUID() : null;
@@ -116,15 +125,13 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
           }
           // Saved one by one, as each is ready, all one action to undo.
           action = repo.action({ more: action || undefined });
-          await repo.createNote({
-            title: '',
-            content: { type: 'doc', content: [node] },
-            tags: tagIds,
-            vaultId: vault.id,
-            media,
-            batch,
-            author,
-          });
+          const group = action;
+          const save = () => {
+            repo.action({ more: group });
+            return repo.createNote({ title: '', content: { type: 'doc', content: [node] }, tags: tagIds, vaultId: vault.id, media, batch, author });
+          };
+          if (together) waiting.push(save);
+          else await save();
           saved++;
         } catch (err) {
           console.error('Direct upload failed', err, (err as { inner?: unknown })?.inner);
@@ -132,6 +139,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
         }
         setProgress({ done: i + 1, total: paired.length });
       }
+      for (const save of waiting) await save();
     } finally {
       setProgress(null);
     }

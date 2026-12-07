@@ -8,7 +8,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
-import { formatDuration, isVaultAdmin } from '../domain/chatSettings';
+import { formatDuration, slowSecondsFor } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../domain/entry';
 import { captionParagraph, extractShortCaption, splitPureMediaEntries } from '../domain/mediaEntry';
@@ -123,7 +123,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const plusRef = useRef<HTMLDivElement>(null);
 
   const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
-  const slowSeconds = activeVault && !isVaultAdmin(activeVault.role) ? (activeVault.chat?.slowModeSeconds ?? 0) : 0;
+  const slowSeconds = activeVault ? slowSecondsFor(activeVault.role, activeVault.chat) : 0;
   const slowRemaining = slowSeconds > 0 && slowUntil > nowSec ? Math.ceil((slowUntil - nowSec) / 1000) : 0;
 
   useEffect(() => {
@@ -186,7 +186,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
 
   const stageVisual = (files: File[]): boolean => {
     const ed = editorRef.current;
-    if (!ed) return false;
+    // A template keeps its photos inside it.
+    if (!ed || latest.current.filter.template) return false;
     const shortCaption = extractShortCaption(ed.getJSON() as JSONNode);
     if (shortCaption === null) return false;
     setStagedMedia({ files, caption: shortCaption });
@@ -208,7 +209,9 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       return;
     }
     const { filter: f, today: day, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
-    let entries = splitPureMediaEntries(entriesFromDoc(editor.getJSON() as JSONNode, day), () => crypto.randomUUID());
+    const read = entriesFromDoc(editor.getJSON() as JSONNode, day);
+    // A template stays one, however many photos it starts with.
+    let entries = f.template ? read : splitPureMediaEntries(read, () => crypto.randomUUID());
     if (!entries.length && loc) {
       entries = [
         editor.isActive('taskList')
@@ -266,6 +269,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     const sharePlaces = !!photos.places?.sharesPlaces(vault);
     const batch = items.length > 1 ? crypto.randomUUID() : undefined;
     const entries: Entry[] = [];
+    const failed: StagedMediaSendItem[] = [];
     let photoCount = 0;
     let videoCount = 0;
     let missingPlace = 0;
@@ -303,6 +307,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
           });
         } catch (err) {
           console.error('Preparing media failed', err);
+          failed.push(item);
           toast(err instanceof Error ? err.message : `Couldn't add ${item.file.name}.`);
         }
         setSendProgress({ done: i + 1, total: items.length });
@@ -314,7 +319,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: replyPayload });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
-        setStagedMedia(null);
+        // Any that couldn't be added stay in the sheet, captions and all, to try again or take out.
+        setStagedMedia(failed.length ? { files: [], caption: '', items: failed } : null);
         editorRef.current?.commands.setContent(start, { emitUpdate: false });
         setLocation(null);
         clearReply?.();
@@ -535,6 +541,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       {placing && <PlacePicker initial={location} onSave={setLocation} onClose={() => setPlacing(false)} />}
       {stagedMedia && !(stagedMedia.waiting && unlock && locked.has(unlock)) && (
         <MediaSendSheet
+          key={stagedMedia.items?.map((i) => i.file.name).join('|')}
           initialItems={stagedMedia.items}
           initialFiles={stagedMedia.files}
           initialCaption={stagedMedia.caption}

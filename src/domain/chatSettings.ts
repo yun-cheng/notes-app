@@ -123,6 +123,9 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
 
 export const isVaultAdmin = (role: VaultRole | undefined): boolean => role === undefined || role === 'owner' || role === 'admin';
 
+/** How long someone with this role waits between messages in a space; 0 without slow mode, and for its admins. */
+export const slowSecondsFor = (role: VaultRole | undefined, chat?: VaultChatSettings | null): number => (isVaultAdmin(role) ? 0 : (chat?.slowModeSeconds ?? 0));
+
 export const canPostWithRole = (role: VaultRole | undefined, chat?: VaultChatSettings | null): boolean => {
   if (isVaultAdmin(role)) return true;
   if (role === 'viewer') return false;

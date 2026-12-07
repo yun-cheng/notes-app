@@ -136,9 +136,17 @@ export function splitPureMediaEntries(entries: readonly Entry[], newBatchId: () 
     const caption: JSONNode[] = [];
     let rich = false;
     let captionChars = 0;
+    // How often it goes from words to attachments or back: more than once, and the words belong where they are.
+    let turns = 0;
+    let last: 'words' | 'media' | null = null;
+    const turn = (to: 'words' | 'media') => {
+      if (last && last !== to) turns++;
+      last = to;
+    };
     for (const block of blocks) {
       const k = nodeMediaKind(block);
       if (k) {
+        turn('media');
         attachments.push({ node: block, kind: k });
         continue;
       }
@@ -148,6 +156,7 @@ export function splitPureMediaEntries(entries: readonly Entry[], newBatchId: () 
       }
       const text = paragraphText(block);
       if (!text) continue;
+      turn('words');
       caption.push(block);
       captionChars += text.length;
       if (caption.length > MAX_CAPTION_PARAGRAPHS || captionChars > MAX_CAPTION_CHARS) {
@@ -155,7 +164,7 @@ export function splitPureMediaEntries(entries: readonly Entry[], newBatchId: () 
         break;
       }
     }
-    if (rich || attachments.length === 0) {
+    if (rich || turns > 1 || attachments.length === 0) {
       out.push(entry);
       continue;
     }

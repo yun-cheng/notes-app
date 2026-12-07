@@ -54,6 +54,13 @@ describe('pure media entries', () => {
     ]);
   });
 
+  it('keeps a note with words between its photos as written', () => {
+    const entries = entriesFromDoc(doc(p(text('Before')), photo('p1'), p(text('After')), photo('p2')), '2026-12-08');
+    expect(splitPureMediaEntries(entries, () => 'b')).toEqual(entries);
+    const around = entriesFromDoc(doc(p(text('Before')), photo('p1'), p(text('After'))), '2026-12-08');
+    expect(splitPureMediaEntries(around, () => 'b')).toEqual(around);
+  });
+
   it('leaves rich notes with headings, lists or long prose as regular notes with inline attachments', () => {
     const rich = entriesFromDoc(doc({ type: 'heading', attrs: { level: 2 }, content: [text('Trip plan')] }, photo('p1')), '2026-12-06');
     expect(splitPureMediaEntries(rich, () => 'b')[0].media).toBeUndefined();

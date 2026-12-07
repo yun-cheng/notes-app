@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { extractRawPreview, isRawBytes, isRawFile, jpegHasOrientation, rawMime } from './raw';
+import { extractRawPreview, isRawBytes, isRawFile, jpegHasOrientation, mediaPickerAccept, RAW_ACCEPT, rawMime } from './raw';
 
 const ascii = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -29,6 +29,15 @@ describe('recognising camera RAW photos', () => {
     expect(rawMime(new Blob(['x']), new Uint8Array([0x49, 0x49, 0x55, 0x00, 8, 0, 0, 0]))).toBe('image/x-panasonic-rw2');
     expect(isRawBytes(new Uint8Array(box('ftyp', ascii('crx \0\0\0\0'))))).toBe(true);
     expect(isRawBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe(false);
+  });
+
+  it('uses strict image/*,video/* on mobile so OS photo pickers open, while keeping HEIC and RAW extensions on desktop', () => {
+    const desktop = `image/*,.heic,.heif,${RAW_ACCEPT},video/*`;
+    expect(mediaPickerAccept('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15', 5)).toBe('image/*,video/*');
+    expect(mediaPickerAccept('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', 5)).toBe('image/*,video/*');
+    expect(mediaPickerAccept('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/141.0.0.0 Mobile Safari/537.36', 5)).toBe('image/*,video/*');
+    expect(mediaPickerAccept('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/141.0.0.0 Safari/537.36', 0)).toBe(desktop);
+    expect(mediaPickerAccept('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0.0.0 Safari/537.36', 10)).toBe(desktop);
   });
 });
 

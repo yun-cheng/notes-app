@@ -6,7 +6,7 @@ import type { JSONNode, MediaKind } from '../domain/types';
 import { isAudioFile, probeAudio } from '../photos/audio';
 import { isHeicFile } from '../photos/heic';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
-import { isRawFile, RAW_ACCEPT } from '../photos/raw';
+import { isRawFile, mediaPickerAccept } from '../photos/raw';
 import { fileProblem } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useCards } from '../state/CardsContext';
@@ -15,7 +15,6 @@ import { useUndo } from './useUndo';
 import { useViewOnly } from './viewOnly';
 
 const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
-const MEDIA_ACCEPT = `image/*,.heic,.heif,${RAW_ACCEPT},video/*`;
 
 export interface DirectUploadOptions {
   vaultId?: string;
@@ -183,7 +182,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
     <input
       ref={picker}
       type="file"
-      accept={mode === 'media' ? MEDIA_ACCEPT : undefined}
+      accept={mode === 'media' ? mediaPickerAccept() : undefined}
       multiple
       hidden
       onChange={(e) => {

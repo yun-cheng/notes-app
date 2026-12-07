@@ -31,6 +31,21 @@ export const RAW_ACCEPT = Object.keys(RAW_MIME_BY_EXT)
   .map((ext) => `.${ext}`)
   .join(',');
 
+/**
+ * File-picker `accept` attribute for "Photo or video" inputs:
+ * - On mobile (iOS, iPadOS, Android), strictly `image/*,video/*` so browsers open the native Photo Library / Photo
+ *   Picker instead of falling back to the generic Files picker (adding file extensions like `.heic` or `.raf` makes
+ *   Android Chrome and iOS Safari drop out of the native photo picker).
+ * - On desktop, includes `.heic,.heif` and camera RAW extensions so OS file dialogs don't gray them out.
+ */
+export function mediaPickerAccept(
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  touchPoints = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0,
+): string {
+  const mobile = /Android|iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && touchPoints > 1);
+  return mobile ? 'image/*,video/*' : `image/*,.heic,.heif,${RAW_ACCEPT},video/*`;
+}
+
 export interface RawPreview {
   /** Largest embedded JPEG preview bytes found in the RAW file. */
   jpeg: Uint8Array;

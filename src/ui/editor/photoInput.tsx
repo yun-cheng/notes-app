@@ -8,7 +8,7 @@ import type { JSONNode } from '../../domain/types';
 import { picturesInHtml } from '../../photos/pasted';
 import { isHeicFile } from '../../photos/heic';
 import { pairLivePhotoFiles } from '../../photos/motionPhoto';
-import { isRawFile, RAW_ACCEPT } from '../../photos/raw';
+import { isRawFile, mediaPickerAccept } from '../../photos/raw';
 import { isVideoFile } from '../../photos/video';
 import { isAudioFile, probeAudio } from '../../photos/audio';
 import { fileProblem } from '../../photos/service';
@@ -186,7 +186,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     <input
       ref={picker}
       type="file"
-      accept={`image/*,.heic,.heif,${RAW_ACCEPT},video/*`}
+      accept={mediaPickerAccept()}
       multiple
       hidden
       onChange={(e) => {

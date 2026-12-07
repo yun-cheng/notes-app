@@ -65,6 +65,12 @@ export function wantsAutoLocation(entry: Pick<Entry, 'media'>, writtenHere: bool
   return entry.media !== 'photo' && entry.media !== 'video';
 }
 
+/** Who writes an entry here, kept on it so a shared space shows whose each is (photos and files added straight to it too). */
+export function useAuthor(): CardAuthor | undefined {
+  const account = useOptionalAccount()?.account;
+  return account ? { id: account.id, name: account.name, ...(account.picture ? { picture: account.picture } : {}) } : undefined;
+}
+
 /** The moment `date` shows the clock's time, so entries written for another day keep the order they're written in. */
 function onDay(date: string, now = new Date()): number {
   const day = parseDateKey(date);
@@ -76,7 +82,7 @@ function onDay(date: string, now = new Date()): number {
 export function useSaveEntries() {
   // The cards as they are when saving: drawing nothing, it needn't redraw each time they change.
   const { repo, accountId, latest } = useServices();
-  const auth = useOptionalAccount();
+  const author = useAuthor();
   const today = useToday();
   const viewOnly = useViewOnly();
   const toast = useToast();
@@ -128,9 +134,6 @@ export function useSaveEntries() {
     // Everything is asked for in one go, with no waiting in between, so it's one action to undo.
     const action = repo.action();
     const at = opts.date ? onDay(opts.date) : undefined;
-    const author: CardAuthor | undefined = auth?.account
-      ? { id: auth.account.id, name: auth.account.name, ...(auth.account.picture ? { picture: auth.account.picture } : {}) }
-      : undefined;
     const createdIds: string[] = [];
     const making: Promise<Card>[] = entries.map((entry, i) => {
       const id = entry.id ?? repo.newId();

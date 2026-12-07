@@ -11,6 +11,7 @@ import { fileProblem } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useCards } from '../state/CardsContext';
 import { useToast } from './Toast';
+import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly } from './viewOnly';
 
@@ -49,6 +50,7 @@ export interface DirectUpload {
  */
 export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOptions): DirectUpload {
   const { repo, photos, vaults, locked } = useCards();
+  const author = useAuthor();
   const viewOnly = useViewOnly();
   const toast = useToast();
   const { said } = useUndo();
@@ -73,7 +75,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
     const visualCount = mode === 'media' ? paired.length : 0;
     const batch = visualCount > 1 ? crypto.randomUUID() : null;
     const tagIds = tagId ? [tagId] : [];
-    const action = repo.action();
+    let action = '';
     let saved = 0;
     let photoCount = 0;
     let videoCount = 0;
@@ -112,6 +114,8 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
             media = 'file';
             node = { type: 'file', attrs };
           }
+          // Saved one by one, as each is ready, all one action to undo.
+          action = repo.action({ more: action || undefined });
           await repo.createNote({
             title: '',
             content: { type: 'doc', content: [node] },
@@ -119,6 +123,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
             vaultId: vault.id,
             media,
             batch,
+            author,
           });
           saved++;
         } catch (err) {

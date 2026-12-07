@@ -35,7 +35,7 @@ interface Action {
 const newAction = (): Action => ({ id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, explicit: false });
 
 /** The change log keeps this many changes; older ones are in each entry's own history on the server. */
-const LOG_LIMIT = 500;
+export const LOG_LIMIT = 500;
 const TRIM_EVERY = 50;
 /** Typing saves this close together are one change, until it has grown this long. */
 const JOIN_GAP = 5 * 60_000;
@@ -143,10 +143,12 @@ export class CardRepository {
 
   /**
    * Names the action under way, so it can be undone later by that name. Call it right before the writes, which
-   * must all be asked for without waiting in between: `const action = repo.action(); await Promise.all(...)`.
+   * must all be asked for without waiting in between: `const action = repo.action(); await Promise.all(...)`. `more`
+   * has the writes asked for next join an earlier one, for a long import saved as it goes.
    */
-  action({ auto = false } = {}): string {
+  action({ auto = false, more }: { auto?: boolean; more?: string } = {}): string {
     const action = this.acting();
+    if (more) action.id = more;
     action.explicit = true;
     if (auto) action.auto = true;
     return action.id;

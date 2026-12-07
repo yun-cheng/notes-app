@@ -110,7 +110,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   // The vault to unlock before the text can be saved (a `#diary` line, say); its PIN is asked for right above the box.
   const [unlock, setUnlock] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string } | null>(null);
+  const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
@@ -256,7 +256,8 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     const { filter: f, today: day, photoVault: vault, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
     if (!vault) return;
     if (locked.has(vault)) {
-      setStagedMedia(null);
+      // Kept, captions and all, until it's unlocked.
+      setStagedMedia((was) => was && { ...was, items, waiting: true });
       setUnlock(vault);
       return;
     }
@@ -287,11 +288,14 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
             videoCount++;
           }
           const cap = captionParagraph(item.caption);
+          // Its #tags are tags, as typed in the box; anything else it could mean there (a todo) is just its words.
+          const read = cap ? entriesFromDoc({ type: 'doc', content: [cap] }, day) : [];
+          const said = read.length === 1 && read[0].kind === 'note' && !read[0].diary ? read[0] : null;
           entries.push({
             kind: 'note',
             title: '',
-            content: { type: 'doc', content: cap ? [node, cap] : [node] },
-            tags: [],
+            content: { type: 'doc', content: [node, ...(said ? (said.content.content ?? []) : cap ? [cap] : [])] },
+            tags: said?.tags ?? [],
             due: null,
             diary: false,
             media: item.kind,
@@ -529,8 +533,9 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         </div>
       )}
       {placing && <PlacePicker initial={location} onSave={setLocation} onClose={() => setPlacing(false)} />}
-      {stagedMedia && (
+      {stagedMedia && !(stagedMedia.waiting && unlock && locked.has(unlock)) && (
         <MediaSendSheet
+          initialItems={stagedMedia.items}
           initialFiles={stagedMedia.files}
           initialCaption={stagedMedia.caption}
           sending={saving}

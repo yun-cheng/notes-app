@@ -243,7 +243,8 @@ export function extractShortCaption(doc: JSONNode): string | null {
   let chars = 0;
   for (const block of blocks) {
     if (block.type !== 'paragraph' || hasCardLink(block)) return null;
-    if (block.content?.some((n) => nodeMediaKind(n) !== null)) return null;
+    // Styled words (bold, a link, hidden ones, which a plain caption would show) stay in the box, with the photos among them.
+    if (block.content?.some((n) => nodeMediaKind(n) !== null || n.marks?.length)) return null;
     const text = paragraphText(block);
     if (!text) continue;
     lines.push(text);

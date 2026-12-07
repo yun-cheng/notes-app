@@ -39,6 +39,8 @@ function buildDrafts(files: File[], firstCaption = ''): DraftItem[] {
   }));
 }
 
+const kept = (items: StagedMediaSendItem[]): DraftItem[] => items.map((i) => ({ ...i, key: crypto.randomUUID(), unpreviewable: isRawFile(i.file) }));
+
 function titleFor(items: readonly DraftItem[]): string {
   const photos = items.filter((i) => i.kind === 'photo').length;
   const videos = items.length - photos;
@@ -59,6 +61,7 @@ function formatBadge(file: File): string {
  * or Enter on desktop.
  */
 export function MediaSendSheet({
+  initialItems,
   initialFiles,
   initialCaption = '',
   sending,
@@ -66,6 +69,8 @@ export function MediaSendSheet({
   onSend,
   onClose,
 }: {
+  /** What was about to be sent when its space turned out to be locked, captions and all. */
+  initialItems?: StagedMediaSendItem[];
   initialFiles: File[];
   initialCaption?: string;
   sending: boolean;
@@ -73,7 +78,7 @@ export function MediaSendSheet({
   onSend: (items: StagedMediaSendItem[]) => Promise<void>;
   onClose: () => void;
 }) {
-  const [items, setItems] = useState<DraftItem[]>(() => buildDrafts(initialFiles, initialCaption));
+  const [items, setItems] = useState<DraftItem[]>(() => (initialItems ? kept(initialItems) : buildDrafts(initialFiles, initialCaption)));
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);

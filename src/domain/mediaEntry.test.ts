@@ -108,6 +108,7 @@ describe('pure media entries', () => {
     expect(extractShortCaption(doc({ type: 'heading', attrs: { level: 2 }, content: [text('Heading')] }))).toBeNull();
     expect(extractShortCaption(doc({ type: 'taskList', content: [] }))).toBeNull();
     expect(extractShortCaption(doc(photo('p1')))).toBeNull();
+    expect(extractShortCaption(doc(p(text('code '), { type: 'text', text: '1234', marks: [{ type: 'hidden' }] })))).toBeNull();
     expect(extractShortCaption(doc(p(text('x '.repeat(200)))))).toBeNull();
 
     const para = captionParagraph('First line\nSecond line');

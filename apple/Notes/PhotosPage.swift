@@ -215,7 +215,9 @@ struct PhotosPage: View {
     @Environment(AppModel.self) private var model
     enum Kind: String, CaseIterable { case all = "All", photos = "Photos", videos = "Videos" }
     @State private var kind = Kind.all
+    @State private var favoritesOnly = false
     @State private var filter: StreamFilter
+    @State private var datesFrom: String? = nil
     @State private var viewing: String?
     @State private var picked: Set<String> = []
     @State private var sharing: [URL] = []
@@ -259,9 +261,11 @@ struct PhotosPage: View {
             if let hits, !hits.contains(card.id) { return [] }
             return ([card.content] + card.morePages).flatMap(Doc.media).filter { m in
                 switch (kind, m) {
-                case (.photos, .video), (.videos, .photo): false
-                default: true
+                case (.photos, .video), (.videos, .photo): return false
+                default: break
                 }
+                if favoritesOnly && Doc.mediaFacts(in: card, id: m.id)?.favorite != true { return false }
+                return true
             }
         }
         let all = days.flatMap { $0.items.map { Item(media: $0.item, card: $0.card) } }
@@ -275,13 +279,27 @@ struct PhotosPage: View {
         } }
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
         VStack(spacing: 0) {
-            LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all, onClear: { kind = .all }) {
-                PickMenuChip(title: "Type", label: kind == .all ? "Type" : kind.rawValue, isSet: kind != .all) {
-                    [
-                        FilterPickItem(id: "any", label: "Any type", checked: kind == .all) { kind = .all },
-                        FilterPickItem(id: "photos", label: "Photos", icon: "photo", checked: kind == .photos) { kind = .photos },
-                        FilterPickItem(id: "videos", label: "Videos", icon: "video", checked: kind == .videos) { kind = .videos },
-                    ]
+            LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all || favoritesOnly, onClear: { kind = .all; favoritesOnly = false }) {
+                HStack(spacing: 6) {
+                    PickMenuChip(title: "Type", label: kind == .all ? "Type" : kind.rawValue, isSet: kind != .all) {
+                        [
+                            FilterPickItem(id: "any", label: "Any type", checked: kind == .all) { kind = .all },
+                            FilterPickItem(id: "photos", label: "Photos", icon: "photo", checked: kind == .photos) { kind = .photos },
+                            FilterPickItem(id: "videos", label: "Videos", icon: "video", checked: kind == .videos) { kind = .videos },
+                        ]
+                    }
+                    Button { favoritesOnly.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: favoritesOnly ? "star.fill" : "star").font(.caption)
+                            Text("Favorites")
+                        }
+                        .font(.subheadline.weight(favoritesOnly ? .medium : .regular))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .background(Capsule().fill(favoritesOnly ? Theme.accentSoft : Theme.sunken))
+                        .foregroundStyle(favoritesOnly ? Theme.text : Theme.muted)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
@@ -359,8 +377,28 @@ struct PhotosPage: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !picked.isEmpty {
+                    let chosen = all.filter { picked.contains($0.id) }
+                    let editable = chosen.filter { model.canEdit($0.card) }
+                    let allStarred = !editable.isEmpty && editable.allSatisfy { Doc.mediaFacts(in: $0.card, id: $0.id)?.favorite == true }
+                    let trashable = Array(Set(chosen.filter { MediaEntry.isPureMedia($0.card) && model.canManage($0.card) }.map(\.card.id)))
                     Text("\(picked.count) picked")
+                    if !editable.isEmpty {
+                        Button {
+                            model.setMediaFavorites(editable.map { ($0.card.id, $0.id) }, on: !allStarred)
+                            picked = []
+                        } label: {
+                            Label(allStarred ? "Unfavorite" : "Favorite", systemImage: allStarred ? "star.slash" : "star")
+                        }
+                    }
                     Button("Share…") { Task { await prepareShare(all) } }
+                    if !trashable.isEmpty {
+                        Button(role: .destructive) {
+                            model.trash(trashable)
+                            picked = []
+                        } label: {
+                            Label("Trash", systemImage: "trash")
+                        }
+                    }
                     Button("Done") { picked = [] }
                 } else {
                     Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
@@ -373,6 +411,7 @@ struct PhotosPage: View {
             }
         }
         .placesPhoneTail()
+        .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
         .onChange(of: viewing) { _, start in
             guard let start else { return }
             var entries: [String: (card: String, day: String)] = [:]
@@ -400,18 +439,32 @@ struct PhotosPage: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+            Button { datesFrom = day.day } label: {
+                Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+            }
+            .buttonStyle(.plain)
         }
         .padding(.bottom, 8)
         .contextMenu { Button(all ? "Unpick this day" : "Pick this day") { if all { picked.subtract(ids) } else { picked.formUnion(ids) } } }
     }
 
     private func tile(_ item: Item) -> some View {
-        ShapedFill(media: item.media, vaultId: item.card.vaultId)
+        let facts = Doc.mediaFacts(in: item.card, id: item.id)
+        let isFav = facts?.favorite == true
+        return ShapedFill(media: item.media, facts: facts, vaultId: item.card.vaultId)
             .overlay(alignment: .topLeading) {
                 if !picked.isEmpty {
                     Image(systemName: picked.contains(item.id) ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(.white, Theme.accent).shadow(radius: 2).padding(6)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if isFav {
+                    Image(systemName: "star.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.yellow)
+                        .shadow(color: .black.opacity(0.6), radius: 2)
+                        .padding(6)
                 }
             }
             .overlay { if picked.contains(item.id) { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.accent, lineWidth: 3) } }
@@ -444,6 +497,7 @@ struct PhotosPage: View {
 struct ShapedFill: View {
     @Environment(AppModel.self) private var model
     let media: Doc.Media
+    var facts: PhotoFacts? = nil
     let vaultId: String
     @State private var image: PlatformImage?
 
@@ -454,10 +508,10 @@ struct ShapedFill: View {
         }
         .overlay(alignment: .topTrailing) { if case .video(let f) = media { VideoMark(duration: f.duration) } }
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: media.id) {
+        .task(id: "\(media.id):\(facts?.edited ?? "")") {
             let id: String =
                 switch media {
-                case .photo(let id): id
+                case .photo(let id): Doc.displayPhotoId(id, facts: facts)
                 case .video(let file): file.poster ?? Doc.posterId(file.id)
                 }
             image = await Attachments.shared.thumbnail(id, pixels: 800, model: model)

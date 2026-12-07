@@ -434,16 +434,25 @@ struct VideoMark: View {
     }
 }
 
-/// A photo's right-click menu: copy it, save it, open its entry.
+/// A photo's right-click menu: favorite, copy, download original, open entry, show in journal, trash.
 struct PhotoMenu: View {
     @Environment(AppModel.self) private var model
     let id: String
     let card: Card
 
     var body: some View {
+        let liveCard = model.card(card.id) ?? card
+        let facts = Doc.mediaFacts(in: liveCard, id: id)
+        let isFav = facts?.favorite == true
+        if model.canEdit(liveCard) {
+            Button(isFav ? "Remove from favorites" : "Add to favorites") {
+                model.toggleMediaFavorite(cardId: liveCard.id, mediaId: id, on: !isFav)
+            }
+        }
         Button("Copy photo") {
             Task {
-                guard let data = await Attachments.shared.data(id, model: model), let image = PlatformImage(data: data) else { return }
+                let targetId = Doc.displayPhotoId(id, facts: facts)
+                guard let data = await Attachments.shared.data(targetId, model: model), let image = PlatformImage(data: data) else { return }
                 #if os(macOS)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([image])
@@ -453,9 +462,47 @@ struct PhotoMenu: View {
                 model.say("Copied")
             }
         }
-        Button("Open entry") { model.openEntry = card.id }
-        Button("Show in journal") { model.page = .journal(StreamFilter()); model.lastSaved = card.id }
+        Button(facts?.original != nil ? "Download original" : "Download photo") {
+            Task { await saveMediaAttachment(id: id, facts: facts, fallbackName: "Photo-\(id.prefix(8)).jpg", model: model) }
+        }
+        Button("Open entry") { model.openEntry = liveCard.id }
+        Button("Show in journal") { model.page = .journal(StreamFilter(vaultId: liveCard.vaultId)); model.lastSaved = liveCard.id }
+        if MediaEntry.isPureMedia(liveCard) && model.canManage(liveCard) {
+            Divider()
+            Button("Move to Trash", role: .destructive) { model.trash([liveCard.id]) }
+        }
     }
+}
+
+/// Saves a photo's original (when present) or display copy to Downloads on Mac, or opens the share preview on iOS.
+@MainActor
+func saveMediaAttachment(id: String, facts: PhotoFacts?, fallbackName: String, model: AppModel) async {
+    let targetId = facts?.original?.id ?? Doc.displayPhotoId(id, facts: facts)
+    let fileName = facts?.original?.name ?? fallbackName
+    guard let url = await Attachments.shared.fileURL(targetId, name: fileName, model: model) else {
+        model.say("That file can't be fetched now.")
+        return
+    }
+    #if os(macOS)
+    let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    var target = downloads.appending(path: fileName)
+    var n = 1
+    while FileManager.default.fileExists(atPath: target.path) {
+        n += 1
+        let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        target = downloads.appending(path: ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+    }
+    do {
+        try FileManager.default.copyItem(at: url, to: target)
+        NSWorkspace.shared.activateFileViewerSelecting([target])
+        model.say("Saved to Downloads")
+    } catch {
+        model.say("It couldn't be saved to Downloads.")
+    }
+    #else
+    model.preview = url
+    #endif
 }
 
 /// An attached file as a chip, as the web app's: its kind, name, and size with its extension; pressing it opens it in
@@ -597,126 +644,274 @@ struct ViewerRequest: Identifiable {
 
 /// Photos and videos over the whole window, as the web's viewer: the one shown in the middle, zoomed with a pinch, the
 /// wheel or + and −; the previous and next at its sides; how far along it is; a row of all of them along the foot;
-/// from the Photos page, its entry and day at the top, pressed to open it; and a close. Arrows page, Esc closes.
+/// from the Photos page, its entry and day at the top, pressed to open it; star to favorite, trash for pure media
+/// entries, info panel for caption/date/EXIF/original download, and a close. Arrows page, Esc closes.
 struct MediaViewer: View {
     @Environment(AppModel.self) private var model
     let request: ViewerRequest
     let close: () -> Void
     @State private var current: String = ""
     @State private var scale: CGFloat = 1
+    @State private var trashed: Set<String> = []
+    @AppStorage("photoInfoOpen") private var storedInfoOpen = false
+    @State private var infoOpen = false
     @FocusState private var focused: Bool
 
+    private var activeMedia: [Doc.Media] {
+        request.media.filter { !trashed.contains($0.id) }
+    }
+
+    private func cardFor(_ mediaId: String) -> Card? {
+        if let entry = request.entries[mediaId], let c = model.card(entry.card), !c.deleted { return c }
+        return model.index.live.first { c in
+            ( [c.content] + c.morePages ).contains { Doc.media($0).contains { $0.id == mediaId } }
+        }
+    }
+
     var body: some View {
-        let media = request.media
+        let media = activeMedia
         let at = media.firstIndex { $0.id == current } ?? 0
-        ZStack {
-            Color.black.opacity(0.9).ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: close)
-            if media.indices.contains(at) {
-                MediaPage(media: media[at], vaultId: request.vaultId, scale: $scale)
-                    .id(media[at].id)
-                    .padding(.horizontal, media.count > 1 ? 56 : 16)
-                    .padding(.top, 48)
-                    .padding(.bottom, media.count > 1 ? 104 : 24)
-                    // A swipe pages, as on a phone's photo viewer, while the photo isn't zoomed.
-                    .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
-                        guard scale <= 1, abs(v.translation.width) > abs(v.translation.height), abs(v.translation.width) > 60 else { return }
-                        step(v.translation.width < 0 ? 1 : -1)
-                    })
-                    .contextMenu {
-                        if case .photo(let id) = media[at], let entry = request.entries[id].flatMap({ model.card($0.card) }) ?? model.index.live.first(where: { Doc.media($0.content).contains { $0.id == id } }) {
-                            PhotoMenu(id: id, card: entry)
-                        }
-                    }
-            }
-            VStack {
-                HStack(alignment: .top) {
-                    if let entry = request.entries[current], let card = model.card(entry.card) {
-                        Button {
-                            close()
-                            model.openEntry = card.id
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(card.displayTitle.isEmpty ? "Untitled" : card.displayTitle).fontWeight(.semibold).lineLimit(1)
-                                Text(DateKey.relativeDay(entry.day, today: model.today)).foregroundStyle(.white.opacity(0.7))
-                                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+        let currentMedia: Doc.Media? = media.indices.contains(at) ? media[at] : nil
+        let currentCard: Card? = currentMedia.flatMap { cardFor($0.id) }
+        let currentFacts: PhotoFacts? = currentMedia.flatMap { m in currentCard.flatMap { Doc.mediaFacts(in: $0, id: m.id) } }
+        let currentCaption: String = currentMedia.flatMap { m in currentCard.map { MediaEntry.photoCaption(in: $0, mediaId: m.id) } } ?? ""
+        let isFav = currentFacts?.favorite == true
+        let canEdit = currentCard.map { model.canEdit($0) } ?? false
+        let canTrash = currentCard.map { MediaEntry.isPureMedia($0) && model.canManage($0) } ?? false
+
+        HStack(spacing: 0) {
+            ZStack {
+                Color.black.opacity(0.92).ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
+                if let m = currentMedia {
+                    MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, scale: $scale)
+                        .id(m.id)
+                        .padding(.horizontal, media.count > 1 ? 56 : 16)
+                        .padding(.top, 52)
+                        .padding(.bottom, media.count > 1 ? (currentCaption.isEmpty ? 104 : 138) : (currentCaption.isEmpty ? 24 : 64))
+                        // A swipe pages, as on a phone's photo viewer, while the photo isn't zoomed.
+                        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
+                            guard scale <= 1, abs(v.translation.width) > abs(v.translation.height), abs(v.translation.width) > 60 else { return }
+                            step(v.translation.width < 0 ? 1 : -1)
+                        })
+                        .contextMenu {
+                            if case .photo(let id) = m, let entry = currentCard {
+                                PhotoMenu(id: id, card: entry)
                             }
-                            .font(.system(size: 13))
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Capsule().fill(.black.opacity(0.55)))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white)
-                        .accessibilityLabel("Open the entry: \(card.displayTitle)")
-                    }
-                    Spacer()
-                    if scale > 1 {
-                        Button("\(Int(scale * 100))% · Fit") { withAnimation { scale = 1 } }
-                            .buttonStyle(.plain).foregroundStyle(.white).font(.system(size: 13))
-                            .padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.black.opacity(0.55)))
-                            .help("Fit the photo to the screen (0)")
-                    }
-                    Button(action: close) {
-                        Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).frame(width: 36, height: 36)
-                            .background(Circle().fill(.black.opacity(0.55)))
-                    }
-                    .buttonStyle(.plain).foregroundStyle(.white)
-                    .accessibilityLabel("Close")
                 }
-                .padding(12)
-                Spacer()
-                if media.count > 1 {
-                    Text("\(at + 1) / \(media.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 6) {
-                                ForEach(media) { m in
-                                    Button { current = m.id; scale = 1 } label: {
-                                        PhotoThumb(media: m, vaultId: request.vaultId, size: 48)
-                                            .frame(width: 48, height: 48)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: m.id == current ? 2 : 0))
-                                            .opacity(m.id == current ? 1 : 0.6)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .id(m.id)
+                VStack {
+                    HStack(alignment: .top, spacing: 8) {
+                        if let entry = request.entries[current], let card = model.card(entry.card) {
+                            let label: String = {
+                                if !card.displayTitle.isEmpty { return card.displayTitle }
+                                if !currentCaption.isEmpty { return currentCaption }
+                                return model.vault(card.vaultId)?.name ?? "Untitled"
+                            }()
+                            Button {
+                                close()
+                                model.openEntry = card.id
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(label).fontWeight(.semibold).lineLimit(1)
+                                    Text(DateKey.relativeDay(entry.day, today: model.today)).foregroundStyle(.white.opacity(0.7))
+                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                                }
+                                .font(.system(size: 13))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Capsule().fill(.black.opacity(0.55)))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.white)
+                            .accessibilityLabel("Open the entry: \(label)")
+                        }
+                        Spacer()
+                        if scale > 1 {
+                            Button("\(Int(scale * 100))% · Fit") { withAnimation { scale = 1 } }
+                                .buttonStyle(.plain).foregroundStyle(.white).font(.system(size: 13))
+                                .padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.black.opacity(0.55)))
+                                .help("Fit the photo to the screen (0)")
+                        }
+                        if canEdit, let m = currentMedia, let card = currentCard {
+                            viewerIcon(isFav ? "star.fill" : "star", isFav ? "Remove from favorites" : "Add to favorites", tint: isFav ? .yellow : .white) {
+                                model.toggleMediaFavorite(cardId: card.id, mediaId: m.id, on: !isFav)
+                            }
+                            .help(isFav ? "Remove from favorites (F)" : "Add to favorites (F)")
+                        }
+                        if canTrash, let m = currentMedia, let card = currentCard {
+                            viewerIcon("trash", "Move to Trash") {
+                                trashCurrent(media: m, card: card)
+                            }
+                            .help("Move to Trash")
+                        }
+                        if currentMedia != nil && currentCard != nil {
+                            viewerIcon(infoOpen ? "info.circle.fill" : "info.circle", "Details", active: infoOpen) {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    infoOpen.toggle()
+                                    #if os(macOS)
+                                    storedInfoOpen = infoOpen
+                                    #endif
                                 }
                             }
-                            .padding(.horizontal, 12)
+                            .help("Details (I)")
                         }
-                        .frame(height: 56)
-                        .onChange(of: current) { _, id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
-                        .onAppear { proxy.scrollTo(request.start, anchor: .center) }
+                        viewerIcon("xmark", "Close", action: close)
                     }
-                    .padding(.bottom, 12)
-                    .accessibilityLabel("All of them")
-                }
-            }
-            if media.count > 1 {
-                HStack {
-                    side("chevron.left", "Previous") { step(-1) }
+                    .padding(12)
                     Spacer()
-                    side("chevron.right", "Next") { step(1) }
+                    if !currentCaption.isEmpty {
+                        Text(currentCaption)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.62)))
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, media.count > 1 ? 4 : 14)
+                    }
+                    if media.count > 1 {
+                        Text("\(at + 1) / \(media.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 6) {
+                                    ForEach(media) { m in
+                                        Button { current = m.id; scale = 1 } label: {
+                                            PhotoThumb(media: m, vaultId: request.vaultId, size: 48)
+                                                .frame(width: 48, height: 48)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: m.id == current ? 2 : 0))
+                                                .opacity(m.id == current ? 1 : 0.6)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .id(m.id)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                            }
+                            .frame(height: 56)
+                            .onChange(of: current) { _, id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
+                            .onAppear { proxy.scrollTo(request.start, anchor: .center) }
+                        }
+                        .padding(.bottom, 12)
+                        .accessibilityLabel("All of them")
+                    }
                 }
-                .padding(.horizontal, 10)
+                if media.count > 1 {
+                    HStack {
+                        side("chevron.left", "Previous") { step(-1) }
+                        Spacer()
+                        side("chevron.right", "Next") { step(1) }
+                    }
+                    .padding(.horizontal, 10)
+                }
+            }
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(.leftArrow) { step(-1); return .handled }
+            .onKeyPress(.rightArrow) { step(1); return .handled }
+            .onKeyPress(.escape) { close(); return .handled }
+            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0iIfF")) { press in
+                switch press.characters {
+                case "+", "=": withAnimation { scale = min(6, scale * 1.5) }
+                case "-": withAnimation { scale = max(1, scale / 1.5) }
+                case "0": withAnimation { scale = 1 }
+                case "i", "I":
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        infoOpen.toggle()
+                        #if os(macOS)
+                        storedInfoOpen = infoOpen
+                        #endif
+                    }
+                case "f", "F":
+                    if let m = currentMedia, let card = currentCard, model.canEdit(card) {
+                        model.toggleMediaFavorite(cardId: card.id, mediaId: m.id, on: !isFav)
+                    }
+                default: break
+                }
+                return .handled
+            }
+            #if os(macOS)
+            if infoOpen, let m = currentMedia, let card = currentCard {
+                PhotoInfoPanel(media: m, card: card, facts: currentFacts, dark: true, openEntry: {
+                    close()
+                    model.openEntry = card.id
+                }, showInSpace: {
+                    close()
+                    model.page = .journal(StreamFilter(vaultId: card.vaultId))
+                    model.lastSaved = card.id
+                }, dismiss: {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        infoOpen = false
+                        storedInfoOpen = false
+                    }
+                })
+                .frame(width: 310)
+                .transition(.move(edge: .trailing))
+            }
+            #endif
+        }
+        #if !os(macOS)
+        .sheet(isPresented: $infoOpen) {
+            if let m = currentMedia, let card = currentCard {
+                NavigationStack {
+                    PhotoInfoPanel(media: m, card: card, facts: currentFacts, dark: false, openEntry: {
+                        infoOpen = false
+                        close()
+                        model.openEntry = card.id
+                    }, showInSpace: {
+                        infoOpen = false
+                        close()
+                        model.page = .journal(StreamFilter(vaultId: card.vaultId))
+                        model.lastSaved = card.id
+                    }, dismiss: { infoOpen = false })
+                    .navigationTitle("Details")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { infoOpen = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
             }
         }
-        .focusable()
-        .focused($focused)
-        .focusEffectDisabled()
-        .onKeyPress(.leftArrow) { step(-1); return .handled }
-        .onKeyPress(.rightArrow) { step(1); return .handled }
-        .onKeyPress(.escape) { close(); return .handled }
-        .onKeyPress(characters: CharacterSet(charactersIn: "+=-0")) { press in
-            switch press.characters {
-            case "+", "=": withAnimation { scale = min(6, scale * 1.5) }
-            case "-": withAnimation { scale = max(1, scale / 1.5) }
-            default: withAnimation { scale = 1 }
-            }
-            return .handled
+        #endif
+        .onAppear {
+            current = request.start
+            #if os(macOS)
+            infoOpen = storedInfoOpen
+            #endif
+            focused = true
         }
-        .onAppear { current = request.start; focused = true }
+    }
+
+    private func viewerIcon(_ icon: String, _ label: String, tint: Color = .white, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(active ? Color.white.opacity(0.22) : Color.black.opacity(0.55)))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(tint)
+        .accessibilityLabel(label)
+    }
+
+    private func trashCurrent(media: Doc.Media, card: Card) {
+        let list = activeMedia
+        let idx = list.firstIndex { $0.id == media.id } ?? 0
+        trashed.insert(media.id)
+        model.trash([card.id])
+        let remaining = activeMedia
+        if remaining.isEmpty {
+            close()
+        } else {
+            current = remaining[min(idx, remaining.count - 1)].id
+            scale = 1
+        }
     }
 
     private func side(_ icon: String, _ label: String, _ go: @escaping () -> Void) -> some View {
@@ -730,19 +925,264 @@ struct MediaViewer: View {
 
     /// The previous or next photo, round from the last to the first.
     private func step(_ by: Int) {
-        let media = request.media
+        let media = activeMedia
         guard let at = media.firstIndex(where: { $0.id == current }), !media.isEmpty else { return }
         current = media[(at + by + media.count) % media.count].id
         scale = 1
     }
 }
 
+/// Details side panel (Mac) / sheet (iOS) for the photo viewer: inline caption editor, editable date taken,
+/// camera/EXIF metadata, original resolution & download, and entry/space links.
+struct PhotoInfoPanel: View {
+    @Environment(AppModel.self) private var model
+    let media: Doc.Media
+    let card: Card
+    let facts: PhotoFacts?
+    let dark: Bool
+    let openEntry: () -> Void
+    let showInSpace: () -> Void
+    let dismiss: () -> Void
+
+    @State private var captionDraft = ""
+    @State private var editingDate = false
+    @State private var dateDraft = ""
+    @State private var timeDraft = ""
+    @State private var zoneDraft = ""
+
+    private var fg: Color { dark ? .white : Theme.text }
+    private var sub: Color { dark ? .white.opacity(0.68) : Theme.muted }
+    private var fieldBg: Color { dark ? .white.opacity(0.1) : Theme.sunken }
+    private var border: Color { dark ? .white.opacity(0.14) : Theme.line }
+
+    private var liveCard: Card { model.card(card.id) ?? card }
+    private var liveFacts: PhotoFacts? { Doc.mediaFacts(in: liveCard, id: media.id) ?? facts }
+    private var storedCaption: String { MediaEntry.photoCaption(in: liveCard, mediaId: media.id) }
+    private var canEdit: Bool { model.canEdit(liveCard) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                #if os(macOS)
+                HStack {
+                    Text("Details").font(.headline).foregroundStyle(fg)
+                    Spacer()
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(sub)
+                            .frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close details")
+                }
+                #endif
+
+                // Caption
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Caption").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                    if canEdit {
+                        TextField("Add a caption…", text: $captionDraft, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.subheadline)
+                            .foregroundStyle(fg)
+                            .lineLimit(1...4)
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(fieldBg))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(border))
+                            .onSubmit { saveCaption() }
+                        if captionDraft.trimmingCharacters(in: .whitespacesAndNewlines) != storedCaption {
+                            HStack(spacing: 8) {
+                                Button("Save") { saveCaption() }
+                                    .buttonStyle(.borderedProminent).controlSize(.small)
+                                Button("Cancel") { captionDraft = storedCaption }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            }
+                        }
+                    } else if !storedCaption.isEmpty {
+                        Text(storedCaption).font(.subheadline).foregroundStyle(fg)
+                    } else {
+                        Text("No caption").font(.subheadline).foregroundStyle(sub)
+                    }
+                }
+
+                // Date taken
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Date taken").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                        Spacer()
+                        if canEdit && !editingDate {
+                            Button("Edit") { beginEditDate() }
+                                .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                        }
+                    }
+                    if editingDate {
+                        HStack(spacing: 8) {
+                            TextField("YYYY-MM-DD", text: $dateDraft)
+                                .textFieldStyle(.plain).font(.subheadline.monospacedDigit()).foregroundStyle(fg)
+                                .padding(.horizontal, 8).padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(fieldBg))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(border))
+                            TextField("HH:MM", text: $timeDraft)
+                                .textFieldStyle(.plain).font(.subheadline.monospacedDigit()).foregroundStyle(fg)
+                                .frame(width: 72)
+                                .padding(.horizontal, 8).padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(fieldBg))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(border))
+                        }
+                        HStack(spacing: 8) {
+                            let parsed = PhotoInfo.formatTakenFields(date: dateDraft, time: timeDraft, zone: zoneDraft)
+                            Button("Save") {
+                                if let iso = parsed {
+                                    model.saveMediaTaken(cardId: liveCard.id, mediaId: media.id, taken: iso)
+                                    editingDate = false
+                                }
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                            .disabled(parsed == nil)
+                            if liveFacts?.taken != nil {
+                                Button("Clear") {
+                                    model.saveMediaTaken(cardId: liveCard.id, mediaId: media.id, taken: nil)
+                                    editingDate = false
+                                }
+                                .buttonStyle(.bordered).controlSize(.small)
+                            }
+                            Button("Cancel") { editingDate = false }
+                                .buttonStyle(.bordered).controlSize(.small)
+                        }
+                    } else if let taken = liveFacts?.taken, let lbl = PhotoInfo.takenLabel(taken) {
+                        Text(lbl.day).font(.subheadline.weight(.medium)).foregroundStyle(fg)
+                        Text([lbl.time, lbl.zone].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(sub)
+                    } else {
+                        let d = Date(ms: liveCard.createdAt)
+                        Text(d.formatted(date: .complete, time: .shortened)).font(.subheadline).foregroundStyle(fg)
+                        Text("From entry creation date").font(.caption).foregroundStyle(sub)
+                    }
+                }
+
+                // File & Resolution
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(isVideo ? "Video" : "Photo").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                    if let orig = liveFacts?.original {
+                        infoRow(icon: "doc", title: orig.name, detail: originalSummary(orig))
+                    } else if case .video(let f) = media {
+                        let dims = (f.width != nil && f.height != nil) ? "\(Int(f.width!)) × \(Int(f.height!))" : nil
+                        let dur = f.duration.map { Doc.clipLength($0) }
+                        let sz = f.size.map { PhotoInfo.fileSize($0) }
+                        infoRow(icon: "film", title: f.name, detail: [dims, dur, sz].compactMap { $0 }.joined(separator: " · "))
+                    } else if let w = liveFacts?.width, let h = liveFacts?.height {
+                        let mp = PhotoInfo.megapixels(width: w, height: h)
+                        infoRow(icon: "photo", title: "\(w) × \(h)", detail: mp)
+                    }
+                    if let motion = liveFacts?.motion {
+                        let dur = motion.duration.map { String(format: "%.1fs", $0) }
+                        infoRow(icon: "livephoto", title: "Live Photo", detail: [dur, PhotoInfo.fileSize(motion.size)].compactMap { $0 }.joined(separator: " · "))
+                    }
+                }
+
+                // Camera & EXIF
+                if let camera = liveFacts?.camera {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Camera").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                        if let name = PhotoInfo.cameraName(camera) {
+                            let exp = PhotoInfo.exposureLine(camera)
+                            infoRow(icon: "camera", title: name, detail: [camera.lens, exp.isEmpty ? nil : exp].compactMap { $0 }.joined(separator: "\n"))
+                        } else {
+                            let exp = PhotoInfo.exposureLine(camera)
+                            if !exp.isEmpty { infoRow(icon: "camera", title: exp, detail: camera.lens ?? "") }
+                        }
+                    }
+                }
+
+                // Entry & Space
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Where").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                    if let spaceName = model.vault(liveCard.vaultId)?.name {
+                        Text(spaceName).font(.subheadline.weight(.medium)).foregroundStyle(fg)
+                    }
+                    HStack(spacing: 8) {
+                        Button("Open entry", action: openEntry).buttonStyle(.bordered).controlSize(.small)
+                        Button("Show in journal", action: showInSpace).buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+
+                // Download original / file
+                Button {
+                    Task {
+                        let fallback: String = {
+                            if case .video(let f) = media { return f.name }
+                            return "Photo-\(media.id.prefix(8)).jpg"
+                        }()
+                        await saveMediaAttachment(id: media.id, facts: liveFacts, fallbackName: fallback, model: model)
+                    }
+                } label: {
+                    Label(liveFacts?.original != nil ? "Download original" : (isVideo ? "Download video" : "Download photo"), systemImage: "arrow.down.to.line")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+            }
+            .padding(16)
+        }
+        .background(dark ? Color(white: 0.11) : Theme.bg)
+        .onAppear { syncDrafts() }
+        .onChange(of: media.id) { _, _ in editingDate = false; syncDrafts() }
+        .onChange(of: storedCaption) { _, next in captionDraft = next }
+    }
+
+    private var isVideo: Bool {
+        if case .video = media { return true }
+        return false
+    }
+
+    private func syncDrafts() {
+        captionDraft = storedCaption
+    }
+
+    private func saveCaption() {
+        model.saveMediaCaption(cardId: liveCard.id, mediaId: media.id, caption: captionDraft)
+    }
+
+    private func beginEditDate() {
+        let fields = PhotoInfo.parseTakenFields(liveFacts?.taken, fallbackMs: liveCard.createdAt)
+        dateDraft = fields.date
+        timeDraft = fields.time
+        zoneDraft = fields.zone
+        editingDate = true
+    }
+
+    private func originalSummary(_ orig: PhotoOriginal) -> String {
+        var parts: [String] = []
+        if let w = orig.width, let h = orig.height {
+            let mp = PhotoInfo.megapixels(width: w, height: h)
+            parts.append(mp.isEmpty ? "\(w) × \(h)" : "\(w) × \(h) (\(mp))")
+        }
+        parts.append(PhotoInfo.fileSize(orig.size))
+        let ext = FileChip.extensionLabel(orig.name)
+        if ext != "File" { parts.append(ext) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func infoRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon).font(.system(size: 14)).foregroundStyle(sub).frame(width: 18).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline).foregroundStyle(fg)
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(sub)
+                }
+            }
+        }
+    }
+}
+
 struct MediaPage: View {
     @Environment(AppModel.self) private var model
     let media: Doc.Media
+    var facts: PhotoFacts? = nil
     let vaultId: String
     @Binding var scale: CGFloat
     @State private var image: PlatformImage?
+    @State private var loadedOriginal = false
     @State private var player: AVPlayer?
 
     var body: some View {
@@ -762,15 +1202,27 @@ struct MediaPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: media.id) {
+        .task(id: "\(media.id):\(facts?.edited ?? "")") {
+            loadedOriginal = false
             switch media {
             case .photo(let id):
-                if let data = await Attachments.shared.data(id, model: model) { image = PlatformImage(data: data) }
+                let displayId = Doc.displayPhotoId(id, facts: facts)
+                if let data = await Attachments.shared.data(displayId, model: model) { image = PlatformImage(data: data) }
             case .video(let file):
                 if let url = await Attachments.shared.fileURL(file.id, name: file.name, model: model) {
                     player = AVPlayer(url: url)
                     // As the web's viewer, a video plays as it's opened.
                     player?.play()
+                }
+            }
+        }
+        // Zoom-to-original: zooming into an unedited photo swaps in the full-resolution original when available.
+        .onChange(of: scale) { _, s in
+            guard s > 1.2, !loadedOriginal, case .photo = media, facts?.edited == nil, let origId = facts?.original?.id else { return }
+            loadedOriginal = true
+            Task {
+                if let data = await Attachments.shared.data(origId, model: model), let full = PlatformImage(data: data) {
+                    image = full
                 }
             }
         }

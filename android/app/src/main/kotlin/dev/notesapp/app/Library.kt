@@ -34,6 +34,8 @@ import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -381,9 +383,11 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     val model = LocalModel.current
     val context = LocalContext.current
     var kind by remember { mutableStateOf("All") }
+    var favoritesOnly by remember { mutableStateOf(false) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(setOf<String>()) }
+    var datesFrom by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
@@ -391,9 +395,18 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
     val days = photoDays(model, filter) { card ->
         if (hits != null && card.id !in hits) emptyList()
-        else (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m -> !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) }
+        else (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m ->
+            if ((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) return@filter false
+            if (favoritesOnly && dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)?.favorite != true) return@filter false
+            true
+        }
     }
     val all = days.flatMap { it.items }
+    val chosenItems = if (picked.isEmpty()) emptyList() else all.filter { it.first.id in picked }
+    val editableChosen = chosenItems.filter { model.canEdit(it.second) }
+    val allChosenFav = editableChosen.isNotEmpty() && editableChosen.all { dev.notesapp.core.PhotoMeta.mediaFactsIn(it.second, it.first.id)?.favorite == true }
+    val trashableCardIds = chosenItems.map { it.second }.distinctBy { it.id }
+        .filter { dev.notesapp.core.MediaEntry.isPureMedia(it) && model.canManage(it) }.map { it.id }
     val baseTitle = inSpace?.let { model.vault(it)?.name } ?: "Photos"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -401,10 +414,20 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             search = if (searching && picked.isEmpty()) TopBarSearch(query, "Search $baseTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
             if (picked.isNotEmpty()) {
+                if (editableChosen.isNotEmpty()) {
+                    TextButton(onClick = {
+                        model.setMediaFavorites(editableChosen.map { it.second.id to it.first.id }, !allChosenFav)
+                    }) { Text(if (allChosenFav) "Unfavorite" else "Favorite") }
+                }
+                if (trashableCardIds.isNotEmpty()) {
+                    TextButton(onClick = {
+                        model.trash(trashableCardIds)
+                        picked = emptySet()
+                    }) { Text("Trash", color = Theme.alert) }
+                }
                 TextButton(onClick = {
-                    val chosen = all.filter { it.first.id in picked }
                     model.scope.launch {
-                        val files = chosen.mapNotNull { (m, _) -> Attachments.fileFor(m.id, if (m is Doc.Media.Video) m.file.name else "Photo ${m.id.take(8)}.jpg", model) }
+                        val files = chosenItems.mapNotNull { (m, _) -> Attachments.fileFor(m.id, if (m is Doc.Media.Video) m.file.name else "Photo ${m.id.take(8)}.jpg", model) }
                         if (files.isNotEmpty()) shareFiles(context, files)
                     }
                 }) { Text("Share") }
@@ -417,7 +440,14 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
         }
         BackHandler(searching) { searching = false; query = "" }
-        LibraryFilterRow(filter, { filter = it }, mode = FilterRowMode.Photos, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = kind != "All", onClear = { kind = "All" }) {
+        LibraryFilterRow(
+            filter, { filter = it },
+            mode = FilterRowMode.Photos,
+            space = filter.vaultId == null || filter.across,
+            compact = openDrawer != null,
+            leadOn = kind != "All" || favoritesOnly,
+            onClear = { kind = "All"; favoritesOnly = false },
+        ) {
             PickMenuChip("Type", if (kind == "All") "Type" else kind, kind != "All") {
                 listOf(
                     FilterPickItem("any", "Any type", checked = kind == "All") { kind = "All" },
@@ -425,10 +455,28 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                     FilterPickItem("videos", "Videos", androidx.compose.material.icons.Icons.Outlined.Videocam, checked = kind == "Videos") { kind = "Videos" },
                 )
             }
+            Row(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(if (favoritesOnly) Theme.accent else Theme.surface)
+                    .border(1.dp, if (favoritesOnly) Theme.accent else Theme.line, RoundedCornerShape(50))
+                    .clickable { favoritesOnly = !favoritesOnly }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    if (favoritesOnly) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                    null,
+                    Modifier.size(14.dp),
+                    tint = if (favoritesOnly) Color.White else Theme.text,
+                )
+                Text("Favorites", fontSize = 13.sp, color = if (favoritesOnly) Color.White else Theme.text)
+            }
         }
         if (all.isEmpty()) {
             Text(
                 if (q.isNotEmpty()) "No photos here have “$q” in their entries."
+                else if (favoritesOnly) "No favorited photos here yet. Star any photo from its viewer or menu."
                 else if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another."
                 else "No photos yet. Add one to an entry with the photo button.",
                 Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center,
@@ -484,16 +532,24 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                                 if (shown(head.y, tiles[d].maxOfOrNull { it.y + it.h - head.y } ?: head.h)) {
                                     Row(Modifier.offset(head.x.dp, (head.y - top).dp).width(maxOf(head.w, 120f).dp).height(head.h.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
                                         Text(DateKey.relativeDay(day.day, model.today), Modifier.clickable {
-                                            val ids = day.items.map { it.first.id }
-                                            if (picked.isNotEmpty()) picked = if (ids.all { it in picked }) picked - ids.toSet() else picked + ids
+                                            if (picked.isNotEmpty()) {
+                                                val ids = day.items.map { it.first.id }
+                                                picked = if (ids.all { it in picked }) picked - ids.toSet() else picked + ids
+                                            } else {
+                                                datesFrom = day.day
+                                            }
                                         }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1)
                                     }
                                     day.items.forEachIndexed { i, (m, card) ->
                                         val b = tiles[d][i]
                                         if (shown(b.y, b.h)) key(m.id) {
                                             var menu by remember { mutableStateOf(false) }
+                                            val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)
                                             Box(Modifier.offset(b.x.dp, (b.y - top).dp).size(b.w.dp, b.h.dp)) {
-                                                FillThumb(m, card.vaultId, Modifier.fillMaxSize().combinedClickable(onClick = { if (picked.isEmpty()) viewing = m.id else picked = if (m.id in picked) picked - m.id else picked + m.id }, onLongClick = { menu = true }))
+                                                FillThumb(m, card.vaultId, Modifier.fillMaxSize().combinedClickable(onClick = { if (picked.isEmpty()) viewing = m.id else picked = if (m.id in picked) picked - m.id else picked + m.id }, onLongClick = { menu = true }), facts = facts)
+                                                if (facts?.favorite == true) {
+                                                    Icon(Icons.Outlined.Star, "Favorited", Modifier.align(Alignment.BottomStart).padding(5.dp).size(16.dp), tint = Color(0xFFFFD54F))
+                                                }
                                                 if (picked.isNotEmpty()) Icon(if (m.id in picked) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp), tint = Color.White)
                                                 DropdownMenu(menu, { menu = false }) {
                                                     DropdownMenuItem(text = { Text("Pick") }, onClick = { menu = false; picked = picked + m.id })
@@ -509,11 +565,12 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 }
             }
         }
-        // Each photo by the day its entry was written, as the web's.
+        // Each photo by the day it was taken, as the web's.
         LaidRail(scroll, days.flatMap { d -> d.items.map { d.day } }, laidTiles.map { boxTop + it.y * density }, laidTiles.map { boxTop + (it.y + it.h) * density },
             { DateKey.relativeDay(it, model.today) }, Modifier.align(Alignment.CenterEnd))
         }
     }
+    datesFrom?.let { d -> DatesDialog(filter, d, { filter = it }) { datesFrom = null } }
     viewing?.let { start -> MediaViewer(all.map { it.first }, start, all.firstOrNull { it.first.id == start }?.second?.vaultId ?: "", all.associate { it.first.id to it.second }) { viewing = null } }
 }
 
@@ -522,9 +579,12 @@ private const val BAND = 20_000f
 
 /** A photo or a video's still filling its tile, cut to its shape; its shape kept once it's seen. */
 @Composable
-fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier) {
+fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier, facts: dev.notesapp.core.PhotoFacts? = null) {
     val model = LocalModel.current
-    val id = when (media) { is Doc.Media.Photo -> media.id; is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id) }
+    val id = when (media) {
+        is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, facts)
+        is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id)
+    }
     val image by produceState<android.graphics.Bitmap?>(null, id) {
         value = Attachments.bitmap(id, model, 800)
         value?.let { if (it.height > 0) PhotoShapes.ratios[media.id] = it.width.toFloat() / it.height }

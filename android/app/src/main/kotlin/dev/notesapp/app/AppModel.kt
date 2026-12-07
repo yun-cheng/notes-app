@@ -981,6 +981,69 @@ class AppModel(private val context: Context, val site: String) {
     fun trash(ids: List<String>) =
         performEach(ids, if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} entries to Trash") { repo, id, group -> repo.setDeleted(id, true, group) }
 
+    fun toggleMediaFavorite(cardId: String, mediaId: String, on: Boolean) {
+        val c = card(cardId) ?: return
+        if (!canEdit(c)) return
+        update(cardId) { card ->
+            dev.notesapp.core.MediaPatch.apply(card, mediaId, mapOf("favorite" to if (on) dev.notesapp.core.j(true) else null)) ?: card
+        }
+        say(if (on) "Added to favorites" else "Removed from favorites", undoable = true)
+    }
+
+    fun setMediaFavorites(pairs: List<Pair<String, String>>, on: Boolean) {
+        val grouped = LinkedHashMap<String, MutableList<String>>()
+        for ((cardId, mediaId) in pairs) {
+            val c = card(cardId) ?: continue
+            if (!canEdit(c)) continue
+            grouped.getOrPut(cardId) { mutableListOf() }.add(mediaId)
+        }
+        if (grouped.isEmpty()) return
+        val total = grouped.values.sumOf { it.size }
+        val label = if (on) {
+            if (total == 1) "Added to favorites" else "Added $total to favorites"
+        } else {
+            if (total == 1) "Removed from favorites" else "Removed $total from favorites"
+        }
+        val group = repo.action()
+        perform { r ->
+            for ((cardId, mediaIds) in grouped) {
+                r.update(cardId, group) { card ->
+                    var cur = card
+                    for (mid in mediaIds) {
+                        cur = dev.notesapp.core.MediaPatch.apply(cur, mid, mapOf("favorite" to if (on) dev.notesapp.core.j(true) else null)) ?: cur
+                    }
+                    cur
+                }
+            }
+        }
+        say(label, undoable = true)
+    }
+
+    fun saveMediaCaption(cardId: String, mediaId: String, caption: String) {
+        val c = card(cardId) ?: return
+        if (!canEdit(c)) return
+        val next = caption.trim()
+        if (next == dev.notesapp.core.MediaEntry.photoCaptionIn(c, mediaId)) return
+        if (dev.notesapp.core.MediaEntry.isPureMedia(c)) {
+            val content = dev.notesapp.core.MediaEntry.withMediaCaption(c, next) ?: return
+            update(cardId) { it.withContent(content) }
+        } else {
+            update(cardId) { card ->
+                dev.notesapp.core.MediaPatch.apply(card, mediaId, mapOf("alt" to if (next.isEmpty()) null else dev.notesapp.core.j(next))) ?: card
+            }
+        }
+        say(if (next.isEmpty()) "Caption removed" else "Caption saved", undoable = true)
+    }
+
+    fun saveMediaTaken(cardId: String, mediaId: String, taken: String?) {
+        val c = card(cardId) ?: return
+        if (!canEdit(c)) return
+        update(cardId) { card ->
+            dev.notesapp.core.MediaPatch.apply(card, mediaId, mapOf("taken" to taken?.let { dev.notesapp.core.j(it) })) ?: card
+        }
+        say(if (taken == null) "Date removed" else "Date saved", undoable = true)
+    }
+
     /** Saves typed text as entries. Answers Unlock when a vault they need is locked, leaving the text to keep. */
     suspend fun save(entries: List<Entry>, opts: SaveOptions): SaveResult {
         if (viewOnly) {

@@ -865,6 +865,50 @@ final class AppModel {
         toast = Toast(message: message, undo: undoable)
     }
 
+    func toggleMediaFavorite(cardId: String, mediaId: String, on: Bool) {
+        setMediaFavorites([(cardId, mediaId)], on: on)
+    }
+
+    func setMediaFavorites(_ targets: [(cardId: String, mediaId: String)], on: Bool) {
+        guard !targets.isEmpty else { return }
+        let grouped = Dictionary(grouping: targets, by: \.cardId)
+        let group = repo.action()
+        perform { repo in
+            for (cardId, items) in grouped {
+                _ = try await repo.update(cardId, group: group) { c in
+                    for item in items {
+                        MediaPatch.apply(to: &c, mediaId: item.mediaId, patch: ["favorite": on ? .bool(true) : nil])
+                    }
+                }
+            }
+        }
+        let n = targets.count
+        say(n == 1 ? (on ? "Added to favorites" : "Removed from favorites") : (on ? "Added \(n) to favorites" : "Removed \(n) from favorites"), undoable: true)
+    }
+
+    func saveMediaCaption(cardId: String, mediaId: String, caption: String) {
+        guard let card = card(cardId), canEdit(card) else { return }
+        let next = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard next != MediaEntry.photoCaption(in: card, mediaId: mediaId) else { return }
+        if MediaEntry.isPureMedia(card) {
+            guard let content = MediaEntry.withMediaCaption(card, caption: next) else { return }
+            update(cardId) { $0.content = content }
+        } else {
+            update(cardId) { c in
+                MediaPatch.apply(to: &c, mediaId: mediaId, patch: ["alt": next.isEmpty ? nil : .string(next)])
+            }
+        }
+        say(next.isEmpty ? "Caption removed" : "Caption saved", undoable: true)
+    }
+
+    func saveMediaTaken(cardId: String, mediaId: String, taken: String?) {
+        guard let card = card(cardId), canEdit(card) else { return }
+        update(cardId) { c in
+            MediaPatch.apply(to: &c, mediaId: mediaId, patch: ["taken": taken.map(JSONValue.string)])
+        }
+        say(taken == nil ? "Date removed" : "Date saved", undoable: true)
+    }
+
     func undo() {
         perform { repo in
             let n = try await repo.undo()

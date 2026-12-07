@@ -5,7 +5,7 @@ struct ShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     static let groups: [(String, [(String, String)])] = [
-        ("Anywhere", [("⌘K", "Commands and search"), ("⌘N", "Write a new note"), ("⌘Z  ⇧⌘Z", "Undo or redo the last change"), ("/", "Search the journal in place"), ("?", "These shortcuts")]),
+        ("Anywhere", [("⌘K", "Commands and search"), ("⌘N", "Write a new note"), ("⌘\\", "Hide or show the sidebar"), ("⌘Z  ⇧⌘Z", "Undo or redo the last change"), ("/", "Search the journal in place"), ("?", "These shortcuts")]),
         ("Journal", [
             ("Double-click", "Open an entry to edit it"), ("⌘-click", "Pick or unpick it"), ("↑ ↓", "Move between entries"), ("Home End", "First or last entry"),
             ("⇧↑ ⇧↓", "Pick while moving"), ("Space", "Pick or unpick the entry the keys are on"), ("Return", "Edit it"), ("⌘A", "Pick every entry shown"),

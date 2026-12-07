@@ -395,7 +395,13 @@ struct CommandPalette: View {
     }
 
     private var commands: [Command] {
-        Page.destinations.map { d in Command(id: d.title, icon: d.icon) { model.page = d.page } } + [
+        var list = Page.destinations.map { d in Command(id: d.title, icon: d.icon) { model.page = d.page } }
+        #if os(macOS)
+        list.append(Command(id: DisplayPrefs.shared.sidebarHidden ? "Show sidebar" : "Hide sidebar", icon: "sidebar.left") {
+            DisplayPrefs.shared.sidebarHidden.toggle()
+        })
+        #endif
+        return list + [
             Command(id: "Undo", icon: "arrow.uturn.backward") { model.undo() },
             Command(id: "Redo", icon: "arrow.uturn.forward") { model.redo() },
             Command(id: "Lock private spaces", icon: "lock") { model.lockAll() },

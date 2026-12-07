@@ -24,6 +24,7 @@ object Settings {
         voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
         folded = prefs?.getStringSet("sidebarFolded", null)?.toSet() ?: emptySet()
         sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
+        sidebarHidden = prefs?.getBoolean("sidebarHidden", false) ?: false
         chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
     }
 
@@ -41,11 +42,17 @@ object Settings {
 
     fun lastSpaceAs(accountId: String, id: String) { if (lastSpace(accountId) != id) save("lastSpace:$accountId", id) }
 
-    /** Active bottom tab in the sidebar (`vaults`, `views`, `tags`, or empty for default). */
+    /** Active bottom tab in the sidebar (`vaults`, `views`, or empty for default). */
     var sidebarTab by mutableStateOf("")
         private set
 
     fun sidebarTabAs(v: String) { sidebarTab = v; save("sidebarTab", v) }
+
+    /** Whether a wide screen's sidebar is hidden on this device. */
+    var sidebarHidden by mutableStateOf(false)
+        private set
+
+    fun sidebarHiddenAs(hidden: Boolean) { sidebarHidden = hidden; prefs?.edit()?.putBoolean("sidebarHidden", hidden)?.apply() }
 
     /** Sidebar sections folded on this device, by ID, as the web keeps them. */
     var folded by mutableStateOf(setOf<String>())

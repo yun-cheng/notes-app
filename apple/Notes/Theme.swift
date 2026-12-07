@@ -96,6 +96,9 @@ final class DisplayPrefs {
     var lockAfter: String {
         didSet { UserDefaults.standard.set(lockAfter, forKey: "lockAfter") }
     }
+    var sidebarHidden: Bool {
+        didSet { UserDefaults.standard.set(sidebarHidden, forKey: "sidebarHidden") }
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -103,6 +106,7 @@ final class DisplayPrefs {
         textSize = d.string(forKey: "textSize") ?? "default"
         weekStart = d.string(forKey: "weekStart") ?? "auto"
         lockAfter = d.string(forKey: "lockAfter") ?? "5"
+        sidebarHidden = d.bool(forKey: "sidebarHidden")
     }
 
     var colorScheme: ColorScheme? {

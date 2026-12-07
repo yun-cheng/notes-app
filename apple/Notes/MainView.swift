@@ -74,8 +74,15 @@ private struct SheetID: Identifiable {
 struct WideFrame: View {
     @Environment(AppModel.self) private var model
 
+    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { DisplayPrefs.shared.sidebarHidden ? .detailOnly : .all },
+            set: { DisplayPrefs.shared.sidebarHidden = ($0 == .detailOnly) }
+        )
+    }
+
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: columnVisibility) {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
         } detail: {
@@ -342,9 +349,9 @@ struct Sidebar: View {
     @AppStorage("sidebarTab") private var savedTab = ""
 
     /// The tab picked last, as the web's `shownTab`: Account is the phone's list of spaces' only, as a computer has the
-    /// account at the sidebar's foot, so there it shows Spaces.
+    /// account at the sidebar's foot, so there it shows Spaces. No Tags tab: tags are filtered in the filter row.
     private var activeTab: String {
-        if savedTab == "vaults" || savedTab == "views" || savedTab == "tags" || (savedTab == "account" && home) { return savedTab }
+        if savedTab == "vaults" || savedTab == "views" || (savedTab == "account" && home) { return savedTab }
         return model.shownVaults.count > 1 || savedTab == "account" ? "vaults" : "views"
     }
 
@@ -427,26 +434,27 @@ struct Sidebar: View {
             } else {
                 List {
                     if tab == "views" {
+                        let primary = ["today", "history"]
+                        let layouts = ["calendar", "timeline", "photos", "links", "files"]
+                        let rest = ["archive", "trash"]
                         Section {
-                            ForEach(Page.destinations.filter(\.listed), id: \.key) { d in
-                                row(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
+                            ForEach(primary, id: \.self) { k in
+                                let d = Page.destination(k)
+                                moreRow(d)
                             }
                         }
-                    } else if tab == "tags" {
-                        ForEach(index.tagGroups.groups) { group in
-                            let id = "group:\(group.id)"
-                            Section {
-                                ForEach(group.members.filter { !folded(id) || model.page.filter?.tagId == $0.id }) { tag in tagRow(tag) }
-                            } header: { foldHeader(id, group.title) }
-                        }
-                        // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
                         Section {
-                            let filtered = model.page.filter?.tagId
-                            let pinned = index.pinnedTags.filter { index.tagGroups.groupOf[$0.id] == nil }
-                            let shown = pinned.contains { $0.id == filtered } || filtered.map { index.tagGroups.groupOf[$0] != nil } == true ? pinned : pinned + index.tags.filter { $0.id == filtered }
-                            ForEach(shown.filter { !folded("tags") || $0.id == filtered }) { tag in tagRow(tag) }
-                            if !folded("tags") || model.page == .tags { row(Page.destination("tags"), quiet: true) }
-                        } header: { foldHeader("tags", "Tags") }
+                            ForEach(layouts, id: \.self) { k in
+                                let d = Page.destination(k)
+                                moreRow(d)
+                            }
+                        }
+                        Section {
+                            ForEach(rest, id: \.self) { k in
+                                let d = Page.destination(k)
+                                moreRow(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
+                            }
+                        }
                     } else {
                         spacesSection(model.pickedFolder.id)
                     }
@@ -529,11 +537,40 @@ struct Sidebar: View {
         }
     }
 
+    /// A row in the More tab: finger-height (52pt, 17pt text) on a phone, compact on a computer.
+    private func moreRow(_ d: Page.Destination, count: Int = 0) -> some View {
+        if home {
+            return AnyView(
+                Button { go(d.page) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: d.icon)
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 24)
+                        Text(d.title)
+                            .font(.system(size: 17))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        if count > 0 {
+                            Text("\(count)").foregroundStyle(Theme.muted).monospacedDigit()
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.muted.opacity(0.6))
+                    }
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            )
+        }
+        return AnyView(row(d, count: count))
+    }
+
     /// A tab's name, as the phone's list of spaces is titled by the tab shown.
     static func tabLabel(_ tab: String) -> String {
         switch tab {
-        case "views": "Views"
-        case "tags": "Tags"
+        case "views": "More"
         case "account": "Account"
         default: "Spaces"
         }
@@ -542,9 +579,8 @@ struct Sidebar: View {
     private func sidebarTabs(tab: String, totalUnread: Int) -> some View {
         HStack(spacing: 4) {
             sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
-            sidebarTabButton("views", "Views", "doc.text", selected: tab == "views", badge: 0, dot: false)
-            sidebarTabButton("tags", "Tags", "tag", selected: tab == "tags", badge: 0, dot: tab != "tags" && model.page.filter?.tagId != nil)
-            // The phone's list of spaces' fourth tab, the account and its settings, with the account's photo for its icon.
+            sidebarTabButton("views", "More", "ellipsis.circle", selected: tab == "views", badge: 0, dot: false)
+            // The phone's list of spaces' third tab, the account and its settings, with the account's photo for its icon.
             if home { sidebarTabButton("account", "Account", "person.crop.circle", selected: tab == "account", badge: 0, dot: false) }
         }
         .padding(.horizontal, 8)

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.CloudDone
@@ -61,11 +62,13 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -200,31 +203,40 @@ fun SpacesHome() {
 
 /**
  * The sidebar's tab to show, as the web's `shownTab`: the one picked, or Spaces when there's more than one space and
- * Views when not. Account is the phone's list of spaces' only, as a wide screen has the account at the sidebar's foot.
+ * More when not. Account is the phone's list of spaces' only, as a wide screen has the account at the sidebar's foot.
  */
 fun shownTab(picked: String, spaces: Int, home: Boolean): String = when {
-    picked == "vaults" || picked == "views" || picked == "tags" || (picked == "account" && home) -> picked
+    picked == "vaults" || picked == "views" || (picked == "account" && home) -> picked
     spaces > 1 || picked == "account" -> "vaults"
     else -> "views"
 }
 
 /** A tab's name, as the phone's list of spaces is titled by the tab shown. */
 fun tabLabel(tab: String) = when (tab) {
-    "views" -> "Views"
-    "tags" -> "Tags"
+    "views" -> "More"
     "account" -> "Account"
     else -> "Spaces"
 }
 
-/** A wide screen's frame: the sidebar always beside the page, as the web app's. */
+/** A wide screen's frame: the sidebar beside the page, hidable on this device. */
 @Composable
 fun WideFrame() {
     val model = LocalModel.current
     Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
-        Box(Modifier.width(280.dp).fillMaxSize().padding(top = statusBarTop())) { Sidebar(onPick = {}) }
-        androidx.compose.material3.VerticalDivider(color = Theme.line)
+        if (!Settings.sidebarHidden) {
+            Box(Modifier.width(280.dp).fillMaxSize().padding(top = statusBarTop())) { Sidebar(onPick = {}) }
+            androidx.compose.material3.VerticalDivider(color = Theme.line)
+        }
         Box(Modifier.weight(1f)) {
             PageView(model.page, null)
+            if (Settings.sidebarHidden) {
+                IconButton(
+                    onClick = { Settings.sidebarHiddenAs(false) },
+                    modifier = Modifier.align(Alignment.TopStart).padding(top = statusBarTop() + 4.dp, start = 4.dp),
+                ) {
+                    Icon(Icons.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
+                }
+            }
             ToastView(Modifier.align(Alignment.BottomCenter))
         }
     }
@@ -329,16 +341,11 @@ fun Sidebar(
                 modifier = Modifier.weight(1f),
             ) { Settings.sidebarTabAs("vaults") }
             SidebarTabButton(
-                "Views", Icons.AutoMirrored.Outlined.Article, activeTab == "views",
+                "More", Icons.Outlined.MoreHoriz, activeTab == "views",
                 badge = 0, dot = false,
                 modifier = Modifier.weight(1f),
             ) { Settings.sidebarTabAs("views") }
-            SidebarTabButton(
-                "Tags", Icons.Outlined.Label, activeTab == "tags",
-                badge = 0, dot = activeTab != "tags" && filter?.tagId != null,
-                modifier = Modifier.weight(1f),
-            ) { Settings.sidebarTabAs("tags") }
-            // The phone's list of spaces' fourth tab, the account and its settings, with the account's photo for its icon.
+            // The phone's list of spaces' third tab, the account and its settings, with the account's photo for its icon.
             if (home) SidebarTabButton(
                 "Account", Icons.Outlined.AccountCircle, activeTab == "account",
                 badge = 0, dot = false,
@@ -449,33 +456,48 @@ fun Sidebar(
             // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
             // and the account are on the list of spaces, the account and settings as its Account tab).
             if (!phone) item {
-                Text("Notes", Modifier.padding(start = 10.dp, bottom = 10.dp), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
+                Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Notes", Modifier.weight(1f), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
+                    IconButton(onClick = { Settings.sidebarHiddenAs(true) }) {
+                        Icon(Icons.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
+                    }
+                }
                 Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
             }
             when (activeTab) {
                 "views" -> {
-                    items(destinations.filter { it.listed }, key = { "p:${it.key}" }) { d ->
-                        when (d.key) {
-                            // The Archive is the journal narrowed to archived entries, whatever else it's narrowed by.
-                            "archive" -> SideRow(d.title, d.icon, filter?.archived == true, archived) { go(d.page) }
-                            "trash" -> SideRow(d.title, d.icon, model.page == d.page, index.trash.size) { go(d.page) }
-                            else -> SideRow(d.title, d.icon, model.page == d.page) { go(d.page) }
+                    val groups = listOf(
+                        listOf("today", "history"),
+                        listOf("calendar", "timeline", "photos", "links", "files"),
+                        listOf("archive", "trash"),
+                    )
+                    groups.forEachIndexed { gi, keys ->
+                        if (gi > 0) item(key = "more-div-$gi") {
+                            HorizontalDivider(Modifier.padding(vertical = 6.dp, horizontal = 8.dp), color = Theme.line)
+                        }
+                        items(keys.map(::destination), key = { "p:${it.key}" }) { d ->
+                            val count = when (d.key) {
+                                "archive" -> archived
+                                "trash" -> index.trash.size
+                                else -> null
+                            }
+                            val selected = if (d.key == "archive") filter?.archived == true else model.page == d.page
+                            if (home) {
+                                Row(
+                                    Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).clickable { go(d.page) }.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Icon(d.icon, null, Modifier.size(22.dp), tint = Theme.muted)
+                                    Text(d.title, Modifier.weight(1f), fontSize = 17.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (count != null && count > 0) Text("$count", color = Theme.muted, fontSize = 14.sp)
+                                    Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted.copy(alpha = 0.6f))
+                                }
+                            } else {
+                                SideRow(d.title, d.icon, selected, count) { go(d.page) }
+                            }
                         }
                     }
-                }
-                "tags" -> {
-                    for (group in index.tagGroups.groups) {
-                        val id = "group:${group.id}"
-                        item { SideHeader(group.title, id) }
-                        items(group.members.filter { !Settings.isFolded(id) || filter?.tagId == it.id }, key = { "g${group.id}:${it.id}" }) { tag -> TagRow(tag, filter?.tagId == tag.id) { go(Page.Journal(StreamFilter(tagId = tag.id))) } }
-                    }
-                    // As the web's: pinned tags outside a group, and the one the journal is narrowed to.
-                    item { SideHeader("Tags", "tags") }
-                    val pinned = index.pinnedTags.filter { index.tagGroups.groupOf[it.id] == null }
-                    val narrowedTo = filter?.tagId
-                    val tagsShown = if (narrowedTo == null || pinned.any { it.id == narrowedTo } || index.tagGroups.groupOf[narrowedTo] != null) pinned else pinned + index.tags.filter { it.id == narrowedTo }
-                    items(tagsShown.filter { !Settings.isFolded("tags") || it.id == narrowedTo }, key = { "t:${it.id}" }) { tag -> TagRow(tag, filter?.tagId == tag.id) { go(Page.Journal(StreamFilter(tagId = tag.id))) } }
-                    if (!Settings.isFolded("tags") || model.page == Page.Tags) item { destination("tags").let { d -> SideRow(d.title, null, model.page == d.page, quiet = true) { go(d.page) } } }
                 }
                 else -> {
                     // Spaces tab: the folder tabs, pinned at the top as the list scrolls so another folder is a press away,

@@ -92,6 +92,12 @@ struct NotesApp: App {
             CommandGroup(after: .textEditing) {
                 Button("Search…") { model.showPalette = true }.keyboardShortcut("k")
             }
+            CommandGroup(after: .sidebar) {
+                Button(DisplayPrefs.shared.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") {
+                    DisplayPrefs.shared.sidebarHidden.toggle()
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+            }
         }
         #endif
     }

@@ -214,7 +214,7 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
     var query by remember { mutableStateOf("") }
     // Kept to the folder picked above the list of spaces, as the other views across spaces are.
     val scope = model.folderScope
-    val hits = remember(query, model.index, model.readySearch, scope, model.sharedInto) { model.searchFor(query).filter { model.inFolder(it.card) } }
+    val hits = remember(query, model.index, model.readySearch, model.photoVision, scope, model.sharedInto) { model.searchFor(query).filter { model.inFolder(it.card) } }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Search", openDrawer, filters = false)
         PageSearchField(query, { query = it }, placeholder = "Search notes, todos and tags") { query = "" }

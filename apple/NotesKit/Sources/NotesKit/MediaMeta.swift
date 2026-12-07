@@ -915,3 +915,125 @@ public struct KnownPhotoPlace: Sendable, Hashable {
         self.vaultId = vaultId; self.mine = mine; self.place = place
     }
 }
+
+/// Server-recognized scene summary, labels, OCR text, and optional Int8 embedding for a non-encrypted photo (`photo_vision`).
+public struct PhotoVisionRow: Codable, Sendable, Hashable {
+    public var photo_id: String
+    public var vault_id: String
+    public var summary: String
+    public var labels: [String]
+    public var ocr: String
+    public var embedding: String?
+    public var updated_at: Int64
+
+    public init(photo_id: String, vault_id: String, summary: String, labels: [String], ocr: String, embedding: String? = nil, updated_at: Int64 = 0) {
+        self.photo_id = photo_id
+        self.vault_id = vault_id
+        self.summary = summary
+        self.labels = labels
+        self.ocr = ocr
+        self.embedding = embedding
+        self.updated_at = updated_at
+    }
+}
+
+public enum VisionAnalyzeResult: Sendable {
+    case ok(PhotoVisionRow)
+    case limited(String)
+    case unavailable(String)
+    case encrypted(String)
+    case error(String)
+}
+
+/// Offline keyword/OCR matching and Int8-quantized cosine similarity search for `photo_vision`, matching `photoVision.ts`.
+public enum PhotoVision {
+    public static let semanticMinScore: Double = 0.56
+
+    private static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (0x4E00...0x9FFF).contains(v)
+            || (0x3400...0x4DBF).contains(v)
+            || (0x3040...0x30FF).contains(v)
+            || (0xAC00...0xD7AF).contains(v)
+    }
+
+    public static func tokenize(_ text: String) -> [String] {
+        let lower = text.lowercased()
+        var out: [String] = []
+        var buf = ""
+        func flush() {
+            if !buf.isEmpty { out.append(buf); buf.removeAll(keepingCapacity: true) }
+        }
+        for scalar in lower.unicodeScalars {
+            if isCJK(scalar) {
+                flush()
+                out.append(String(scalar))
+            } else if CharacterSet.alphanumerics.contains(scalar) {
+                buf.unicodeScalars.append(scalar)
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return out
+    }
+
+    public static func searchText(_ row: PhotoVisionRow) -> String {
+        [row.summary, row.labels.joined(separator: " "), row.ocr]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    public static func matches(_ row: PhotoVisionRow?, query: String) -> Bool {
+        guard let row else { return false }
+        let qTokens = tokenize(query)
+        guard !qTokens.isEmpty else { return false }
+        let target = tokenize(searchText(row))
+        guard !target.isEmpty else { return false }
+        for qt in qTokens {
+            let hit = target.contains { $0.hasPrefix(qt) }
+            if !hit { return false }
+        }
+        return true
+    }
+
+    public static func decodeEmbedding(_ b64: String?) -> [Int8]? {
+        guard let b64, !b64.isEmpty, let data = Data(base64Encoded: b64), !data.isEmpty else { return nil }
+        return data.map { Int8(bitPattern: $0) }
+    }
+
+    public static func cosineSimilarity(_ a: [Int8], _ b: [Int8]) -> Double {
+        let n = min(a.count, b.count)
+        guard n > 0 else { return 0 }
+        var dot: Double = 0
+        var na: Double = 0
+        var nb: Double = 0
+        for i in 0..<n {
+            let x = Double(a[i])
+            let y = Double(b[i])
+            dot += x * y
+            na += x * x
+            nb += y * y
+        }
+        let denom = sqrt(na * nb)
+        return denom > 0 ? dot / denom : 0
+    }
+
+    public static func semanticMatches(query: [Int8], vectors: [String: [Int8]], minScore: Double = semanticMinScore) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for (id, vec) in vectors {
+            let s = cosineSimilarity(query, vec)
+            if s >= minScore { out[id] = s }
+        }
+        return out
+    }
+
+    public static func snippet(_ row: PhotoVisionRow, prefix: String = "In photo") -> String {
+        let raw = !row.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? row.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (!row.labels.isEmpty ? row.labels.joined(separator: ", ") : row.ocr.trimmingCharacters(in: .whitespacesAndNewlines))
+        let body = raw.count > 120 ? String(raw.prefix(120)) + "…" : raw
+        return body.isEmpty ? prefix : "\(prefix): \(body)"
+    }
+}

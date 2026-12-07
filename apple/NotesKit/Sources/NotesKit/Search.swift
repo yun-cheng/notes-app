@@ -6,6 +6,11 @@ public struct CardSearch: Sendable {
     public struct Hit: Sendable, Hashable {
         public var card: Card
         public var snippet: String
+
+        public init(card: Card, snippet: String) {
+            self.card = card
+            self.snippet = snippet
+        }
     }
 
     struct Doc: Sendable {

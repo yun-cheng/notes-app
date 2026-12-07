@@ -639,4 +639,28 @@ import Testing
         #expect(opened.flatMap(PhotoPlace.parse) == p)
         #expect(VaultCrypto.decryptPayload(key, sealed, cardId: "p2", vaultId: "v1") == nil)
     }
+
+    @Test func photoVisionMatchingAndSemanticCosine() {
+        let row = PhotoVisionRow(
+            photo_id: "p1",
+            vault_id: "v1",
+            summary: "Whiteboard launch notes at Kyoto cafe",
+            labels: ["whiteboard", "coffee", "notes"],
+            ocr: "Q4 Launch 京都 2026"
+        )
+        #expect(PhotoVision.matches(row, query: "white launch"))
+        #expect(PhotoVision.matches(row, query: "京都"))
+        #expect(PhotoVision.matches(row, query: "cof"))
+        #expect(!PhotoVision.matches(row, query: "sunset"))
+        #expect(PhotoVision.snippet(row).hasPrefix("In photo: Whiteboard"))
+
+        let ocean: [Int8] = [100, 20, -10, 0]
+        let seaside: [Int8] = [95, 25, -8, 2]
+        let office: [Int8] = [-10, 5, 100, 50]
+        let b64 = Data(ocean.map { UInt8(bitPattern: $0) }).base64EncodedString()
+        #expect(PhotoVision.decodeEmbedding(b64) == ocean)
+        let hits = PhotoVision.semanticMatches(query: seaside, vectors: ["p-ocean": ocean, "p-office": office])
+        #expect(hits["p-ocean"] != nil)
+        #expect(hits["p-office"] == nil)
+    }
 }

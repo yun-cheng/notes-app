@@ -253,12 +253,17 @@ private struct SettingsNotificationsPage: View {
 // MARK: - Appearance
 
 private struct SettingsAppearancePage: View {
+    @Environment(AppModel.self) private var model
     @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
     @AppStorage("photoStyle") private var photoStyle = "large"
     @AppStorage(RailYears.key) private var railYears = "entries"
 
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
+        let eligible = model.eligibleVisionMedia()
+        let indexedCount = eligible.filter { model.photoVision[$0.id] != nil }.count
+        let missingCount = eligible.count - indexedCount
+        let vp = model.visionProgress
         Form {
             Section {
                 Picker("Theme", selection: $prefs.theme) {
@@ -274,10 +279,30 @@ private struct SettingsAppearancePage: View {
             }
             Section {
                 Toggle("Stack similar photos", isOn: $prefs.photoStacks)
+                Toggle("Search inside photos", isOn: $prefs.photoSearch)
+                if !eligible.isEmpty {
+                    HStack {
+                        Text(vp.running ? "Scanning \(vp.done) of \(vp.total) photos…" : "\(indexedCount.formatted()) of \(eligible.count.formatted()) photos indexed")
+                            .font(.subheadline).foregroundStyle(Theme.muted)
+                        Spacer()
+                        if vp.running {
+                            Button("Stop") { model.stopVisionScan() }
+                                .buttonStyle(.bordered).controlSize(.small)
+                        } else if missingCount > 0 {
+                            Button("Scan older photos") { model.backfillPhotoVision() }
+                                .buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
+                    if vp.limited {
+                        Text("Daily photo scan limit reached. Try again tomorrow.").font(.caption).foregroundStyle(Theme.muted)
+                    } else if vp.unavailable {
+                        Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
+                    }
+                }
             } header: {
                 Text("Photos")
             } footer: {
-                Text("Groups rapid shots taken within 20 seconds into one Top-pick tile on the Photos page.")
+                Text("Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos recognizes things, scenes and text (OCR) in non-encrypted spaces so search finds them offline; encrypted spaces are never sent to the server.")
             }
             Section {
                 Picker("Link previews", selection: $linkStyle) {

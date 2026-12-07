@@ -232,6 +232,7 @@ struct PhotosPage: View {
     @State private var canvasTop: CGFloat = 0
     @State private var query = ""
     @State private var searching = false
+    @State private var semanticHits: Set<String> = []
     @State private var addingMedia = false
     @State private var addingPicked: [PhotosPickerItem] = []
 
@@ -264,15 +265,22 @@ struct PhotosPage: View {
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
-        let hits = q.isEmpty ? nil : Set(model.searchHits(q).map(\.card.id))
+        let hits = q.isEmpty ? nil : Set(model.textSearchHits(q).map(\.card.id))
+        let vision = model.photoVision
+        let semantic = q.isEmpty ? Set<String>() : semanticHits
         let days = HeldDay<Doc.Media>.photoDays(model, filter) { card in
-            if let hits, !hits.contains(card.id) { return [] }
+            let cardHit = hits == nil || hits!.contains(card.id)
             return ([card.content] + card.morePages).flatMap(Doc.media).filter { m in
                 switch (kind, m) {
                 case (.photos, .video), (.videos, .photo): return false
                 default: break
                 }
                 if favoritesOnly && Doc.mediaFacts(in: card, id: m.id)?.favorite != true { return false }
+                if let _ = hits {
+                    if !cardHit && !PhotoVision.matches(vision[m.id], query: q) && !semantic.contains(m.id) {
+                        return false
+                    }
+                }
                 return true
             }
         }
@@ -468,6 +476,30 @@ struct PhotosPage: View {
             }
         }
         .placesPhoneTail()
+        .onAppear {
+            if let pending = model.pendingPhotosQuery, !pending.isEmpty {
+                query = pending
+                searching = true
+                model.pendingPhotosQuery = nil
+            }
+        }
+        .onChange(of: model.pendingPhotosQuery) { _, next in
+            if let next, !next.isEmpty {
+                query = next
+                searching = true
+                model.pendingPhotosQuery = nil
+            }
+        }
+        .task(id: query) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count < 2 {
+                semanticHits = []
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            semanticHits = await model.searchSemanticPhotos(trimmed)
+        }
         .photosPicker(isPresented: $addingMedia, selection: $addingPicked, matching: .any(of: [.images, .videos]))
         .onChange(of: addingPicked) { _, items in
             guard !items.isEmpty, let vid = inSpace else { return }

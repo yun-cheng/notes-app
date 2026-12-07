@@ -439,6 +439,24 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     var datesFrom by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var semanticHits by remember { mutableStateOf<Set<String>>(emptySet()) }
+    androidx.compose.runtime.LaunchedEffect(model.pendingPhotosQuery) {
+        val pending = model.pendingPhotosQuery
+        if (!pending.isNullOrBlank()) {
+            query = pending
+            searching = true
+            model.pendingPhotosQuery = null
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            semanticHits = emptySet()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(300)
+        semanticHits = model.searchSemanticPhotos(trimmed)
+    }
     val inSpace = if (!filter.across) filter.vaultId else null
     val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
     val addVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -462,12 +480,15 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         }
     }
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.textSearchFor(q).map { it.card.id }.toSet() }
+    val vision = model.photoVision
+    val semantic = if (q.isEmpty()) emptySet() else semanticHits
     val days = photoDays(model, filter) { card ->
-        if (hits != null && card.id !in hits) emptyList()
-        else (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m ->
+        val cardHit = hits == null || card.id in hits
+        (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m ->
             if ((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) return@filter false
             if (favoritesOnly && dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)?.favorite != true) return@filter false
+            if (hits != null && !cardHit && !dev.notesapp.core.PhotoVision.matches(vision[m.id], q) && m.id !in semantic) return@filter false
             true
         }
     }

@@ -791,3 +791,122 @@ data class PhotoPlaceRow(
 data class PhotoPlacesResponse(val places: List<PhotoPlaceRow> = emptyList())
 
 data class KnownPhotoPlace(val vaultId: String, val mine: Boolean, val place: PhotoPlace)
+
+/** Server-recognized scene summary, labels, OCR text, and optional Int8 embedding for a non-encrypted photo (`photo_vision`). */
+@kotlinx.serialization.Serializable
+data class PhotoVisionRow(
+    val photo_id: String,
+    val vault_id: String,
+    val summary: String = "",
+    val labels: List<String> = emptyList(),
+    val ocr: String = "",
+    val embedding: String? = null,
+    val updated_at: Long = 0L,
+)
+
+@kotlinx.serialization.Serializable
+data class PhotoVisionListResponse(val items: List<PhotoVisionRow> = emptyList())
+
+@kotlinx.serialization.Serializable
+data class PhotoVisionEmbedResponse(val embedding: String? = null)
+
+sealed class VisionAnalyzeResult {
+    data class Ok(val row: PhotoVisionRow) : VisionAnalyzeResult()
+    data class Limited(val message: String) : VisionAnalyzeResult()
+    data class Unavailable(val message: String) : VisionAnalyzeResult()
+    data class Encrypted(val message: String) : VisionAnalyzeResult()
+    data class Error(val message: String) : VisionAnalyzeResult()
+}
+
+/** Offline keyword/OCR matching and Int8-quantized cosine similarity search for `photo_vision`, matching `photoVision.ts`. */
+object PhotoVision {
+    const val SEMANTIC_MIN_SCORE = 0.56
+
+    private fun isCjk(cp: Int): Boolean =
+        cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x3040..0x30FF || cp in 0xAC00..0xD7AF
+
+    fun tokenize(text: String): List<String> {
+        val lower = text.lowercase(Locale.ROOT)
+        val out = mutableListOf<String>()
+        val buf = StringBuilder()
+        fun flush() {
+            if (buf.isNotEmpty()) {
+                out.add(buf.toString())
+                buf.setLength(0)
+            }
+        }
+        var i = 0
+        while (i < lower.length) {
+            val cp = lower.codePointAt(i)
+            val step = Character.charCount(cp)
+            when {
+                isCjk(cp) -> {
+                    flush()
+                    out.add(String(Character.toChars(cp)))
+                }
+                Character.isLetterOrDigit(cp) -> buf.appendCodePoint(cp)
+                else -> flush()
+            }
+            i += step
+        }
+        flush()
+        return out
+    }
+
+    fun searchText(row: PhotoVisionRow): String =
+        listOf(row.summary, row.labels.joinToString(" "), row.ocr)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+
+    fun matches(row: PhotoVisionRow?, query: String): Boolean {
+        if (row == null) return false
+        val qTokens = tokenize(query)
+        if (qTokens.isEmpty()) return false
+        val target = tokenize(searchText(row))
+        if (target.isEmpty()) return false
+        return qTokens.all { qt -> target.any { it.startsWith(qt) } }
+    }
+
+    fun decodeEmbedding(b64: String?): ByteArray? {
+        if (b64.isNullOrEmpty()) return null
+        return runCatching { java.util.Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
+        val n = minOf(a.size, b.size)
+        if (n == 0) return 0.0
+        var dot = 0.0
+        var na = 0.0
+        var nb = 0.0
+        for (i in 0 until n) {
+            val x = a[i].toDouble()
+            val y = b[i].toDouble()
+            dot += x * y
+            na += x * x
+            nb += y * y
+        }
+        val denom = kotlin.math.sqrt(na * nb)
+        return if (denom > 0.0) dot / denom else 0.0
+    }
+
+    fun semanticMatches(query: ByteArray, vectors: Map<String, ByteArray>, minScore: Double = SEMANTIC_MIN_SCORE): Map<String, Double> {
+        val out = mutableMapOf<String, Double>()
+        for ((id, vec) in vectors) {
+            val s = cosineSimilarity(query, vec)
+            if (s >= minScore) out[id] = s
+        }
+        return out
+    }
+
+    fun snippet(row: PhotoVisionRow, prefix: String = "In photo"): String {
+        val s = row.summary.trim()
+        val raw = when {
+            s.isNotEmpty() -> s
+            row.labels.isNotEmpty() -> row.labels.joinToString(", ")
+            else -> row.ocr.trim()
+        }
+        val body = if (raw.length > 120) raw.take(120) + "…" else raw
+        return if (body.isEmpty()) prefix else "$prefix: $body"
+    }
+}

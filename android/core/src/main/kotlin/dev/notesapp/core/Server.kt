@@ -511,6 +511,34 @@ class ServerApi(
     suspend fun removePhotoPlace(photoId: String) {
         ok(send("/photo-places/" + part(photoId), "DELETE"))
     }
+
+    suspend fun listPhotoVision(): List<PhotoVisionRow> = json(PhotoVisionListResponse.serializer(), "/photo-vision").items
+
+    suspend fun analyzePhotoVision(photoId: String, vaultId: String, data: ByteArray, mime: String = "image/jpeg", force: Boolean = false): VisionAnalyzeResult {
+        val path = "/photo-vision/" + part(photoId) + "?vault=" + part(vaultId) + if (force) "&force=1" else ""
+        val r = runCatching { send(path, "POST", data, mime) }.getOrElse {
+            return VisionAnalyzeResult.Error("Couldn't reach the server to scan this photo.")
+        }
+        if (r.status in 200..299) {
+            runCatching { json.decodeFromString(PhotoVisionRow.serializer(), r.body.decodeToString()) }.getOrNull()
+                ?.let { return VisionAnalyzeResult.Ok(it) }
+        }
+        val msg = errorOf(r)
+        return when (r.status) {
+            429 -> VisionAnalyzeResult.Limited(msg ?: "Daily photo scan limit reached. Try again tomorrow.")
+            501 -> VisionAnalyzeResult.Unavailable(msg ?: "Photo scanning isn't enabled on this server.")
+            403 -> VisionAnalyzeResult.Encrypted(msg ?: "Encrypted spaces aren't scanned on the server.")
+            else -> VisionAnalyzeResult.Error(msg ?: "Could not scan this photo right now.")
+        }
+    }
+
+    suspend fun embedPhotoQuery(text: String): String? = runCatching {
+        json(PhotoVisionEmbedResponse.serializer(), "/photo-vision/embed", "POST", jobj("text" to j(text))).embedding
+    }.getOrNull()
+
+    suspend fun removePhotoVision(photoId: String) {
+        ok(send("/photo-vision/" + part(photoId), "DELETE"))
+    }
     /** The Google page that connects Drive; opened in the browser, which comes back to the app at `notesapp://drive` (`notesapp-dev://` for a dev build). */
     suspend fun driveConnectUrl(dev: Boolean = false): String =
         obj("/drive/connect", "POST", jobj("app" to if (dev) j("dev") else j(true)))["url"].str ?: throw ApiError.Status(0)

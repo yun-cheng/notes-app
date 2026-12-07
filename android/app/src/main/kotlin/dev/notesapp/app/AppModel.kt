@@ -206,6 +206,23 @@ class AppModel(private val context: Context, val site: String) {
     var photoPlaces by mutableStateOf<Map<String, dev.notesapp.core.KnownPhotoPlace>>(emptyMap()); private set
     private var rawPhotoPlaces: List<dev.notesapp.core.PhotoPlaceRow> = emptyList()
 
+    /** Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID. */
+    var photoVision by mutableStateOf<Map<String, dev.notesapp.core.PhotoVisionRow>>(emptyMap()); private set
+    private var photoVisionVectors: Map<String, ByteArray> = emptyMap()
+    private val visionQueryCache = LinkedHashMap<String, ByteArray?>()
+    private var visionStopRequested = false
+
+    data class VisionScanProgress(
+        val running: Boolean = false,
+        val done: Int = 0,
+        val total: Int = 0,
+        val limited: Boolean = false,
+        val unavailable: Boolean = false,
+    )
+    var visionProgress by mutableStateOf(VisionScanProgress()); private set
+    /** When a recognized label chip is tapped in Photo Details, PhotosPage consumes this to open search for that label. */
+    var pendingPhotosQuery by mutableStateOf<String?>(null)
+
     @kotlinx.serialization.Serializable
     private data class PendingPhotoPlace(
         val photoId: String,
@@ -323,10 +340,29 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
-    fun searchFor(query: String): List<CardSearch.Hit> {
+    fun textSearchFor(query: String): List<CardSearch.Hit> {
         if (query.isBlank()) return emptyList()
         warmSearch(index)
         return readySearch?.search(query) ?: emptyList()
+    }
+
+    fun searchFor(query: String): List<CardSearch.Hit> {
+        val base = textSearchFor(query)
+        if (query.isBlank() || photoVision.isEmpty()) return base
+        val seen = base.mapTo(HashSet()) { it.card.id }
+        val extra = mutableListOf<CardSearch.Hit>()
+        for (card in index.live) {
+            if (card.type == dev.notesapp.core.CardType.tag || card.id in seen) continue
+            for (page in listOf(card.content) + card.morePages) {
+                val matched = Doc.media(page).mapNotNull { photoVision[it.id] }.firstOrNull { dev.notesapp.core.PhotoVision.matches(it, query) }
+                if (matched != null) {
+                    seen.add(card.id)
+                    extra.add(CardSearch.Hit(card, dev.notesapp.core.PhotoVision.snippet(matched)))
+                    break
+                }
+            }
+        }
+        return if (extra.isEmpty()) base else base + extra
     }
 
     /** Goes up each time `cards` changes: a cheap key for an effect to watch instead of every card. */
@@ -482,6 +518,11 @@ class AppModel(private val context: Context, val site: String) {
         openStacks = emptySet()
         rawPhotoPlaces = emptyList()
         photoPlaces = emptyMap()
+        photoVision = emptyMap()
+        photoVisionVectors = emptyMap()
+        visionQueryCache.clear()
+        visionStopRequested = true
+        visionProgress = VisionScanProgress()
         searchJob?.cancel()
         searchedIndex = null
         readySearch = null
@@ -534,11 +575,15 @@ class AppModel(private val context: Context, val site: String) {
         phase = Phase.signedIn
         refresh()
         loadPhotoPlacesCache()
+        loadPhotoVisionCache()
         engine.sync()
         syncStatus = engine.status.value
         ensureQuickNotes()
         autoArchiveIfDue()
-        scope.launch { syncPhotoPlaces() }
+        scope.launch {
+            syncPhotoPlaces()
+            syncPhotoVision()
+        }
         if (engine.status.value.state == SyncEngine.State.signedOut) signOut()
         else if (liveActive) liveClient.start()
     }
@@ -594,6 +639,11 @@ class AppModel(private val context: Context, val site: String) {
         openStacks = emptySet()
         rawPhotoPlaces = emptyList()
         photoPlaces = emptyMap()
+        photoVision = emptyMap()
+        photoVisionVectors = emptyMap()
+        visionQueryCache.clear()
+        visionStopRequested = true
+        visionProgress = VisionScanProgress()
         page = Page.Journal()
         Reminders.cancelAll(context)
         scope.launch {
@@ -1300,6 +1350,146 @@ class AppModel(private val context: Context, val site: String) {
         say("Location removed")
     }
 
+    // Photo vision
+
+    private val visionRowsSer = kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.PhotoVisionRow.serializer())
+
+    private fun applyPhotoVision(rows: List<dev.notesapp.core.PhotoVisionRow>) {
+        val encrypted = vaults.filter { it.isEncrypted }.mapTo(HashSet()) { it.id }
+        val next = mutableMapOf<String, dev.notesapp.core.PhotoVisionRow>()
+        val vecs = mutableMapOf<String, ByteArray>()
+        for (r in rows) {
+            if (r.vault_id in encrypted) continue
+            next[r.photo_id] = r
+            dev.notesapp.core.PhotoVision.decodeEmbedding(r.embedding)?.let { vecs[r.photo_id] = it }
+        }
+        if (next != photoVision) photoVision = next
+        photoVisionVectors = vecs
+    }
+
+    private suspend fun loadPhotoVisionCache() {
+        val raw = runCatching { repo.metaString("photoVision") }.getOrNull()
+        val cached = raw?.let { runCatching { dev.notesapp.core.json.decodeFromString(visionRowsSer, it) }.getOrNull() } ?: emptyList()
+        applyPhotoVision(cached)
+    }
+
+    suspend fun syncPhotoVision() {
+        if (account == null) return
+        val remote = runCatching { api.listPhotoVision() }.getOrNull() ?: return
+        applyPhotoVision(remote)
+        runCatching { repo.setMetaString("photoVision", dev.notesapp.core.json.encodeToString(visionRowsSer, remote)) }
+    }
+
+    suspend fun scanPhotoVision(photoId: String, vaultId: String, data: ByteArray, force: Boolean = false): String? {
+        if (vault(vaultId)?.isEncrypted == true) return "Encrypted spaces aren't scanned on the server."
+        if (!force && photoId in photoVision) return null
+        val prepared = kotlinx.coroutines.withContext(Dispatchers.Default) { Attachments.prepareVision(data) } ?: data
+        return when (val res = api.analyzePhotoVision(photoId, vaultId, prepared, "image/jpeg", force)) {
+            is dev.notesapp.core.VisionAnalyzeResult.Ok -> {
+                val next = photoVision + (res.row.photo_id to res.row)
+                photoVision = next
+                dev.notesapp.core.PhotoVision.decodeEmbedding(res.row.embedding)?.let { photoVisionVectors = photoVisionVectors + (res.row.photo_id to it) }
+                runCatching { repo.setMetaString("photoVision", dev.notesapp.core.json.encodeToString(visionRowsSer, next.values.toList())) }
+                null
+            }
+            is dev.notesapp.core.VisionAnalyzeResult.Limited -> res.message
+            is dev.notesapp.core.VisionAnalyzeResult.Unavailable -> res.message
+            is dev.notesapp.core.VisionAnalyzeResult.Encrypted -> res.message
+            is dev.notesapp.core.VisionAnalyzeResult.Error -> res.message
+        }
+    }
+
+    fun enqueuePhotoVision(photoId: String, vaultId: String, data: ByteArray) {
+        if (!Settings.photoSearch || vault(vaultId)?.isEncrypted == true || photoId in photoVision) return
+        scope.launch { scanPhotoVision(photoId, vaultId, data, force = false) }
+    }
+
+    data class EligibleVisionMedia(val id: String, val displayId: String, val vaultId: String)
+
+    fun eligibleVisionMedia(): List<EligibleVisionMedia> {
+        val locked = lockedVaults
+        val allowed = vaults.filter { !it.isEncrypted && it.id !in locked && it.withheld != true && it.canPost }.mapTo(HashSet()) { it.id }
+        val seen = HashSet<String>()
+        val out = mutableListOf<EligibleVisionMedia>()
+        for (card in index.live) {
+            if (card.type == dev.notesapp.core.CardType.tag || card.vaultId !in allowed) continue
+            for (page in listOf(card.content) + card.morePages) {
+                for (m in Doc.media(page)) {
+                    if (!seen.add(m.id)) continue
+                    val displayId = when (m) {
+                        is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(m.id, dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id))
+                        is Doc.Media.Video -> m.file.poster ?: ""
+                    }
+                    if (displayId.isEmpty()) continue
+                    out.add(EligibleVisionMedia(m.id, displayId, card.vaultId))
+                }
+            }
+        }
+        return out
+    }
+
+    fun stopVisionScan() {
+        visionStopRequested = true
+    }
+
+    fun backfillPhotoVision() {
+        if (visionProgress.running) return
+        val missing = eligibleVisionMedia().filter { it.id !in photoVision }
+        if (missing.isEmpty()) return
+        visionStopRequested = false
+        visionProgress = VisionScanProgress(running = true, done = 0, total = missing.size)
+        scope.launch {
+            var done = 0
+            for (item in missing) {
+                if (visionStopRequested || account == null) break
+                if (item.id in photoVision) {
+                    done++
+                    visionProgress = visionProgress.copy(done = done)
+                    continue
+                }
+                val raw = Attachments.data(item.displayId, this@AppModel)
+                if (raw != null) {
+                    val prepared = kotlinx.coroutines.withContext(Dispatchers.Default) { Attachments.prepareVision(raw) } ?: raw
+                    when (val res = api.analyzePhotoVision(item.id, item.vaultId, prepared, "image/jpeg", false)) {
+                        is dev.notesapp.core.VisionAnalyzeResult.Ok -> {
+                            val next = photoVision + (res.row.photo_id to res.row)
+                            photoVision = next
+                            dev.notesapp.core.PhotoVision.decodeEmbedding(res.row.embedding)?.let { photoVisionVectors = photoVisionVectors + (res.row.photo_id to it) }
+                            runCatching { repo.setMetaString("photoVision", dev.notesapp.core.json.encodeToString(visionRowsSer, next.values.toList())) }
+                        }
+                        is dev.notesapp.core.VisionAnalyzeResult.Limited -> {
+                            visionProgress = VisionScanProgress(running = false, done = done, total = missing.size, limited = true)
+                            return@launch
+                        }
+                        is dev.notesapp.core.VisionAnalyzeResult.Unavailable -> {
+                            visionProgress = VisionScanProgress(running = false, done = done, total = missing.size, unavailable = true)
+                            return@launch
+                        }
+                        else -> Unit
+                    }
+                }
+                done++
+                visionProgress = visionProgress.copy(done = done)
+            }
+            visionProgress = visionProgress.copy(running = false)
+        }
+    }
+
+    suspend fun searchSemanticPhotos(query: String): Set<String> {
+        val clean = query.trim().lowercase(java.util.Locale.ROOT)
+        if (clean.length < 2 || photoVisionVectors.isEmpty()) return emptySet()
+        val qVec = if (visionQueryCache.containsKey(clean)) {
+            visionQueryCache[clean]
+        } else {
+            val decoded = dev.notesapp.core.PhotoVision.decodeEmbedding(api.embedPhotoQuery(clean))
+            if (visionQueryCache.size >= 80) visionQueryCache.remove(visionQueryCache.keys.first())
+            visionQueryCache[clean] = decoded
+            decoded
+        }
+        if (qVec == null) return emptySet()
+        return dev.notesapp.core.PhotoVision.semanticMatches(qVec, photoVisionVectors).keys
+    }
+
     /** Once a minute while the app is open, with photos and files still waiting to go up. */
     fun syncPeriodically() = scope.launch {
         while (isActive) {
@@ -1307,6 +1497,7 @@ class AppModel(private val context: Context, val site: String) {
             Drafts.sync()
             AttachmentKeeper.sweep(this@AppModel)
             syncPhotoPlaces()
+            syncPhotoVision()
             delay(60_000)
             sync?.sync()
             autoArchiveIfDue()

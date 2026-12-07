@@ -183,6 +183,12 @@ object Attachments {
 
     fun Bitmap.jpeg(quality: Int): ByteArray = ByteArrayOutputStream().also { compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
 
+    /** Downscales an image to a compact <= 768px JPEG (~40–100 KB) for Workers AI vision indexing. */
+    fun prepareVision(raw: ByteArray): ByteArray? {
+        val bmp = decodeScaled(raw, 768, software = true) ?: return null
+        return bmp.jpeg(78)
+    }
+
     /**
      * Renders a non-destructive `PhotoEdit` (rotate, flipH, crop, brightness, contrast, saturation, warmth) from
      * source image bytes, capping the longest edge at `maxEdge`.
@@ -373,6 +379,7 @@ object Attachments {
         meta.camera?.let { attrs["camera"] = cameraJson(it) }
         if (given == null) {
             meta.place?.let { model.putPhotoPlace(id, vaultId, it) }
+            model.enqueuePhotoVision(id, vaultId, photo.data)
         }
 
         if (keepOriginal && given == null && raw.size <= MAX_ORIGINAL_BYTES && !raw.contentEquals(photo.data)) {
@@ -472,6 +479,7 @@ object Attachments {
         facts.height?.let { extra = extra.with("height", j(it)) }
         facts.taken?.let { extra = extra.with("taken", j(it)) }
         facts.place?.let { model.putPhotoPlace(id, vaultId, it) }
+        facts.poster?.let { model.enqueuePhotoVision(id, vaultId, it) }
         return addFile(data, name, mime, vaultId, model, facts.duration, extra, id)
     }
 

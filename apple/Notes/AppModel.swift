@@ -87,7 +87,7 @@ final class AppModel {
     @ObservationIgnored private var searchedVersion = -1
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
-    func searchHits(_ query: String) -> [CardSearch.Hit] {
+    func textSearchHits(_ query: String) -> [CardSearch.Hit] {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         if searchedVersion != indexVersion {
             let target = indexVersion
@@ -105,6 +105,23 @@ final class AppModel {
         }
         return readySearch?.search(query) ?? []
     }
+
+    func searchHits(_ query: String) -> [CardSearch.Hit] {
+        let base = textSearchHits(query)
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !photoVision.isEmpty else { return base }
+        var seen = Set(base.map(\.card.id))
+        var extra: [CardSearch.Hit] = []
+        for card in index.live where card.type != .tag && !seen.contains(card.id) {
+            for page in [card.content] + card.morePages {
+                if let matched = Doc.media(page).compactMap({ photoVision[$0.id] }).first(where: { PhotoVision.matches($0, query: query) }) {
+                    seen.insert(card.id)
+                    extra.append(CardSearch.Hit(card: card, snippet: PhotoVision.snippet(matched)))
+                    break
+                }
+            }
+        }
+        return extra.isEmpty ? base : base + extra
+    }
     /// The vaults each card is shared into besides its own.
     private(set) var sharedInto: SharedInto = [:]
     /// Open comments on each card.
@@ -116,6 +133,23 @@ final class AppModel {
     /// Decoded private photo/video locations (`photo_places`), keyed by photo/video ID.
     private(set) var photoPlaces: [String: KnownPhotoPlace] = [:]
     @ObservationIgnored private var rawPhotoPlaces: [PhotoPlaceRow] = []
+
+    /// Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID.
+    private(set) var photoVision: [String: PhotoVisionRow] = [:]
+    @ObservationIgnored private var photoVisionVectors: [String: [Int8]] = [:]
+    @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
+    @ObservationIgnored private var visionStopRequested = false
+
+    struct VisionScanProgress: Equatable {
+        var running = false
+        var done = 0
+        var total = 0
+        var limited = false
+        var unavailable = false
+    }
+    private(set) var visionProgress = VisionScanProgress()
+    /// When a recognized label chip is tapped in Photo Details, PhotosPage consumes this to open search for that label.
+    var pendingPhotosQuery: String? = nil
 
     private struct PendingPhotoPlace: Codable, Hashable {
         var photoId: String
@@ -435,6 +469,11 @@ final class AppModel {
         openStacks = []
         rawPhotoPlaces = []
         photoPlaces = [:]
+        photoVision = [:]
+        photoVisionVectors = [:]
+        visionQueryCache = [:]
+        visionStopRequested = true
+        visionProgress = VisionScanProgress()
         searchTask?.cancel()
         searchedVersion = -1
         readySearch = nil
@@ -483,10 +522,14 @@ final class AppModel {
         phase = .signedIn
         await refresh()
         await loadPhotoPlacesCache()
+        await loadPhotoVisionCache()
         await engine.sync()
         ensureQuickNotes()
         autoArchiveIfDue()
-        Task { await self.syncPhotoPlaces() }
+        Task {
+            await self.syncPhotoPlaces()
+            await self.syncPhotoVision()
+        }
         if engine.state == .signedOut {
             signOut()
         } else if liveActive {
@@ -537,6 +580,11 @@ final class AppModel {
         openStacks = []
         rawPhotoPlaces = []
         photoPlaces = [:]
+        photoVision = [:]
+        photoVisionVectors = [:]
+        visionQueryCache = [:]
+        visionStopRequested = true
+        visionProgress = VisionScanProgress()
         page = .journal(StreamFilter())
         // Its todos remind no more; the next account's are scheduled once it opens.
         Reminders.reschedule(index)
@@ -1365,6 +1413,152 @@ extension AppModel {
         say("Location removed")
     }
 
+    // MARK: Photo vision
+
+    private func applyPhotoVision(_ rows: [PhotoVisionRow]) {
+        let encrypted = Set(vaults.filter(\.isEncrypted).map(\.id))
+        var next: [String: PhotoVisionRow] = [:]
+        var vecs: [String: [Int8]] = [:]
+        for r in rows where !encrypted.contains(r.vault_id) {
+            next[r.photo_id] = r
+            if let v = PhotoVision.decodeEmbedding(r.embedding) { vecs[r.photo_id] = v }
+        }
+        if next != photoVision { photoVision = next }
+        photoVisionVectors = vecs
+    }
+
+    private func loadPhotoVisionCache() async {
+        let cached = (try? await repo.meta("photoVision", as: [PhotoVisionRow].self)) ?? []
+        applyPhotoVision(cached)
+    }
+
+    func syncPhotoVision() async {
+        guard account != nil else { return }
+        if let rows = try? await api.listPhotoVision() {
+            applyPhotoVision(rows)
+            try? await repo.setMeta("photoVision", rows)
+        }
+    }
+
+    /// Scans one non-encrypted photo (or video still) via Workers AI, caching the result offline. Returns an error message on failure.
+    @discardableResult
+    func scanPhotoVision(photoId: String, vaultId: String, data: Data, force: Bool = false) async -> String? {
+        guard vault(vaultId)?.isEncrypted != true else { return "Encrypted spaces aren't scanned on the server." }
+        if !force, photoVision[photoId] != nil { return nil }
+        let prepared = await Task.detached(operation: { Attachments.prepareVision(data) }).value ?? data
+        let res = await api.analyzePhotoVision(photoId, vaultId: vaultId, data: prepared, mime: "image/jpeg", force: force)
+        switch res {
+        case .ok(let row):
+            var next = photoVision
+            next[row.photo_id] = row
+            photoVision = next
+            if let v = PhotoVision.decodeEmbedding(row.embedding) { photoVisionVectors[row.photo_id] = v }
+            let allRows = Array(next.values)
+            try? await repo.setMeta("photoVision", allRows)
+            return nil
+        case .limited(let msg), .unavailable(let msg), .encrypted(let msg), .error(let msg):
+            return msg
+        }
+    }
+
+    /// Automatically scans a freshly uploaded non-encrypted photo in the background when Search inside photos is on.
+    func enqueuePhotoVision(photoId: String, vaultId: String, data: Data) {
+        guard DisplayPrefs.shared.photoSearch, vault(vaultId)?.isEncrypted != true, photoVision[photoId] == nil else { return }
+        Task { _ = await self.scanPhotoVision(photoId: photoId, vaultId: vaultId, data: data, force: false) }
+    }
+
+    /// All non-encrypted, writable photos and video stills eligible for vision indexing.
+    func eligibleVisionMedia() -> [(id: String, displayId: String, vaultId: String)] {
+        let locked = lockedVaults
+        let allowed = Set(vaults.filter { !$0.isEncrypted && !locked.contains($0.id) && $0.withheld != true && $0.canPost }.map(\.id))
+        var seen: Set<String> = []
+        var out: [(id: String, displayId: String, vaultId: String)] = []
+        for card in index.live where card.type != .tag && allowed.contains(card.vaultId) {
+            for page in [card.content] + card.morePages {
+                for m in Doc.media(page) {
+                    guard seen.insert(m.id).inserted else { continue }
+                    let displayId: String
+                    switch m {
+                    case .photo(let pid):
+                        displayId = Doc.displayPhotoId(pid, facts: Doc.mediaFacts(in: card, id: pid))
+                    case .video(let f):
+                        displayId = f.poster ?? ""
+                    }
+                    guard !displayId.isEmpty else { continue }
+                    out.append((m.id, displayId, card.vaultId))
+                }
+            }
+        }
+        return out
+    }
+
+    func stopVisionScan() {
+        visionStopRequested = true
+    }
+
+    /// Scans all unindexed non-encrypted photos in sequence, reporting progress to Settings.
+    func backfillPhotoVision() {
+        guard !visionProgress.running else { return }
+        let missing = eligibleVisionMedia().filter { photoVision[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        visionStopRequested = false
+        visionProgress = VisionScanProgress(running: true, done: 0, total: missing.count, limited: false, unavailable: false)
+        Task {
+            var done = 0
+            for item in missing {
+                if visionStopRequested || account == nil { break }
+                if photoVision[item.id] != nil {
+                    done += 1
+                    visionProgress.done = done
+                    continue
+                }
+                if let raw = await Attachments.shared.data(item.displayId, model: self) {
+                    let prepared = await Task.detached(operation: { Attachments.prepareVision(raw) }).value ?? raw
+                    let res = await api.analyzePhotoVision(item.id, vaultId: item.vaultId, data: prepared, mime: "image/jpeg", force: false)
+                    switch res {
+                    case .ok(let row):
+                        var next = photoVision
+                        next[row.photo_id] = row
+                        photoVision = next
+                        if let v = PhotoVision.decodeEmbedding(row.embedding) { photoVisionVectors[row.photo_id] = v }
+                        try? await repo.setMeta("photoVision", Array(next.values))
+                    case .limited:
+                        visionProgress = VisionScanProgress(running: false, done: done, total: missing.count, limited: true, unavailable: false)
+                        return
+                    case .unavailable:
+                        visionProgress = VisionScanProgress(running: false, done: done, total: missing.count, limited: false, unavailable: true)
+                        return
+                    case .encrypted, .error:
+                        break
+                    }
+                }
+                done += 1
+                visionProgress.done = done
+            }
+            visionProgress.running = false
+        }
+    }
+
+    /// Embeds a query on the server (cached in memory) and returns matching photo IDs by Int8 cosine similarity.
+    func searchSemanticPhotos(_ query: String) async -> Set<String> {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard clean.count >= 2, !photoVisionVectors.isEmpty else { return [] }
+        let qVec: [Int8]?
+        if let cached = visionQueryCache[clean] {
+            qVec = cached
+        } else {
+            let b64 = await api.embedPhotoQuery(clean)
+            let decoded = PhotoVision.decodeEmbedding(b64)
+            if visionQueryCache.count >= 80, let firstKey = visionQueryCache.keys.first {
+                visionQueryCache.removeValue(forKey: firstKey)
+            }
+            visionQueryCache[clean] = decoded
+            qVec = decoded
+        }
+        guard let qVec else { return [] }
+        return Set(PhotoVision.semanticMatches(query: qVec, vectors: photoVisionVectors).keys)
+    }
+
     /// Once a minute while the app is open, with photos and files still waiting to go up.
     func syncPeriodically() async {
         while !Task.isCancelled {
@@ -1372,6 +1566,7 @@ extension AppModel {
             await Drafts.shared.sync()
             await AttachmentKeeper.shared.sweep(model: self)
             await syncPhotoPlaces()
+            await syncPhotoVision()
             try? await Task.sleep(for: .seconds(60))
             await sync?.sync()
             autoArchiveIfDue()

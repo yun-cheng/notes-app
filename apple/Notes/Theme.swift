@@ -115,6 +115,10 @@ final class DisplayPrefs {
     var photoStacks: Bool {
         didSet { UserDefaults.standard.set(photoStacks, forKey: "photoStacks") }
     }
+    /// Whether non-encrypted photos are automatically scanned for search (summary, labels, OCR, embeddings; default true).
+    var photoSearch: Bool {
+        didSet { UserDefaults.standard.set(photoSearch, forKey: "photoSearch") }
+    }
     /// Stack keys the user explicitly unstacked.
     var unstackedPhotoStacks: Set<String> {
         didSet { UserDefaults.standard.set(Array(unstackedPhotoStacks), forKey: "unstackedPhotoStacks") }
@@ -138,6 +142,7 @@ final class DisplayPrefs {
             placeChoices = [:]
         }
         photoStacks = d.object(forKey: "photoStacks") == nil ? true : d.bool(forKey: "photoStacks")
+        photoSearch = d.object(forKey: "photoSearch") == nil ? true : d.bool(forKey: "photoSearch")
         unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
         photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
     }

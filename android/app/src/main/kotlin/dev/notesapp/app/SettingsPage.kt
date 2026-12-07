@@ -325,6 +325,11 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
 
 @Composable
 private fun SettingsAppearancePage(back: () -> Unit) {
+    val model = LocalModel.current
+    val eligible = remember(model.index, model.vaults, model.lockedVaults) { model.eligibleVisionMedia() }
+    val indexedCount = eligible.count { it.id in model.photoVision }
+    val missingCount = eligible.size - indexedCount
+    val vp = model.visionProgress
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Appearance", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
@@ -338,8 +343,35 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     for ((k, l) in sizes) MenuCheck(l, Settings.textSize == k) { Settings.textSizeAs(k); close() }
                 }
             }
-            FormSection("Photos", "Groups rapid shots taken within 20 seconds into one Top-pick tile on the Photos page.") {
+            FormSection("Photos", "Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos recognizes things, scenes and text (OCR) in non-encrypted spaces so search finds them offline; encrypted spaces are never sent to the server.") {
                 SwitchRow("Stack similar photos", Settings.photoStacks) { Settings.photoStacksAs(it) }
+                FormDivider()
+                SwitchRow("Search inside photos", Settings.photoSearch) { Settings.photoSearchAs(it) }
+                if (eligible.isNotEmpty()) {
+                    FormDivider()
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (vp.running) "Scanning ${vp.done} of ${vp.total} photos…"
+                            else "$indexedCount of ${eligible.size} photos indexed",
+                            fontSize = 13.sp,
+                            color = Theme.muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (vp.running) {
+                            OutlinedButton(onClick = { model.stopVisionScan() }) { Text("Stop") }
+                        } else if (missingCount > 0) {
+                            OutlinedButton(onClick = { model.backfillPhotoVision() }) { Text("Scan older photos") }
+                        }
+                    }
+                    if (vp.limited) {
+                        FormText("Daily photo scan limit reached. Try again tomorrow.")
+                    } else if (vp.unavailable) {
+                        FormText("Photo scanning isn't enabled on this server.")
+                    }
+                }
             }
             FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
                 val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")

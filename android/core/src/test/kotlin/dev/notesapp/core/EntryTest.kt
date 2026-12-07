@@ -222,4 +222,28 @@ class StackOrderTest {
         assertEquals(p, opened?.let(PhotoPlace::parse))
         assertNull(VaultCrypto.decryptPayload(key, sealed, "p2", "v1"))
     }
+
+    @Test fun photoVisionMatchingAndSemanticCosine() {
+        val row = PhotoVisionRow(
+            photo_id = "p1",
+            vault_id = "v1",
+            summary = "Whiteboard launch notes at Kyoto cafe",
+            labels = listOf("whiteboard", "coffee", "notes"),
+            ocr = "Q4 Launch 京都 2026",
+        )
+        assertTrue(PhotoVision.matches(row, "white launch"))
+        assertTrue(PhotoVision.matches(row, "京都"))
+        assertTrue(PhotoVision.matches(row, "cof"))
+        assertTrue(!PhotoVision.matches(row, "sunset"))
+        assertTrue(PhotoVision.snippet(row).startsWith("In photo: Whiteboard"))
+
+        val ocean = byteArrayOf(100, 20, -10, 0)
+        val seaside = byteArrayOf(95, 25, -8, 2)
+        val office = byteArrayOf(-10, 5, 100, 50)
+        val b64 = java.util.Base64.getEncoder().encodeToString(ocean)
+        assertTrue(ocean.contentEquals(PhotoVision.decodeEmbedding(b64)))
+        val hits = PhotoVision.semanticMatches(seaside, mapOf("p-ocean" to ocean, "p-office" to office))
+        assertTrue("p-ocean" in hits)
+        assertTrue("p-office" !in hits)
+    }
 }

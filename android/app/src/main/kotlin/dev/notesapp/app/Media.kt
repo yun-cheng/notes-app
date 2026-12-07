@@ -605,6 +605,11 @@ fun MediaViewer(
                         model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = currentCard.vaultId))
                         model.lastSaved = currentCard.id
                     },
+                    onSearchLabel = { label ->
+                        infoOpen = false; dismiss()
+                        model.pendingPhotosQuery = label
+                        model.page = Page.Photos()
+                    },
                     dismiss = { infoOpen = false },
                 )
             }
@@ -621,6 +626,7 @@ fun MediaViewer(
 }
 
 /** Bottom details overlay inside the Android photo viewer: inline caption editor, editable date taken, EXIF/original info, Download original. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhotoInfoSheet(
     media: Doc.Media,
@@ -628,6 +634,7 @@ private fun PhotoInfoSheet(
     facts: dev.notesapp.core.PhotoFacts?,
     openEntry: () -> Unit,
     showInSpace: () -> Unit,
+    onSearchLabel: (String) -> Unit,
     dismiss: () -> Unit,
 ) {
     val model = LocalModel.current
@@ -641,6 +648,7 @@ private fun PhotoInfoSheet(
     var dateDraft by remember(media.id) { mutableStateOf("") }
     var timeDraft by remember(media.id) { mutableStateOf("") }
     var zoneDraft by remember(media.id) { mutableStateOf("") }
+    var scanningVision by remember(media.id) { mutableStateOf(false) }
     val isVideo = media is Doc.Media.Video
 
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = dismiss), contentAlignment = Alignment.BottomCenter) {
@@ -800,6 +808,89 @@ private fun PhotoInfoSheet(
                             Spacer(Modifier.width(6.dp))
                             Text("Open in Google Maps")
                         }
+                    }
+                }
+
+                // Recognized contents & OCR (photo_vision)
+                val encryptedSpace = model.vault(liveCard.vaultId)?.isEncrypted == true
+                val recognized = if (encryptedSpace) null else model.photoVision[media.id]
+                val scanTargetId = when (media) {
+                    is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, liveFacts)
+                    is Doc.Media.Video -> media.file.poster ?: ""
+                }
+                val canScan = canEdit && !encryptedSpace && scanTargetId.isNotEmpty()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (isVideo) "In this video" else "In this photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                        Spacer(Modifier.weight(1f))
+                        if (canScan) {
+                            TextButton(
+                                enabled = !scanningVision,
+                                onClick = {
+                                    scanningVision = true
+                                    val force = recognized != null
+                                    model.scope.launch {
+                                        try {
+                                            val raw = Attachments.data(scanTargetId, model)
+                                            if (raw == null) {
+                                                model.say("Photo is not loaded on this device yet.")
+                                            } else {
+                                                model.scanPhotoVision(media.id, liveCard.vaultId, raw, force = force)?.let { model.say(it) }
+                                            }
+                                        } finally {
+                                            scanningVision = false
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (scanningVision) "Scanning…" else if (recognized != null) "Rescan" else "Scan", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    when {
+                        encryptedSpace -> Text("Encrypted spaces aren’t scanned on the server.", fontSize = 13.sp, color = Theme.muted)
+                        recognized != null -> {
+                            val summary = recognized.summary.trim()
+                            if (summary.isNotEmpty()) Text(summary, fontSize = 14.sp, color = Theme.text)
+                            if (recognized.labels.isNotEmpty()) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    for (label in recognized.labels) {
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Theme.sunken)
+                                                .clickable { onSearchLabel(label) }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(label, fontSize = 12.sp, color = Theme.text)
+                                        }
+                                    }
+                                }
+                            }
+                            val ocr = recognized.ocr.trim()
+                            if (ocr.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Text in photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(onClick = {
+                                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Text in photo", ocr))
+                                            model.say("Text copied")
+                                        }) {
+                                            Text("Copy", fontSize = 12.sp)
+                                        }
+                                    }
+                                    Text(
+                                        ocr,
+                                        fontSize = 12.sp,
+                                        color = Theme.text,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.sunken).padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+                        else -> Text("Not scanned for search yet.", fontSize = 13.sp, color = Theme.muted)
                     }
                 }
 

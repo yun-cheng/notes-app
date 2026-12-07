@@ -498,6 +498,41 @@ extension ServerAPI {
         guard (200..<300).contains(status) else { throw APIError.status(status) }
     }
 
+    public func listPhotoVision() async throws -> [PhotoVisionRow] {
+        struct R: Decodable { let items: [PhotoVisionRow] }
+        return try await json(R.self, "/photo-vision").items
+    }
+
+    public func analyzePhotoVision(_ photoId: String, vaultId: String, data: Data, mime: String = "image/jpeg", force: Bool = false) async -> VisionAnalyzeResult {
+        var path = "/photo-vision/" + Self.part(photoId) + "?vault=" + Self.part(vaultId)
+        if force { path += "&force=1" }
+        guard let (body, status) = try? await send(path, method: "POST", raw: data, type: mime) else {
+            return .error("Couldn't reach the server to scan this photo.")
+        }
+        if (200..<300).contains(status), let row = try? JSONDecoder().decode(PhotoVisionRow.self, from: body) {
+            return .ok(row)
+        }
+        struct Err: Decodable { let error: String? }
+        let msg = (try? JSONDecoder().decode(Err.self, from: body))?.error
+        switch status {
+        case 429: return .limited(msg ?? "Daily photo scan limit reached. Try again tomorrow.")
+        case 501: return .unavailable(msg ?? "Photo scanning isn't enabled on this server.")
+        case 403: return .encrypted(msg ?? "Encrypted spaces aren't scanned on the server.")
+        default: return .error(msg ?? "Could not scan this photo right now.")
+        }
+    }
+
+    public func embedPhotoQuery(_ text: String) async -> String? {
+        struct Body: Encodable { let text: String }
+        struct R: Decodable { let embedding: String? }
+        return (try? await json(R.self, "/photo-vision/embed", method: "POST", body: Body(text: text)))?.embedding
+    }
+
+    public func removePhotoVision(_ photoId: String) async throws {
+        let (_, status) = try await send("/photo-vision/" + Self.part(photoId), method: "DELETE")
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
     /// The Google page that connects Drive, opened in Apple's sign-in sheet, which Google's answer closes at `notesapp://drive`
     /// (`notesapp-dev://drive` for a dev build).
     public func driveConnectURL(dev: Bool = false) async throws -> URL {

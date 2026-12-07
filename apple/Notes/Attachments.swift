@@ -160,6 +160,12 @@ final class Attachments {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
+    /// Downscales an image to a compact <= 768px JPEG (~40–100 KB) for Workers AI vision indexing.
+    nonisolated static func prepareVision(_ data: Data) -> Data? {
+        guard let cg = shrink(data, pixels: 768) else { return nil }
+        return jpeg(cg, quality: 0.78)
+    }
+
     /// Renders a non-destructive `PhotoEdit` (rotate, flipH, crop, brightness, contrast, saturation, warmth) from
     /// source bytes using Core Image, capping the longest edge at 2048px.
     nonisolated static func renderEditedPhoto(_ raw: Data, edit: PhotoEdit, maxEdge: CGFloat = 2048) -> (data: Data, width: Double, height: Double)? {
@@ -331,6 +337,9 @@ final class Attachments {
         if given == nil, let place = meta.place {
             model.putPhotoPlace(photoId: id, vaultId: vaultId, place: place)
         }
+        if given == nil {
+            model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: photo.data)
+        }
 
         if keepOriginal && given == nil && raw.count <= Self.maxOriginalBytes && raw != photo.data {
             let origId = Doc.originalId(id)
@@ -417,6 +426,9 @@ final class Attachments {
         if let cam = facts.camera { extra["camera"] = Self.cameraJSON(cam) }
         if let place = facts.place {
             model.putPhotoPlace(photoId: id, vaultId: vaultId, place: place)
+        }
+        if let poster = facts.poster {
+            model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: poster)
         }
         return try await addFile(data, name: name, mime: mime, vaultId: vaultId, model: model, duration: facts.duration, extra: extra, id: id)
     }
@@ -1157,6 +1169,10 @@ struct MediaViewer: View {
                     close()
                     model.page = .journal(StreamFilter(vaultId: card.vaultId))
                     model.lastSaved = card.id
+                }, searchLabel: { label in
+                    close()
+                    model.pendingPhotosQuery = label
+                    model.page = .photos()
                 }, dismiss: {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         infoOpen = false
@@ -1181,6 +1197,11 @@ struct MediaViewer: View {
                         close()
                         model.page = .journal(StreamFilter(vaultId: card.vaultId))
                         model.lastSaved = card.id
+                    }, searchLabel: { label in
+                        infoOpen = false
+                        close()
+                        model.pendingPhotosQuery = label
+                        model.page = .photos()
                     }, dismiss: { infoOpen = false })
                     .navigationTitle("Details")
                     .navigationBarTitleDisplayMode(.inline)
@@ -1264,6 +1285,7 @@ struct PhotoInfoPanel: View {
     let dark: Bool
     let openEntry: () -> Void
     let showInSpace: () -> Void
+    let searchLabel: (String) -> Void
     let dismiss: () -> Void
 
     @State private var captionDraft = ""
@@ -1271,6 +1293,7 @@ struct PhotoInfoPanel: View {
     @State private var dateDraft = ""
     @State private var timeDraft = ""
     @State private var zoneDraft = ""
+    @State private var scanningVision = false
 
     private var fg: Color { dark ? .white : Theme.text }
     private var sub: Color { dark ? .white.opacity(0.68) : Theme.muted }
@@ -1436,6 +1459,93 @@ struct PhotoInfoPanel: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
+                    }
+                }
+
+                // Recognized contents & OCR (photo_vision)
+                let encryptedSpace = model.vault(liveCard.vaultId)?.isEncrypted == true
+                let recognized = encryptedSpace ? nil : model.photoVision[media.id]
+                let scanTargetId: String = {
+                    switch media {
+                    case .photo(let pid): return Doc.displayPhotoId(pid, facts: liveFacts)
+                    case .video(let f): return f.poster ?? ""
+                    }
+                }()
+                let canScan = canEdit && !encryptedSpace && !scanTargetId.isEmpty
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(isVideo ? "In this video" : "In this photo").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                        Spacer()
+                        if canScan {
+                            Button(scanningVision ? "Scanning…" : (recognized != nil ? "Rescan" : "Scan")) {
+                                guard !scanningVision else { return }
+                                scanningVision = true
+                                let force = recognized != nil
+                                let mediaId = media.id
+                                let vaultId = liveCard.vaultId
+                                let target = scanTargetId
+                                Task {
+                                    defer { scanningVision = false }
+                                    guard let raw = await Attachments.shared.data(target, model: model) else {
+                                        model.say("Photo is not loaded on this device yet.")
+                                        return
+                                    }
+                                    if let err = await model.scanPhotoVision(photoId: mediaId, vaultId: vaultId, data: raw, force: force) {
+                                        model.say(err)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .disabled(scanningVision)
+                        }
+                    }
+                    if encryptedSpace {
+                        Text("Encrypted spaces aren’t scanned on the server.").font(.caption).foregroundStyle(sub)
+                    } else if let rec = recognized {
+                        if !rec.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(rec.summary).font(.subheadline).foregroundStyle(fg)
+                        }
+                        if !rec.labels.isEmpty {
+                            FlowLayout(spacing: 6) {
+                                ForEach(rec.labels, id: \.self) { label in
+                                    Button { searchLabel(label) } label: {
+                                        Text(label)
+                                            .font(.caption)
+                                            .padding(.horizontal, 8).padding(.vertical, 4)
+                                            .background(Capsule().fill(fieldBg))
+                                            .overlay(Capsule().stroke(border))
+                                            .foregroundStyle(fg)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        let ocr = rec.ocr.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !ocr.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("Text in photo").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                                    Spacer()
+                                    Button("Copy") {
+                                        Clipboard.copy(ocr)
+                                        model.say("Text copied")
+                                    }
+                                    .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                                }
+                                Text(ocr)
+                                    .font(.caption)
+                                    .foregroundStyle(fg)
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 8).fill(fieldBg))
+                            }
+                            .padding(.top, 4)
+                        }
+                    } else {
+                        Text("Not scanned for search yet.").font(.caption).foregroundStyle(sub)
                     }
                 }
 

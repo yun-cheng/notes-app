@@ -8,6 +8,7 @@ import { fileSize } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
+import { useTouchSwipe } from './photoZoom';
 import { useBackdropClose } from './useBackdrop';
 
 const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
@@ -110,6 +111,10 @@ export function MediaSendSheet({
 
   const currentIndex = Math.min(active, Math.max(0, items.length - 1));
   const current = items[currentIndex];
+  const swipe = useTouchSwipe({
+    enabled: items.length > 1 && !sending,
+    onStep: (delta) => setActive((i) => (i + delta + itemsRef.current.length) % itemsRef.current.length),
+  });
 
   // Auto-size the caption textarea up to 3 lines without showing a stray scrollbar on single lines.
   useEffect(() => {
@@ -224,11 +229,11 @@ export function MediaSendSheet({
           </button>
         </div>
 
-        <div className="media-send__stage">
+        <div className="media-send__stage" {...swipe.handlers}>
           {current.kind === 'video' ? (
-            urls[current.key] && <video key={current.key} src={urls[current.key]} className="media-send__preview" controls playsInline muted />
+            urls[current.key] && <video key={current.key} src={urls[current.key]} className="media-send__preview" style={swipe.style} controls playsInline muted />
           ) : current.unpreviewable ? (
-            <div className="media-send__fallback">
+            <div className="media-send__fallback" style={swipe.style}>
               <span className="media-send__format">{formatBadge(current.file)}</span>
               <span className="media-send__filename">{current.file.name}</span>
               <span className="media-send__filesize">{fileSize(current.file.size)}</span>
@@ -239,6 +244,7 @@ export function MediaSendSheet({
               src={urls[current.key]}
               alt={current.file.name}
               className="media-send__preview"
+              style={swipe.style}
               draggable={false}
               onError={() => markUnpreviewable(current.key)}
             />

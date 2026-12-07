@@ -166,7 +166,7 @@ _Last checked 2026-12-03._
 |---|---|---|---|---|
 | Viewer over the whole window: entry and day at the top (opens it), close, ‹ ›, "1 / 19", a strip of all of them | ✅ | ✅ | ✅ | T |
 | Arrows page, Esc closes, + − 0 zoom (keyboard) | ✅ | ➖ | ➖ | C |
-| A swipe pages (touch) | ➖ | ✅ | ✅ | C |
+| A swipe pages (touch; web since 2026-12-07 in `PhotoViewer` and `MediaSendSheet` when fitted at 1×, with follow-finger drag) | ➖ | ✅ | ✅ | T |
 | Photos page: All/Photos/Videos, rows by day, count line | ✅ | ✅ | ✅ | T |
 | Photos page: pick photos to copy, download or share | ✅ | ✅ | ✅ | C |
 | Photos page: tiles at each photo's shape before it loads, from the size its block keeps (added since 2026-11-26), so nothing moves as they load | ✅ | ✅ | ✅ | C |

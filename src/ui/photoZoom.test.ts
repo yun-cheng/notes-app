@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampZoom, FIT, MAX_ZOOM, zoomAt } from './photoZoom';
+import { clampZoom, FIT, MAX_ZOOM, swipeStep, zoomAt } from './photoZoom';
 
 describe('zoomAt', () => {
   it('keeps the point under the pointer where it is', () => {
@@ -26,5 +26,21 @@ describe('clampZoom', () => {
   it('goes back to fitted at 1x or below, and stops at the most', () => {
     expect(clampZoom({ scale: 0.5, x: 40, y: 40 }, 400, 300)).toEqual(FIT);
     expect(clampZoom({ scale: 50, x: 0, y: 0 }, 400, 300).scale).toBe(MAX_ZOOM);
+  });
+});
+
+describe('swipeStep', () => {
+  it('pages next on left swipe and previous on right swipe', () => {
+    expect(swipeStep(-80, 10, 260)).toBe(1);
+    expect(swipeStep(80, -12, 260)).toBe(-1);
+    // Quick short flick still pages.
+    expect(swipeStep(-36, 4, 70)).toBe(1);
+    expect(swipeStep(36, -4, 70)).toBe(-1);
+  });
+
+  it('ignores short slow drags and mostly vertical gestures', () => {
+    expect(swipeStep(-20, 0, 120)).toBe(0);
+    expect(swipeStep(-40, 0, 300)).toBe(0);
+    expect(swipeStep(-70, 90, 180)).toBe(0);
   });
 });

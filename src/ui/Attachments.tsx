@@ -17,7 +17,7 @@ import { useCardsSelect, useServices } from '../state/CardsContext';
 import { usePermissions } from './viewOnly';
 import { useUndo } from './useUndo';
 import { usePhotoUrl } from './editor/photo';
-import { usePhotoZoom } from './photoZoom';
+import { usePhotoZoom, useTouchSwipe } from './photoZoom';
 import { previewFor, useDisplayPrefs } from './displayPrefs';
 import { FileChip } from './files';
 import { ContextMenu, PhotoItems, Shield, VideoItems, type Point } from './EntryMenu';
@@ -255,7 +255,6 @@ export function PhotoViewer({
   const { repo, photos } = useServices();
   const may = usePermissions();
   const { said } = useUndo();
-  const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
   const [rawAt, setAt] = useState(start);
   const at = ids.length ? Math.min(rawAt, ids.length - 1) : 0;
@@ -296,6 +295,10 @@ export function PhotoViewer({
   const favorite = !!shown?.favorite;
   const [info, setInfo] = useState(() => infoOpen());
   const [editing, setEditing] = useState(false);
+  const swipe = useTouchSwipe({ enabled: ids.length > 1 && zoom.zoom.scale === 1 && !editing, onStep: step });
+  const backdrop = useBackdropClose(() => {
+    if (!swipe.suppressClick()) onClose();
+  });
   const [playingLive, setPlayingLive] = useState(false);
   const [liveUrl, setLiveUrl] = useState<string | null>(null);
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -420,10 +423,18 @@ export function PhotoViewer({
   if (!ids.length) return null;
 
   return (
-    <div ref={zoom.area} className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info ? ' viewer--info' : ''}`} role="dialog" aria-label={video ? 'Video' : 'Photo'} {...backdrop}>
+    <div
+      ref={zoom.area}
+      className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info ? ' viewer--info' : ''}`}
+      role="dialog"
+      aria-label={video ? 'Video' : 'Photo'}
+      {...backdrop}
+      {...swipe.handlers}
+    >
       {video ? (
         <span
           className="viewer__video"
+          style={swipe.style}
           onContextMenu={(e) => {
             if (e.shiftKey) return;
             e.preventDefault();
@@ -440,6 +451,7 @@ export function PhotoViewer({
           ref={liveVideoRef}
           key={motion?.id}
           className="viewer__img viewer__live-video"
+          style={swipe.style}
           src={liveUrl}
           poster={url ?? undefined}
           autoPlay
@@ -465,6 +477,7 @@ export function PhotoViewer({
           src={full ?? url}
           alt={`Photo ${at + 1} of ${ids.length}`}
           {...zoom.image}
+          style={zoom.zoom.scale === 1 && swipe.style ? { ...zoom.image.style, ...swipe.style } : zoom.image.style}
           onContextMenu={(e) => {
             // Shift keeps the browser's menu, to save the photo, say.
             if (e.shiftKey) return;

@@ -1,7 +1,113 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type TouchEvent as ReactTouchEvent } from 'react';
 
 export const MAX_ZOOM = 6;
 const DOUBLE_CLICK_ZOOM = 2.5;
+const SWIPE_IGNORE = '.viewer__strip, .viewer__info, .viewer__bar, .viewer__caption, .viewer__social, .viewer__stack-bar, .photo-editor, .context-menu, .reaction-menu, button, input, textarea, select';
+
+/**
+ * Decides whether a completed touch swipe should page to the next (+1) or previous (-1) photo, or stay (0).
+ * Triggers on either a deliberate drag (>= 56 px) or a quick horizontal flick (>= 28 px at >= 0.35 px/ms)
+ * that is clearly more horizontal than vertical.
+ */
+export function swipeStep(dx: number, dy: number, elapsedMs: number): -1 | 0 | 1 {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absX < 28 || absX <= absY * 1.2) return 0;
+  const speed = absX / Math.max(1, elapsedMs);
+  if (absX >= 56 || speed >= 0.35) return dx < 0 ? 1 : -1;
+  return 0;
+}
+
+/**
+ * Horizontal touch swipe for paging through photos/videos when fitted (not zoomed, single finger).
+ * Tracks a live `dragX` offset so the media follows the user's finger and snaps back on short drags, while
+ * exposing `suppressClick` so ending a swipe on the backdrop never accidentally closes the viewer.
+ */
+export function useTouchSwipe({ enabled, onStep }: { enabled: boolean; onStep: (delta: -1 | 1) => void }) {
+  const [dragX, setDragX] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const track = useRef<{ x: number; y: number; at: number; locked: boolean; cancelled: boolean } | null>(null);
+  const suppressUntil = useRef(0);
+
+  useEffect(() => {
+    if (!enabled) {
+      track.current = null;
+      setDragging(false);
+      setDragX(0);
+    }
+  }, [enabled]);
+
+  const onTouchStart = (e: ReactTouchEvent) => {
+    if (!enabled || e.touches.length !== 1) {
+      track.current = null;
+      setDragging(false);
+      setDragX(0);
+      return;
+    }
+    if (e.target instanceof Element && e.target.closest(SWIPE_IGNORE)) {
+      track.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    track.current = { x: t.clientX, y: t.clientY, at: performance.now(), locked: false, cancelled: false };
+  };
+
+  const onTouchMove = (e: ReactTouchEvent) => {
+    const cur = track.current;
+    if (!cur || cur.cancelled) return;
+    if (!enabled || e.touches.length !== 1) {
+      cur.cancelled = true;
+      setDragging(false);
+      setDragX(0);
+      return;
+    }
+    const t = e.touches[0];
+    const dx = t.clientX - cur.x;
+    const dy = t.clientY - cur.y;
+    if (!cur.locked) {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        cur.locked = true;
+        setDragging(true);
+      } else {
+        cur.cancelled = true;
+        return;
+      }
+    }
+    setDragX(dx);
+  };
+
+  const finish = (e: ReactTouchEvent, cancelled: boolean) => {
+    const cur = track.current;
+    track.current = null;
+    setDragging(false);
+    setDragX(0);
+    if (!cur || cur.cancelled || !cur.locked || cancelled) return;
+    suppressUntil.current = performance.now() + 350;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dir = swipeStep(t.clientX - cur.x, t.clientY - cur.y, performance.now() - cur.at);
+    if (dir !== 0) onStep(dir);
+  };
+
+  const style: CSSProperties | undefined =
+    dragX !== 0
+      ? { transform: `translateX(${dragX}px)`, transition: dragging ? 'none' : 'transform 180ms ease-out' }
+      : undefined;
+
+  return {
+    dragX,
+    dragging,
+    style,
+    suppressClick: () => performance.now() < suppressUntil.current,
+    handlers: {
+      onTouchStart,
+      onTouchMove,
+      onTouchEnd: (e: ReactTouchEvent) => finish(e, false),
+      onTouchCancel: (e: ReactTouchEvent) => finish(e, true),
+    },
+  };
+}
 
 export interface Zoom {
   scale: number;
@@ -96,7 +202,7 @@ export function usePhotoZoom(key: string) {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLImageElement>) => {
     if (e.button !== 0) return;
-    e.preventDefault();
+    if (e.pointerType !== 'touch') e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {

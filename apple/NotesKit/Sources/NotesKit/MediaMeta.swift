@@ -71,13 +71,14 @@ public struct PhotoFacts: Sendable, Hashable {
     public var original: PhotoOriginal?
     public var favorite: Bool
     public var edited: String?
+    public var edit: PhotoEdit?
     public var motion: PhotoMotion?
     public var width: Int?
     public var height: Int?
 
     public init(
         taken: String? = nil, camera: PhotoCamera? = nil, original: PhotoOriginal? = nil,
-        favorite: Bool = false, edited: String? = nil, motion: PhotoMotion? = nil,
+        favorite: Bool = false, edited: String? = nil, edit: PhotoEdit? = nil, motion: PhotoMotion? = nil,
         width: Int? = nil, height: Int? = nil
     ) {
         self.taken = taken
@@ -85,13 +86,14 @@ public struct PhotoFacts: Sendable, Hashable {
         self.original = original
         self.favorite = favorite
         self.edited = edited
+        self.edit = edit
         self.motion = motion
         self.width = width
         self.height = height
     }
 
     public var isEmpty: Bool {
-        taken == nil && camera == nil && original == nil && !favorite && edited == nil && motion == nil && width == nil && height == nil
+        taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil
     }
 }
 
@@ -155,6 +157,7 @@ extension Doc {
         }
         if attrs["favorite"]?.boolValue == true { facts.favorite = true }
         if let ed = cleanText(attrs["edited"], max: 120) { facts.edited = ed }
+        if let eObj = attrs["edit"] { facts.edit = PhotoEdit.parse(eObj) }
         if let m = attrs["motion"], let mid = m["id"]?.stringValue, !mid.isEmpty,
            let size = m["size"]?.intValue, size > 0 {
             facts.motion = PhotoMotion(
@@ -567,5 +570,274 @@ public enum MediaPatch {
             card.payload.removeValue(forKey: "back")
         }
         return front.changed || pagesChanged
+    }
+}
+
+/// Normalized crop rectangle (`0...1`) in post-rotate, post-flip photo space, matching `photoEdit.ts`.
+public struct PhotoCrop: Sendable, Hashable, Codable {
+    public var x: Double
+    public var y: Double
+    public var w: Double
+    public var h: Double
+
+    public static let full = PhotoCrop(x: 0, y: 0, w: 1, h: 1)
+    private static let minCrop = 0.05
+
+    public init(x: Double, y: Double, w: Double, h: Double) {
+        self.x = x; self.y = y; self.w = w; self.h = h
+    }
+
+    public var normalized: PhotoCrop? {
+        guard x.isFinite && y.isFinite && w.isFinite && h.isFinite else { return nil }
+        let r4: (Double) -> Double = { ($0 * 10_000).rounded() / 10_000 }
+        let nx = min(max(r4(x), 0), 1 - Self.minCrop)
+        let ny = min(max(r4(y), 0), 1 - Self.minCrop)
+        let nw = min(max(r4(w), Self.minCrop), 1 - nx)
+        let nh = min(max(r4(h), Self.minCrop), 1 - ny)
+        if nx <= 0.001 && ny <= 0.001 && nw >= 0.999 && nh >= 0.999 { return nil }
+        return PhotoCrop(x: nx, y: ny, w: nw, h: nh)
+    }
+
+    public static func forAspect(imageAspect: Double, targetAspect: Double) -> PhotoCrop {
+        guard imageAspect.isFinite, targetAspect.isFinite, imageAspect > 0, targetAspect > 0 else { return .full }
+        if abs(imageAspect - targetAspect) / max(imageAspect, targetAspect) < 0.005 { return .full }
+        let r4: (Double) -> Double = { ($0 * 10_000).rounded() / 10_000 }
+        if targetAspect > imageAspect {
+            let h = min(max(r4(imageAspect / targetAspect), minCrop), 1)
+            return PhotoCrop(x: 0, y: r4((1 - h) / 2), w: 1, h: h)
+        }
+        let w = min(max(r4(targetAspect / imageAspect), minCrop), 1)
+        return PhotoCrop(x: r4((1 - w) / 2), y: 0, w: w, h: 1)
+    }
+
+    public var json: JSONValue {
+        ["x": .double(x), "y": .double(y), "w": .double(w), "h": .double(h)]
+    }
+
+    public static func parse(_ v: JSONValue?) -> PhotoCrop? {
+        guard let v else { return nil }
+        func num(_ k: String) -> Double? {
+            switch v[k] {
+            case .int(let i): Double(i)
+            case .double(let d): d
+            default: nil
+            }
+        }
+        guard let x = num("x"), let y = num("y"), let w = num("w"), let h = num("h") else { return nil }
+        return PhotoCrop(x: x, y: y, w: w, h: h).normalized
+    }
+}
+
+/// Non-destructive photo edit parameters stored on a photo block, matching `photoEdit.ts`.
+public struct PhotoEdit: Sendable, Hashable, Codable {
+    public var rotate: Int? // 90, 180, 270
+    public var flipH: Bool
+    public var crop: PhotoCrop?
+    public var brightness: Int
+    public var contrast: Int
+    public var saturation: Int
+    public var warmth: Int
+
+    public init(rotate: Int? = nil, flipH: Bool = false, crop: PhotoCrop? = nil, brightness: Int = 0, contrast: Int = 0, saturation: Int = 0, warmth: Int = 0) {
+        self.rotate = rotate
+        self.flipH = flipH
+        self.crop = crop
+        self.brightness = brightness
+        self.contrast = contrast
+        self.saturation = saturation
+        self.warmth = warmth
+    }
+
+    public var normalized: PhotoEdit? {
+        let r = (rotate == 90 || rotate == 180 || rotate == 270) ? rotate : nil
+        let c = crop?.normalized
+        let b = min(max(brightness, -100), 100)
+        let co = min(max(contrast, -100), 100)
+        let s = min(max(saturation, -100), 100)
+        let w = min(max(warmth, -100), 100)
+        if r == nil && !flipH && c == nil && b == 0 && co == 0 && s == 0 && w == 0 { return nil }
+        return PhotoEdit(rotate: r, flipH: flipH, crop: c, brightness: b, contrast: co, saturation: s, warmth: w)
+    }
+
+    public var isEmpty: Bool { normalized == nil }
+
+    public static func rotateBy(_ current: Int?, delta: Int) -> Int? {
+        let next = ((((current ?? 0) + delta) % 360) + 360) % 360
+        return (next == 90 || next == 180 || next == 270) ? next : nil
+    }
+
+    public var json: JSONValue? {
+        guard let n = normalized else { return nil }
+        var o: [String: JSONValue] = [:]
+        if let r = n.rotate { o["rotate"] = .int(Int64(r)) }
+        if n.flipH { o["flipH"] = .bool(true) }
+        if let c = n.crop { o["crop"] = c.json }
+        if n.brightness != 0 { o["brightness"] = .int(Int64(n.brightness)) }
+        if n.contrast != 0 { o["contrast"] = .int(Int64(n.contrast)) }
+        if n.saturation != 0 { o["saturation"] = .int(Int64(n.saturation)) }
+        if n.warmth != 0 { o["warmth"] = .int(Int64(n.warmth)) }
+        return .object(o)
+    }
+
+    public static func parse(_ v: JSONValue?) -> PhotoEdit? {
+        guard case .object = v else { return nil }
+        func intVal(_ k: String) -> Int {
+            switch v?[k] {
+            case .int(let i): Int(i)
+            case .double(let d) where d.isFinite: Int(d.rounded())
+            default: 0
+            }
+        }
+        let rot = intVal("rotate")
+        return PhotoEdit(
+            rotate: (rot == 90 || rot == 180 || rot == 270) ? rot : nil,
+            flipH: v?["flipH"]?.boolValue == true,
+            crop: PhotoCrop.parse(v?["crop"]),
+            brightness: intVal("brightness"),
+            contrast: intVal("contrast"),
+            saturation: intVal("saturation"),
+            warmth: intVal("warmth")
+        ).normalized
+    }
+}
+
+/// Curated "On this day" photo memory from previous years, matching `memories.ts`.
+public struct PhotoMemory<T>: Identifiable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let cover: T
+    public let items: [T]
+
+    public init(id: String, title: String, subtitle: String, cover: T, items: [T]) {
+        self.id = id; self.title = title; self.subtitle = subtitle; self.cover = cover; self.items = items
+    }
+}
+
+public enum PhotoMemories {
+    public static func buildOnThisDay<T>(
+        items: [T],
+        today: String,
+        dayOf: (T) -> String,
+        isVideo: (T) -> Bool,
+        isFavorite: (T) -> Bool
+    ) -> [PhotoMemory<T>] {
+        guard !items.isEmpty, DateKey.isKey(today), let todayYear = Int(today.prefix(4)) else { return [] }
+        let mmdd = String(today.dropFirst(5))
+        var byYear: [Int: [T]] = [:]
+        for item in items {
+            let day = dayOf(item)
+            guard day.count >= 10, String(day.dropFirst(5).prefix(5)) == mmdd, let y = Int(day.prefix(4)), y < todayYear else { continue }
+            byYear[y, default: []].append(item)
+        }
+        return byYear.keys.sorted(by: >).compactMap { year in
+            guard let list = byYear[year], let first = list.first else { return nil }
+            let ago = todayYear - year
+            let title = ago == 1 ? "1 year ago" : "\(ago) years ago"
+            let cover = list.first { isFavorite($0) && !isVideo($0) } ?? list.first { !isVideo($0) } ?? first
+            let vids = list.filter(isVideo).count
+            let phs = list.count - vids
+            let countStr: String
+            if phs > 0 && vids > 0 { countStr = "\(phs == 1 ? "1 photo" : "\(phs) photos"), \(vids == 1 ? "1 video" : "\(vids) videos")" }
+            else if vids > 0 { countStr = vids == 1 ? "1 video" : "\(vids) videos" }
+            else { countStr = phs == 1 ? "1 photo" : "\(phs) photos" }
+            let dateStr = DateKey.date("\(year)-\(mmdd)")?.formatted(.dateTime.month(.abbreviated).day().year()) ?? "\(year)-\(mmdd)"
+            return PhotoMemory(id: "on-this-day:\(year)", title: title, subtitle: "\(dateStr) · \(countStr)", cover: cover, items: list)
+        }
+    }
+}
+
+/// Photo Stacks burst grouping (20s shot-time debounce + Top-pick scoring), matching `photoStacks.ts`.
+public struct PhotoStackSlot<T>: Identifiable {
+    public let id: String
+    public let top: T
+    public let items: [T]
+    public let stackKey: String?
+
+    public init(id: String, top: T, items: [T], stackKey: String? = nil) {
+        self.id = id; self.top = top; self.items = items; self.stackKey = stackKey
+    }
+}
+
+public enum PhotoStacks {
+    public static let debounceMs: Int64 = 20_000
+
+    public static func stackKeyOf(_ ids: [String]) -> String {
+        ids.sorted().joined(separator: "|")
+    }
+
+    public static func topPickScore(_ facts: PhotoFacts?) -> Int {
+        var score = 0
+        if facts?.favorite == true { score += 10_000 }
+        if facts?.edit != nil { score += 5_000 }
+        if facts?.motion != nil { score += 2_000 }
+        if facts?.original != nil { score += 1_500 }
+        let w = facts?.original?.width ?? facts?.width ?? 0
+        let h = facts?.original?.height ?? facts?.height ?? 0
+        score += min(500, Int((Int64(w) * Int64(h)) / 100_000))
+        return score
+    }
+
+    public static func groupDay<T>(
+        items: [T],
+        enabled: Bool,
+        idOf: (T) -> String,
+        factsOf: (T) -> PhotoFacts?,
+        isVideo: (T) -> Bool,
+        unstacked: Set<String> = [],
+        topPicks: [String: String] = [:],
+        visuallySimilar: ((T, T) -> Bool)? = nil
+    ) -> [PhotoStackSlot<T>] {
+        guard enabled else {
+            return items.map { PhotoStackSlot(id: idOf($0), top: $0, items: [$0], stackKey: nil) }
+        }
+        func takenMs(_ item: T) -> Int64? {
+            guard !isVideo(item), let t = factsOf(item)?.taken else { return nil }
+            return PhotoInfo.parseTakenMs(t)
+        }
+        var out: [PhotoStackSlot<T>] = []
+        var run: [T] = []
+        func flush() {
+            guard !run.isEmpty else { return }
+            if run.count == 1 {
+                let it = run[0]
+                out.append(PhotoStackSlot(id: idOf(it), top: it, items: [it], stackKey: nil))
+            } else {
+                let key = stackKeyOf(run.map(idOf))
+                if unstacked.contains(key) {
+                    for it in run { out.append(PhotoStackSlot(id: idOf(it), top: it, items: [it], stackKey: nil)) }
+                } else {
+                    let chosen: T
+                    if let manual = topPicks[key], let hit = run.first(where: { idOf($0) == manual }) {
+                        chosen = hit
+                    } else {
+                        chosen = run.max { a, b in
+                            let sa = topPickScore(factsOf(a)), sb = topPickScore(factsOf(b))
+                            if sa != sb { return sa < sb }
+                            return (takenMs(a) ?? 0) > (takenMs(b) ?? 0)
+                        } ?? run[0]
+                    }
+                    out.append(PhotoStackSlot(id: idOf(chosen), top: chosen, items: run, stackKey: key))
+                }
+            }
+            run = []
+        }
+        for item in items {
+            guard let t = takenMs(item) else {
+                flush()
+                out.append(PhotoStackSlot(id: idOf(item), top: item, items: [item], stackKey: nil))
+                continue
+            }
+            if let prev = run.last, let tPrev = takenMs(prev), abs(t - tPrev) <= debounceMs,
+               (visuallySimilar?(prev, item) ?? true),
+               (run.count <= 1 || (visuallySimilar?(run[0], item) ?? true)) {
+                run.append(item)
+            } else {
+                flush()
+                run.append(item)
+            }
+        }
+        flush()
+        return out
     }
 }

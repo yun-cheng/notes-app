@@ -111,6 +111,18 @@ final class DisplayPrefs {
             }
         }
     }
+    /// Whether Photos collapses rapid visually similar bursts into Photo Stacks (default true).
+    var photoStacks: Bool {
+        didSet { UserDefaults.standard.set(photoStacks, forKey: "photoStacks") }
+    }
+    /// Stack keys the user explicitly unstacked.
+    var unstackedPhotoStacks: Set<String> {
+        didSet { UserDefaults.standard.set(Array(unstackedPhotoStacks), forKey: "unstackedPhotoStacks") }
+    }
+    /// User-chosen Top pick photo ID keyed by stackKey.
+    var photoStackTopPicks: [String: String] {
+        didSet { UserDefaults.standard.set(photoStackTopPicks, forKey: "photoStackTopPicks") }
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -125,6 +137,9 @@ final class DisplayPrefs {
         } else {
             placeChoices = [:]
         }
+        photoStacks = d.object(forKey: "photoStacks") == nil ? true : d.bool(forKey: "photoStacks")
+        unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
+        photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
     }
 
     func setPlaceChoice(_ vaultId: String, _ choice: String?) {

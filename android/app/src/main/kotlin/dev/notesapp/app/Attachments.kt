@@ -183,6 +183,60 @@ object Attachments {
 
     fun Bitmap.jpeg(quality: Int): ByteArray = ByteArrayOutputStream().also { compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
 
+    /**
+     * Renders a non-destructive `PhotoEdit` (rotate, flipH, crop, brightness, contrast, saturation, warmth) from
+     * source image bytes, capping the longest edge at `maxEdge`.
+     */
+    fun renderEditedPhoto(raw: ByteArray, edit: dev.notesapp.core.PhotoEdit, maxEdge: Int = 2048): Pair<ByteArray, Pair<Double, Double>>? {
+        val src = decodeScaled(raw, maxOf(maxEdge, 2400), software = true) ?: return null
+        val m = android.graphics.Matrix()
+        edit.rotate?.let { m.postRotate(it.toFloat()) }
+        if (edit.flipH) m.postScale(-1f, 1f)
+        val oriented = if (!m.isIdentity) Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true) else src
+        val crop = edit.crop?.normalized()
+        val cropped = if (crop != null) {
+            val cx = (crop.x * oriented.width).toInt().coerceIn(0, maxOf(0, oriented.width - 1))
+            val cy = (crop.y * oriented.height).toInt().coerceIn(0, maxOf(0, oriented.height - 1))
+            val cw = (crop.w * oriented.width).toInt().coerceIn(1, maxOf(1, oriented.width - cx))
+            val ch = (crop.h * oriented.height).toInt().coerceIn(1, maxOf(1, oriented.height - cy))
+            Bitmap.createBitmap(oriented, cx, cy, cw, ch)
+        } else oriented
+        val longest = maxOf(cropped.width, cropped.height)
+        val scaled = if (longest > maxEdge && longest > 0) {
+            val s = maxEdge.toFloat() / longest
+            Bitmap.createScaledBitmap(cropped, maxOf(1, (cropped.width * s).toInt()), maxOf(1, (cropped.height * s).toInt()), true)
+        } else cropped
+        val finalBmp = if (edit.brightness != 0 || edit.contrast != 0 || edit.saturation != 0 || edit.warmth != 0) {
+            val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(out)
+            val cm = android.graphics.ColorMatrix()
+            if (edit.saturation != 0) {
+                val sat = android.graphics.ColorMatrix().apply { setSaturation((1f + edit.saturation * 0.01f).coerceAtLeast(0f)) }
+                cm.postConcat(sat)
+            }
+            val c = 1f + edit.contrast * 0.006f
+            val t = (-0.5f * c + 0.5f) * 255f + edit.brightness * 1.4f
+            val rScale = c * (1f + edit.warmth * 0.0025f)
+            val bScale = c * (1f - edit.warmth * 0.0025f)
+            cm.postConcat(
+                android.graphics.ColorMatrix(
+                    floatArrayOf(
+                        rScale, 0f, 0f, 0f, t,
+                        0f, c, 0f, 0f, t,
+                        0f, 0f, bScale, 0f, t,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ),
+            )
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+            }
+            canvas.drawBitmap(scaled, 0f, 0f, paint)
+            out
+        } else scaled
+        return finalBmp.jpeg(88) to (finalBmp.width.toDouble() to finalBmp.height.toDouble())
+    }
+
     /** The address another app opens one of this app's files by. */
     fun uriFor(context: Context, file: File): Uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
 

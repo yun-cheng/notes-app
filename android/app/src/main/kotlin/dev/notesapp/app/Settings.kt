@@ -30,6 +30,11 @@ object Settings {
         sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
         sidebarHidden = prefs?.getBoolean("sidebarHidden", false) ?: false
         chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
+        photoStacks = prefs?.getBoolean("photoStacks", true) ?: true
+        unstackedPhotoStacks = prefs?.getStringSet("unstackedPhotoStacks", null)?.toSet() ?: emptySet()
+        photoStackTopPicks = prefs?.getString("photoStackTopPicks", null)?.let { raw ->
+            runCatching { dev.notesapp.core.json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        } ?: emptyMap()
     }
 
     /**
@@ -146,4 +151,28 @@ object Settings {
     fun textSizeAs(v: String) { textSize = v; save("textSize", v) }
     fun weekStartAs(v: String) { weekStart = v; save("weekStart", v) }
     fun lockAfterAs(v: String) { lockAfter = v; save("lockAfter", v) }
+
+    var photoStacks by mutableStateOf(true)
+        private set
+    var unstackedPhotoStacks by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var photoStackTopPicks by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    fun photoStacksAs(on: Boolean) {
+        photoStacks = on
+        prefs?.edit()?.putBoolean("photoStacks", on)?.apply()
+    }
+
+    fun unstackPhotoStack(key: String) {
+        unstackedPhotoStacks = unstackedPhotoStacks + key
+        prefs?.edit()?.putStringSet("unstackedPhotoStacks", unstackedPhotoStacks)?.apply()
+    }
+
+    fun setPhotoStackTopPick(key: String, photoId: String) {
+        val next = photoStackTopPicks.toMutableMap()
+        next[key] = photoId
+        photoStackTopPicks = next
+        save("photoStackTopPicks", dev.notesapp.core.json.encodeToString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<String>()), next))
+    }
 }

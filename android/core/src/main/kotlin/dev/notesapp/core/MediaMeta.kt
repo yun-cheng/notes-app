@@ -53,12 +53,13 @@ data class PhotoFacts(
     val original: PhotoOriginal? = null,
     val favorite: Boolean = false,
     val edited: String? = null,
+    val edit: PhotoEdit? = null,
     val motion: PhotoMotion? = null,
     val width: Int? = null,
     val height: Int? = null,
 ) {
     val isEmpty: Boolean
-        get() = taken == null && camera == null && original == null && !favorite && edited == null && motion == null && width == null && height == null
+        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null && width == null && height == null
 }
 
 object PhotoMeta {
@@ -107,6 +108,7 @@ object PhotoMeta {
         }
         val favorite = attrs["favorite"].bool == true
         val edited = cleanText(attrs["edited"], 120)
+        val edit = PhotoEdit.parse(attrs["edit"])
         val m = attrs["motion"]
         val motion = m["id"].str?.takeIf { it.isNotEmpty() }?.let { mid ->
             val size = m["size"].long?.takeIf { it > 0 } ?: return@let null
@@ -123,6 +125,7 @@ object PhotoMeta {
             original = original,
             favorite = favorite,
             edited = edited,
+            edit = edit,
             motion = motion,
             width = positiveInt(attrs["width"]),
             height = positiveInt(attrs["height"]),
@@ -512,5 +515,237 @@ object MediaPatch {
             next = next.with("pages", jarr(nextPages)).with("back", null)
         }
         return if (frontChanged || pagesChanged) next else null
+    }
+}
+
+/** Normalized crop rectangle (`0..1`) in post-rotate, post-flip photo space, matching `photoEdit.ts`. */
+data class PhotoCrop(val x: Double, val y: Double, val w: Double, val h: Double) {
+    fun normalized(): PhotoCrop? {
+        if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite()) return null
+        fun r4(n: Double) = (n * 10_000).roundToInt() / 10_000.0
+        val nx = r4(x).coerceIn(0.0, 1.0 - MIN_CROP)
+        val ny = r4(y).coerceIn(0.0, 1.0 - MIN_CROP)
+        val nw = r4(w).coerceIn(MIN_CROP, 1.0 - nx)
+        val nh = r4(h).coerceIn(MIN_CROP, 1.0 - ny)
+        if (nx <= 0.001 && ny <= 0.001 && nw >= 0.999 && nh >= 0.999) return null
+        return PhotoCrop(nx, ny, nw, nh)
+    }
+
+    val json: JsonObject get() = jobj("x" to j(x), "y" to j(y), "w" to j(w), "h" to j(h))
+
+    companion object {
+        val FULL = PhotoCrop(0.0, 0.0, 1.0, 1.0)
+        private const val MIN_CROP = 0.05
+
+        fun forAspect(imageAspect: Double, targetAspect: Double): PhotoCrop {
+            if (!imageAspect.isFinite() || !targetAspect.isFinite() || imageAspect <= 0 || targetAspect <= 0) return FULL
+            if (abs(imageAspect - targetAspect) / maxOf(imageAspect, targetAspect) < 0.005) return FULL
+            fun r4(n: Double) = (n * 10_000).roundToInt() / 10_000.0
+            return if (targetAspect > imageAspect) {
+                val h = r4(imageAspect / targetAspect).coerceIn(MIN_CROP, 1.0)
+                PhotoCrop(0.0, r4((1.0 - h) / 2.0), 1.0, h)
+            } else {
+                val w = r4(targetAspect / imageAspect).coerceIn(MIN_CROP, 1.0)
+                PhotoCrop(r4((1.0 - w) / 2.0), 0.0, w, 1.0)
+            }
+        }
+
+        fun parse(v: JsonElement?): PhotoCrop? {
+            if (v !is JsonObject) return null
+            val x = v["x"].double ?: return null
+            val y = v["y"].double ?: return null
+            val w = v["w"].double ?: return null
+            val h = v["h"].double ?: return null
+            return PhotoCrop(x, y, w, h).normalized()
+        }
+    }
+}
+
+/** Non-destructive photo edit parameters stored on a photo block, matching `photoEdit.ts`. */
+data class PhotoEdit(
+    val rotate: Int? = null,
+    val flipH: Boolean = false,
+    val crop: PhotoCrop? = null,
+    val brightness: Int = 0,
+    val contrast: Int = 0,
+    val saturation: Int = 0,
+    val warmth: Int = 0,
+) {
+    fun normalized(): PhotoEdit? {
+        val r = rotate?.takeIf { it == 90 || it == 180 || it == 270 }
+        val c = crop?.normalized()
+        val b = brightness.coerceIn(-100, 100)
+        val co = contrast.coerceIn(-100, 100)
+        val s = saturation.coerceIn(-100, 100)
+        val w = warmth.coerceIn(-100, 100)
+        if (r == null && !flipH && c == null && b == 0 && co == 0 && s == 0 && w == 0) return null
+        return PhotoEdit(r, flipH, c, b, co, s, w)
+    }
+
+    val isEmpty: Boolean get() = normalized() == null
+
+    val json: JsonObject?
+        get() {
+            val n = normalized() ?: return null
+            val m = mutableMapOf<String, JsonElement>()
+            n.rotate?.let { m["rotate"] = j(it) }
+            if (n.flipH) m["flipH"] = j(true)
+            n.crop?.let { m["crop"] = it.json }
+            if (n.brightness != 0) m["brightness"] = j(n.brightness)
+            if (n.contrast != 0) m["contrast"] = j(n.contrast)
+            if (n.saturation != 0) m["saturation"] = j(n.saturation)
+            if (n.warmth != 0) m["warmth"] = j(n.warmth)
+            return JsonObject(m)
+        }
+
+    companion object {
+        fun rotateBy(current: Int?, delta: Int): Int? {
+            val next = ((((current ?: 0) + delta) % 360) + 360) % 360
+            return if (next == 90 || next == 180 || next == 270) next else null
+        }
+
+        fun parse(v: JsonElement?): PhotoEdit? {
+            if (v !is JsonObject) return null
+            val rot = v["rotate"].double?.roundToInt()?.takeIf { it == 90 || it == 180 || it == 270 }
+            return PhotoEdit(
+                rotate = rot,
+                flipH = v["flipH"].bool == true,
+                crop = PhotoCrop.parse(v["crop"]),
+                brightness = v["brightness"].double?.roundToInt() ?: 0,
+                contrast = v["contrast"].double?.roundToInt() ?: 0,
+                saturation = v["saturation"].double?.roundToInt() ?: 0,
+                warmth = v["warmth"].double?.roundToInt() ?: 0,
+            ).normalized()
+        }
+    }
+}
+
+/** Curated "On this day" photo memory from previous years, matching `memories.ts`. */
+data class PhotoMemory<T>(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val cover: T,
+    val items: List<T>,
+)
+
+object PhotoMemories {
+    fun <T> buildOnThisDay(
+        items: List<T>,
+        today: String,
+        dayOf: (T) -> String,
+        isVideo: (T) -> Boolean,
+        isFavorite: (T) -> Boolean,
+    ): List<PhotoMemory<T>> {
+        if (items.isEmpty() || !DateKey.isKey(today)) return emptyList()
+        val todayYear = today.take(4).toIntOrNull() ?: return emptyList()
+        val mmdd = today.substring(5, 10)
+        val byYear = linkedMapOf<Int, MutableList<T>>()
+        for (item in items) {
+            val day = dayOf(item)
+            if (day.length < 10 || day.substring(5, 10) != mmdd) continue
+            val y = day.take(4).toIntOrNull() ?: continue
+            if (y >= todayYear) continue
+            byYear.getOrPut(y) { mutableListOf() }.add(item)
+        }
+        return byYear.keys.sortedDescending().mapNotNull { year ->
+            val list = byYear[year] ?: return@mapNotNull null
+            val first = list.firstOrNull() ?: return@mapNotNull null
+            val ago = todayYear - year
+            val title = if (ago == 1) "1 year ago" else "$ago years ago"
+            val cover = list.firstOrNull { isFavorite(it) && !isVideo(it) } ?: list.firstOrNull { !isVideo(it) } ?: first
+            val vids = list.count(isVideo)
+            val phs = list.size - vids
+            val countStr = when {
+                phs > 0 && vids > 0 -> "${if (phs == 1) "1 photo" else "$phs photos"}, ${if (vids == 1) "1 video" else "$vids videos"}"
+                vids > 0 -> if (vids == 1) "1 video" else "$vids videos"
+                else -> if (phs == 1) "1 photo" else "$phs photos"
+            }
+            val dateStr = runCatching {
+                java.time.LocalDate.parse("$year-$mmdd").format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+            }.getOrDefault("$year-$mmdd")
+            PhotoMemory("on-this-day:$year", title, "$dateStr · $countStr", cover, list)
+        }
+    }
+}
+
+/** Photo Stacks burst grouping (20s shot-time debounce + Top-pick scoring), matching `photoStacks.ts`. */
+data class PhotoStackSlot<T>(
+    val id: String,
+    val top: T,
+    val items: List<T>,
+    val stackKey: String? = null,
+)
+
+object PhotoStacks {
+    const val DEBOUNCE_MS = 20_000L
+
+    fun stackKeyOf(ids: List<String>): String = ids.sorted().joinToString("|")
+
+    fun topPickScore(facts: PhotoFacts?): Int {
+        var score = 0
+        if (facts?.favorite == true) score += 10_000
+        if (facts?.edit != null) score += 5_000
+        if (facts?.motion != null) score += 2_000
+        if (facts?.original != null) score += 1_500
+        val w = facts?.original?.width ?: facts?.width ?: 0
+        val h = facts?.original?.height ?: facts?.height ?: 0
+        score += minOf(500, ((w.toLong() * h.toLong()) / 100_000L).toInt())
+        return score
+    }
+
+    fun <T> groupDay(
+        items: List<T>,
+        enabled: Boolean,
+        idOf: (T) -> String,
+        factsOf: (T) -> PhotoFacts?,
+        isVideo: (T) -> Boolean,
+        unstacked: Set<String> = emptySet(),
+        topPicks: Map<String, String> = emptyMap(),
+        visuallySimilar: ((T, T) -> Boolean)? = null,
+    ): List<PhotoStackSlot<T>> {
+        if (!enabled) return items.map { PhotoStackSlot(idOf(it), it, listOf(it), null) }
+        fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
+        val out = mutableListOf<PhotoStackSlot<T>>()
+        val run = mutableListOf<T>()
+        fun flush() {
+            if (run.isEmpty()) return
+            if (run.size == 1) {
+                val it = run[0]
+                out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+            } else {
+                val key = stackKeyOf(run.map(idOf))
+                if (key in unstacked) {
+                    for (it in run) out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+                } else {
+                    val chosen = topPicks[key]?.let { manual -> run.firstOrNull { idOf(it) == manual } }
+                        ?: run.maxWithOrNull(compareBy<T> { topPickScore(factsOf(it)) }.thenByDescending { takenMs(it) ?: 0L })
+                        ?: run[0]
+                    out.add(PhotoStackSlot(idOf(chosen), chosen, run.toList(), key))
+                }
+            }
+            run.clear()
+        }
+        for (item in items) {
+            val t = takenMs(item)
+            if (t == null) {
+                flush()
+                out.add(PhotoStackSlot(idOf(item), item, listOf(item), null))
+                continue
+            }
+            val prev = run.lastOrNull()
+            val tPrev = prev?.let(::takenMs)
+            if (prev != null && tPrev != null && abs(t - tPrev) <= DEBOUNCE_MS &&
+                (visuallySimilar?.invoke(prev, item) ?: true) &&
+                (run.size <= 1 || (visuallySimilar?.invoke(run[0], item) ?: true))
+            ) {
+                run.add(item)
+            } else {
+                flush()
+                run.add(item)
+            }
+        }
+        flush()
+        return out
     }
 }

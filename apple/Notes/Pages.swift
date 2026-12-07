@@ -252,6 +252,14 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                 // Each one by the day its entry was written, as the web's.
                 .pageRail(keys: shown.flatMap { d in d.items.map { _ in d.day } }, ids: all.map(\.item.id),
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) \(title)")
+                .overlay(alignment: .bottomTrailing) {
+                    if all.count > 15 {
+                        ScrollTopBottomButtons(
+                            onTop: { withAnimation { position.scrollTo(edge: .top) } },
+                            onBottom: { withAnimation { position.scrollTo(edge: .bottom) } }
+                        )
+                    }
+                }
                 }
             }
         }

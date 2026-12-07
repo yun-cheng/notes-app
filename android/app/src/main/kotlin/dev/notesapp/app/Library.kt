@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -238,6 +239,14 @@ fun <T> HeldList(
             }
             // Each one by the day its entry was written, as the web's.
             LazyRail(list, shown.flatMap { d -> d.items.map { d.day } }, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
+            if (all.size > 15) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                ScrollTopBottomButtons(
+                    onTop = { scope.launch { list.animateScrollToItem(0) } },
+                    onBottom = { scope.launch { list.animateScrollToItem(maxOf(0, list.layoutInfo.totalItemsCount - 1)) } },
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+            }
         }
     }
     datesFrom?.let { d -> DatesDialog(filter, d, setFilter) { datesFrom = null } }
@@ -463,6 +472,28 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         }
     }
     val all = days.flatMap { it.items }
+    var viewingCustom by remember { mutableStateOf<Triple<List<Pair<Doc.Media, Card>>, String, String?>?>(null) }
+    val memories = if (q.isEmpty() && !filter.isFiltered && !favoritesOnly) {
+        dev.notesapp.core.PhotoMemories.buildOnThisDay(
+            items = all,
+            today = model.today,
+            dayOf = { (m, c) -> dev.notesapp.core.PhotoInfo.shotAt(dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id), c).first },
+            isVideo = { (m, _) -> m is Doc.Media.Video },
+            isFavorite = { (m, c) -> dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id)?.favorite == true },
+        )
+    } else emptyList()
+    val stackedDays = days.map { d ->
+        d.day to dev.notesapp.core.PhotoStacks.groupDay(
+            items = d.items,
+            enabled = Settings.photoStacks && !favoritesOnly && kind != "Videos",
+            idOf = { it.first.id },
+            factsOf = { (m, c) -> dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id) },
+            isVideo = { it.first is Doc.Media.Video },
+            unstacked = Settings.unstackedPhotoStacks,
+            topPicks = Settings.photoStackTopPicks,
+        )
+    }
+    val allSlots = stackedDays.flatMap { it.second }
     val chosenItems = if (picked.isEmpty()) emptyList() else all.filter { it.first.id in picked }
     val editableChosen = chosenItems.filter { model.canEdit(it.second) }
     val allChosenFav = editableChosen.isNotEmpty() && editableChosen.all { dev.notesapp.core.PhotoMeta.mediaFactsIn(it.second, it.first.id)?.favorite == true }
@@ -576,10 +607,42 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         }
         Box(Modifier.weight(1f)) {
         Column(Modifier.verticalScroll(scroll).onGloballyPositioned { content = it }.padding(16.dp)) {
+            if (memories.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    for (mem in memories) {
+                        val (coverMedia, coverCard) = mem.cover
+                        val coverFacts = dev.notesapp.core.PhotoMeta.mediaFactsIn(coverCard, coverMedia.id)
+                        Box(
+                            Modifier.size(170.dp, 120.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Theme.line, RoundedCornerShape(12.dp))
+                                .clickable { viewingCustom = Triple(mem.items, coverMedia.id, null) },
+                        ) {
+                            FillThumb(coverMedia, coverCard.vaultId, Modifier.fillMaxSize(), facts = coverFacts)
+                            Box(
+                                Modifier.fillMaxSize().background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))),
+                                ),
+                            )
+                            Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
+                                Text(mem.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+                                Text(mem.subtitle, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
             Text(countLine(mediaCount(all.map { it.first }), all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 4.dp), color = Theme.muted, fontSize = 14.sp)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = maxWidth.value
-                val ratios = days.map { d -> d.items.map { (m, _) -> PhotoShapes.ratios[m.id] ?: (m as? Doc.Media.Photo)?.ratio?.toFloat() ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1f) } }
+                val ratios = stackedDays.map { (_, slots) ->
+                    slots.map { slot ->
+                        val m = slot.top.first
+                        PhotoShapes.ratios[m.id] ?: (m as? Doc.Media.Photo)?.ratio?.toFloat()
+                            ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1f)
+                    }
+                }
                 val (tiles, heads, height) = PhotoLayout.layout(ratios, PhotoLayout.options(width))
                 laidTiles = tiles.flatten()
                 // In bands no taller than BAND, each starting with a day below all that's above it: one box as tall as
@@ -603,6 +666,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                         Box(Modifier.fillMaxWidth().height((bottom - top).dp)) {
                             if (shown(top, bottom - top)) for (d in firstDay until endDay) {
                                 val day = days[d]
+                                val slots = stackedDays[d].second
                                 val head = heads[d]
                                 if (shown(head.y, tiles[d].maxOfOrNull { it.y + it.h - head.y } ?: head.h)) {
                                     Row(Modifier.offset(head.x.dp, (head.y - top).dp).width(maxOf(head.w, 120f).dp).height(head.h.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
@@ -615,17 +679,44 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                                             }
                                         }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1)
                                     }
-                                    day.items.forEachIndexed { i, (m, card) ->
+                                    slots.forEachIndexed { i, slot ->
+                                        val (m, card) = slot.top
                                         val b = tiles[d][i]
-                                        if (shown(b.y, b.h)) key(m.id) {
+                                        if (shown(b.y, b.h)) key(slot.id) {
                                             var menu by remember { mutableStateOf(false) }
                                             val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)
                                             Box(Modifier.offset(b.x.dp, (b.y - top).dp).size(b.w.dp, b.h.dp)) {
-                                                FillThumb(m, card.vaultId, Modifier.fillMaxSize().combinedClickable(onClick = { if (picked.isEmpty()) viewing = m.id else picked = if (m.id in picked) picked - m.id else picked + m.id }, onLongClick = { menu = true }), facts = facts)
+                                                FillThumb(
+                                                    m, card.vaultId,
+                                                    Modifier.fillMaxSize().combinedClickable(
+                                                        onClick = {
+                                                            if (picked.isNotEmpty()) {
+                                                                picked = if (m.id in picked) picked - m.id else picked + m.id
+                                                            } else if (slot.items.size > 1) {
+                                                                viewingCustom = Triple(slot.items, m.id, slot.stackKey)
+                                                            } else {
+                                                                viewing = m.id
+                                                            }
+                                                        },
+                                                        onLongClick = { menu = true },
+                                                    ),
+                                                    facts = facts,
+                                                )
                                                 if (facts?.favorite == true) {
                                                     Icon(Icons.Outlined.Star, "Favorited", Modifier.align(Alignment.BottomStart).padding(5.dp).size(16.dp), tint = Color(0xFFFFD54F))
                                                 }
-                                                if (picked.isNotEmpty()) Icon(if (m.id in picked) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp), tint = Color.White)
+                                                if (picked.isNotEmpty()) {
+                                                    Icon(if (m.id in picked) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp), tint = Color.White)
+                                                } else if (slot.items.size > 1) {
+                                                    Row(
+                                                        Modifier.align(Alignment.TopStart).padding(5.dp).clip(RoundedCornerShape(50))
+                                                            .background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Icon(Icons.Outlined.Layers, null, Modifier.size(11.dp), tint = Color.White)
+                                                        Text("${slot.items.size}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                }
                                                 DropdownMenu(menu, { menu = false }) {
                                                     DropdownMenuItem(text = { Text("Pick") }, onClick = { menu = false; picked = picked + m.id })
                                                     PhotoMenu(m.id, card) { menu = false }
@@ -641,11 +732,22 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
         }
         // Each photo by the day it was taken, as the web's.
-        LaidRail(scroll, days.flatMap { d -> d.items.map { d.day } }, laidTiles.map { boxTop + it.y * density }, laidTiles.map { boxTop + (it.y + it.h) * density },
+        LaidRail(scroll, stackedDays.flatMap { (day, slots) -> slots.map { day } }, laidTiles.map { boxTop + it.y * density }, laidTiles.map { boxTop + (it.y + it.h) * density },
             { DateKey.relativeDay(it, model.today) }, Modifier.align(Alignment.CenterEnd))
+        if (allSlots.size > 20) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            ScrollTopBottomButtons(
+                onTop = { scope.launch { scroll.animateScrollTo(0) } },
+                onBottom = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
         }
     }
     datesFrom?.let { d -> DatesDialog(filter, d, { filter = it }) { datesFrom = null } }
+    viewingCustom?.let { (items, start, stackKey) ->
+        MediaViewer(items.map { it.first }, start, items.firstOrNull { it.first.id == start }?.second?.vaultId ?: "", items.associate { it.first.id to it.second }, stackKey = stackKey) { viewingCustom = null }
+    }
     viewing?.let { start -> MediaViewer(all.map { it.first }, start, all.firstOrNull { it.first.id == start }?.second?.vaultId ?: "", all.associate { it.first.id to it.second }) { viewing = null } }
 }
 

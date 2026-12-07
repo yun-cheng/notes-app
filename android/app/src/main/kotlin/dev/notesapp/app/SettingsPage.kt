@@ -338,6 +338,9 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     for ((k, l) in sizes) MenuCheck(l, Settings.textSize == k) { Settings.textSizeAs(k); close() }
                 }
             }
+            FormSection("Photos", "Groups rapid shots taken within 20 seconds into one Top-pick tile on the Photos page.") {
+                SwitchRow("Stack similar photos", Settings.photoStacks) { Settings.photoStacksAs(it) }
+            }
             FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
                 val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")
                 ChoiceRow("Link previews", links[Settings.linkStyle] ?: "Cards") { close -> for ((k, l) in links) MenuCheck(l, Settings.linkStyle == k) { Settings.linksAs(k); close() } }

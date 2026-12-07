@@ -1,4 +1,6 @@
 import AVKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import CryptoKit
 import ImageIO
 import NotesKit
@@ -156,6 +158,56 @@ final class Attachments {
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+
+    /// Renders a non-destructive `PhotoEdit` (rotate, flipH, crop, brightness, contrast, saturation, warmth) from
+    /// source bytes using Core Image, capping the longest edge at 2048px.
+    nonisolated static func renderEditedPhoto(_ raw: Data, edit: PhotoEdit, maxEdge: CGFloat = 2048) -> (data: Data, width: Double, height: Double)? {
+        guard var ci = CIImage(data: raw, options: [.applyOrientationProperty: true]) else { return nil }
+        ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+        if let rot = edit.rotate {
+            let rad = -CGFloat(rot) * .pi / 180
+            ci = ci.transformed(by: CGAffineTransform(rotationAngle: rad))
+            ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+        }
+        if edit.flipH {
+            ci = ci.transformed(by: CGAffineTransform(scaleX: -1, y: 1))
+            ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+        }
+        if let crop = edit.crop?.normalized {
+            let ext = ci.extent
+            let cx = ext.origin.x + CGFloat(crop.x) * ext.width
+            // CoreImage y-axis is bottom-up, whereas normalized PhotoCrop y is top-down.
+            let cy = ext.origin.y + CGFloat(1.0 - crop.y - crop.h) * ext.height
+            let cw = max(1, CGFloat(crop.w) * ext.width)
+            let ch = max(1, CGFloat(crop.h) * ext.height)
+            ci = ci.cropped(to: CGRect(x: cx, y: cy, width: cw, height: ch))
+            ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+        }
+        let maxDim = max(ci.extent.width, ci.extent.height)
+        if maxDim > maxEdge, maxDim > 0 {
+            let s = maxEdge / maxDim
+            ci = ci.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+        }
+        if edit.brightness != 0 || edit.contrast != 0 || edit.saturation != 0 {
+            let filter = CIFilter.colorControls()
+            filter.inputImage = ci
+            filter.brightness = Float(edit.brightness) * 0.004
+            filter.contrast = Float(1.0 + Double(edit.contrast) * 0.006)
+            filter.saturation = Float(max(0.0, 1.0 + Double(edit.saturation) * 0.01))
+            if let out = filter.outputImage { ci = out }
+        }
+        if edit.warmth != 0 {
+            let filter = CIFilter.temperatureAndTint()
+            filter.inputImage = ci
+            filter.neutral = CIVector(x: CGFloat(6500 + edit.warmth * 30), y: 0)
+            filter.targetNeutral = CIVector(x: 6500, y: 0)
+            if let out = filter.outputImage { ci = out }
+        }
+        let ctx = CIContext()
+        guard let cg = ctx.createCGImage(ci, from: ci.extent), let data = jpeg(cg, quality: 0.88) else { return nil }
+        return (data, Double(cg.width), Double(cg.height))
     }
 
     /// The largest file the server takes, the largest original photo, and the largest video.
@@ -795,6 +847,8 @@ struct ViewerRequest: Identifiable {
     var vaultId: String
     /// By photo, the entry it's in and its day, named over the photo to open it.
     var entries: [String: (card: String, day: String)] = [:]
+    /// Non-nil when opened from a collapsed Photo Stack tile on Photos.
+    var stackKey: String? = nil
 }
 
 /// Photos and videos over the whole window, as the web's viewer: the one shown in the middle, zoomed with a pinch, the
@@ -810,6 +864,7 @@ struct MediaViewer: View {
     @State private var liveReplayToken = 0
     @State private var livePlaying = false
     @State private var trashed: Set<String> = []
+    @State private var editingPhoto = false
     @AppStorage("photoInfoOpen") private var storedInfoOpen = false
     @State private var infoOpen = false
     @FocusState private var focused: Bool
@@ -908,6 +963,13 @@ struct MediaViewer: View {
                             .accessibilityLabel("Play Live Photo")
                         }
                         if canEdit, let m = currentMedia, let card = currentCard {
+                            if case .photo = m {
+                                viewerIcon("crop.rotate", "Edit photo") {
+                                    scale = 1
+                                    editingPhoto = true
+                                }
+                                .help("Edit photo (E)")
+                            }
                             viewerIcon(isFav ? "star.fill" : "star", isFav ? "Remove from favorites" : "Add to favorites", tint: isFav ? .yellow : .white) {
                                 model.toggleMediaFavorite(cardId: card.id, mediaId: m.id, on: !isFav)
                             }
@@ -944,6 +1006,52 @@ struct MediaViewer: View {
                             .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.62)))
                             .padding(.horizontal, 20)
                             .padding(.bottom, media.count > 1 ? 4 : 14)
+                    }
+                    if let stackKey = request.stackKey, media.count > 1, let m = currentMedia {
+                        let isTop = DisplayPrefs.shared.photoStackTopPicks[stackKey] == m.id
+                        let otherPureIds: [String] = media.filter { $0.id != m.id }.compactMap { other in
+                            guard let c = cardFor(other.id), MediaEntry.isPureMedia(c), model.canManage(c) else { return nil }
+                            return c.id
+                        }
+                        HStack(spacing: 8) {
+                            Button {
+                                DisplayPrefs.shared.photoStackTopPicks[stackKey] = m.id
+                                model.say("Set as top pick")
+                            } label: {
+                                Label(isTop ? "Top pick" : "Set as top pick", systemImage: isTop ? "checkmark.circle.fill" : "star.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(Capsule().fill(isTop ? Theme.accent.opacity(0.85) : Color.black.opacity(0.65)))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                            if !otherPureIds.isEmpty {
+                                Button {
+                                    for other in media where other.id != m.id { trashed.insert(other.id) }
+                                    model.trash(otherPureIds)
+                                } label: {
+                                    Text("Keep only this")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(Capsule().fill(Color.black.opacity(0.65)))
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Button {
+                                DisplayPrefs.shared.unstackedPhotoStacks.insert(stackKey)
+                                model.say("Unstacked")
+                                close()
+                            } label: {
+                                Text("Unstack")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(Capsule().fill(Color.black.opacity(0.65)))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.bottom, 4)
                     }
                     if media.count > 1 {
                         Text("\(at + 1) / \(media.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.white.opacity(0.8))
@@ -987,11 +1095,16 @@ struct MediaViewer: View {
             .onKeyPress(.leftArrow) { step(-1); return .handled }
             .onKeyPress(.rightArrow) { step(1); return .handled }
             .onKeyPress(.escape) { close(); return .handled }
-            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0iIfFlL")) { press in
+            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0iIfFlLeE")) { press in
                 switch press.characters {
                 case "+", "=": withAnimation { scale = min(6, scale * 1.5) }
                 case "-": withAnimation { scale = max(1, scale / 1.5) }
                 case "0": withAnimation { scale = 1 }
+                case "e", "E":
+                    if canEdit, case .photo = currentMedia {
+                        scale = 1
+                        editingPhoto = true
+                    }
                 case "l", "L":
                     if currentFacts?.motion != nil {
                         scale = 1
@@ -1064,6 +1177,13 @@ struct MediaViewer: View {
             infoOpen = storedInfoOpen
             #endif
             focused = true
+        }
+        .sheet(isPresented: $editingPhoto) {
+            if let m = currentMedia, case .photo(let pid) = m, let card = currentCard {
+                PhotoEditorSheet(photoId: pid, card: card, facts: currentFacts) {
+                    editingPhoto = false
+                }
+            }
         }
     }
 
@@ -1825,5 +1945,242 @@ struct TrashedAttachments: View {
                 .padding(.top, 4)
             }
         }
+    }
+}
+
+/// Non-destructive Photo Editor sheet: rotate 90°, flip horizontally, crop aspect presets, brightness/contrast/
+/// saturation/warmth sliders, hold-to-compare original, Reset, Revert to original, and Save with Undo.
+struct PhotoEditorSheet: View {
+    @Environment(AppModel.self) private var model
+    let photoId: String
+    let card: Card
+    let facts: PhotoFacts?
+    let dismiss: () -> Void
+
+    @State private var edit: PhotoEdit = PhotoEdit()
+    @State private var sourceData: Data?
+    @State private var sourceImage: PlatformImage?
+    @State private var previewImage: PlatformImage?
+    @State private var sourceAspect: Double = 1.0
+    @State private var comparingOriginal = false
+    @State private var saving = false
+
+    private static let aspectPresets: [(label: String, ratio: Double?)] = [
+        ("Full", nil),
+        ("1:1", 1.0),
+        ("4:3", 4.0 / 3.0),
+        ("3:2", 3.0 / 2.0),
+        ("16:9", 16.0 / 9.0),
+        ("3:4", 3.0 / 4.0),
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Edit photo").font(.headline)
+                Spacer()
+                if facts?.edit != nil {
+                    Button("Revert to original") {
+                        model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(saving)
+                }
+                Button("Reset") { edit = PhotoEdit() }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(edit.isEmpty || saving)
+                Button("Cancel", action: dismiss)
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(saving)
+                Button(saving ? "Saving…" : "Save") { Task { await saveEdit() } }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .disabled(saving || sourceData == nil)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            Divider()
+
+            ZStack {
+                Color.black.opacity(0.92)
+                if let img = (comparingOriginal ? sourceImage : (previewImage ?? sourceImage)) {
+                    Image(platform: img).resizable().scaledToFit().padding(14)
+                } else {
+                    ProgressView().tint(.white)
+                }
+                if comparingOriginal {
+                    VStack {
+                        Text("Original")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Capsule().fill(.black.opacity(0.65)))
+                            .padding(.top, 10)
+                        Spacer()
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 240, maxHeight: 380)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Transform + Compare
+                    HStack(spacing: 8) {
+                        Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
+                            Label("Rotate left", systemImage: "rotate.left")
+                        }.buttonStyle(.bordered).controlSize(.small)
+                        Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
+                            Label("Rotate right", systemImage: "rotate.right")
+                        }.buttonStyle(.bordered).controlSize(.small)
+                        Button { edit.flipH.toggle() } label: {
+                            Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                        }.buttonStyle(.bordered).controlSize(.small)
+                        Spacer()
+                        Text("Hold to compare")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Theme.sunken))
+                            .foregroundStyle(comparingOriginal ? Theme.accent : Theme.muted)
+                            .gesture(DragGesture(minimumDistance: 0)
+                                .onChanged { _ in comparingOriginal = true }
+                                .onEnded { _ in comparingOriginal = false })
+                    }
+
+                    // Aspect crop presets
+                    HStack(spacing: 6) {
+                        Text("Crop").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Self.aspectPresets, id: \.label) { preset in
+                                    Button(preset.label) {
+                                        if let r = preset.ratio {
+                                            let oriented = (edit.rotate == 90 || edit.rotate == 270) ? (1.0 / max(0.01, sourceAspect)) : sourceAspect
+                                            edit.crop = PhotoCrop.forAspect(imageAspect: oriented, targetAspect: r).normalized
+                                        } else {
+                                            edit.crop = nil
+                                        }
+                                    }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+
+                    // Adjustments
+                    editSlider("Brightness", value: $edit.brightness)
+                    editSlider("Contrast", value: $edit.contrast)
+                    editSlider("Saturation", value: $edit.saturation)
+                    editSlider("Warmth", value: $edit.warmth)
+                }
+                .padding(16)
+            }
+            .frame(maxHeight: 280)
+        }
+        #if os(macOS)
+        .frame(minWidth: 540, idealWidth: 600, minHeight: 580)
+        #endif
+        .background(Theme.bg)
+        .onAppear {
+            edit = facts?.edit ?? PhotoEdit()
+        }
+        .task(id: photoId) {
+            // Always edit from the untouched source photo (original if present, else unedited photoId).
+            var raw: Data? = nil
+            if let oid = facts?.original?.id {
+                raw = await Attachments.shared.data(oid, model: model)
+            }
+            if raw == nil {
+                raw = await Attachments.shared.data(photoId, model: model)
+            }
+            sourceData = raw
+            if let raw, let img = PlatformImage(data: raw) {
+                sourceImage = img
+                if img.size.height > 0 { sourceAspect = Double(img.size.width / img.size.height) }
+            }
+            await refreshPreview()
+        }
+        .onChange(of: edit) { _, _ in
+            Task { await refreshPreview() }
+        }
+    }
+
+    private func editSlider(_ title: String, value: Binding<Int>) -> some View {
+        HStack(spacing: 10) {
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(Theme.text).frame(width: 74, alignment: .leading)
+            Slider(
+                value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0.rounded()) }),
+                in: -100...100, step: 1
+            )
+            Text("\(value.wrappedValue > 0 ? "+" : "")\(value.wrappedValue)")
+                .font(.caption.monospacedDigit()).foregroundStyle(Theme.muted).frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    private func refreshPreview() async {
+        guard let raw = sourceData else { return }
+        if edit.isEmpty {
+            previewImage = sourceImage
+            return
+        }
+        let currentEdit = edit
+        let rendered = await Task.detached { Attachments.renderEditedPhoto(raw, edit: currentEdit, maxEdge: 900) }.value
+        if let data = rendered?.data, let img = PlatformImage(data: data) {
+            previewImage = img
+        }
+    }
+
+    private func saveEdit() async {
+        guard let raw = sourceData, !saving else { return }
+        if edit.isEmpty {
+            model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
+            dismiss()
+            return
+        }
+        saving = true
+        defer { saving = false }
+        let currentEdit = edit
+        guard let rendered = await Task.detached(operation: { Attachments.renderEditedPhoto(raw, edit: currentEdit, maxEdge: 2048) }).value else {
+            model.say("Couldn't render the edited photo.")
+            return
+        }
+        await model.savePhotoEdit(cardId: card.id, mediaId: photoId, edit: currentEdit, renderedData: rendered.data, width: rendered.width, height: rendered.height)
+        dismiss()
+    }
+}
+
+/// Floating bottom-right Scroll to top / Scroll to bottom buttons for long library and list pages, offset clear of the scroll rail.
+struct ScrollTopBottomButtons: View {
+    let onTop: () -> Void
+    let onBottom: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Button(action: onTop) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Theme.surface))
+                    .overlay(Circle().stroke(Theme.line))
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.text)
+            .help("Scroll to top")
+            .accessibilityLabel("Scroll to top")
+
+            Button(action: onBottom) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Theme.surface))
+                    .overlay(Circle().stroke(Theme.line))
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.text)
+            .help("Scroll to bottom")
+            .accessibilityLabel("Scroll to bottom")
+        }
+        .padding(.trailing, 30)
+        .padding(.bottom, 16)
     }
 }

@@ -596,4 +596,30 @@ import Testing
         #expect(after?.taken == "2024-05-04T09:00:00+09:00")
         #expect(after?.original?.id == "p1-original")
     }
+
+    @Test func photoEditMemoriesAndStacks() {
+        let edit = PhotoEdit(rotate: 90, flipH: true, crop: PhotoCrop.forAspect(imageAspect: 1.5, targetAspect: 1.0), brightness: 15, warmth: -20)
+        let round = PhotoEdit.parse(edit.json)
+        #expect(round == edit.normalized)
+        #expect(PhotoEdit.rotateBy(270, delta: 90) == nil)
+        #expect(PhotoEdit.rotateBy(nil, delta: -90) == 270)
+
+        struct Sample { let id: String; let day: String; let facts: PhotoFacts }
+        let items = [
+            Sample(id: "a", day: "2025-12-07", facts: PhotoFacts(taken: "2025-12-07T10:00:00Z")),
+            Sample(id: "b", day: "2025-12-07", facts: PhotoFacts(taken: "2025-12-07T10:00:05Z", favorite: true)),
+            Sample(id: "c", day: "2025-12-07", facts: PhotoFacts(taken: "2025-12-07T10:05:00Z")),
+            Sample(id: "d", day: "2026-12-07", facts: PhotoFacts(taken: "2026-12-07T10:00:00Z")),
+        ]
+        let mems = PhotoMemories.buildOnThisDay(items: items, today: "2026-12-07", dayOf: \.day, isVideo: { _ in false }, isFavorite: { $0.facts.favorite })
+        #expect(mems.count == 1)
+        #expect(mems[0].title == "1 year ago")
+        #expect(mems[0].cover.id == "b")
+
+        let slots = PhotoStacks.groupDay(items: Array(items.prefix(3)), enabled: true, idOf: \.id, factsOf: \.facts, isVideo: { _ in false })
+        #expect(slots.count == 2)
+        #expect(slots[0].items.count == 2)
+        #expect(slots[0].top.id == "b")
+        #expect(slots[1].items.count == 1)
+    }
 }

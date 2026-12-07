@@ -37,21 +37,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.RotateLeft
+import androidx.compose.material.icons.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,6 +69,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -377,10 +385,18 @@ fun extensionLabel(name: String): String = Regex("\\.([A-Za-z0-9]{1,5})$").find(
  * download, entry link at top, and close.
  */
 @Composable
-fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries: Map<String, Card> = emptyMap(), dismiss: () -> Unit) {
+fun MediaViewer(
+    media: List<Doc.Media>,
+    start: String,
+    vaultId: String,
+    entries: Map<String, Card> = emptyMap(),
+    stackKey: String? = null,
+    dismiss: () -> Unit,
+) {
     val model = LocalModel.current
     var trashed by remember { mutableStateOf(setOf<String>()) }
     var infoOpen by remember { mutableStateOf(false) }
+    var editingPhoto by remember { mutableStateOf(false) }
     var liveReplayToken by remember { mutableStateOf(0) }
     var livePlaying by remember { mutableStateOf(false) }
     val active = remember(media, trashed) { media.filter { it.id !in trashed } }
@@ -460,6 +476,14 @@ fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries:
                     }
                 }
                 if (canEdit && currentMedia != null && currentCard != null) {
+                    if (currentMedia is Doc.Media.Photo) {
+                        Icon(
+                            Icons.Outlined.Tune, "Edit photo",
+                            Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                .clickable { editingPhoto = true }.padding(9.dp),
+                            tint = Color.White,
+                        )
+                    }
                     Icon(
                         if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
                         if (isFav) "Remove from favorites" else "Add to favorites",
@@ -517,6 +541,44 @@ fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries:
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
+                if (stackKey != null && active.size > 1 && currentMedia != null) {
+                    val isTop = Settings.photoStackTopPicks[stackKey] == currentMedia.id
+                    val otherPureIds = active.filter { it.id != currentMedia.id }.mapNotNull { other ->
+                        val c = cardFor(other.id)
+                        if (c != null && dev.notesapp.core.MediaEntry.isPureMedia(c) && model.canManage(c)) c.id else null
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (isTop) "Top pick ✓" else "Set as top pick",
+                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(if (isTop) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f))
+                                .clickable { Settings.setPhotoStackTopPick(stackKey, currentMedia.id); model.say("Set as top pick") }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                        if (otherPureIds.isNotEmpty()) {
+                            Text(
+                                "Keep only this",
+                                color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .clickable {
+                                        trashed = trashed + active.filter { it.id != currentMedia.id }.map { it.id }
+                                        model.trash(otherPureIds)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        Text(
+                            "Unstack",
+                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .clickable { Settings.unstackPhotoStack(stackKey); model.say("Unstacked"); dismiss() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
                 if (active.size > 1) {
                     Text("${currentIdx + 1} / ${active.size}", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
                     val strip = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -542,6 +604,14 @@ fun MediaViewer(media: List<Doc.Media>, start: String, vaultId: String, entries:
                         model.lastSaved = currentCard.id
                     },
                     dismiss = { infoOpen = false },
+                )
+            }
+            if (editingPhoto && currentMedia is Doc.Media.Photo && currentCard != null) {
+                PhotoEditorDialog(
+                    photoId = currentMedia.id,
+                    card = currentCard,
+                    facts = currentFacts,
+                    dismiss = { editingPhoto = false },
                 )
             }
         }
@@ -1122,6 +1192,184 @@ fun MediaSendSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Non-destructive Photo Editor dialog on Android: rotate 90°, flip, crop presets, brightness/contrast/saturation/warmth, compare original, Reset, Revert, Save. */
+@Composable
+fun PhotoEditorDialog(
+    photoId: String,
+    card: Card,
+    facts: dev.notesapp.core.PhotoFacts?,
+    dismiss: () -> Unit,
+) {
+    val model = LocalModel.current
+    val scope = rememberCoroutineScope()
+    var edit by remember(photoId) { mutableStateOf(facts?.edit ?: dev.notesapp.core.PhotoEdit()) }
+    var sourceData by remember(photoId) { mutableStateOf<ByteArray?>(null) }
+    var sourceBitmap by remember(photoId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var previewBitmap by remember(photoId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var sourceAspect by remember(photoId) { mutableStateOf(1.0) }
+    var comparingOriginal by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(photoId) {
+        val raw = (facts?.original?.id?.let { Attachments.data(it, model) }) ?: Attachments.data(photoId, model)
+        sourceData = raw
+        if (raw != null) {
+            val bmp = decodePreviewBitmap(raw)
+            sourceBitmap = bmp
+            if (bmp != null && bmp.height > 0) sourceAspect = bmp.width.toDouble() / bmp.height.toDouble()
+        }
+    }
+
+    LaunchedEffect(sourceData, edit) {
+        val raw = sourceData ?: return@LaunchedEffect
+        if (edit.isEmpty) {
+            previewBitmap = sourceBitmap
+            return@LaunchedEffect
+        }
+        val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            Attachments.renderEditedPhoto(raw, edit, maxEdge = 900)?.first
+        }
+        if (rendered != null) {
+            previewBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                android.graphics.BitmapFactory.decodeByteArray(rendered, 0, rendered.size)
+            }
+        }
+    }
+
+    val aspectPresets = listOf("Full" to null, "1:1" to 1.0, "4:3" to (4.0 / 3.0), "3:2" to (3.0 / 2.0), "16:9" to (16.0 / 9.0), "3:4" to (3.0 / 4.0))
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (!saving) dismiss() },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding().padding(top = statusBarTop())) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") }
+                Text("Edit photo", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Theme.text, modifier = Modifier.weight(1f))
+                if (facts?.edit != null) {
+                    TextButton(onClick = { model.revertPhotoEdit(card.id, photoId); dismiss() }, enabled = !saving) { Text("Revert") }
+                }
+                TextButton(onClick = { edit = dev.notesapp.core.PhotoEdit() }, enabled = !edit.isEmpty && !saving) { Text("Reset") }
+                Button(
+                    onClick = {
+                        val raw = sourceData ?: return@Button
+                        if (saving) return@Button
+                        if (edit.isEmpty) {
+                            model.revertPhotoEdit(card.id, photoId)
+                            dismiss()
+                            return@Button
+                        }
+                        saving = true
+                        scope.launch {
+                            val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                Attachments.renderEditedPhoto(raw, edit, maxEdge = 2048)
+                            }
+                            if (rendered != null) {
+                                model.savePhotoEdit(card.id, photoId, edit, rendered.first, rendered.second.first, rendered.second.second)
+                                dismiss()
+                            } else {
+                                model.say("Couldn't render the edited photo.")
+                            }
+                            saving = false
+                        }
+                    },
+                    enabled = !saving && sourceData != null,
+                ) { Text(if (saving) "Saving…" else "Save") }
+            }
+            HorizontalDivider(color = Theme.line)
+
+            Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+                val bmp = if (comparingOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
+                if (bmp != null) Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(12.dp), contentScale = ContentScale.Fit)
+                else CircularProgressIndicator(color = Color.White)
+                if (comparingOriginal) {
+                    Text(
+                        "Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+                            .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, -90)) }) {
+                        Icon(Icons.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
+                    }
+                    OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, 90)) }) {
+                        Icon(Icons.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
+                    }
+                    OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
+                        Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (comparingOriginal) "Original" else "Compare",
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (comparingOriginal) Theme.accent else Theme.muted,
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(if (comparingOriginal) Theme.accentSoft else Theme.sunken)
+                            .clickable { comparingOriginal = !comparingOriginal }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                    for ((label, ratio) in aspectPresets) {
+                        OutlinedButton(onClick = {
+                            if (ratio == null) edit = edit.copy(crop = null)
+                            else {
+                                val oriented = if (edit.rotate == 90 || edit.rotate == 270) 1.0 / maxOf(0.01, sourceAspect) else sourceAspect
+                                edit = edit.copy(crop = dev.notesapp.core.PhotoCrop.forAspect(oriented, ratio).normalized())
+                            }
+                        }) { Text(label, fontSize = 12.sp) }
+                    }
+                }
+
+                EditSliderRow("Brightness", edit.brightness) { edit = edit.copy(brightness = it) }
+                EditSliderRow("Contrast", edit.contrast) { edit = edit.copy(contrast = it) }
+                EditSliderRow("Saturation", edit.saturation) { edit = edit.copy(saturation = it) }
+                EditSliderRow("Warmth", edit.warmth) { edit = edit.copy(warmth = it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditSliderRow(label: String, value: Int, onChange: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.text, modifier = Modifier.width(74.dp))
+        Slider(value = value.toFloat(), onValueChange = { onChange(it.toInt()) }, valueRange = -100f..100f, modifier = Modifier.weight(1f))
+        Text("${if (value > 0) "+" else ""}$value", fontSize = 12.sp, color = Theme.muted, modifier = Modifier.width(34.dp))
+    }
+}
+
+/** Floating bottom-right Scroll to top / Scroll to bottom buttons for long library pages, offset clear of the scroll rail. */
+@Composable
+fun ScrollTopBottomButtons(onTop: () -> Unit, onBottom: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier.padding(end = 34.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(Theme.surface).border(1.dp, Theme.line, CircleShape).clickable(onClick = onTop),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.ArrowUpward, "Scroll to top", Modifier.size(18.dp), tint = Theme.text)
+        }
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(Theme.surface).border(1.dp, Theme.line, CircleShape).clickable(onClick = onBottom),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.ArrowDownward, "Scroll to bottom", Modifier.size(18.dp), tint = Theme.text)
         }
     }
 }

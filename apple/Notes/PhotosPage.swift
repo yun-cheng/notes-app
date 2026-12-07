@@ -277,12 +277,37 @@ struct PhotosPage: View {
             }
         }
         let all = days.flatMap { $0.items.map { Item(media: $0.item, card: $0.card) } }
+        let memories: [PhotoMemory<Item>] = (q.isEmpty && !filter.isFiltered && !favoritesOnly)
+            ? PhotoMemories.buildOnThisDay(
+                items: all,
+                today: model.today,
+                dayOf: { PhotoInfo.shotAt(facts: Doc.mediaFacts(in: $0.card, id: $0.id), card: $0.card).day },
+                isVideo: { if case .video = $0.media { return true } else { return false } },
+                isFavorite: { Doc.mediaFacts(in: $0.card, id: $0.id)?.favorite == true }
+            )
+            : []
+        let prefs = DisplayPrefs.shared
+        let stackedDays: [(day: String, slots: [PhotoStackSlot<Item>])] = days.map { d in
+            let dayItems = d.items.map { Item(media: $0.item, card: $0.card) }
+            let slots = PhotoStacks.groupDay(
+                items: dayItems,
+                enabled: prefs.photoStacks && !favoritesOnly && kind != .videos,
+                idOf: \.id,
+                factsOf: { Doc.mediaFacts(in: $0.card, id: $0.id) },
+                isVideo: { if case .video = $0.media { return true } else { return false } },
+                unstacked: prefs.unstackedPhotoStacks,
+                topPicks: prefs.photoStackTopPicks
+            )
+            return (d.day, slots)
+        }
+        let allSlots = stackedDays.flatMap(\.slots)
         let shapes = PhotoShapes.shared.ratios
         // What the entries say of their photos' shapes, for those not yet seen here.
         let told = Self.told(days.flatMap { $0.items.map { ($0.item, $0.card) } })
-        let ratios = days.map { $0.items.map { pair -> Double in
-            if let r = shapes[pair.item.id] ?? told[pair.item.id] { return r }
-            if case .video(let f) = pair.item, let w = f.width, let h = f.height, h > 0 { return w / h }
+        let ratios = stackedDays.map { $0.slots.map { slot -> Double in
+            let m = slot.top.media
+            if let r = shapes[m.id] ?? told[m.id] { return r }
+            if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
             return 1
         } }
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
@@ -328,22 +353,27 @@ struct PhotosPage: View {
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !memories.isEmpty {
+                            memoriesStrip(memories)
+                        }
                         Text(countLine(EntryAttachments.mediaCount(all.map(\.media)), entries: Set(all.map(\.card.id)).count))
                             .font(.subheadline).foregroundStyle(Theme.muted)
                         GeometryReader { geo in
                             let laid = PhotoLayout.layout(ratios, PhotoLayout.options(geo.size.width))
                             ZStack(alignment: .topLeading) {
-                                ForEach(Array(days.enumerated()), id: \.element.day) { d, day in
+                                ForEach(Array(stackedDays.enumerated()), id: \.element.day) { d, sday in
                                     let head = laid.heads[d]
                                     let boxes = laid.tiles[d]
                                     let foot = boxes.reduce(head.y + head.h) { max($0, $1.y + $1.h) }
                                     if canvasTop + foot >= near.lowerBound && canvasTop + head.y <= near.upperBound {
-                                        dayHead(day).frame(width: max(head.w, 120), height: head.h, alignment: .bottomLeading).offset(x: head.x, y: head.y)
-                                        ForEach(Array(day.items.enumerated()), id: \.element.item.id) { i, pair in
+                                        dayHead(days[d]).frame(width: max(head.w, 120), height: head.h, alignment: .bottomLeading).offset(x: head.x, y: head.y)
+                                        ForEach(Array(sday.slots.enumerated()), id: \.element.id) { i, slot in
                                             let box = boxes[i]
                                             if canvasTop + box.y + box.h >= near.lowerBound && canvasTop + box.y <= near.upperBound {
-                                                tile(Item(media: pair.item, card: pair.card)).frame(width: box.w, height: box.h).offset(x: box.x, y: box.y)
+                                                tile(slot.top, stackSlot: slot.items.count > 1 ? slot : nil)
+                                                    .frame(width: box.w, height: box.h)
+                                                    .offset(x: box.x, y: box.y)
                                             }
                                         }
                                     }
@@ -354,15 +384,15 @@ struct PhotosPage: View {
                             .onGeometryChange(for: [CGFloat].self) { g in
                                 // Again when the photos are laid out anew, though the frame stays.
                                 let f = g.frame(in: .named(RailPlace.space))
-                                return [f.minX, f.minY, laid.height, CGFloat(all.count)]
+                                return [f.minX, f.minY, laid.height, CGFloat(allSlots.count)]
                             } action: { place in
                                 let frame = CGPoint(x: place[0], y: place[1])
                                 canvasTop = place[1]
                                 var rows: [String: CGRect] = [:]
-                                for (d, day) in days.enumerated() {
-                                    for (i, pair) in day.items.enumerated() where i < laid.tiles[d].count {
+                                for (d, sday) in stackedDays.enumerated() {
+                                    for (i, slot) in sday.slots.enumerated() where i < laid.tiles[d].count {
                                         let b = laid.tiles[d][i]
-                                        rows[pair.item.id] = CGRect(x: frame.x + b.x, y: frame.y + b.y, width: b.w, height: b.h)
+                                        rows[slot.id] = CGRect(x: frame.x + b.x, y: frame.y + b.y, width: b.w, height: b.h)
                                     }
                                 }
                                 rail.rows = rows
@@ -382,9 +412,17 @@ struct PhotosPage: View {
                 } action: { _, range in
                     near = range
                 }
-                // Each photo by the day its entry was written, as the web's.
-                .pageRail(keys: days.flatMap { d in d.items.map { _ in d.day } }, ids: all.map(\.id),
+                // Each photo by the day it was taken, as the web's.
+                .pageRail(keys: stackedDays.flatMap { d in d.slots.map { _ in d.day } }, ids: allSlots.map(\.id),
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) photos")
+                .overlay(alignment: .bottomTrailing) {
+                    if allSlots.count > 20 {
+                        ScrollTopBottomButtons(
+                            onTop: { withAnimation { position.scrollTo(edge: .top) } },
+                            onBottom: { withAnimation { position.scrollTo(edge: .bottom) } }
+                        )
+                    }
+                }
                 }
             }
         }
@@ -529,7 +567,44 @@ struct PhotosPage: View {
         .contextMenu { Button(all ? "Unpick this day" : "Pick this day") { if all { picked.subtract(ids) } else { picked.formUnion(ids) } } }
     }
 
-    private func tile(_ item: Item) -> some View {
+    private func memoriesStrip(_ memories: [PhotoMemory<Item>]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(memories) { mem in
+                    let coverFacts = Doc.mediaFacts(in: mem.cover.card, id: mem.cover.id)
+                    Button {
+                        var entries: [String: (card: String, day: String)] = [:]
+                        for it in mem.items { entries[it.id] = (it.card.id, Stream.entryDay(it.card)) }
+                        model.viewer = ViewerRequest(
+                            media: mem.items.map(\.media),
+                            start: mem.cover.id,
+                            vaultId: mem.cover.card.vaultId,
+                            entries: entries
+                        )
+                    } label: {
+                        ZStack(alignment: .bottomLeading) {
+                            ShapedFill(media: mem.cover.media, facts: coverFacts, vaultId: mem.cover.card.vaultId)
+                                .frame(width: 170, height: 120)
+                                .clipped()
+                            LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .center, endPoint: .bottom)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mem.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                                Text(mem.subtitle).font(.caption2).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                            }
+                            .padding(10)
+                        }
+                        .frame(width: 170, height: 120)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func tile(_ item: Item, stackSlot: PhotoStackSlot<Item>? = nil) -> some View {
         let facts = Doc.mediaFacts(in: item.card, id: item.id)
         let isFav = facts?.favorite == true
         return ShapedFill(media: item.media, facts: facts, vaultId: item.card.vaultId)
@@ -537,6 +612,16 @@ struct PhotosPage: View {
                 if !picked.isEmpty {
                     Image(systemName: picked.contains(item.id) ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(.white, Theme.accent).shadow(radius: 2).padding(6)
+                } else if let slot = stackSlot {
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.stack.fill").imageScale(.small)
+                        Text("\(slot.items.count)").monospacedDigit()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Capsule().fill(.black.opacity(0.6)))
+                    .padding(6)
                 }
             }
             .overlay(alignment: .bottomLeading) {
@@ -550,7 +635,23 @@ struct PhotosPage: View {
             }
             .overlay { if picked.contains(item.id) { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.accent, lineWidth: 3) } }
             .contentShape(Rectangle())
-            .onTapGesture { if picked.isEmpty { viewing = item.id } else { toggle(item.id) } }
+            .onTapGesture {
+                if !picked.isEmpty {
+                    toggle(item.id)
+                } else if let slot = stackSlot {
+                    var entries: [String: (card: String, day: String)] = [:]
+                    for it in slot.items { entries[it.id] = (it.card.id, Stream.entryDay(it.card)) }
+                    model.viewer = ViewerRequest(
+                        media: slot.items.map(\.media),
+                        start: slot.top.id,
+                        vaultId: slot.top.card.vaultId,
+                        entries: entries,
+                        stackKey: slot.stackKey
+                    )
+                } else {
+                    viewing = item.id
+                }
+            }
             .modifier(PickOnCommandClick { toggle(item.id) })
             .contextMenu { PhotoItemMenu(item: item) }
     }

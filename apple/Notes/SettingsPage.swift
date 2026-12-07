@@ -273,6 +273,13 @@ private struct SettingsAppearancePage: View {
                 Text("On this device. Text size changes entries' text in the journal and an open entry.")
             }
             Section {
+                Toggle("Stack similar photos", isOn: $prefs.photoStacks)
+            } header: {
+                Text("Photos")
+            } footer: {
+                Text("Groups rapid shots taken within 20 seconds into one Top-pick tile on the Photos page.")
+            }
+            Section {
                 Picker("Link previews", selection: $linkStyle) {
                     Text("Cards").tag("card")
                     Text("One line").tag("compact")

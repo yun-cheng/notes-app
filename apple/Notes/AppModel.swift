@@ -909,6 +909,45 @@ final class AppModel {
         say(taken == nil ? "Date removed" : "Date saved", undoable: true)
     }
 
+    func savePhotoEdit(cardId: String, mediaId: String, edit: PhotoEdit, renderedData: Data, width: Double, height: Double) async {
+        guard let card = card(cardId), canEdit(card) else { return }
+        guard let editJson = edit.json else {
+            revertPhotoEdit(cardId: cardId, mediaId: mediaId)
+            return
+        }
+        let editedId = UUID().uuidString.lowercased()
+        do {
+            try await Attachments.shared.keepRawAttachment(renderedData, id: editedId, name: nil, mime: "image/jpeg", vaultId: card.vaultId, model: self, seal: nil)
+        } catch {
+            say(error.localizedDescription)
+            return
+        }
+        update(cardId) { c in
+            MediaPatch.apply(to: &c, mediaId: mediaId, patch: [
+                "edit": editJson,
+                "edited": .string(editedId),
+                "width": .double(width),
+                "height": .double(height),
+            ])
+        }
+        say("Edit saved", undoable: true)
+    }
+
+    func revertPhotoEdit(cardId: String, mediaId: String) {
+        guard let card = card(cardId), canEdit(card) else { return }
+        let orig = Doc.mediaFacts(in: card, id: mediaId)?.original
+        var patch: [String: JSONValue?] = ["edit": nil, "edited": nil]
+        if let w = orig?.width, let h = orig?.height {
+            patch["width"] = .int(Int64(w))
+            patch["height"] = .int(Int64(h))
+        }
+        let finalPatch = patch
+        update(cardId) { c in
+            MediaPatch.apply(to: &c, mediaId: mediaId, patch: finalPatch)
+        }
+        say("Reverted to original", undoable: true)
+    }
+
     func undo() {
         perform { repo in
             let n = try await repo.undo()

@@ -181,4 +181,29 @@ class StackOrderTest {
         // Multi-word AND
         assertEquals(listOf("one"), search.search("packing charger").map { it.card.id })
     }
+
+    @Test fun photoEditMemoriesAndStacks() {
+        val edit = PhotoEdit(rotate = 90, flipH = true, crop = PhotoCrop.forAspect(1.5, 1.0), brightness = 15, warmth = -20)
+        assertEquals(edit.normalized(), PhotoEdit.parse(edit.json))
+        assertNull(PhotoEdit.rotateBy(270, 90))
+        assertEquals(270, PhotoEdit.rotateBy(null, -90))
+
+        data class Sample(val id: String, val day: String, val facts: PhotoFacts)
+        val items = listOf(
+            Sample("a", "2025-12-07", PhotoFacts(taken = "2025-12-07T10:00:00Z")),
+            Sample("b", "2025-12-07", PhotoFacts(taken = "2025-12-07T10:00:05Z", favorite = true)),
+            Sample("c", "2025-12-07", PhotoFacts(taken = "2025-12-07T10:05:00Z")),
+            Sample("d", "2026-12-07", PhotoFacts(taken = "2026-12-07T10:00:00Z")),
+        )
+        val mems = PhotoMemories.buildOnThisDay(items, "2026-12-07", { it.day }, { false }, { it.facts.favorite })
+        assertEquals(1, mems.size)
+        assertEquals("1 year ago", mems[0].title)
+        assertEquals("b", mems[0].cover.id)
+
+        val slots = PhotoStacks.groupDay(items.take(3), enabled = true, idOf = { it.id }, factsOf = { it.facts }, isVideo = { false })
+        assertEquals(2, slots.size)
+        assertEquals(2, slots[0].items.size)
+        assertEquals("b", slots[0].top.id)
+        assertEquals(1, slots[1].items.size)
+    }
 }

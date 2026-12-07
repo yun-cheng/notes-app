@@ -1044,6 +1044,52 @@ class AppModel(private val context: Context, val site: String) {
         say(if (taken == null) "Date removed" else "Date saved", undoable = true)
     }
 
+    suspend fun savePhotoEdit(cardId: String, mediaId: String, edit: dev.notesapp.core.PhotoEdit, renderedData: ByteArray, width: Double, height: Double) {
+        val c = card(cardId) ?: return
+        if (!canEdit(c)) return
+        val editJson = edit.json
+        if (editJson == null) {
+            revertPhotoEdit(cardId, mediaId)
+            return
+        }
+        val editedId = java.util.UUID.randomUUID().toString().lowercase()
+        runCatching {
+            Attachments.keepRawAttachment(renderedData, editedId, null, "image/jpeg", c.vaultId, this, seal = null)
+        }.onFailure {
+            say(it.message ?: "Couldn't save edit.")
+            return
+        }
+        update(cardId) { card ->
+            dev.notesapp.core.MediaPatch.apply(
+                card, mediaId,
+                mapOf(
+                    "edit" to editJson,
+                    "edited" to dev.notesapp.core.j(editedId),
+                    "width" to dev.notesapp.core.j(width),
+                    "height" to dev.notesapp.core.j(height),
+                ),
+            ) ?: card
+        }
+        say("Edit saved", undoable = true)
+    }
+
+    fun revertPhotoEdit(cardId: String, mediaId: String) {
+        val c = card(cardId) ?: return
+        if (!canEdit(c)) return
+        val orig = dev.notesapp.core.PhotoMeta.mediaFactsIn(c, mediaId)?.original
+        val patch = mutableMapOf<String, kotlinx.serialization.json.JsonElement?>("edit" to null, "edited" to null)
+        val ow = orig?.width
+        val oh = orig?.height
+        if (ow != null && oh != null) {
+            patch["width"] = dev.notesapp.core.j(ow)
+            patch["height"] = dev.notesapp.core.j(oh)
+        }
+        update(cardId) { card ->
+            dev.notesapp.core.MediaPatch.apply(card, mediaId, patch) ?: card
+        }
+        say("Reverted to original", undoable = true)
+    }
+
     /** Saves one or more pure media items (photo, video, audio, file) as independent pure media entries sharing a `batch` ID when multiple visual items are sent together. */
     suspend fun savePureMedia(
         items: List<Triple<String, kotlinx.serialization.json.JsonElement, String>>,

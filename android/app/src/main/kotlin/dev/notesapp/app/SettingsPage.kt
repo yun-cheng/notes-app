@@ -267,7 +267,7 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
     openVaultId?.let { vid ->
         val close = { openVaultId = null }
         BackHandler(onBack = close)
-        VaultDetail(vid, close)
+        VaultDetail(vid, back = close)
         return
     }
 
@@ -372,7 +372,7 @@ private fun SettingsWritingPage(back: () -> Unit) {
     openVaultId?.let { vid ->
         val close = { openVaultId = null }
         BackHandler(onBack = close)
-        VaultDetail(vid, close)
+        VaultDetail(vid, back = close)
         return
     }
 

@@ -109,11 +109,12 @@ fun BubbleColumn(cards: List<Card>, empty: String, header: @Composable () -> Uni
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TrashPage(openDrawer: (() -> Unit)?) {
+fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    var filter by remember { mutableStateOf(StreamFilter()) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var picked by remember { mutableStateOf(setOf<String>()) }
+    val inSpace = if (!filter.across) filter.vaultId else null
     LaunchedEffect(Unit) { AttachmentKeeper.sweep(model, now = true) }
     val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
     val items = model.index.trash.filter { it.isEntry && match(it, null) }.sortedByDescending { it.updatedAt }
@@ -123,11 +124,18 @@ fun TrashPage(openDrawer: (() -> Unit)?) {
         if (ok.isNotEmpty()) model.performEach(ok, if (ok.size == 1) "Restored" else "Restored ${ok.size}") { repo, id, group -> repo.setDeleted(id, false, group) }
     }
     val days = items.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.updatedAt)) }.toSortedMap(reverseOrder())
+    val baseTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · Trash" } } ?: "Trash"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(if (picked.isEmpty()) "Trash" else "${picked.size} selected", openDrawer) {
+        TopBar(
+            if (picked.isEmpty()) baseTitle else "${picked.size} selected",
+            openDrawer,
+            back = inSpace?.let { spaceBackAction(model, it) },
+        ) {
             if (picked.isNotEmpty()) {
                 TextButton(onClick = { picked = items.map { it.id }.toSet() }) { Text("Select all") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
+            } else if (inSpace != null) {
+                SpaceMenuButton(inSpace, here = SpacePlace.Trash)
             }
         }
         FilterRow(filter, { filter = it }, mode = FilterRowMode.Trash, space = filter.vaultId == null || filter.across)
@@ -264,10 +272,13 @@ fun AppModel.datedTodos(filter: StreamFilter): List<Card> {
     return index.todos.filter { it.span != null && match(it, null) }
 }
 
-/** The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, and Clear all. */
+/** The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, Clear all, and Layout menu in a space. */
 @Composable
-fun DatedFilter(filter: StreamFilter, space: Boolean = true, set: (StreamFilter) -> Unit) {
-    FilterRow(filter, set, mode = FilterRowMode.Dated, space = space)
+fun DatedFilter(filter: StreamFilter, layout: SpaceLayout = SpaceLayout.Calendar, compact: Boolean = true, set: (StreamFilter) -> Unit) {
+    FilterRow(
+        filter, set, mode = FilterRowMode.Dated, space = filter.vaultId == null || filter.across,
+        end = { LayoutMenu(layout, filter, compact = compact) },
+    )
 }
 
 fun shareFiles(context: android.content.Context, files: List<java.io.File>, mime: String = "*/*") {

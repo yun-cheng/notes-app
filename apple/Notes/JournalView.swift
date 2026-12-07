@@ -63,7 +63,10 @@ struct JournalView: View {
     }
 
     private var title: String {
-        if filter.archived { return "Archive" }
+        if filter.archived {
+            if let vault = filter.vaultId, !filter.across { return "\(model.vault(vault)?.name ?? "Space") · Archive" }
+            return "Archive"
+        }
         if filter.template { return "Templates" }
         if let vault = filter.vaultId { return model.vault(vault)?.name ?? "Space" }
         if let tag = filter.tagId { return model.card(tag)?.displayTitle ?? "Tag" }
@@ -193,7 +196,13 @@ struct JournalView: View {
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
         VStack(spacing: 0) {
-            FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across)
+            FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
+                HStack(spacing: 2) {
+                    SortOrColumnsMenu(filter: $filter)
+                    LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template)
+                }
+                .padding(.trailing, 8)
+            }
             if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template {
                 Text(desc)
                     .font(.caption)
@@ -689,6 +698,11 @@ struct JournalView: View {
                 Button("Done") { picked = [] }.buttonStyle(.bordered)
             }
         } else {
+        #if os(macOS)
+        if filter.archived, let vaultId = filter.vaultId, !filter.across {
+            ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+        }
+        #endif
         ToolbarItemGroup(placement: .primaryAction) {
             SyncBadge()
             Button { model.viewOnly.toggle() } label: {
@@ -708,50 +722,8 @@ struct JournalView: View {
             }
             Button { searching.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
                 .keyboardShortcut("/", modifiers: [])
-            if filter.board == nil {
-                Menu {
-                    Picker("Order", selection: $filter.sort) {
-                        ForEach(StreamFilter.Sort.labels, id: \.1) { sort, label in Text(label).tag(sort) }
-                        ForEach(model.index.tagGroups.groups.filter(\.ordered)) { g in Text("By \(g.title.lowercased())").tag(StreamFilter.Sort.group(g.id)) }
-                    }
-                    .pickerStyle(.inline)
-                    // The board is picked here too, as on the web, where a phone has no room for its own button.
-                    Section("Board") {
-                        Button("Board by todo state") { filter.board = "state" }
-                        ForEach(model.index.tagGroups.groups.filter { !$0.members.isEmpty }) { g in Button("Board by \(g.title.lowercased())") { filter.board = g.id } }
-                    }
-                } label: {
-                    Label(filter.sort.label(groups: model.index.tagGroups.groups), systemImage: "arrow.up.arrow.down")
-                        #if os(macOS)
-                        .labelStyle(.titleAndIcon)
-                        #endif
-                }
-            } else {
-                // On the board, in the sort's place: what the columns are, as the web's.
-                Menu {
-                    Picker("Columns", selection: Binding(get: { filter.board ?? "state" }, set: { filter.board = $0 == "list" ? nil : $0 })) {
-                        Text("List").tag("list")
-                        Text("Todo state").tag("state")
-                        ForEach(model.index.tagGroups.groups.filter { !$0.members.isEmpty }) { g in Text(g.title).tag(g.id) }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    let name = filter.board == "state" ? "Todo state" : model.index.tagGroups.groups.first { $0.id == filter.board }?.title ?? "Columns"
-                    Label("Columns: \(name)", systemImage: "rectangle.split.3x1")
-                        #if os(macOS)
-                        .labelStyle(.titleAndIcon)
-                        #endif
-                }
-            }
-            #if os(iOS)
-            if let phoneHeader { PhoneHeaderButtons(header: phoneHeader) }
-            #endif
-            if !phone {
-                // List or board, opening the last board, as the web's switch on a computer.
-                Button { filter.board = filter.board == nil ? "state" : nil } label: {
-                    Label(filter.board == nil ? "Show as a board" : "Show as a list", systemImage: filter.board == nil ? "rectangle.split.3x1" : "list.bullet")
-                }
-                .help(filter.board == nil ? "Show as a board" : "Show as a list")
+            if let vaultId = filter.vaultId, !filter.across {
+                SpaceMenuButton(vaultId: vaultId, here: filter.archived ? .archive : nil)
             }
         }
         }

@@ -44,16 +44,31 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
+/** How a space or list is laid out, matching the web's `LayoutMenu`. */
+enum class SpaceLayout(val label: String, val isHeld: Boolean = false) {
+    List("List"),
+    Board("Board"),
+    Calendar("Calendar"),
+    Timeline("Timeline"),
+    Photos("Photos", isHeld = true),
+    Links("Links", isHeld = true),
+    Files("Files", isHeld = true),
+}
+
+/** Which secondary place of a space is currently open (ticked in its `⋯` menu). */
+enum class SpacePlace { Archive, Trash, History, Settings }
+
 /** What the main column shows. */
 sealed class Page {
     data class Journal(val filter: StreamFilter = StreamFilter()) : Page()
-    data object Trash : Page()
-    data object History : Page()
-    data object Calendar : Page()
-    data object Timeline : Page()
-    data object Photos : Page()
-    data object Links : Page()
-    data object Files : Page()
+    data class Trash(val filter: StreamFilter = StreamFilter(across = true)) : Page()
+    data class History(val filter: StreamFilter = StreamFilter(across = true)) : Page()
+    data class Calendar(val filter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) : Page()
+    data class Timeline(val filter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) : Page()
+    data class Photos(val filter: StreamFilter = StreamFilter(across = true)) : Page()
+    data class Links(val filter: StreamFilter = StreamFilter(across = true)) : Page()
+    data class Files(val filter: StreamFilter = StreamFilter(across = true)) : Page()
+    data class SpaceSettings(val vaultId: String) : Page()
     data object Tags : Page()
     data object Vaults : Page()
     data object Settings : Page()
@@ -64,21 +79,29 @@ sealed class Page {
 val Page.isList get() = (this as? Page.Journal)?.filter?.mixesSpaces == true
 
 /**
- * Where the page is, apart from how it's narrowed or ordered: a space, the Archive, a todo status (Today), a tag, a day,
- * or the page itself. Going to another place is a step back; a change in one isn't, as the web's back steps between
- * places only.
+ * Where the page is, apart from how it's narrowed or ordered: a space (including its layouts),
+ * a space's Archive/Trash/History/Settings, the cross-space Archive, a todo status (Today), a tag, a day,
+ * or the page itself. Going to another place is a step back; a change in one isn't.
  */
 val Page.place: String
-    get() {
-        val f = (this as? Page.Journal)?.filter ?: return this::class.simpleName ?: "page"
-        return when {
-            f.vaultId != null -> "space:${f.vaultId}"
-            f.archived -> "archive"
-            f.status != null -> "status:${f.status}"
-            f.tagId != null -> "tag:${f.tagId}"
-            f.`when` != null -> "when:${f.`when`}"
+    get() = when (this) {
+        is Page.Journal -> when {
+            filter.vaultId != null && !filter.across -> if (filter.archived) "space-archive:${filter.vaultId}" else "space:${filter.vaultId}"
+            filter.archived -> "archive"
+            filter.status != null -> "status:${filter.status}"
+            filter.tagId != null -> "tag:${filter.tagId}"
+            filter.`when` != null -> "when:${filter.`when`}"
             else -> "journal"
         }
+        is Page.Calendar -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "calendar"
+        is Page.Timeline -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "timeline"
+        is Page.Photos -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "photos"
+        is Page.Links -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "links"
+        is Page.Files -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "files"
+        is Page.Trash -> if (filter.vaultId != null && !filter.across) "space-trash:${filter.vaultId}" else "trash"
+        is Page.History -> if (filter.vaultId != null && !filter.across) "space-history:${filter.vaultId}" else "history"
+        is Page.SpaceSettings -> "space-settings:$vaultId"
+        else -> this::class.simpleName ?: "page"
     }
 
 /** The pages under the one shown, after going from `old` to `new`: going somewhere puts `old` under it. */

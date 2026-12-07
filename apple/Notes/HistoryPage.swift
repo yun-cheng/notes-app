@@ -15,9 +15,23 @@ struct HistoryPage: View {
     @State private var synced: [(version: RecentVersion, change: Change)] = []
     @State private var next: String?
     @State private var offline = false
-    @State private var filter = StreamFilter()
-    @State private var showSettings = false
+    @State private var filter: StreamFilter
+    @State private var showSettings: Bool
     @State private var fetched = Date.distantPast
+
+    init(initialFilter: StreamFilter = StreamFilter(across: true), initialVaultId: String? = nil, initialSettings: Bool = false) {
+        self.initialVaultId = initialVaultId
+        self.initialSettings = initialSettings
+        var f = initialFilter
+        if let v = initialVaultId { f.vaultId = v; f.across = false }
+        _filter = State(initialValue: f)
+        _showSettings = State(initialValue: initialSettings)
+    }
+
+    private var inSpace: String? {
+        if let v = initialVaultId { return v }
+        return !filter.across ? filter.vaultId : nil
+    }
 
     struct Row: Identifiable {
         var group: String
@@ -76,16 +90,20 @@ struct HistoryPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(showSettings ? "Settings history" : "History")
-        .onAppear {
-            if let v = initialVaultId { filter.vaultId = v }
-            if initialSettings { showSettings = true }
-        }
+        .navigationTitle(inSpace.flatMap { id in model.vault(id).map { "\($0.name) · \(showSettings ? "Settings history" : "History")" } } ?? (showSettings ? "Settings history" : "History"))
         .toolbar {
+            #if os(macOS)
+            if let vaultId = inSpace {
+                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+            }
+            #endif
             ToolbarItemGroup(placement: .primaryAction) {
                 if !showSettings {
                     Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.help("Undo the last change made on this device")
                     Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.help("Redo what was undone last")
+                }
+                if let vaultId = inSpace {
+                    SpaceMenuButton(vaultId: vaultId, here: .history)
                 }
                 PhoneTail()
             }

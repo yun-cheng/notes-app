@@ -89,8 +89,7 @@ struct Span: Identifiable {
     }
 }
 
-/// Paging through months or weeks, with Today, as the web's: in the title bar on a computer; on a phone a row of its
-/// own under it, naming what's shown.
+/// Paging through months or weeks, with Today, at the top of the page at every width, matching the web's head row.
 struct DateNav: View {
     let label: String
     let earlier: String
@@ -100,45 +99,19 @@ struct DateNav: View {
     let onToday: () -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button(action: onEarlier) { Image(systemName: "chevron.left").frame(width: 32, height: 32).contentShape(Rectangle()) }
-                .help(earlier).accessibilityLabel(earlier)
-            Text(label).font(.headline).frame(maxWidth: .infinity)
-            Button(action: onLater) { Image(systemName: "chevron.right").frame(width: 32, height: 32).contentShape(Rectangle()) }
-                .help(later).accessibilityLabel(later)
+        HStack(spacing: 6) {
+            Text(label).font(.headline).lineLimit(1)
+            Spacer()
             Button("Today", action: onToday).buttonStyle(.bordered)
+            Button(action: onEarlier) { Image(systemName: "chevron.left").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                .help(earlier).accessibilityLabel(earlier)
+            Button(action: onLater) { Image(systemName: "chevron.right").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                .help(later).accessibilityLabel(later)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
     }
-}
-
-/// The toolbar's Today and arrows on a computer, as the web's title bar.
-struct DateNavButtons: ToolbarContent {
-    let earlier: String
-    let later: String
-    let onEarlier: () -> Void
-    let onLater: () -> Void
-    let onToday: () -> Void
-    let other: (String, String, Page)
-
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button("Today", action: onToday)
-            Button(action: onEarlier) { Label(earlier, systemImage: "chevron.left") }.help(earlier)
-            Button(action: onLater) { Label(later, systemImage: "chevron.right") }.help(later)
-            OtherDatedPage(title: other.0, icon: other.1, page: other.2)
-        }
-    }
-}
-
-struct OtherDatedPage: View {
-    @Environment(AppModel.self) private var model
-    let title: String
-    let icon: String
-    let page: Page
-    var body: some View { Button { model.page = page } label: { Label(title, systemImage: icon) }.help(title) }
 }
 
 /// The month as a calendar with the todos on it, as the web app's: each from its start to its due date in rows that
@@ -152,8 +125,12 @@ struct CalendarPage: View {
     #endif
     @State private var month = DateKey.monthKey(DateKey.today())
     @State private var picked: String?
-    @State private var filter = StreamFilter(type: .todo)
+    @State private var filter: StreamFilter
     static let shownLanes = 3
+
+    init(initialFilter: StreamFilter = StreamFilter(type: .todo, across: true)) {
+        _filter = State(initialValue: initialFilter.with { $0.type = .todo })
+    }
 
     private var narrow: Bool {
         #if os(iOS)
@@ -163,6 +140,8 @@ struct CalendarPage: View {
         #endif
     }
 
+    private var inSpace: String? { !filter.across ? filter.vaultId : nil }
+
     var body: some View {
         let all = Span.of(model.datedTodos(filter))
         let weekStart = DisplayPrefs.shared.firstWeekday
@@ -170,9 +149,10 @@ struct CalendarPage: View {
         let weeks = (0..<6).map { Array(grid[($0 * 7)..<($0 * 7 + 7)]) }
         let day = picked ?? (DateKey.monthKey(model.today) == month ? model.today : month + "-01")
         let diaryDays = Set(model.index.live.filter { $0.isEntry && $0.vaultId == model.diaryVault?.id }.map(Stream.entryDay))
+        let title = inSpace.flatMap { model.vault($0)?.name } ?? "Calendar"
         VStack(spacing: 0) {
-            FilterChipsForDated(filter: $filter)
-            if narrow { nav }
+            FilterChipsForDated(filter: $filter, layout: .calendar)
+            nav
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 3) {
@@ -189,12 +169,12 @@ struct CalendarPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle(narrow ? "Calendar" : DateKey.formatMonth(month))
+        .navigationTitle(title)
         .toolbar {
-            if !narrow {
-                DateNavButtons(earlier: "Previous month", later: "Next month", onEarlier: { month = DateKey.addMonths(month, -1); picked = nil },
-                    onLater: { month = DateKey.addMonths(month, 1); picked = nil }, onToday: { month = DateKey.monthKey(model.today); picked = model.today },
-                    other: ("Timeline: todos as bars from start to due", "align.horizontal.left", .timeline))
+            if let vaultId = inSpace {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    SpaceMenuButton(vaultId: vaultId)
+                }
             }
         }
     }
@@ -365,13 +345,16 @@ struct DayAgenda: View {
     }
 }
 
-/// The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, and Clear all.
+/// The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, Clear all, and Layout menu when in a space.
 struct FilterChipsForDated: View {
     @Binding var filter: StreamFilter
-    var space = true
+    let layout: SpaceLayout
 
     var body: some View {
-        FilterRow(filter: $filter, pickDates: .constant(false), mode: .dated, space: space)
+        FilterRow(filter: $filter, pickDates: .constant(false), mode: .dated, space: filter.vaultId == nil || filter.across) {
+            LayoutMenu(current: layout, filter: filter)
+                .padding(.trailing, 8)
+        }
     }
 }
 
@@ -384,10 +367,14 @@ struct TimelinePage: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     @State private var from: String?
-    @State private var filter = StreamFilter(type: .todo)
+    @State private var filter: StreamFilter
     static let day: CGFloat = 34
     static let length = 56
     static let step = 14
+
+    init(initialFilter: StreamFilter = StreamFilter(type: .todo, across: true)) {
+        _filter = State(initialValue: initialFilter.with { $0.type = .todo })
+    }
 
     private var narrow: Bool {
         #if os(iOS)
@@ -398,6 +385,7 @@ struct TimelinePage: View {
     }
 
     private var names: CGFloat { narrow ? 110 : 180 }
+    private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     @MainActor
     static func weekOf(_ day: String) -> String {
@@ -411,9 +399,10 @@ struct TimelinePage: View {
         let days = (0..<Self.length).map { DateKey.adding($0, to: start) }
         let rows = Span.of(model.datedTodos(filter)).compactMap { s in s.place(in: days).map { (span: s, at: $0.at, length: $0.length) } }
         let label = "\(DateKey.formatDay(days[0])) – \(DateKey.formatDay(days[days.count - 1]))"
+        let title = inSpace.flatMap { model.vault($0)?.name } ?? "Timeline"
         VStack(spacing: 0) {
-            FilterChipsForDated(filter: $filter)
-            if narrow { DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil }) }
+            FilterChipsForDated(filter: $filter, layout: .timeline)
+            DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil })
             if rows.isEmpty {
                 ContentUnavailableView("No todos with dates in these weeks", systemImage: "align.horizontal.left", description: Text("Give a todo a due date, and a start date for one that takes days."))
             } else {
@@ -465,12 +454,12 @@ struct TimelinePage: View {
             }
         }
         .pageBackground()
-        .navigationTitle("Timeline")
+        .navigationTitle(title)
         .toolbar {
-            if !narrow {
-                DateNavButtons(earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) },
-                    onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil },
-                    other: ("Month calendar", "calendar", .calendar))
+            if let vaultId = inSpace {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    SpaceMenuButton(vaultId: vaultId)
+                }
             }
         }
     }

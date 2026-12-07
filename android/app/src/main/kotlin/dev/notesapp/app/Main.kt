@@ -249,7 +249,7 @@ fun WideFrame() {
 fun PageView(page: Page, openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
     // Pages that need every card wait while they're read at launch: the journal shows the newest meanwhile.
-    if (!model.loaded && page !is Page.Journal && page != Page.Settings && page != Page.Vaults && page != Page.History) {
+    if (!model.loaded && page !is Page.Journal && page != Page.Settings && page != Page.Vaults && page !is Page.History && page !is Page.SpaceSettings) {
         Column(Modifier.fillMaxSize().background(Theme.bg)) {
             TopBar(destinations.firstOrNull { it.page == page }?.title ?: "", openDrawer)
             LoadingNotes()
@@ -264,13 +264,16 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
             LaunchedEffect(home) { if (home != null) model.page = Page.Journal(page.filter.copy(vaultId = home)) }
             Box(Modifier.fillMaxSize().background(Theme.bg))
         } else androidx.compose.runtime.key(page.filter) { JournalView(page.filter, openDrawer) }
-        Page.Trash -> TrashPage(openDrawer)
-        Page.History -> HistoryPage(openDrawer)
-        Page.Calendar -> CalendarPage(openDrawer)
-        Page.Timeline -> TimelinePage(openDrawer)
-        Page.Photos -> PhotosPage(openDrawer)
-        Page.Links -> LinksPage(openDrawer)
-        Page.Files -> FilesPage(openDrawer)
+        is Page.Trash -> androidx.compose.runtime.key(page.filter) { TrashPage(openDrawer, page.filter) }
+        is Page.History -> androidx.compose.runtime.key(page.filter) { HistoryPage(openDrawer, initialFilter = page.filter) }
+        is Page.Calendar -> androidx.compose.runtime.key(page.filter) { CalendarPage(openDrawer, page.filter) }
+        is Page.Timeline -> androidx.compose.runtime.key(page.filter) { TimelinePage(openDrawer, page.filter) }
+        is Page.Photos -> androidx.compose.runtime.key(page.filter) { PhotosPage(openDrawer, page.filter) }
+        is Page.Links -> androidx.compose.runtime.key(page.filter) { LinksPage(openDrawer, page.filter) }
+        is Page.Files -> androidx.compose.runtime.key(page.filter) { FilesPage(openDrawer, page.filter) }
+        is Page.SpaceSettings -> androidx.compose.runtime.key(page.vaultId) {
+            VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true)
+        }
         Page.Tags -> TagsPage(openDrawer)
         Page.Vaults -> VaultsPage(openDrawer)
         Page.Settings -> SettingsPage(openDrawer)
@@ -285,16 +288,16 @@ class Destination(val key: String, val title: String, val icon: ImageVector, val
 val destinations = listOf(
     // No longer a view of its own (no stream mixes every space): it opens the list of spaces, or a space.
     Destination("journal", "Journal", Icons.AutoMirrored.Outlined.Article, Page.Journal(), listed = false),
-    // First of Views, as the web's: open todos due by today, across the spaces in the folder picked.
+    // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
     Destination("today", "Today", Icons.Outlined.WbSunny, Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today))),
-    Destination("history", "History", Icons.Outlined.History, Page.History),
-    Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar),
-    Destination("timeline", "Timeline", Icons.Outlined.Timeline, Page.Timeline),
-    Destination("photos", "Photos", Icons.Outlined.Photo, Page.Photos),
-    Destination("links", "Links", Icons.Outlined.Link, Page.Links),
-    Destination("files", "Files", Icons.Outlined.InsertDriveFile, Page.Files),
-    Destination("archive", "Archive", Icons.Outlined.Archive, Page.Journal(StreamFilter(archived = true))),
-    Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash),
+    Destination("history", "History", Icons.Outlined.History, Page.History()),
+    Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar()),
+    Destination("timeline", "Timeline", Icons.Outlined.Timeline, Page.Timeline()),
+    Destination("photos", "Photos", Icons.Outlined.Photo, Page.Photos()),
+    Destination("links", "Links", Icons.Outlined.Link, Page.Links()),
+    Destination("files", "Files", Icons.Outlined.InsertDriveFile, Page.Files()),
+    Destination("archive", "Archive", Icons.Outlined.Archive, Page.Journal(StreamFilter(archived = true, across = true))),
+    Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash()),
     Destination("tags", "All tags", Icons.Outlined.Label, Page.Tags, listed = false),
     Destination("vaults", "Spaces and folders", Icons.Outlined.Layers, Page.Vaults, listed = false),
     Destination("settings", "Settings", Icons.Outlined.Tune, Page.Settings, listed = false),
@@ -921,11 +924,6 @@ fun TopBar(
                 }
             }
             actions()
-            // A phone's, as the web's there: Tags and vaults on the pages that have it.
-            if (openDrawer != null && filters) {
-                val narrowed = (model.page as? Page.Journal)?.filter?.let { it.tagId != null || it.vaultId != null } == true
-                androidx.compose.material3.IconButton(onClick = openDrawer) { Icon(Icons.Outlined.FilterList, "Tags and spaces", tint = if (narrowed) Theme.accent else Theme.text) }
-            }
         }
     }
 }

@@ -32,7 +32,7 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
     }
 }
 
-/// The library pages' filter row, delegating to `FilterRow` with its page's mode and optional lead control.
+/// The library pages' filter row, delegating to `FilterRow` with its page's mode, optional lead control, and Layout menu when in a space.
 struct LibraryFilterRow<Lead: View>: View {
     @Binding var filter: StreamFilter
     var mode: FilterRowMode = .photos
@@ -41,10 +41,22 @@ struct LibraryFilterRow<Lead: View>: View {
     var onClear: (() -> Void)? = nil
     @ViewBuilder var lead: Lead
 
-    var body: some View {
-        FilterRow(filter: $filter, pickDates: .constant(false), mode: mode, space: space, leadOn: leadOn, onClear: onClear) {
-            lead
+    private var layout: SpaceLayout {
+        switch mode {
+        case .photos: .photos
+        case .links: .links
+        case .files: .files
+        default: .list
         }
+    }
+
+    var body: some View {
+        FilterRow(filter: $filter, pickDates: .constant(false), mode: mode, space: space, leadOn: leadOn, onClear: onClear, lead: {
+            lead
+        }, end: {
+            LayoutMenu(current: layout, filter: filter)
+                .padding(.trailing, 8)
+        })
     }
 }
 
@@ -162,7 +174,7 @@ struct PhotosPage: View {
     @Environment(AppModel.self) private var model
     enum Kind: String, CaseIterable { case all = "All", photos = "Photos", videos = "Videos" }
     @State private var kind = Kind.all
-    @State private var filter = StreamFilter()
+    @State private var filter: StreamFilter
     @State private var viewing: String?
     @State private var picked: Set<String> = []
     @State private var sharing: [URL] = []
@@ -173,6 +185,12 @@ struct PhotosPage: View {
     @State private var near: ClosedRange<CGFloat> = 0...2000
     /// Where the photos' canvas starts in the scrolled content, under the count line.
     @State private var canvasTop: CGFloat = 0
+
+    init(initialFilter: StreamFilter = StreamFilter(across: true)) {
+        _filter = State(initialValue: initialFilter)
+    }
+
+    private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     struct Item: Identifiable, Hashable {
         var media: Doc.Media
@@ -280,13 +298,15 @@ struct PhotosPage: View {
             }
         }
         .pageBackground()
-        .navigationTitle("Photos")
+        .navigationTitle(inSpace.flatMap { model.vault($0)?.name } ?? "Photos")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !picked.isEmpty {
                     Text("\(picked.count) picked")
                     Button("Share…") { Task { await prepareShare(all) } }
                     Button("Done") { picked = [] }
+                } else if let vaultId = inSpace {
+                    SpaceMenuButton(vaultId: vaultId)
                 }
                 PhoneTail()
             }

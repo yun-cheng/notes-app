@@ -1057,3 +1057,209 @@ struct MonthGrid: View {
         }
     }
 }
+
+// MARK: - Order, Columns, Layout, and Space ⋯ menus
+
+/// Quiet trailing button at the filter row's right: icon + label on wide screens, icon alone on narrow phones.
+struct FilterRowEndButton: View {
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    let title: String
+    let label: String
+    let icon: String
+    let items: () -> [FilterPickItem]
+
+    @State private var open = false
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.subheadline)
+                if !compact {
+                    Text(label).font(.subheadline).lineLimit(1)
+                }
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .frame(minHeight: 28)
+            .foregroundStyle(Theme.muted)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(title): \(label)")
+        .accessibilityLabel("\(title): \(label)")
+        #if os(macOS)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            PickMenuContent(title: title, searchNoun: nil, emptyText: nil, items: items(), close: { open = false })
+                .frame(minWidth: 210, idealWidth: 230, maxWidth: 260, maxHeight: 340)
+        }
+        #else
+        .sheet(isPresented: $open) {
+            PickMenuContent(title: title, searchNoun: nil, emptyText: nil, items: items(), close: { open = false })
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        #endif
+    }
+}
+
+/// Order (on a list) or Columns (on a board), placed at the filter row's right.
+struct SortOrColumnsMenu: View {
+    @Environment(AppModel.self) private var model
+    @Binding var filter: StreamFilter
+
+    var body: some View {
+        let groups = model.index.tagGroups.groups
+        if let board = filter.board {
+            let named = board == Board.state ? "By todo state" : groups.first { $0.id == board }.map { "By \($0.title.lowercased())" } ?? "Columns"
+            FilterRowEndButton(title: "Columns", label: named, icon: "rectangle.split.3x1") {
+                [FilterPickItem(id: Board.state, label: "By todo state", icon: "checkmark.circle", checked: board == Board.state) {
+                    filter.board = Board.state
+                }] + groups.filter { !$0.members.isEmpty }.map { g in
+                    FilterPickItem(id: g.id, label: "By \(g.title.lowercased())", icon: "tag", checked: board == g.id) {
+                        filter.board = g.id
+                    }
+                }
+            }
+        } else {
+            let label = filter.sort.label(groups: groups)
+            FilterRowEndButton(title: "Sort", label: label, icon: "arrow.up.arrow.down") {
+                StreamFilter.Sort.labels.map { sort, text in
+                    FilterPickItem(id: text, label: text, checked: filter.sort == sort) { filter.sort = sort }
+                } + groups.filter { $0.ordered && !$0.members.isEmpty }.map { g in
+                    let s = StreamFilter.Sort.group(g.id)
+                    return FilterPickItem(id: "group:\(g.id)", label: "By \(g.title.lowercased())", checked: filter.sort == s) { filter.sort = s }
+                }
+            }
+        }
+    }
+}
+
+/// Layout switcher at the filter row's right: List, Board, Calendar, Timeline, then under What they hold: Photos, Links, Files.
+struct LayoutMenu: View {
+    @Environment(AppModel.self) private var model
+    let current: SpaceLayout
+    let filter: StreamFilter
+    /// Cross-space lists (Today, a tag, Archive, Templates) offer List and Board only.
+    var onlyLists = false
+
+    private var inSpace: Bool { filter.vaultId != nil && !filter.across && !filter.archived }
+
+    var body: some View {
+        if inSpace || current == .list || current == .board {
+            let shown = (onlyLists || !inSpace) ? [SpaceLayout.list, .board] : SpaceLayout.allCases
+            FilterRowEndButton(title: "Show as", label: current.label, icon: current.icon) {
+                shown.map { layout in
+                    FilterPickItem(
+                        id: layout.rawValue,
+                        label: layout.label,
+                        icon: layout.icon,
+                        headingId: layout.isHeld ? "held" : nil,
+                        headingTitle: layout.isHeld ? "What they hold" : nil,
+                        checked: layout == current
+                    ) { navigate(to: layout) }
+                }
+            }
+        }
+    }
+
+    private func navigate(to layout: SpaceLayout) {
+        guard layout != current else { return }
+        switch layout {
+        case .list:
+            model.page = .journal(filter.with { $0.board = nil })
+        case .board:
+            model.page = .journal(filter.with { $0.board = filter.board ?? Board.state })
+        case .calendar:
+            let dated = StreamFilter(status: (filter.status == .today || filter.status == .upcoming) ? nil : filter.status, tagId: filter.tagId, vaultId: filter.vaultId, across: false)
+            model.page = .calendar(dated)
+        case .timeline:
+            let dated = StreamFilter(status: (filter.status == .today || filter.status == .upcoming) ? nil : filter.status, tagId: filter.tagId, vaultId: filter.vaultId, across: false)
+            model.page = .timeline(dated)
+        case .photos:
+            model.page = .photos(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+        case .links:
+            model.page = .links(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+        case .files:
+            model.page = .files(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
+        }
+    }
+}
+
+/// A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space.
+struct SpaceMenuButton: View {
+    @Environment(AppModel.self) private var model
+    let vaultId: String
+    var here: SpacePlace? = nil
+
+    @State private var open = false
+
+    var body: some View {
+        if let vault = model.vault(vaultId), !vault.isWithheld {
+            Button { open = true } label: {
+                Label("More in \(vault.name)", systemImage: "ellipsis.circle")
+            }
+            .help("Archive, Trash, History and settings")
+            #if os(macOS)
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: menuItems(vault: vault), close: { open = false })
+                    .frame(minWidth: 200, idealWidth: 220, maxWidth: 250)
+            }
+            #else
+            .sheet(isPresented: $open) {
+                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: menuItems(vault: vault), close: { open = false })
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+            #endif
+        }
+    }
+
+    private func menuItems(vault: Vault) -> [FilterPickItem] {
+        [
+            FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", checked: here == .archive) {
+                if here != .archive { model.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
+            },
+            FilterPickItem(id: "trash", label: "Trash", icon: "trash", checked: here == .trash) {
+                if here != .trash { model.page = .trash(StreamFilter(vaultId: vault.id, across: false)) }
+            },
+            FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", checked: here == .history) {
+                if here != .history { model.page = .history(StreamFilter(vaultId: vault.id, across: false)) }
+            },
+            FilterPickItem(id: "settings", label: "Space settings", icon: "slider.horizontal.3", headingId: "settings", headingTitle: "Settings", checked: here == .settings) {
+                if here != .settings { model.page = .spaceSettings(vault.id) }
+            },
+        ]
+    }
+}
+
+/// On macOS, a back arrow button before the title of a space's Archive, Trash, History, or Settings, returning to the space.
+struct SpaceBackButton: View {
+    @Environment(AppModel.self) private var model
+    let vaultId: String
+
+    var body: some View {
+        #if os(macOS)
+        let name = model.vault(vaultId)?.name ?? "space"
+        Button {
+            if let last = model.trail.last, last.place == "space:\(vaultId)" {
+                model.back()
+            } else {
+                model.page = .journal(StreamFilter(vaultId: vaultId))
+            }
+        } label: {
+            Label("Back to \(name)", systemImage: "chevron.left")
+        }
+        .help("Back to \(name)")
+        #endif
+    }
+}

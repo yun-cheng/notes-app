@@ -233,7 +233,7 @@ private fun SpacesListPage(back: () -> Unit) {
         val close = { route = null }
         BackHandler(onBack = close)
         when (r) {
-            is VaultsRoute.Space -> VaultDetail(r.id, close)
+            is VaultsRoute.Space -> VaultDetail(r.id, back = close)
             VaultsRoute.Hidden -> HiddenSpacePage(close)
             else -> NewSpacePage(close)
         }
@@ -461,7 +461,7 @@ private fun FolderPage(id: String?, back: () -> Unit) {
  * members' own PINs, hidden), AI access, and who's in it.
  */
 @Composable
-fun VaultDetail(id: String, back: () -> Unit) {
+fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
     val model = LocalModel.current
     val vault = model.vault(id)
     var name by remember(id) { mutableStateOf(vault?.name ?: "") }
@@ -476,8 +476,11 @@ fun VaultDetail(id: String, back: () -> Unit) {
     val context = LocalContext.current
     var deviceOn by remember(id) { mutableStateOf(DeviceUnlock.isOn(context, model.accountId, id)) }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        // One way back, to the list it was opened from (not the phone's own, to the list of spaces).
-        TopBar(vault?.name ?: "Not found", null, filters = false, eye = false, back = back)
+        // One way back, to the list or space it was opened from.
+        val barTitle = if (fromSpace) "${vault?.name ?: "Space"} · Settings" else (vault?.name ?: "Not found")
+        TopBar(barTitle, null, filters = false, eye = false, back = back) {
+            if (fromSpace) SpaceMenuButton(id, here = SpacePlace.Settings)
+        }
         vault ?: return@Column
         val owner = vault.isOwner
         val admin = vault.isAdmin

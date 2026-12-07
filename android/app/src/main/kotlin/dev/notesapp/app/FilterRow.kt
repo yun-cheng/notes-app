@@ -21,7 +21,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
@@ -31,11 +34,14 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EventBusy
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Label
@@ -44,11 +50,17 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Button
@@ -815,4 +827,147 @@ fun MonthGrid(month: String, marked: Set<String>, selected: ClosedRange<String>?
             }
         }
     }
+}
+
+// Order, Columns, Layout, and Space ⋯ menus
+
+/** Quiet trailing button at the filter row's right: icon + label on wide screens, icon alone on narrow phones. */
+@Composable
+fun FilterRowEndButton(
+    title: String,
+    label: String,
+    icon: ImageVector,
+    compact: Boolean,
+    items: () -> List<FilterPickItem>,
+) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(8.dp))
+            .clickable { open = true }
+            .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, "$title: $label", Modifier.size(16.dp), tint = Theme.muted)
+        if (!compact) Text(label, fontSize = 13.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(14.dp), tint = Theme.muted)
+    }
+    if (open) {
+        val list = remember { items() }
+        PickMenuSheet(title, null, null, list) { open = false }
+    }
+}
+
+/** Order (on a list) or Columns (on a board), placed at the filter row's right. */
+@Composable
+fun SortOrColumnsMenu(filter: StreamFilter, set: (StreamFilter) -> Unit, compact: Boolean) {
+    val model = LocalModel.current
+    val groups = model.index.tagGroups.groups
+    val board = filter.board
+    if (board != null) {
+        val named = if (board == "state") "By todo state" else groups.firstOrNull { it.id == board }?.let { "By ${it.title.lowercase()}" } ?: "Columns"
+        FilterRowEndButton("Columns", named, Icons.Outlined.ViewKanban, compact) {
+            listOf(FilterPickItem("state", "By todo state", Icons.Outlined.CheckCircle, checked = board == "state") {
+                set(filter.copy(board = "state"))
+            }) + groups.filter { it.members.isNotEmpty() }.map { g ->
+                FilterPickItem(g.id, "By ${g.title.lowercase()}", Icons.Outlined.Label, checked = board == g.id) {
+                    set(filter.copy(board = g.id))
+                }
+            }
+        }
+    } else {
+        val label = StreamLabels.sort(filter.sort, groups)
+        FilterRowEndButton("Sort", label, Icons.Outlined.SwapVert, compact) {
+            StreamLabels.sorts.map { (sort, text) ->
+                FilterPickItem(text, text, checked = filter.sort == sort) { set(filter.copy(sort = sort)) }
+            } + groups.filter { it.ordered && it.members.isNotEmpty() }.map { g ->
+                val s = StreamFilter.Sort.Group(g.id)
+                FilterPickItem("group:${g.id}", "By ${g.title.lowercase()}", checked = filter.sort == s) { set(filter.copy(sort = s)) }
+            }
+        }
+    }
+}
+
+private fun layoutIcon(l: SpaceLayout): ImageVector = when (l) {
+    SpaceLayout.List -> Icons.AutoMirrored.Outlined.List
+    SpaceLayout.Board -> Icons.Outlined.ViewKanban
+    SpaceLayout.Calendar -> Icons.Outlined.CalendarMonth
+    SpaceLayout.Timeline -> Icons.Outlined.Timeline
+    SpaceLayout.Photos -> Icons.Outlined.Photo
+    SpaceLayout.Links -> Icons.Outlined.Link
+    SpaceLayout.Files -> Icons.Outlined.InsertDriveFile
+}
+
+/** Layout switcher at the filter row's right: List, Board, Calendar, Timeline, then under What they hold: Photos, Links, Files. */
+@Composable
+fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onlyLists: Boolean = false) {
+    val model = LocalModel.current
+    val inSpace = filter.vaultId != null && !filter.across && !filter.archived
+    if (!inSpace && current != SpaceLayout.List && current != SpaceLayout.Board) return
+    val shown = if (onlyLists || !inSpace) listOf(SpaceLayout.List, SpaceLayout.Board) else SpaceLayout.entries
+    FilterRowEndButton("Show as", current.label, layoutIcon(current), compact) {
+        shown.map { layout ->
+            FilterPickItem(
+                id = layout.name,
+                label = layout.label,
+                icon = layoutIcon(layout),
+                headingId = if (layout.isHeld) "held" else null,
+                headingTitle = if (layout.isHeld) "What they hold" else null,
+                checked = layout == current,
+            ) {
+                if (layout != current) {
+                    model.page = when (layout) {
+                        SpaceLayout.List -> Page.Journal(filter.copy(board = null))
+                        SpaceLayout.Board -> Page.Journal(filter.copy(board = filter.board ?: "state"))
+                        SpaceLayout.Calendar -> {
+                            val status = if (filter.status == StreamFilter.TodoStatus.today || filter.status == StreamFilter.TodoStatus.upcoming) null else filter.status
+                            Page.Calendar(StreamFilter(type = StreamFilter.EntryType.todo, status = status, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
+                        }
+                        SpaceLayout.Timeline -> {
+                            val status = if (filter.status == StreamFilter.TodoStatus.today || filter.status == StreamFilter.TodoStatus.upcoming) null else filter.status
+                            Page.Timeline(StreamFilter(type = StreamFilter.EntryType.todo, status = status, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
+                        }
+                        SpaceLayout.Photos -> Page.Photos(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
+                        SpaceLayout.Links -> Page.Links(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
+                        SpaceLayout.Files -> Page.Files(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A space's `⋯` button in its title bar: Archive, Trash, History, and Space settings, each scoped to that space. */
+@Composable
+fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null) {
+    val model = LocalModel.current
+    val vault = model.vault(vaultId) ?: return
+    if (vault.isWithheld) return
+    var open by remember { mutableStateOf(false) }
+    IconButton(onClick = { open = true }) {
+        Icon(Icons.Outlined.MoreVert, "More in ${vault.name}", tint = Theme.text)
+    }
+    if (open) {
+        val items = listOf(
+            FilterPickItem("archive", "Archive", Icons.Outlined.Archive, checked = here == SpacePlace.Archive) {
+                if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
+            },
+            FilterPickItem("trash", "Trash", Icons.Outlined.Delete, checked = here == SpacePlace.Trash) {
+                if (here != SpacePlace.Trash) model.page = Page.Trash(StreamFilter(vaultId = vault.id, across = false))
+            },
+            FilterPickItem("history", "History", Icons.Outlined.History, checked = here == SpacePlace.History) {
+                if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
+            },
+            FilterPickItem("settings", "Space settings", Icons.Outlined.Settings, headingId = "settings", headingTitle = "Settings", checked = here == SpacePlace.Settings) {
+                if (here != SpacePlace.Settings) model.page = Page.SpaceSettings(vault.id)
+            },
+        )
+        PickMenuSheet(vault.name, null, null, items) { open = false }
+    }
+}
+
+/** Back action returning to a space from its own Archive, Trash, History, or Settings (works on tablets too). */
+fun spaceBackAction(model: AppModel, vaultId: String): () -> Unit = {
+    if (model.trail.lastOrNull()?.place == "space:$vaultId") model.back()
+    else model.page = Page.Journal(StreamFilter(vaultId = vaultId))
 }

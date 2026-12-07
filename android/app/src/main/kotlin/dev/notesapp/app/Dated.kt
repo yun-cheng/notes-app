@@ -110,14 +110,14 @@ fun spanFill(card: Card): Color = when {
     else -> Theme.accentSoft
 }
 
-/** Paging through months or weeks, with Today, as the web's row under the title bar on a phone, naming what's shown. */
+/** Paging through months or weeks, with Today, at the top of the page at every width, matching the web's head row. */
 @Composable
 fun DateNav(label: String, earlier: String, later: String, onEarlier: () -> Unit, onLater: () -> Unit, onToday: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onEarlier) { Icon(Icons.Outlined.ChevronLeft, earlier, tint = Theme.text) }
-        Text(label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, textAlign = TextAlign.Center)
-        IconButton(onClick = onLater) { Icon(Icons.Outlined.ChevronRight, later, tint = Theme.text) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         OutlinedButton(onClick = onToday) { Text("Today") }
+        IconButton(onClick = onEarlier) { Icon(Icons.Outlined.ChevronLeft, earlier, tint = Theme.text) }
+        IconButton(onClick = onLater) { Icon(Icons.Outlined.ChevronRight, later, tint = Theme.text) }
     }
 }
 
@@ -128,12 +128,13 @@ fun DateNav(label: String, earlier: String, later: String, onEarlier: () -> Unit
  * for names, a day shows how many it has.
  */
 @Composable
-fun CalendarPage(openDrawer: (() -> Unit)?) {
+fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) {
     val model = LocalModel.current
     var month by remember { mutableStateOf(DateKey.monthKey(DateKey.today())) }
     var picked by remember { mutableStateOf<String?>(null) }
-    var filter by remember { mutableStateOf(StreamFilter(type = StreamFilter.EntryType.todo)) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter.copy(type = StreamFilter.EntryType.todo)) }
     val narrow = openDrawer != null
+    val inSpace = if (!filter.across) filter.vaultId else null
     val all = Span.of(model.datedTodos(filter))
     val grid = DateKey.monthGrid(month, weekStart)
     val weeks = (0 until 6).map { grid.subList(it * 7, it * 7 + 7) }
@@ -141,15 +142,11 @@ fun CalendarPage(openDrawer: (() -> Unit)?) {
     val diaryDays = remember(model.index) { model.index.live.filter { it.isEntry && it.vaultId == model.diaryVault?.id }.map(Stream::entryDay).toSet() }
     fun go(by: Int) { month = DateKey.addMonths(month, by); picked = null }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(if (narrow) "Calendar" else DateKey.formatMonth(month), openDrawer) {
-            if (!narrow) {
-                OutlinedButton(onClick = { month = DateKey.monthKey(model.today); picked = model.today }) { Text("Today") }
-                IconButton(onClick = { go(-1) }) { Icon(Icons.Outlined.ChevronLeft, "Previous month", tint = Theme.text) }
-                IconButton(onClick = { go(1) }) { Icon(Icons.Outlined.ChevronRight, "Next month", tint = Theme.text) }
-            }
+        TopBar(inSpace?.let { model.vault(it)?.name } ?: "Calendar", openDrawer) {
+            if (inSpace != null) SpaceMenuButton(inSpace)
         }
-        DatedFilter(filter) { filter = it }
-        if (narrow) DateNav(DateKey.formatMonth(month), "Previous month", "Next month", { go(-1) }, { go(1) }) { month = DateKey.monthKey(model.today); picked = model.today }
+        DatedFilter(filter, layout = SpaceLayout.Calendar, compact = narrow) { filter = it }
+        DateNav(DateKey.formatMonth(month), "Previous month", "Next month", { go(-1) }, { go(1) }) { month = DateKey.monthKey(model.today); picked = model.today }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row {
                 for (i in 0 until 7) Text(weekStart.plus(i.toLong()).getDisplayName(TextStyle.SHORT, Locale.getDefault()), Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted, textAlign = TextAlign.Center)
@@ -273,26 +270,23 @@ private fun DayAgenda(day: String, all: List<Span>, modifier: Modifier) {
  * change one. The arrows move two weeks at a time.
  */
 @Composable
-fun TimelinePage(openDrawer: (() -> Unit)?) {
+fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) {
     val model = LocalModel.current
     val narrow = openDrawer != null
     var from by remember { mutableStateOf<String?>(null) }
-    var filter by remember { mutableStateOf(StreamFilter(type = StreamFilter.EntryType.todo)) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter.copy(type = StreamFilter.EntryType.todo)) }
+    val inSpace = if (!filter.across) filter.vaultId else null
     val start = from ?: DateKey.adding(-7, weekOf(model.today))
     val days = (0 until 56).map { DateKey.adding(it, start) }
     val rows = Span.of(model.datedTodos(filter)).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
     val dayWidth = 34.dp
     val names = if (narrow) 110.dp else 180.dp
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("Timeline", openDrawer) {
-            if (!narrow) {
-                OutlinedButton(onClick = { from = null }) { Text("Today") }
-                IconButton(onClick = { from = DateKey.adding(-14, start) }) { Icon(Icons.Outlined.ChevronLeft, "Two weeks earlier", tint = Theme.text) }
-                IconButton(onClick = { from = DateKey.adding(14, start) }) { Icon(Icons.Outlined.ChevronRight, "Two weeks later", tint = Theme.text) }
-            }
+        TopBar(inSpace?.let { model.vault(it)?.name } ?: "Timeline", openDrawer) {
+            if (inSpace != null) SpaceMenuButton(inSpace)
         }
-        DatedFilter(filter) { filter = it }
-        if (narrow) DateNav("${DateKey.formatDay(days.first())} – ${DateKey.formatDay(days.last())}", "Two weeks earlier", "Two weeks later", { from = DateKey.adding(-14, start) }, { from = DateKey.adding(14, start) }) { from = null }
+        DatedFilter(filter, layout = SpaceLayout.Timeline, compact = narrow) { filter = it }
+        DateNav("${DateKey.formatDay(days.first())} – ${DateKey.formatDay(days.last())}", "Two weeks earlier", "Two weeks later", { from = DateKey.adding(-14, start) }, { from = DateKey.adding(14, start) }) { from = null }
         if (rows.isEmpty()) {
             Text("No todos with dates in these weeks. Give a todo a due date, and a start date for one that takes days.", Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
             return@Column

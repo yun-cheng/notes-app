@@ -937,16 +937,53 @@ struct Toast: Equatable, Identifiable {
     var open: String? = nil
 }
 
+/// How a space or list is laid out, matching the web's `LayoutMenu`.
+enum SpaceLayout: String, CaseIterable, Hashable {
+    case list, board, calendar, timeline, photos, links, files
+
+    var label: String {
+        switch self {
+        case .list: "List"
+        case .board: "Board"
+        case .calendar: "Calendar"
+        case .timeline: "Timeline"
+        case .photos: "Photos"
+        case .links: "Links"
+        case .files: "Files"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .list: "list.bullet"
+        case .board: "rectangle.split.3x1"
+        case .calendar: "calendar"
+        case .timeline: "align.horizontal.left"
+        case .photos: "photo"
+        case .links: "link"
+        case .files: "doc"
+        }
+    }
+
+    var isHeld: Bool { self == .photos || self == .links || self == .files }
+}
+
+/// Which secondary place of a space is currently open (ticked in its `⋯` menu).
+enum SpacePlace: String, Hashable {
+    case archive, trash, history, settings
+}
+
 /// What the main column shows.
 enum Page: Hashable {
     case journal(StreamFilter)
-    case trash
-    case history
-    case calendar
-    case timeline
-    case photos
-    case links
-    case files
+    case trash(StreamFilter = StreamFilter(across: true))
+    case history(StreamFilter = StreamFilter(across: true))
+    case calendar(StreamFilter = StreamFilter(type: .todo, across: true))
+    case timeline(StreamFilter = StreamFilter(type: .todo, across: true))
+    case photos(StreamFilter = StreamFilter(across: true))
+    case links(StreamFilter = StreamFilter(across: true))
+    case files(StreamFilter = StreamFilter(across: true))
+    case spaceSettings(String)
     case tags
     case vaults
     case settings
@@ -959,16 +996,34 @@ enum Page: Hashable {
     /// The list of spaces: no stream mixes every space.
     var isList: Bool { filter?.mixesSpaces == true }
 
-    /// Where the page is, apart from how it's narrowed or ordered: a space, the Archive, a todo status (Today), a tag,
+    /// Where the page is, apart from how it's narrowed or ordered: a space (including its layouts),
+    /// a space's own Archive/Trash/History/Settings, the cross-space Archive, a todo status (Today), a tag,
     /// a day, or the page itself. Going to another place is a step back; a change in one isn't.
     var place: String {
-        guard let f = filter else { return "\(self)" }
-        if let id = f.vaultId { return "space:\(id)" }
-        if f.archived { return "archive" }
-        if let status = f.status { return "status:\(status)" }
-        if let id = f.tagId { return "tag:\(id)" }
-        if let when = f.when { return "when:\(when)" }
-        return "journal"
+        switch self {
+        case .journal(let f):
+            if let id = f.vaultId, !f.across { return f.archived ? "space-archive:\(id)" : "space:\(id)" }
+            if f.archived { return "archive" }
+            if let status = f.status { return "status:\(status)" }
+            if let id = f.tagId { return "tag:\(id)" }
+            if let when = f.when { return "when:\(when)" }
+            return "journal"
+        case .calendar(let f), .timeline(let f), .photos(let f), .links(let f), .files(let f):
+            if let id = f.vaultId, !f.across { return "space:\(id)" }
+            switch self {
+            case .calendar: return "calendar"
+            case .timeline: return "timeline"
+            case .photos: return "photos"
+            case .links: return "links"
+            default: return "files"
+            }
+        case .trash(let f): return (f.vaultId != nil && !f.across) ? "space-trash:\(f.vaultId!)" : "trash"
+        case .history(let f): return (f.vaultId != nil && !f.across) ? "space-history:\(f.vaultId!)" : "history"
+        case .spaceSettings(let id): return "space-settings:\(id)"
+        case .tags: return "tags"
+        case .vaults: return "vaults"
+        case .settings: return "settings"
+        }
     }
 
     /// A page to go to by name: from the sidebar, the command palette, or `-page` at launch.
@@ -985,18 +1040,18 @@ enum Page: Hashable {
     static let destinations: [Destination] = [
         // No longer a view of its own (no stream mixes every space): it opens the space last open, or Quick notes.
         .init(key: "journal", title: "Journal", icon: "doc.text", page: .journal(StreamFilter()), listed: false),
-        // First of Views, as the web's: open todos due by today, across the spaces in the folder picked.
+        // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
         .init(key: "today", title: "Today", icon: "sun.max", page: .journal(StreamFilter(status: .today))),
         .init(key: "upcoming", title: "Upcoming", icon: "calendar.badge.clock", page: .journal(StreamFilter(status: .upcoming)), listed: false),
-        .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history),
-        .init(key: "calendar", title: "Calendar", icon: "calendar", page: .calendar),
-        .init(key: "timeline", title: "Timeline", icon: "align.horizontal.left", page: .timeline),
-        .init(key: "photos", title: "Photos", icon: "photo", page: .photos),
-        .init(key: "links", title: "Links", icon: "link", page: .links),
-        .init(key: "files", title: "Files", icon: "doc", page: .files),
-        .init(key: "archive", title: "Archive", icon: "archivebox", page: .journal(StreamFilter(archived: true))),
+        .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history()),
+        .init(key: "calendar", title: "Calendar", icon: "calendar", page: .calendar()),
+        .init(key: "timeline", title: "Timeline", icon: "align.horizontal.left", page: .timeline()),
+        .init(key: "photos", title: "Photos", icon: "photo", page: .photos()),
+        .init(key: "links", title: "Links", icon: "link", page: .links()),
+        .init(key: "files", title: "Files", icon: "doc", page: .files()),
+        .init(key: "archive", title: "Archive", icon: "archivebox", page: .journal(StreamFilter(archived: true, across: true))),
         .init(key: "templates", title: "Templates", icon: "doc.on.doc", page: .journal(StreamFilter(template: true)), listed: false),
-        .init(key: "trash", title: "Trash", icon: "trash", page: .trash),
+        .init(key: "trash", title: "Trash", icon: "trash", page: .trash()),
         .init(key: "tags", title: "All tags", icon: "tag", page: .tags, listed: false),
         .init(key: "vaults", title: "Spaces and folders", icon: "square.stack.3d.up", page: .vaults, listed: false),
         .init(key: "settings", title: "Settings", icon: "slider.horizontal.3", page: .settings, listed: false),

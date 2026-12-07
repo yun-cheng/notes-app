@@ -323,7 +323,12 @@ fun GroupBlock(group: TagGroup) {
 private data class HistoryRow(val group: String, val changes: List<Change>, val at: Long, val by: String? = null)
 
 @Composable
-fun HistoryPage(openDrawer: (() -> Unit)?, initialVaultId: String? = null, initialSettings: Boolean = false) {
+fun HistoryPage(
+    openDrawer: (() -> Unit)?,
+    initialFilter: StreamFilter = StreamFilter(across = true),
+    initialVaultId: String? = null,
+    initialSettings: Boolean = false,
+) {
     val model = LocalModel.current
     var local by remember { mutableStateOf<List<Change>>(emptyList()) }
     var current by remember { mutableStateOf<Map<String, Card>>(emptyMap()) }
@@ -332,8 +337,11 @@ fun HistoryPage(openDrawer: (() -> Unit)?, initialVaultId: String? = null, initi
     var synced by remember { mutableStateOf<List<Pair<RecentVersion, Change>>>(emptyList()) }
     var next by remember { mutableStateOf<String?>(null) }
     var offline by remember { mutableStateOf(false) }
-    var filter by remember(initialVaultId) { mutableStateOf(StreamFilter(vaultId = initialVaultId)) }
+    var filter by remember(initialFilter, initialVaultId) {
+        mutableStateOf(if (initialVaultId != null) initialFilter.copy(vaultId = initialVaultId, across = false) else initialFilter)
+    }
     var showSettings by remember(initialSettings) { mutableStateOf(initialSettings) }
+    val inSpace = initialVaultId ?: if (!filter.across) filter.vaultId else null
     var fetched by remember { mutableStateOf(0L) }
     var loadMore by remember { mutableIntStateOf(0) }
     LaunchedEffect(model.cardsVersion, loadMore) {
@@ -373,12 +381,15 @@ fun HistoryPage(openDrawer: (() -> Unit)?, initialVaultId: String? = null, initi
         (mine + theirs).sortedByDescending { it.at }
     }
     val days = rows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder())
+    val baseTitle = if (showSettings) "Settings history" else "History"
+    val barTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · $baseTitle" } } ?: baseTitle
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(if (showSettings) "Settings history" else "History", openDrawer) {
+        TopBar(barTitle, openDrawer, back = inSpace?.let { spaceBackAction(model, it) }) {
             if (!showSettings) {
                 androidx.compose.material3.IconButton(onClick = { model.undo() }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = Theme.text) }
                 androidx.compose.material3.IconButton(onClick = { model.redo() }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = Theme.text) }
             }
+            if (inSpace != null) SpaceMenuButton(inSpace, here = SpacePlace.History)
         }
         Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Segmented(listOf("Entries" to false, "Settings" to true), showSettings) { showSettings = it }

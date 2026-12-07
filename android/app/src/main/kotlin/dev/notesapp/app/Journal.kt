@@ -125,7 +125,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
 
     val title = when {
-        filter.archived -> "Archive"
+        filter.archived -> if (filter.vaultId != null && !filter.across) "${model.vault(filter.vaultId!!)?.name ?: "Space"} · Archive" else "Archive"
         filter.template -> "Templates"
         filter.vaultId != null -> model.vault(filter.vaultId!!)?.name ?: "Space"
         filter.tagId != null -> model.card(filter.tagId!!)?.displayTitle ?: "Tag"
@@ -181,10 +181,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        val inSpaceId = if (!filter.across) filter.vaultId else null
+        val compact = openDrawer != null
         // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member count for shared vaults.
         TopBar(
-            title, openDrawer, status = false, subtitle = subtitle, filters = !space,
-            back = if (space) ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) }) else null,
+            title, openDrawer, status = false, subtitle = subtitle, filters = false,
+            back = when {
+                filter.archived && inSpaceId != null -> spaceBackAction(model, inSpaceId)
+                space -> ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) })
+                else -> null
+            },
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
@@ -210,10 +216,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
             }
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
-            SortMenu(filter, setFilter)
-            if (openDrawer == null) BoardMenu(filter, setFilter)
+            if (inSpaceId != null) {
+                SpaceMenuButton(inSpaceId, here = if (filter.archived) SpacePlace.Archive else null)
+            }
         }
-        FilterRow(filter, setFilter, { pickDates = "" }, mode = if (filter.archived) FilterRowMode.Archive else FilterRowMode.Journal, space = filter.vaultId == null || filter.across)
+        FilterRow(
+            filter, setFilter, { pickDates = "" },
+            mode = if (filter.archived) FilterRowMode.Archive else FilterRowMode.Journal,
+            space = filter.vaultId == null || filter.across,
+            end = {
+                Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SortOrColumnsMenu(filter, setFilter, compact = compact)
+                    LayoutMenu(if (filter.board != null) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template)
+                }
+            },
+        )
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)

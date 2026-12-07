@@ -98,18 +98,28 @@ fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -
 /** "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries". */
 fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "$entries entries"}"
 
-/** The library pages' filter row, delegating to `FilterRow` with its page's mode and optional lead control. */
+/** The library pages' filter row, delegating to `FilterRow` with its page's mode, optional lead control, and Layout menu in a space. */
 @Composable
 fun LibraryFilterRow(
     filter: StreamFilter,
     set: (StreamFilter) -> Unit,
     mode: FilterRowMode = FilterRowMode.Photos,
     space: Boolean = true,
+    compact: Boolean = true,
     leadOn: Boolean = false,
     onClear: (() -> Unit)? = null,
     lead: @Composable () -> Unit = {},
 ) {
-    FilterRow(filter, set, mode = mode, space = space, leadOn = leadOn, onClear = onClear, lead = lead)
+    val layout = when (mode) {
+        FilterRowMode.Photos -> SpaceLayout.Photos
+        FilterRowMode.Links -> SpaceLayout.Links
+        FilterRowMode.Files -> SpaceLayout.Files
+        else -> SpaceLayout.List
+    }
+    FilterRow(
+        filter, set, mode = mode, space = space, leadOn = leadOn, onClear = onClear, lead = lead,
+        end = { LayoutMenu(layout, filter, compact = compact) },
+    )
 }
 
 /**
@@ -127,18 +137,21 @@ fun <T> HeldList(
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var datesFrom by remember { mutableStateOf<String?>(null) }
+    val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
     val shown = days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
     val all = shown.flatMap { it.items }
+    val barTitle = inSpace?.let { model.vault(it)?.name } ?: title
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(title, openDrawer, eye = false) {
+        TopBar(barTitle, openDrawer, eye = false) {
             androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
+            if (inSpace != null) SpaceMenuButton(inSpace)
         }
         if (searching) PageSearchField(query, { query = it }) { searching = false; query = "" }
         // Back closes the search before it leaves the page.
         BackHandler(searching) { searching = false; query = "" }
-        LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, leadOn = leadOn, onClear = onClear, lead = lead)
+        LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = leadOn, onClear = onClear, lead = lead)
         if (all.isEmpty()) {
             Text(if (q.isNotEmpty()) "No ${noun.second} here have “$q” in them or their entries." else if (filtered) emptyFiltered else empty, Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
         } else Box(Modifier.fillMaxSize()) {
@@ -183,9 +196,9 @@ fun <T> HeldList(
 
 /** Every web link in the journal's entries, as the cards under an entry show them but with each one's whole address. */
 @Composable
-fun LinksPage(openDrawer: (() -> Unit)?) {
+fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
-    var filter by remember { mutableStateOf(StreamFilter()) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     val days = heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isFiltered, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
@@ -226,9 +239,9 @@ enum class FileKind(val label: String) {
 
 /** Every file attached to the journal's entries, as chips, and a voice message as it plays in its entry; videos are on the Photos page. */
 @Composable
-fun FilesPage(openDrawer: (() -> Unit)?) {
+fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
-    var filter by remember { mutableStateOf(StreamFilter()) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var kind by remember { mutableStateOf<FileKind?>(null) }
     val every = heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
     val held = every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet()
@@ -318,19 +331,21 @@ object PhotoLayout {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PhotosPage(openDrawer: (() -> Unit)?) {
+fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
     val context = LocalContext.current
     var kind by remember { mutableStateOf("All") }
-    var filter by remember { mutableStateOf(StreamFilter()) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(setOf<String>()) }
+    val inSpace = if (!filter.across) filter.vaultId else null
     val days = heldDays(model, filter, once = true, id = { it.id }) { card ->
         (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m -> !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) }
     }
     val all = days.flatMap { it.items }
+    val baseTitle = inSpace?.let { model.vault(it)?.name } ?: "Photos"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar(if (picked.isEmpty()) "Photos" else "${picked.size} picked", openDrawer, eye = false) {
+        TopBar(if (picked.isEmpty()) baseTitle else "${picked.size} picked", openDrawer, eye = false) {
             if (picked.isNotEmpty()) {
                 TextButton(onClick = {
                     val chosen = all.filter { it.first.id in picked }
@@ -340,9 +355,11 @@ fun PhotosPage(openDrawer: (() -> Unit)?) {
                     }
                 }) { Text("Share") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
+            } else if (inSpace != null) {
+                SpaceMenuButton(inSpace)
             }
         }
-        LibraryFilterRow(filter, { filter = it }, mode = FilterRowMode.Photos, space = filter.vaultId == null || filter.across, leadOn = kind != "All", onClear = { kind = "All" }) { Segmented(listOf("All", "Photos", "Videos").map { it to it }, kind) { kind = it } }
+        LibraryFilterRow(filter, { filter = it }, mode = FilterRowMode.Photos, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = kind != "All", onClear = { kind = "All" }) { Segmented(listOf("All", "Photos", "Videos").map { it to it }, kind) { kind = it } }
         if (all.isEmpty()) {
             Text(if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another." else "No photos yet. Add one to an entry with the photo button.", Modifier.fillMaxWidth().padding(24.dp), color = Theme.muted, textAlign = TextAlign.Center)
             return@Column

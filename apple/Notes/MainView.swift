@@ -216,9 +216,8 @@ private struct OverSpaces: View {
         // Going back, the page is the one under while this one slides away: it draws nothing then, as the bare journal
         // would open the last space again on its way out.
         if let page = shown, !PhoneFrame.onList(page) {
-            let space = page.filter?.vaultId != nil
             PageView(page: page)
-                .phoneSidebarButton(filters: !space && ![Page.tags, .vaults, .settings].contains(page), eye: PageView.hasEye(page))
+                .phoneSidebarButton(filters: false, eye: PageView.hasEye(page))
         } else {
             Theme.bg.ignoresSafeArea()
         }
@@ -282,7 +281,12 @@ struct PageView: View {
 
     /// Whether a page shows the eye, as the web's: where something can be changed, so not Settings, Vaults, Photos,
     /// Links or Files.
-    static func hasEye(_ page: Page) -> Bool { ![Page.settings, .vaults, .photos, .links, .files].contains(page) }
+    static func hasEye(_ page: Page) -> Bool {
+        switch page {
+        case .settings, .vaults, .spaceSettings, .photos, .links, .files: false
+        default: true
+        }
+    }
 
     var body: some View {
         content
@@ -299,17 +303,38 @@ struct PageView: View {
         switch page {
         case .journal(let filter) where filter.mixesSpaces: HomeSpace(filter: filter)
         case .journal(let filter): JournalView(filter: filter).id(filter)
-        case .trash: TrashPage()
-        case .history: HistoryPage()
-        case .calendar: CalendarPage()
-        case .timeline: TimelinePage()
-        case .photos: PhotosPage()
-        case .links: LinksPage()
-        case .files: FilesPage()
+        case .trash(let filter): TrashPage(initialFilter: filter).id(filter)
+        case .history(let filter): HistoryPage(initialFilter: filter).id(filter)
+        case .calendar(let filter): CalendarPage(initialFilter: filter).id(filter)
+        case .timeline(let filter): TimelinePage(initialFilter: filter).id(filter)
+        case .photos(let filter): PhotosPage(initialFilter: filter).id(filter)
+        case .links(let filter): LinksPage(initialFilter: filter).id(filter)
+        case .files(let filter): FilesPage(initialFilter: filter).id(filter)
+        case .spaceSettings(let id): SpaceSettingsPage(vaultId: id).id(id)
         case .tags: TagsPage()
         case .vaults: VaultsPage()
         case .settings: SettingsPage()
         }
+    }
+}
+
+/// A space's settings opened from its `⋯` menu: titled "<Space> · Settings", with back arrow and space `⋯` menu.
+struct SpaceSettingsPage: View {
+    @Environment(AppModel.self) private var model
+    let vaultId: String
+
+    var body: some View {
+        let name = model.vault(vaultId)?.name ?? "Space"
+        VaultDetail(id: vaultId)
+            .navigationTitle("\(name) · Settings")
+            .toolbar {
+                #if os(macOS)
+                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+                #endif
+                ToolbarItemGroup(placement: .primaryAction) {
+                    SpaceMenuButton(vaultId: vaultId, here: .settings)
+                }
+            }
     }
 }
 
@@ -452,7 +477,7 @@ struct Sidebar: View {
                         Section {
                             ForEach(rest, id: \.self) { k in
                                 let d = Page.destination(k)
-                                moreRow(d, count: d.page == .trash ? index.trash.count : d.key == "archive" ? archived : 0)
+                                moreRow(d, count: d.key == "trash" ? index.trash.count : d.key == "archive" ? archived : 0)
                             }
                         }
                     } else {

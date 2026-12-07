@@ -7,10 +7,16 @@ import SwiftUI
 /// Trashed tags are listed after the entries.
 struct TrashPage: View {
     @Environment(AppModel.self) private var model
-    @State private var filter = StreamFilter()
+    @State private var filter: StreamFilter
     @State private var picked: Set<String> = []
     @State private var rail = RailPlace()
     @State private var position = ScrollPosition()
+
+    init(initialFilter: StreamFilter = StreamFilter(across: true)) {
+        _filter = State(initialValue: initialFilter)
+    }
+
+    private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     private var items: [Card] {
         let match = Stream.matcher(model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
@@ -22,6 +28,7 @@ struct TrashPage: View {
     var body: some View {
         let items = self.items
         let tags = self.tags
+        let baseTitle = inSpace.flatMap { id in model.vault(id).map { "\($0.name) · Trash" } } ?? "Trash"
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: .constant(false), mode: .trash, space: filter.vaultId == nil || filter.across)
             // The rail goes by the day each entry was trashed, newest first, as the web's.
@@ -34,12 +41,17 @@ struct TrashPage: View {
             if !picked.isEmpty { pickBar }
         }
         .pageBackground()
-        .navigationTitle(picked.isEmpty ? "Trash" : "\(picked.count) selected")
+        .navigationTitle(picked.isEmpty ? baseTitle : "\(picked.count) selected")
         #if os(macOS)
         .navigationSubtitle(picked.isEmpty ? "\(items.count + tags.count)" : "of \(items.count)")
         #endif
         .task { await AttachmentKeeper.shared.sweep(model: model, now: true) }
         .toolbar {
+            #if os(macOS)
+            if let vaultId = inSpace {
+                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+            }
+            #endif
             if !picked.isEmpty {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Select all") { picked = Set(items.map(\.id)) }
@@ -48,6 +60,7 @@ struct TrashPage: View {
                 }
             } else {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if let vaultId = inSpace { SpaceMenuButton(vaultId: vaultId, here: .trash) }
                     PhoneTail()
                 }
             }
@@ -226,12 +239,15 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
             }
         }
         .pageBackground()
-        .navigationTitle(title)
+        .navigationTitle((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)
         // As the web's: a search button (or /) opens a field under the filters, narrowing the page as it's typed.
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { searching.toggle(); if !searching { query = "" } } label: { Label("Search", systemImage: "magnifyingglass") }
                     .keyboardShortcut("/", modifiers: [])
+                if !filter.across, let vaultId = filter.vaultId {
+                    SpaceMenuButton(vaultId: vaultId)
+                }
                 PhoneTail()
             }
         }
@@ -244,7 +260,11 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
 /// and the page's title and picture when it can be previewed (not in an encrypted vault).
 struct LinksPage: View {
     @Environment(AppModel.self) private var model
-    @State private var filter = StreamFilter()
+    @State private var filter: StreamFilter
+
+    init(initialFilter: StreamFilter = StreamFilter(across: true)) {
+        _filter = State(initialValue: initialFilter)
+    }
 
     struct Link: Identifiable { let id: String }
 
@@ -266,8 +286,12 @@ struct LinksPage: View {
 /// plays in its entry, with its transcript; videos are on the Photos page. A switch shows one kind alone.
 struct FilesPage: View {
     @Environment(AppModel.self) private var model
-    @State private var filter = StreamFilter()
+    @State private var filter: StreamFilter
     @State private var kind: FileKind?
+
+    init(initialFilter: StreamFilter = StreamFilter(across: true)) {
+        _filter = State(initialValue: initialFilter)
+    }
 
     var body: some View {
         let every = HeldDay<Doc.FileInfo>.of(model, filter, once: true) { card in

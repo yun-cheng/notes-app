@@ -43,7 +43,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import dev.notesapp.core.bool
+import dev.notesapp.core.isNull
+import dev.notesapp.core.long
+import dev.notesapp.core.str
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -318,7 +323,7 @@ fun GroupBlock(group: TagGroup) {
 private data class HistoryRow(val group: String, val changes: List<Change>, val at: Long, val by: String? = null)
 
 @Composable
-fun HistoryPage(openDrawer: (() -> Unit)?) {
+fun HistoryPage(openDrawer: (() -> Unit)?, initialVaultId: String? = null, initialSettings: Boolean = false) {
     val model = LocalModel.current
     var local by remember { mutableStateOf<List<Change>>(emptyList()) }
     var current by remember { mutableStateOf<Map<String, Card>>(emptyMap()) }
@@ -327,9 +332,10 @@ fun HistoryPage(openDrawer: (() -> Unit)?) {
     var synced by remember { mutableStateOf<List<Pair<RecentVersion, Change>>>(emptyList()) }
     var next by remember { mutableStateOf<String?>(null) }
     var offline by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf(StreamFilter()) }
+    var filter by remember(initialVaultId) { mutableStateOf(StreamFilter(vaultId = initialVaultId)) }
+    var showSettings by remember(initialSettings) { mutableStateOf(initialSettings) }
     var fetched by remember { mutableStateOf(0L) }
-    var loadMore by remember { mutableStateOf(0) }
+    var loadMore by remember { mutableIntStateOf(0) }
     LaunchedEffect(model.cardsVersion, loadMore) {
         val rows = model.repo.changes()
         local = rows.map { it.first }
@@ -368,9 +374,18 @@ fun HistoryPage(openDrawer: (() -> Unit)?) {
     }
     val days = rows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder())
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        TopBar("History", openDrawer) {
-            androidx.compose.material3.IconButton(onClick = { model.undo() }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = Theme.text) }
-            androidx.compose.material3.IconButton(onClick = { model.redo() }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = Theme.text) }
+        TopBar(if (showSettings) "Settings history" else "History", openDrawer) {
+            if (!showSettings) {
+                androidx.compose.material3.IconButton(onClick = { model.undo() }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = Theme.text) }
+                androidx.compose.material3.IconButton(onClick = { model.redo() }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = Theme.text) }
+            }
+        }
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Segmented(listOf("Entries" to false, "Settings" to true), showSettings) { showSettings = it }
+        }
+        if (showSettings) {
+            SettingsHistoryView(initialVaultId ?: filter.vaultId, Modifier.weight(1f))
+            return@Column
         }
         FilterRow(filter, { filter = it }, {})
         // Lazy, as the history can be long: only the rows on screen are laid out.
@@ -638,5 +653,159 @@ private fun BoardColumnView(column: dev.notesapp.core.BoardColumn, columns: List
             }
         }
         if (!model.viewOnly) FormField(adding, { adding = it }, if (column.key == "done") "Add a done todo" else "Add a card", onDone = ::add)
+    }
+}
+
+/**
+ * Settings history, newest first: a space's changes, a member's own and the account's, with who made each,
+ * through what AI app if one, from what to what, and "Change back" for plain settings.
+ */
+@Composable
+fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    var changes by remember { mutableStateOf<List<dev.notesapp.core.SettingsChange>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var round by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(vaultId, round) {
+        try {
+            changes = model.api.settingsHistory(vaultId)
+            failed = false
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+
+    fun changeBack(c: dev.notesapp.core.SettingsChange) {
+        model.scope.launch {
+            try {
+                when (c.field) {
+                    "notify_default" -> {
+                        val mode = c.before.str ?: error("bad")
+                        model.api.updateNotifyDefault(mode)
+                        model.repo.putNotifyDefault(mode)
+                    }
+                    "ai_default" -> {
+                        val access = c.before.str ?: error("bad")
+                        model.repo.setAiDefaultLocal(model.accountId, access)
+                    }
+                    "folders" -> {
+                        val folders = c.before?.let {
+                            dev.notesapp.core.json.decodeFromJsonElement(
+                                kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.ChatFolder.serializer()),
+                                it,
+                            )
+                        } ?: emptyList()
+                        model.repo.setChatFoldersLocal(folders)
+                    }
+                    else -> {
+                        val vid = c.vault_id ?: error("gone")
+                        val vault = model.vault(vid) ?: error("gone")
+                        when (c.field) {
+                            "name" -> {
+                                val name = c.before.str ?: error("bad")
+                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(name = name))
+                            }
+                            "ai_access" -> {
+                                val access = c.before.str ?: error("bad")
+                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(ai_access = access))
+                            }
+                            "notify" -> {
+                                val notify = c.before?.takeIf { !it.isNull }?.let {
+                                    dev.notesapp.core.json.decodeFromJsonElement(dev.notesapp.core.VaultNotify.serializer(), it).normalized()
+                                }
+                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(notify = notify, clearNotify = notify == null))
+                            }
+                            "pinned" -> {
+                                val on = c.before.bool == true || (c.before.long ?: 0L) != 0L
+                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(pinned_at = if (on) System.currentTimeMillis() else null, clearPinnedAt = !on))
+                            }
+                            "description", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays" -> {
+                                val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
+                                val next = when (c.field) {
+                                    "description" -> chat.copy(description = c.before.str)
+                                    "onlyAdminsPost" -> chat.copy(onlyAdminsPost = if (c.before.bool == true) true else null)
+                                    "onlyAdminsPin" -> chat.copy(onlyAdminsPin = if (c.before.bool == true) true else null)
+                                    "slowModeSeconds" -> chat.copy(slowModeSeconds = c.before.long?.toInt()?.takeIf { it > 0 })
+                                    "archiveDoneDays" -> chat.copy(archiveDoneDays = c.before.long?.toInt()?.takeIf { it > 0 })
+                                    else -> chat
+                                }.normalized()
+                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(chat = next, clearChat = next == null))
+                            }
+                            else -> error("unsupported")
+                        }
+                    }
+                }
+                model.sync?.sync()
+                model.say("Changed back")
+                round++
+            } catch (_: Exception) {
+                model.say("That couldn't be changed back here. Change it in the settings it belongs to.")
+            }
+        }
+    }
+
+    val list = changes
+    androidx.compose.foundation.lazy.LazyColumn(
+        modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+    ) {
+        if (failed) {
+            item { Text("Settings history needs a connection. Try again once online.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
+        } else if (list == null) {
+            item { Text("Loading settings history…", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
+        } else if (list.isEmpty()) {
+            item { Text("No settings have been changed ${if (vaultId != null) "in this space " else ""}yet.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
+        } else {
+            val days = mutableListOf<Pair<String, MutableList<dev.notesapp.core.SettingsChange>>>()
+            for (c in list) {
+                val day = DateKey.of(java.time.Instant.ofEpochMilli(c.at))
+                if (days.lastOrNull()?.first != day) days.add(day to mutableListOf(c)) else days.last().second.add(c)
+            }
+            for ((day, dayList) in days) {
+                item(key = "sday:$day") {
+                    Text(DateKey.relativeDay(day, model.today), Modifier.padding(top = 14.dp, bottom = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                }
+                for (c in dayList) {
+                    item(key = "sc:${c.id}") {
+                        val desc = dev.notesapp.core.SettingsChanges.describe(c)
+                        val who = if (c.actor_id == model.accountId) "You" else (c.actor_name ?: "Someone")
+                        val meta = buildString {
+                            append(who)
+                            c.via?.let { append(", via $it") }
+                            if (vaultId == null) c.vault_name?.let { append(" · $it") }
+                            append(" · ")
+                            append(formatMillis(c.at, date = null))
+                        }
+                        val summary = androidx.compose.ui.text.buildAnnotatedString {
+                            append(desc.what)
+                            when {
+                                desc.from != null && desc.to != null -> {
+                                    append(": ")
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough))
+                                    append(desc.from)
+                                    pop()
+                                    append(" → ${desc.to}")
+                                }
+                                desc.to != null -> append(": ${desc.to}")
+                                desc.from != null -> append(": ${desc.from}")
+                            }
+                        }
+                        Column {
+                            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(summary, fontSize = 15.sp, color = Theme.text)
+                                    Text(meta, fontSize = 12.sp, color = Theme.muted)
+                                }
+                                if (c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE) {
+                                    TextButton(onClick = { changeBack(c) }) { Text("Change back") }
+                                }
+                            }
+                            androidx.compose.material3.HorizontalDivider(color = Theme.line)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

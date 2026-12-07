@@ -382,6 +382,7 @@ private struct SettingsPrivacyPage: View {
     @State private var savingAiDefault = false
     @State private var aiVaultFilter = ""
     @State private var openHidden = false
+    @State private var openSettingsHistory = false
 
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
@@ -485,10 +486,22 @@ private struct SettingsPrivacyPage: View {
             } footer: {
                 Text("Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.")
             }
+            Section {
+                OpenRow(title: "See settings history", icon: "clock.arrow.circlepath") { openSettingsHistory = true }
+            } header: {
+                Text("Settings history")
+            } footer: {
+                Text("What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.")
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Privacy and security")
         .navigationDestination(isPresented: $openHidden) { HiddenSpacePage { openHidden = false } }
+        .navigationDestination(isPresented: $openSettingsHistory) {
+            SettingsHistoryView(vaultId: nil)
+                .pageBackground()
+                .navigationTitle("Settings history")
+        }
         .task { await load() }
     }
 

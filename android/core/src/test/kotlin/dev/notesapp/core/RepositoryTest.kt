@@ -269,6 +269,15 @@ class ChangeLogTest {
         repo.update(todo.id, group = repo.action(), auto = true) { it.withArchived(true) }
         assertEquals("Archived automatically", Changes.describe(repo.changes().last().first))
     }
+
+    @Test fun describesSettingsChanges() {
+        val rename = SettingsChange("1", 1, "space", "v", "Work", "u", "u", "Ann", "Claude", "name", j("Old"), j("Work"))
+        assertEquals(SettingsChanges.Description("Renamed the space", "Old", "Work"), SettingsChanges.describe(rename))
+        val archive = SettingsChange("2", 2, "space", "v", "Work", "u", "u", "Ann", null, "archiveDoneDays", null, j(7))
+        assertEquals(SettingsChanges.Description("Archive done todos", "Never", "After a week"), SettingsChanges.describe(archive))
+        assertTrue("archiveDoneDays" in SettingsChanges.REVERTIBLE)
+        assertTrue("encrypted" !in SettingsChanges.REVERTIBLE)
+    }
 }
 
 class BackupRestoreTest {

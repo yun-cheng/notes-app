@@ -512,6 +512,8 @@ class ServerApi(
     suspend fun setAiDefaultAccess(access: String) = json(AiSettingsUpdate.serializer(), "/ai/settings", "PATCH", jobj("default_access" to j(access)))
     suspend fun setAiSettingsAllowed(settings: Boolean) { ok(send("/ai/settings", "PATCH", jobj("settings" to j(settings)))) }
     suspend fun updateNotifyDefault(mode: String) { ok(send("/notify-default", "PUT", jobj("mode" to j(mode)))) }
+    suspend fun settingsHistory(vaultId: String? = null): List<SettingsChange> =
+        json(SettingsHistoryResponse.serializer(), "/settings-history" + (vaultId?.let { "?vault=" + part(it) } ?: "")).changes
     suspend fun disconnectAiApp(id: String) { ok(send("/ai/apps/" + part(id), "DELETE")) }
     /** The address AI apps connect to. */
     val mcpUrl get() = site.trimEnd('/') + "/api/mcp"

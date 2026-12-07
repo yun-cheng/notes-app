@@ -206,3 +206,130 @@ fun Card.restoreFields(): JsonObject {
     if (type == CardType.todo) for (k in listOf("status", "due", "dueTime", "start", "repeat")) out = out.with(k, payload[k] ?: kotlinx.serialization.json.JsonNull)
     return out
 }
+
+/** One change to a setting, as the server keeps it (`settings_changes`), matching `settingsChanges.ts`. */
+@Serializable
+data class SettingsChange(
+    val id: String,
+    val at: Long,
+    val scope: String,
+    val vault_id: String? = null,
+    val vault_name: String? = null,
+    val user_id: String,
+    val actor_id: String,
+    val actor_name: String? = null,
+    val via: String? = null,
+    val field: String,
+    val before: JsonElement? = null,
+    val after: JsonElement? = null,
+)
+
+@Serializable
+data class SettingsHistoryResponse(val changes: List<SettingsChange>)
+
+object SettingsChanges {
+    val REVERTIBLE = setOf(
+        "name", "description", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin",
+        "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access", "notify",
+        "pinned", "notify_default", "ai_default", "folders",
+    )
+
+    data class Description(val what: String, val from: String? = null, val to: String? = null)
+
+    private val aiLabels = mapOf("default" to "Default", "off" to "Off", "read" to "Read", "write" to "Read and write")
+    private val layoutLabels = mapOf(
+        "list" to "List", "photos" to "Photos", "files" to "Files", "map" to "Map",
+        "board" to "Board", "calendar" to "Calendar", "timeline" to "Timeline", "links" to "Links",
+    )
+
+    private fun truthy(v: JsonElement?): Boolean {
+        if (v == null || v.isNull) return false
+        v.bool?.let { return it }
+        v.long?.let { return it != 0L }
+        v.double?.let { return it != 0.0 }
+        v.str?.let { return it.isNotEmpty() }
+        v.arr?.let { return it.isNotEmpty() }
+        v.obj?.let { return it.isNotEmpty() }
+        return false
+    }
+
+    private fun onOff(v: JsonElement?) = if (truthy(v)) "On" else "Off"
+
+    private fun notifyModeLabel(raw: String?) = when (raw) {
+        "replies" -> "Replies to me"
+        "off" -> "Off"
+        else -> "All messages"
+    }
+
+    private fun notifyWords(v: JsonElement?): String =
+        v.obj?.get("mode")?.str?.let(::notifyModeLabel) ?: "Default"
+
+    private fun durationWords(v: JsonElement?): String {
+        val sec = (v.long ?: 0L).toInt()
+        if (sec <= 0) return "Off"
+        VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == sec }?.second?.let { return it }
+        if (sec >= 3600) return "${sec / 3600} hour"
+        if (sec >= 60) return "${sec / 60} min"
+        return "${sec}s"
+    }
+
+    private fun archiveWords(v: JsonElement?): String {
+        val days = (v.long ?: 0L).toInt()
+        return if (days > 0) VaultChatSettings.archiveDoneLabel(days) else "Never"
+    }
+
+    private fun roleWords(v: JsonElement?): String? {
+        val o = v.obj ?: return null
+        val who = o["who"].str ?: return null
+        val role = o["role"].str ?: return null
+        return "$who ($role)"
+    }
+
+    fun describe(c: SettingsChange): Description {
+        val b = c.before
+        val a = c.after
+        return when (c.field) {
+            "name" -> Description("Renamed the space", b.str ?: "", a.str ?: "")
+            "description" -> {
+                val t = a.str?.takeIf { it.isNotEmpty() }
+                Description(if (t != null) "Changed the description" else "Took the description off", to = t)
+            }
+            "defaultLayout" -> Description("Default layout", layoutLabels[b.str] ?: "List", layoutLabels[a.str] ?: "List")
+            "onlyAdminsPost" -> Description("Only admins can post", onOff(b), onOff(a))
+            "onlyAdminsPin" -> Description("Only admins can pin", onOff(b), onOff(a))
+            "slowModeSeconds" -> Description("Slow mode", durationWords(b), durationWords(a))
+            "archiveDoneDays" -> Description("Archive done todos", archiveWords(b), archiveWords(a))
+            "sharePlaces" -> Description("Share photo locations", onOff(b), onOff(a))
+            "ai_access" -> {
+                val bs = b.str ?: ""
+                val as_ = a.str ?: ""
+                Description("AI access", aiLabels[bs] ?: bs, aiLabels[as_] ?: as_)
+            }
+            "private" -> Description(if (truthy(a)) "Made the space private" else "Took the space's PIN off")
+            "encrypted" -> Description(if (truthy(a)) "Encrypted the space end to end" else "Stopped encrypting the space")
+            "members_need_pin" -> Description(if (truthy(a)) "Asked everyone for a PIN of their own" else "No longer asks everyone for a PIN")
+            "own_pin" -> Description(if (truthy(a)) "Locked it with their own PIN" else "Took their own PIN off")
+            "hidden" -> Description(if (truthy(a)) "Hid the space" else "Stopped hiding the space")
+            "notify" -> Description("Notifications", notifyWords(b), notifyWords(a))
+            "pinned" -> Description(if (truthy(a)) "Pinned the space to the top" else "Unpinned the space")
+            "member" -> {
+                val bf = roleWords(b)
+                val af = roleWords(a)
+                when {
+                    bf == null -> Description("Added someone", to = af)
+                    af == null -> Description("Removed someone", from = bf)
+                    else -> Description("Changed someone's role", from = bf, to = af)
+                }
+            }
+            "notify_default" -> Description("Default notifications for shared spaces", notifyModeLabel(b.str), notifyModeLabel(a.str))
+            "ai_default" -> {
+                val bs = b.str ?: ""
+                val as_ = a.str ?: ""
+                Description("Default AI access for open spaces", aiLabels[bs] ?: bs, aiLabels[as_] ?: as_)
+            }
+            "ai_settings" -> Description(if (truthy(a)) "Let AI apps change settings" else "Stopped AI apps changing settings")
+            "folders" -> Description("Changed the folders")
+            else -> Description("Changed ${c.field}")
+        }
+    }
+}

@@ -250,6 +250,162 @@ extension ServerAPI {
     public func recentVersions(before: String? = nil) async throws -> RecentVersions {
         try await json(RecentVersions.self, "/versions" + (before.map { "?before=" + Self.part($0) } ?? ""))
     }
+
+    /// What was changed in settings: a space's with this member's own there, or (nil) all of this account's.
+    public func settingsHistory(vaultId: String? = nil) async throws -> [SettingsChange] {
+        struct R: Decodable { let changes: [SettingsChange] }
+        let query = vaultId.map { "?vault=" + Self.part($0) } ?? ""
+        return try await json(R.self, "/settings-history" + query).changes
+    }
+}
+
+/// One change to a setting, as the server keeps it (`settings_changes`), matching `settingsChanges.ts`.
+public struct SettingsChange: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var at: Int64
+    public var scope: String
+    public var vault_id: String?
+    public var vault_name: String?
+    public var user_id: String
+    public var actor_id: String
+    public var actor_name: String?
+    public var via: String?
+    public var field: String
+    public var before: JSONValue?
+    public var after: JSONValue?
+}
+
+public enum SettingsChanges {
+    /// Fields whose changes can be taken back with one press, matching `REVERTIBLE` on the web.
+    public static let revertible: Set<String> = [
+        "name", "description", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin",
+        "slowModeSeconds", "archiveDoneDays", "sharePlaces", "ai_access", "notify",
+        "pinned", "notify_default", "ai_default", "folders",
+    ]
+
+    public struct Description: Equatable, Sendable {
+        public var what: String
+        public var from: String?
+        public var to: String?
+        public init(what: String, from: String? = nil, to: String? = nil) {
+            self.what = what
+            self.from = from
+            self.to = to
+        }
+    }
+
+    private static let aiLabels: [String: String] = ["default": "Default", "off": "Off", "read": "Read", "write": "Read and write"]
+    private static let layoutLabels: [String: String] = [
+        "list": "List", "photos": "Photos", "files": "Files", "map": "Map",
+        "board": "Board", "calendar": "Calendar", "timeline": "Timeline", "links": "Links",
+    ]
+
+    private static func truthy(_ v: JSONValue?) -> Bool {
+        guard let v else { return false }
+        switch v {
+        case .bool(let b): return b
+        case .int(let i): return i != 0
+        case .double(let d): return d != 0
+        case .string(let s): return !s.isEmpty
+        case .null: return false
+        case .array(let a): return !a.isEmpty
+        case .object(let o): return !o.isEmpty
+        }
+    }
+
+    private static func onOff(_ v: JSONValue?) -> String { truthy(v) ? "On" : "Off" }
+
+    private static func notifyModeLabel(_ raw: String?) -> String {
+        switch raw {
+        case "replies": "Replies to me"
+        case "off": "Off"
+        default: "All messages"
+        }
+    }
+
+    private static func notifyWords(_ v: JSONValue?) -> String {
+        if let mode = v?.objectValue?["mode"]?.stringValue { return notifyModeLabel(mode) }
+        return "Default"
+    }
+
+    private static func durationWords(_ v: JSONValue?) -> String {
+        let sec = Int(v?.intValue ?? 0)
+        guard sec > 0 else { return "Off" }
+        if let hit = Vault.ChatSettings.slowModeOptions.first(where: { $0.seconds == sec }) { return hit.label }
+        if sec >= 3600 { return "\(sec / 3600) hour" }
+        if sec >= 60 { return "\(sec / 60) min" }
+        return "\(sec)s"
+    }
+
+    private static func archiveWords(_ v: JSONValue?) -> String {
+        let days = Int(v?.intValue ?? 0)
+        return days > 0 ? Vault.ChatSettings.archiveDoneLabel(days) : "Never"
+    }
+
+    private static func roleWords(_ v: JSONValue?) -> String? {
+        guard let obj = v?.objectValue, let who = obj["who"]?.stringValue, let role = obj["role"]?.stringValue else { return nil }
+        return "\(who) (\(role))"
+    }
+
+    public static func describe(_ c: SettingsChange) -> Description {
+        let b = c.before
+        let a = c.after
+        switch c.field {
+        case "name":
+            return Description(what: "Renamed the space", from: b?.stringValue ?? "", to: a?.stringValue ?? "")
+        case "description":
+            let text = a?.stringValue
+            return Description(what: (text?.isEmpty == false) ? "Changed the description" : "Took the description off", to: (text?.isEmpty == false) ? text : nil)
+        case "defaultLayout":
+            return Description(what: "Default layout", from: layoutLabels[b?.stringValue ?? ""] ?? "List", to: layoutLabels[a?.stringValue ?? ""] ?? "List")
+        case "onlyAdminsPost":
+            return Description(what: "Only admins can post", from: onOff(b), to: onOff(a))
+        case "onlyAdminsPin":
+            return Description(what: "Only admins can pin", from: onOff(b), to: onOff(a))
+        case "slowModeSeconds":
+            return Description(what: "Slow mode", from: durationWords(b), to: durationWords(a))
+        case "archiveDoneDays":
+            return Description(what: "Archive done todos", from: archiveWords(b), to: archiveWords(a))
+        case "sharePlaces":
+            return Description(what: "Share photo locations", from: onOff(b), to: onOff(a))
+        case "ai_access":
+            let bs = b?.stringValue ?? ""
+            let as_ = a?.stringValue ?? ""
+            return Description(what: "AI access", from: aiLabels[bs] ?? bs, to: aiLabels[as_] ?? as_)
+        case "private":
+            return Description(what: truthy(a) ? "Made the space private" : "Took the space's PIN off")
+        case "encrypted":
+            return Description(what: truthy(a) ? "Encrypted the space end to end" : "Stopped encrypting the space")
+        case "members_need_pin":
+            return Description(what: truthy(a) ? "Asked everyone for a PIN of their own" : "No longer asks everyone for a PIN")
+        case "own_pin":
+            return Description(what: truthy(a) ? "Locked it with their own PIN" : "Took their own PIN off")
+        case "hidden":
+            return Description(what: truthy(a) ? "Hid the space" : "Stopped hiding the space")
+        case "notify":
+            return Description(what: "Notifications", from: notifyWords(b), to: notifyWords(a))
+        case "pinned":
+            return Description(what: truthy(a) ? "Pinned the space to the top" : "Unpinned the space")
+        case "member":
+            let bf = roleWords(b)
+            let af = roleWords(a)
+            if bf == nil { return Description(what: "Added someone", to: af) }
+            if af == nil { return Description(what: "Removed someone", from: bf) }
+            return Description(what: "Changed someone's role", from: bf, to: af)
+        case "notify_default":
+            return Description(what: "Default notifications for shared spaces", from: notifyModeLabel(b?.stringValue), to: notifyModeLabel(a?.stringValue))
+        case "ai_default":
+            let bs = b?.stringValue ?? ""
+            let as_ = a?.stringValue ?? ""
+            return Description(what: "Default AI access for open spaces", from: aiLabels[bs] ?? bs, to: aiLabels[as_] ?? as_)
+        case "ai_settings":
+            return Description(what: truthy(a) ? "Let AI apps change settings" : "Stopped AI apps changing settings")
+        case "folders":
+            return Description(what: "Changed the folders")
+        default:
+            return Description(what: "Changed \(c.field)")
+        }
+    }
 }
 
 extension Changes {

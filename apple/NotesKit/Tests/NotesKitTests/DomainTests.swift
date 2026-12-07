@@ -499,4 +499,13 @@ import Testing
         let log = try await repo.changes().map(\.change)
         #expect(log.last.map(Changes.describe) == "Archived automatically")
     }
+
+    @Test func describesSettingsChanges() {
+        let rename = SettingsChange(id: "1", at: 1, scope: "space", vault_id: "v", vault_name: "Work", user_id: "u", actor_id: "u", actor_name: "Ann", via: "Claude", field: "name", before: "Old", after: "Work")
+        #expect(SettingsChanges.describe(rename) == .init(what: "Renamed the space", from: "Old", to: "Work"))
+        let archive = SettingsChange(id: "2", at: 2, scope: "space", vault_id: "v", vault_name: "Work", user_id: "u", actor_id: "u", actor_name: "Ann", via: nil, field: "archiveDoneDays", before: .null, after: .int(7))
+        #expect(SettingsChanges.describe(archive) == .init(what: "Archive done todos", from: "Never", to: "After a week"))
+        #expect(SettingsChanges.revertible.contains("archiveDoneDays"))
+        #expect(!SettingsChanges.revertible.contains("encrypted"))
+    }
 }

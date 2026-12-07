@@ -6,6 +6,8 @@ import SwiftUI
 /// own. The sidebar's filter narrows it as it narrows the journal.
 struct HistoryPage: View {
     @Environment(AppModel.self) private var model
+    var initialVaultId: String? = nil
+    var initialSettings: Bool = false
     @State private var local: [Change] = []
     @State private var current: [String: Card] = [:]
     @State private var versions: [RecentVersion] = []
@@ -14,6 +16,7 @@ struct HistoryPage: View {
     @State private var next: String?
     @State private var offline = false
     @State private var filter = StreamFilter()
+    @State private var showSettings = false
     @State private var fetched = Date.distantPast
 
     struct Row: Identifiable {
@@ -28,39 +31,62 @@ struct HistoryPage: View {
         let rows = merged()
         let days = Dictionary(grouping: rows) { DateKey.of(Date(ms: $0.at)) }.sorted { $0.key > $1.key }
         VStack(spacing: 0) {
-            FilterRow(filter: $filter, pickDates: .constant(false))
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.")
-                        .foregroundStyle(Theme.muted).padding(.bottom, 8)
-                    if offline { Text("Connect to the internet to see changes made elsewhere.").foregroundStyle(Theme.muted).padding(.bottom, 8) }
-                    if rows.isEmpty {
-                        Text(filter.isFiltered ? "No changes here match. Take a filter off above, or pick another." : "Nothing has been changed yet.")
-                            .foregroundStyle(Theme.muted).padding(.vertical, 24)
-                    }
-                    ForEach(days, id: \.key) { day, groups in
-                        Text(DateKey.relativeDay(day, today: model.today)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
-                            .padding(.top, 14).padding(.bottom, 4)
-                        ForEach(groups.sorted { $0.at > $1.at }) { row in groupView(row) }
-                    }
-                    if next != nil {
-                        Button("Show older changes") { Task { await load(more: true) } }.buttonStyle(.bordered).padding(.top, 12)
-                    } else if !rows.isEmpty {
-                        Text("Undo and redo reach back through the newest 500 changes made on this device. Every version of an entry, with restore, is in its own version history.")
-                            .font(.footnote).foregroundStyle(Theme.muted).padding(.top, 16)
-                    }
+            HStack(spacing: 10) {
+                Picker("Changes to", selection: $showSettings) {
+                    Text("Entries").tag(false)
+                    Text("Settings").tag(true)
                 }
-                .padding(16)
-                .frame(maxWidth: 760, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 220)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            if showSettings {
+                SettingsHistoryView(vaultId: initialVaultId ?? filter.vaultId)
+            } else {
+                FilterRow(filter: $filter, pickDates: .constant(false))
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.")
+                            .foregroundStyle(Theme.muted).padding(.bottom, 8)
+                        if offline { Text("Connect to the internet to see changes made elsewhere.").foregroundStyle(Theme.muted).padding(.bottom, 8) }
+                        if rows.isEmpty {
+                            Text(filter.isFiltered ? "No changes here match. Take a filter off above, or pick another." : "Nothing has been changed yet.")
+                                .foregroundStyle(Theme.muted).padding(.vertical, 24)
+                        }
+                        ForEach(days, id: \.key) { day, groups in
+                            Text(DateKey.relativeDay(day, today: model.today)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
+                                .padding(.top, 14).padding(.bottom, 4)
+                            ForEach(groups.sorted { $0.at > $1.at }) { row in groupView(row) }
+                        }
+                        if next != nil {
+                            Button("Show older changes") { Task { await load(more: true) } }.buttonStyle(.bordered).padding(.top, 12)
+                        } else if !rows.isEmpty {
+                            Text("Undo and redo reach back through the newest 500 changes made on this device. Every version of an entry, with restore, is in its own version history.")
+                                .font(.footnote).foregroundStyle(Theme.muted).padding(.top, 16)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .pageBackground()
-        .navigationTitle("History")
+        .navigationTitle(showSettings ? "Settings history" : "History")
+        .onAppear {
+            if let v = initialVaultId { filter.vaultId = v }
+            if initialSettings { showSettings = true }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.help("Undo the last change made on this device")
-                Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.help("Redo what was undone last")
+                if !showSettings {
+                    Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.help("Undo the last change made on this device")
+                    Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.help("Redo what was undone last")
+                }
                 PhoneTail()
             }
         }
@@ -269,5 +295,156 @@ struct ChangeComparison: View {
         }
         if out.last?.kind == .gap { out.removeLast() }
         return out
+    }
+}
+
+/// Settings history, newest first: a space's changes, a member's own and the account's, with who made each,
+/// through what AI app if one, from what to what, and "Change back" for plain settings.
+struct SettingsHistoryView: View {
+    @Environment(AppModel.self) private var model
+    let vaultId: String?
+    @State private var changes: [SettingsChange]?
+    @State private var failed = false
+    @State private var round = 0
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if failed {
+                    Text("Settings history needs a connection. Try again once online.")
+                        .foregroundStyle(Theme.muted).padding(.vertical, 24)
+                } else if let changes {
+                    if changes.isEmpty {
+                        Text("No settings have been changed \(vaultId != nil ? "in this space " : "")yet.")
+                            .foregroundStyle(Theme.muted).padding(.vertical, 24)
+                    } else {
+                        let days = Self.groupByDay(changes)
+                        ForEach(days, id: \.day) { group in
+                            Text(DateKey.relativeDay(group.day, today: model.today))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.top, 14)
+                                .padding(.bottom, 4)
+                            ForEach(group.list) { c in row(c) }
+                        }
+                    }
+                } else {
+                    Text("Loading settings history…")
+                        .foregroundStyle(Theme.muted).padding(.vertical, 24)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: "\(vaultId ?? ""):\(round)") {
+            do {
+                changes = try await model.api.settingsHistory(vaultId: vaultId)
+                failed = false
+            } catch {
+                failed = true
+            }
+        }
+    }
+
+    private static func groupByDay(_ list: [SettingsChange]) -> [(day: String, list: [SettingsChange])] {
+        var out: [(day: String, list: [SettingsChange])] = []
+        for c in list {
+            let day = DateKey.of(Date(ms: c.at))
+            if out.last?.day != day { out.append((day, [c])) } else { out[out.count - 1].list.append(c) }
+        }
+        return out
+    }
+
+    @ViewBuilder
+    private func row(_ c: SettingsChange) -> some View {
+        let desc = SettingsChanges.describe(c)
+        let who = c.actor_id == model.accountId ? "You" : (c.actor_name ?? "Someone")
+        let time = Date(ms: c.at).formatted(date: .omitted, time: .shortened)
+        let meta = who + (c.via.map { ", via \($0)" } ?? "") + (vaultId == nil ? (c.vault_name.map { " · \($0)" } ?? "") : "") + " · \(time)"
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                summaryText(desc)
+                    .font(.callout)
+                    .foregroundStyle(Theme.text)
+                Text(meta)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            if SettingsChanges.revertible.contains(c.field) {
+                Button("Change back") { Task { await changeBack(c) } }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    private func summaryText(_ desc: SettingsChanges.Description) -> Text {
+        if let from = desc.from, let to = desc.to {
+            return Text("\(desc.what): ") + Text(from).strikethrough() + Text(" → \(to)")
+        }
+        if let to = desc.to { return Text("\(desc.what): \(to)") }
+        if let from = desc.from { return Text("\(desc.what): \(from)") }
+        return Text(desc.what)
+    }
+
+    private func changeBack(_ c: SettingsChange) async {
+        do {
+            switch c.field {
+            case "notify_default":
+                guard let raw = c.before?.stringValue, let mode = NotifyMode(rawValue: raw) else { throw APIError.status(400) }
+                await model.setNotifyDefault(mode)
+            case "ai_default":
+                guard let raw = c.before?.stringValue, let access = Vault.AIAccess(rawValue: raw) else { throw APIError.status(400) }
+                _ = try await model.repo.setAiDefaultLocal(ownerId: model.accountId, access: access)
+            case "folders":
+                let data = try JSONEncoder().encode(c.before ?? .array([]))
+                let folders = try JSONDecoder().decode([ChatFolder].self, from: data)
+                _ = try await model.repo.setChatFoldersLocal(folders)
+            default:
+                guard let vid = c.vault_id, let vault = model.vault(vid) else { throw APIError.status(404) }
+                switch c.field {
+                case "name":
+                    guard let name = c.before?.stringValue else { throw APIError.status(400) }
+                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(name: name))
+                case "ai_access":
+                    guard let raw = c.before?.stringValue, let setting = Vault.AIAccessSetting(rawValue: raw) else { throw APIError.status(400) }
+                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(ai_access: setting))
+                case "notify":
+                    let notify: VaultNotify?
+                    if let b = c.before, !b.isNull {
+                        let data = try JSONEncoder().encode(b)
+                        notify = try JSONDecoder().decode(VaultNotify.self, from: data).normalized
+                    } else {
+                        notify = nil
+                    }
+                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(notify: .some(notify)))
+                case "pinned":
+                    let on = (c.before?.boolValue == true) || ((c.before?.intValue ?? 0) != 0)
+                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(pinned_at: .some(on ? Repository.milliseconds() : nil)))
+                case "description", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays":
+                    var chat = vault.chat ?? Vault.ChatSettings()
+                    switch c.field {
+                    case "description": chat.description = c.before?.stringValue
+                    case "onlyAdminsPost": chat.onlyAdminsPost = c.before?.boolValue == true ? true : nil
+                    case "onlyAdminsPin": chat.onlyAdminsPin = c.before?.boolValue == true ? true : nil
+                    case "slowModeSeconds": chat.slowModeSeconds = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+                    case "archiveDoneDays": chat.archiveDoneDays = c.before?.intValue.map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+                    default: break
+                    }
+                    _ = try await model.repo.updateVaultLocal(id: vid, changes: VaultChanges(chat: .some(chat.normalized)))
+                default:
+                    throw APIError.status(400)
+                }
+            }
+            await model.sync?.sync()
+            model.say("Changed back")
+            round += 1
+        } catch {
+            model.say("That couldn't be changed back here. Change it in the settings it belongs to.")
+        }
     }
 }

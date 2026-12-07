@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
@@ -429,6 +430,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
     var aiVaultFilter by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     var openHidden by remember { mutableStateOf(false) }
+    var openSettingsHistory by remember { mutableStateOf(false) }
 
     LaunchedEffect(reload) {
         model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
@@ -447,6 +449,16 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
         val close = { openHidden = false }
         BackHandler(onBack = close)
         HiddenSpacePage(close)
+        return
+    }
+
+    if (openSettingsHistory) {
+        val close = { openSettingsHistory = false }
+        BackHandler(onBack = close)
+        Column(Modifier.fillMaxSize().background(Theme.bg)) {
+            TopBar("Settings history", null, filters = false, eye = false, back = close)
+            SettingsHistoryView(null, Modifier.weight(1f))
+        }
         return
     }
 
@@ -567,6 +579,9 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     TextButton(onClick = { model.scope.launch { runCatching { model.api.disconnectAiApp(app.id) }; reload++ } }) { Text("Disconnect") }
                 }
                 if (apps?.isEmpty() == true) FormText("No AI app is connected.")
+            }
+            FormSection("Settings history", "What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.") {
+                OpenRow("See settings history", Icons.Outlined.History) { openSettingsHistory = true }
             }
         }
     }

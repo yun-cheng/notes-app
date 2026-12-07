@@ -47,7 +47,7 @@ fun VaultNotifyControls(vault: Vault) {
     val model = LocalModel.current
     val context = LocalContext.current
     val current = vault.notify ?: VaultNotify()
-    val mode = current.effectiveMode
+    val effectiveMode = current.effectiveMode(model.notifyDefault)
     val nowMs = System.currentTimeMillis()
     val tempMuted = (current.mutedUntil ?: 0L) > nowMs
     val quiet = current.quiet
@@ -68,16 +68,24 @@ fun VaultNotifyControls(vault: Vault) {
         }
     }
 
+    val defaultWord = when (model.notifyDefault) {
+        "replies" -> "Replies to me"
+        "off" -> "Off"
+        else -> "All messages"
+    }
+    val selectedKey = current.mode ?: "default"
     val modeLabels = listOfNotNull(
+        "default" to "Default ($defaultWord)",
         "all" to "All messages",
         if (!vault.isEncrypted) "replies" to "Replies to me" else null,
         "off" to "Off",
     )
-    ChoiceRow("Notify for", modeLabels.firstOrNull { it.first == mode }?.second ?: "All messages") { close ->
+    ChoiceRow("Notifications", modeLabels.firstOrNull { it.first == selectedKey }?.second ?: "Default ($defaultWord)") { close ->
         for ((k, label) in modeLabels) {
-            MenuCheck(label, mode == k) {
+            MenuCheck(label, selectedKey == k) {
                 close()
-                save(current.copy(mode = if (k == "all") null else k, mutedUntil = if (k == "off") null else current.mutedUntil))
+                val nextMode = if (k == "default") null else k
+                save(current.copy(mode = nextMode, mutedUntil = if (nextMode == "off") null else current.mutedUntil))
             }
         }
     }
@@ -85,7 +93,7 @@ fun VaultNotifyControls(vault: Vault) {
         FormText("End-to-end encrypted spaces notify without revealing message text, so replies-only isn't available.")
     }
 
-    if (mode != "off") {
+    if (effectiveMode != "off") {
         FormDivider()
         if (tempMuted && current.mutedUntil != null) {
             val zdt = Instant.ofEpochMilli(current.mutedUntil!!).atZone(ZoneId.systemDefault())

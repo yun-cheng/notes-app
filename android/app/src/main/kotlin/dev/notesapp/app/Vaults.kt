@@ -502,71 +502,86 @@ fun VaultDetail(id: String, back: () -> Unit) {
                 }
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            if (admin) FormSection("Name") {
-                FormField(name, { name = it }, "Space name")
-                FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
+        val askLocation = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+        ) { granted ->
+            if (granted[android.Manifest.permission.ACCESS_FINE_LOCATION] == true || granted[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+                Settings.setPlaceChoice(vault.id, "on")
+            } else {
+                model.say("Location access is turned off. Allow it in Android's settings.")
             }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             if (!vault.isWithheld) {
                 val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
+                val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings
+                val archiveDays = chat.archiveDoneDays ?: 0
                 fun saveChat(next: dev.notesapp.core.VaultChatSettings, done: String) {
                     val norm = next.normalized()
                     change(VaultChanges(chat = norm, clearChat = norm == null), done)
                 }
-                if ((vault.members ?: 1) > 1 || chat.hasRoomSettings) {
-                    if (admin) FormSection("Admin settings") {
-                        FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
-                        FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
-                            saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
+                val nonAdminRules = listOfNotNull(
+                    if (chat.onlyAdminsPost == true) "Only admins can post" else null,
+                    if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
+                    chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
+                )
+                if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0) {
+                    FormSection("This space") {
+                        if (admin) {
+                            FormField(name, { name = it }, "Space name")
+                            FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
                         }
-                        SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
-                            saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
+                        if (isRoom) {
+                            if (admin) {
+                                FormDivider()
+                                FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…")
+                                FormButton("Save description", enabled = roomDesc.trim() != (chat.description ?: "")) {
+                                    saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated")
+                                }
+                                SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
+                                    saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
+                                }
+                                SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
+                                    saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
+                                }
+                                val slowSec = chat.slowModeSeconds ?: 0
+                                val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
+                                ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
+                                    for ((sec, label) in dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS) {
+                                        MenuCheck(label, slowSec == sec) {
+                                            close()
+                                            saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                                        }
+                                    }
+                                }
+                            } else {
+                                chat.description?.let { FormText(it, muted = false) }
+                                if (nonAdminRules.isNotEmpty()) FormText(nonAdminRules.joinToString(" · "))
+                            }
                         }
-                        SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
-                            saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
-                        }
-                        val slowSec = chat.slowModeSeconds ?: 0
-                        val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
-                        ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
-                            for ((sec, label) in dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS) {
-                                MenuCheck(label, slowSec == sec) {
-                                    close()
-                                    saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                        if (admin) {
+                            FormDivider()
+                            val archiveLabel = dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays)
+                            ChoiceRow("Archive done todos", archiveLabel) { close ->
+                                for ((days, label) in dev.notesapp.core.VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
+                                    MenuCheck(label, archiveDays == days) {
+                                        close()
+                                        saveChat(
+                                            chat.copy(archiveDoneDays = days.takeIf { it > 0 }),
+                                            if (days > 0) "Done todos archived ${label.lowercase()}" else "Done todos stay where they are",
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    } else {
-                        val rules = listOfNotNull(
-                            if (chat.onlyAdminsPost == true) "Only admins can post" else null,
-                            if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
-                            chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
-                        )
-                        if (chat.description != null || rules.isNotEmpty()) FormSection("About this space") {
-                            chat.description?.let { FormText(it, muted = false) }
-                            if (rules.isNotEmpty()) FormText(rules.joinToString(" · "))
+                            FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+                        } else if (archiveDays > 0) {
+                            FormText("Done todos left unchanged move to the Archive ${dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
                         }
                     }
-                }
-                val archiveDays = chat.archiveDoneDays ?: 0
-                if (admin) FormSection("Todos") {
-                    val archiveLabel = dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays)
-                    ChoiceRow("Archive done todos", archiveLabel) { close ->
-                        for ((days, label) in dev.notesapp.core.VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
-                            MenuCheck(label, archiveDays == days) {
-                                close()
-                                saveChat(
-                                    chat.copy(archiveDoneDays = days.takeIf { it > 0 }),
-                                    if (days > 0) "Done todos archived ${label.lowercase()}" else "Done todos stay where they are",
-                                )
-                            }
-                        }
-                    }
-                    FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
-                } else if (archiveDays > 0) FormSection("Todos") {
-                    FormText("Done todos left unchanged move to the Archive ${dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
                 }
             }
-            FormSection(if (owner) "Lock" else "Your lock") {
+            VaultPeopleSection(vault)
+            FormSection("Privacy") {
                 if (vault.isEncrypted) FormText(
                     if (vault.isMemberCopy) "End-to-end encrypted. Your PIN holds your copy of its key."
                     else "End-to-end encrypted. Only devices where the PIN is entered${if ((vault.members ?: 1) > 1) ", yours or that of someone you let in," else ""} can read this space.",
@@ -619,30 +634,48 @@ fun VaultDetail(id: String, back: () -> Unit) {
                         else -> FormButton("Remove PIN…", enabled = busy == null, color = Theme.alert) { confirmRemove = true }
                     }
                 }
-            }
-            if (owner && !vault.isEncrypted) FormSection("AI apps") {
-                val label = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
-                if (vault.isPrivate) {
-                    val shown = if (vault.ai_access == "off") "Off (default)" else (label[vault.ai_access] ?: "Off (default)")
-                    ChoiceRow("AI access", shown) { close ->
-                        MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                        for (k in listOf("read", "write")) MenuCheck(label[k]!!, vault.ai_access == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
-                    }
-                    FormText("Private spaces default to off and don't follow your account default.")
-                } else {
-                    val current = vault.aiAccessSetting
-                    val defaultLabel = if (vault.ai_access_override == null) "Default (${label[vault.ai_access] ?: "Off"})" else "Default"
-                    val shown = if (current == "default") defaultLabel else (label[current] ?: "Off")
-                    ChoiceRow("AI access", shown) { close ->
-                        MenuCheck(defaultLabel, current == "default") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                        for ((k, l) in label) MenuCheck(l, current == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
+                if (owner && !vault.isEncrypted) {
+                    FormDivider()
+                    val label = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
+                    if (vault.isPrivate) {
+                        val shown = if (vault.ai_access == "off") "Off (default)" else (label[vault.ai_access] ?: "Off (default)")
+                        ChoiceRow("AI access", shown) { close ->
+                            MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
+                            for (k in listOf("read", "write")) MenuCheck(label[k]!!, vault.ai_access == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
+                        }
+                        FormText("Private spaces default to off and don't follow your account default.")
+                    } else {
+                        val current = vault.aiAccessSetting
+                        val defaultLabel = if (vault.ai_access_override == null) "Default (${label[vault.ai_access] ?: "Off"})" else "Default"
+                        val shown = if (current == "default") defaultLabel else (label[current] ?: "Off")
+                        ChoiceRow("AI access", shown) { close ->
+                            MenuCheck(defaultLabel, current == "default") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
+                            for ((k, l) in label) MenuCheck(l, current == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
+                        }
                     }
                 }
             }
-            if (!vault.isWithheld && (vault.members ?: 1) > 1) FormSection("Notifications") {
-                VaultNotifyControls(vault)
+            if (!vault.isWithheld) FormSection("Just for you") {
+                if ((vault.members ?: 1) > 1) {
+                    VaultNotifyControls(vault)
+                    FormDivider()
+                }
+                val defaultWord = if (Settings.addPlace == "on") "On" else "Off"
+                val own = Settings.placeChoices[vault.id]
+                val selected = own ?: "default"
+                val placeOptions = listOf("default" to "Default ($defaultWord)", "on" to "On", "off" to "Off")
+                ChoiceRow("Add location to new entries", placeOptions.first { it.first == selected }.second) { close ->
+                    for ((k, l) in placeOptions) MenuCheck(l, selected == k) {
+                        close()
+                        if (k == "on" && !hasLocationPermission(context)) {
+                            askLocation.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+                        } else {
+                            Settings.setPlaceChoice(vault.id, if (k == "default") null else k)
+                        }
+                    }
+                }
+                FormText("Whether entries you write in this space on this device get where they were written.")
             }
-            VaultPeopleSection(vault)
             busy?.let { b -> Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(b, color = Theme.text) } }
         }
         recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null } }

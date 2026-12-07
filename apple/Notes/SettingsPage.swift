@@ -54,7 +54,7 @@ struct SettingsPage: View {
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
-                OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as") { route = .writing }
+                OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }
                 OpenRow(title: "Privacy and security", icon: "lock", detail: "When private spaces lock, hidden spaces, AI apps") { route = .privacy }
                 OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
             }
@@ -221,11 +221,20 @@ private struct SettingsNotificationsPage: View {
         Form {
             RemindersSettings()
             Section {
+                Picker("Notify me of", selection: Binding(
+                    get: { model.notifyDefault },
+                    set: { mode in Task { await model.setNotifyDefault(mode) } }
+                )) {
+                    ForEach(NotifyMode.allCases, id: \.self) { m in Text(m.label).tag(m) }
+                }
+                Text("The default for every shared space. A space can have its own instead, from its settings.")
+                    .font(.caption).foregroundStyle(Theme.muted)
                 if shared.isEmpty {
                     Text("No shared spaces yet. Their messages and replies notify you here once you have some.").foregroundStyle(Theme.muted)
                 } else {
                     ForEach(shared) { vault in
-                        let desc = (vault.notify ?? VaultNotify()).describe()
+                        let prefix = vault.notify?.mode != nil ? "Its own: " : "Default: "
+                        let desc = prefix + (vault.notify ?? VaultNotify()).describe(defaultMode: model.notifyDefault)
                         OpenRow(title: vault.name, icon: "bubble.left", detail: desc) { openVaultId = vault.id }
                     }
                 }
@@ -296,10 +305,14 @@ private struct SettingsAppearancePage: View {
 // MARK: - Writing
 
 private struct SettingsWritingPage: View {
+    @Environment(AppModel.self) private var model
     @AppStorage("copyStyle") private var copyStyle = "rich"
     @AppStorage(PasteStyle.key) private var pasteStyle = PasteStyle.rich
+    @State private var openVaultId: String?
 
     var body: some View {
+        let prefs = DisplayPrefs.shared
+        let own = model.vaults.filter { prefs.placeChoices[$0.id] != nil }
         Form {
             Section {
                 Picker("Copy as", selection: $copyStyle) {
@@ -315,9 +328,47 @@ private struct SettingsWritingPage: View {
             } footer: {
                 Text((copyStyle == "markdown" ? "Copied text is Markdown, with **bold**, - lists and [links](…), and copied todos read [ ] Title @date #tag." : copyStyle == "plain" ? "Copied text is just the words: lists keep their markers, links show their addresses." : "Copied text keeps its bold, lists and links in apps like Mail, Notes and Docs, and is plain words where only text goes.") + " Entries pasted back into the journal come back whole either way. " + pasteStyle.note + " Code blocks always take text as it is.")
             }
+            Section {
+                Picker("Add location to new entries", selection: Binding(
+                    get: { prefs.addPlace },
+                    set: { next in
+                        if next == "on" {
+                            Task {
+                                do {
+                                    _ = try await LocationFetcher.shared.fetch()
+                                    prefs.addPlace = "on"
+                                } catch LocationFetcher.FetchError.denied {
+                                    model.say("Location access is turned off. Allow it in Settings.")
+                                } catch {
+                                    prefs.addPlace = "on"
+                                }
+                            }
+                        } else {
+                            prefs.addPlace = "off"
+                        }
+                    }
+                )) {
+                    Text("Off").tag("off")
+                    Text("On").tag("on")
+                }
+                if !own.isEmpty {
+                    ForEach(own) { v in
+                        OpenRow(title: v.name, icon: "location", detail: prefs.placeChoices[v.id] == "on" ? "On (this space's own)" : "Off (this space's own)") {
+                            openVaultId = v.id
+                        }
+                    }
+                }
+            } header: {
+                Text("Location")
+            } footer: {
+                Text(prefs.addPlace == "on"
+                    ? "Each entry written on this device gets where it was written, shown under it and in the open entry, where it can be taken off. Everyone in a shared space sees it; an encrypted space keeps it encrypted."
+                    : "Entries get a place only when you add one from + in the writing box. On, each entry written on this device gets where it was written.")
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Writing")
+        .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
 }
 
@@ -327,6 +378,7 @@ private struct SettingsPrivacyPage: View {
     @Environment(AppModel.self) private var model
     @State private var apps: [ConnectedApp]?
     @State private var defaultAiAccess: Vault.AIAccess?
+    @State private var settingsAllowed: Bool?
     @State private var savingAiDefault = false
     @State private var aiVaultFilter = ""
     @State private var openHidden = false
@@ -366,6 +418,13 @@ private struct SettingsPrivacyPage: View {
                 }
                 .disabled(savingAiDefault)
                 Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
+                    .font(.caption).foregroundStyle(Theme.muted)
+                Toggle("Let AI apps change settings", isOn: Binding(
+                    get: { settingsAllowed == true },
+                    set: { on in Task { await toggleAiSettings(on) } }
+                ))
+                .disabled(settingsAllowed == nil)
+                Text("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.")
                     .font(.caption).foregroundStyle(Theme.muted)
                 if ownedConfigurable.count > 6 {
                     TextField("Filter spaces…", text: $aiVaultFilter)
@@ -440,7 +499,19 @@ private struct SettingsPrivacyPage: View {
         if let info = try? await model.api.aiAppsInfo() {
             apps = info.apps
             defaultAiAccess = info.default_access ?? .off
+            settingsAllowed = info.settings == true
             try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
+        }
+    }
+
+    private func toggleAiSettings(_ on: Bool) async {
+        settingsAllowed = on
+        do {
+            try await model.api.setAiSettingsAllowed(on)
+            model.say(on ? "AI apps may change settings" : "AI apps may no longer change settings")
+        } catch {
+            settingsAllowed = !on
+            model.say("Connect to the internet to change this.")
         }
     }
 

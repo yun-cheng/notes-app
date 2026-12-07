@@ -498,6 +498,7 @@ extension ServerAPI {
     public struct AiAppsInfo: Decodable, Sendable {
         public let apps: [ConnectedApp]
         public let default_access: Vault.AIAccess?
+        public let settings: Bool?
     }
 
     public struct AiSettingsUpdate: Decodable, Sendable {
@@ -516,6 +517,18 @@ extension ServerAPI {
     public func setAiDefaultAccess(_ access: Vault.AIAccess) async throws -> AiSettingsUpdate {
         struct Body: Encodable { let default_access: Vault.AIAccess }
         return try await json(AiSettingsUpdate.self, "/ai/settings", method: "PATCH", body: Body(default_access: access))
+    }
+
+    public func setAiSettingsAllowed(_ settings: Bool) async throws {
+        struct Body: Encodable { let settings: Bool }
+        let (_, status) = try await send("/ai/settings", method: "PATCH", body: Body(settings: settings))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
+    public func updateNotifyDefault(_ mode: NotifyMode) async throws {
+        struct Body: Encodable { let mode: NotifyMode }
+        let (_, status) = try await send("/notify-default", method: "PUT", body: Body(mode: mode))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
     }
 
     public func disconnectAiApp(_ id: String) async throws {

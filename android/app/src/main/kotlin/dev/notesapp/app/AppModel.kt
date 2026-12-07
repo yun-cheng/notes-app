@@ -161,6 +161,7 @@ class AppModel(private val context: Context, val site: String) {
     var accounts by mutableStateOf<List<Account>>(emptyList()); private set
     var vaults by mutableStateOf<List<Vault>>(emptyList()); private set
     var chatFolders by mutableStateOf<List<dev.notesapp.core.ChatFolder>>(emptyList()); private set
+    var notifyDefault by mutableStateOf("all"); private set
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
 
     fun saveChatFolders(folders: List<dev.notesapp.core.ChatFolder>) {
@@ -170,6 +171,22 @@ class AppModel(private val context: Context, val site: String) {
                 sync?.schedule(scope, 0)
             } catch (_: Exception) {
                 say("Couldn't save folders.")
+            }
+        }
+    }
+
+    /** Updates this account's default notification mode for shared spaces. */
+    fun saveNotifyDefault(mode: String) {
+        val was = notifyDefault
+        notifyDefault = mode
+        scope.launch {
+            runCatching { repo.putNotifyDefault(mode) }
+            try {
+                api.updateNotifyDefault(mode)
+            } catch (_: Exception) {
+                notifyDefault = was
+                runCatching { repo.putNotifyDefault(was) }
+                say("Connect to the internet to change the default.")
             }
         }
     }
@@ -603,11 +620,13 @@ class AppModel(private val context: Context, val site: String) {
         for (s in repo.vaultShares()) into.getOrPut(s.card_id) { mutableListOf() }.add(s.vault_id)
         val counts = repo.commentCounts()
         val folders = repo.chatFolders()
+        val notifyDef = repo.notifyDefault()
         val waiting = repo.unsyncedIds()
         if (run != refreshes) return
         today = DateKey.today()
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
         chatFolders = folders
+        notifyDefault = notifyDef
         ensureQuickNotes()
         shared = sharedNow
         sharedInto = into
@@ -703,7 +722,7 @@ class AppModel(private val context: Context, val site: String) {
             val vault = vaultById[vaultId] ?: continue
             if (items.isEmpty()) continue
             val anyReply = items.any { it.isReplyToMe }
-            val allowed = vault.notify?.shouldNotify(isReplyToMe = anyReply, lastNotifiedAt = lastChatNotifiedAt[vaultId], nowMs = nowMs) ?: true
+            val allowed = (vault.notify ?: dev.notesapp.core.VaultNotify()).shouldNotify(isReplyToMe = anyReply, lastNotifiedAt = lastChatNotifiedAt[vaultId], nowMs = nowMs, defaultMode = notifyDefault)
             if (!allowed) continue
             val chosen = items.lastOrNull { it.isReplyToMe } ?: items.last()
             val text = if (items.size > 1) "${items.size} new messages" else chosen.body
@@ -929,9 +948,14 @@ class AppModel(private val context: Context, val site: String) {
             say("View only is on. Turn it off to change anything.")
             return SaveResult.Nothing
         }
-        val stamped = if (opts.author == null && account != null) {
+        var stamped = if (opts.author == null && account != null) {
             opts.copy(author = dev.notesapp.core.CardAuthor(account!!.id, account!!.name, account!!.picture))
         } else opts
+        val targetVaultId = stamped.vaultId ?: quickNotesVault?.id
+        val hasText = entries.any { e -> e.title.isNotBlank() || Doc.plainText(e.content).isNotBlank() }
+        if (stamped.location == null && hasText && Settings.shouldAddPlace(targetVaultId) && hasLocationPermission(context)) {
+            runCatching { readCurrentLocation(context) }.getOrNull()?.let { loc -> stamped = stamped.copy(location = loc) }
+        }
         return try {
             repo.save(entries, stamped, saveContext)
         } catch (e: Exception) {

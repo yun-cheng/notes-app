@@ -84,6 +84,7 @@ public final class SyncEngine {
             }
             try await repo.putCommentCounts(access.comments ?? [])
             if let folders = access.folders { try await repo.putChatFolders(folders) }
+            if let notifyDefault = access.notify_default { try await repo.putNotifyDefault(notifyDefault) }
             try await pull()
             if refused > 0 { next = .error } else { lastSyncedAt = Date() }
         } catch APIError.offline {

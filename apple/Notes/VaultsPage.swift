@@ -384,24 +384,25 @@ struct VaultDetail: View {
             let owner = vault.isOwner
             let admin = vault.isAdmin
             Form {
-                if admin {
-                    Section("Name") {
-                        HStack {
-                            TextField("Space name", text: $name)
-                            Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
-                                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
+                if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0) {
+                    Section("This space") {
+                        if admin {
+                            HStack {
+                                TextField("Space name", text: $name)
+                                Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
+                                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
+                            }
                         }
+                        if (vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true {
+                            roomControls(vault)
+                        }
+                        archiveDoneRows(vault)
                     }
                 }
-                Section(owner ? "Lock" : "Your lock") { lock(vault) }
-                if !vault.isWithheld && ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) {
-                    roomControls(vault)
-                }
-                if !vault.isWithheld {
-                    archiveDoneSection(vault)
-                }
-                if owner && !vault.isEncrypted {
-                    Section {
+                VaultPeopleSection(vault: vault)
+                Section("Privacy") {
+                    lock(vault)
+                    if owner && !vault.isEncrypted {
                         if vault.isPrivate {
                             Picker("AI access", selection: Binding(
                                 get: { vault.ai_access },
@@ -411,6 +412,8 @@ struct VaultDetail: View {
                                 Text("Read").tag(Vault.AIAccess.read)
                                 Text("Read and write").tag(Vault.AIAccess.write)
                             }
+                            Text("Private spaces default to off and don't follow your account default.")
+                                .font(.caption).foregroundStyle(Theme.muted)
                         } else {
                             let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
                             Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
@@ -420,18 +423,16 @@ struct VaultDetail: View {
                                 Text("Read and write").tag(Vault.AIAccessSetting.write)
                             }
                         }
-                    } header: {
-                        Text("AI apps")
-                    } footer: {
-                        if vault.isPrivate {
-                            Text("Private spaces default to off and don't follow your account default.")
-                        }
                     }
                 }
-                if !vault.isWithheld && (vault.members ?? 1) > 1 {
-                    VaultNotifySection(vault: vault)
+                if !vault.isWithheld {
+                    Section("Just for you") {
+                        if (vault.members ?? 1) > 1 {
+                            VaultNotifyRows(vault: vault)
+                        }
+                        placeChoiceRow(vault)
+                    }
                 }
-                VaultPeopleSection(vault: vault)
                 if let busy { Section { HStack { ProgressView(); Text(busy) } } }
             }
             .formStyle(.grouped)
@@ -461,44 +462,42 @@ struct VaultDetail: View {
     private func roomControls(_ vault: Vault) -> some View {
         let chat = vault.chat ?? Vault.ChatSettings()
         if vault.isAdmin {
-            Section("Admin settings") {
-                HStack {
-                    TextField("Room description or topic…", text: $roomDescription)
-                    Button("Save") {
-                        var next = chat
-                        let trimmed = roomDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                        next.description = trimmed.isEmpty ? nil : String(trimmed.prefix(280))
-                        change(vault, VaultChanges(chat: .some(next.normalized)), done: "Room description updated")
-                    }
-                    .disabled(roomDescription.trimmingCharacters(in: .whitespacesAndNewlines) == (chat.description ?? ""))
+            HStack {
+                TextField("Room description or topic…", text: $roomDescription)
+                Button("Save") {
+                    var next = chat
+                    let trimmed = roomDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                    next.description = trimmed.isEmpty ? nil : String(trimmed.prefix(280))
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: "Room description updated")
                 }
-                Toggle("Only admins can post (broadcast mode)", isOn: Binding(
-                    get: { chat.onlyAdminsPost == true },
-                    set: { on in
-                        var next = chat
-                        next.onlyAdminsPost = on ? true : nil
-                        change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can post" : "Editors can post again")
-                    }
-                ))
-                Toggle("Only admins can pin messages", isOn: Binding(
-                    get: { chat.onlyAdminsPin == true },
-                    set: { on in
-                        var next = chat
-                        next.onlyAdminsPin = on ? true : nil
-                        change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can pin" : "Editors can pin")
-                    }
-                ))
-                Picker("Slow mode (non-admins)", selection: Binding(
-                    get: { chat.slowModeSeconds ?? 0 },
-                    set: { sec in
-                        var next = chat
-                        next.slowModeSeconds = sec > 0 ? sec : nil
-                        change(vault, VaultChanges(chat: .some(next.normalized)), done: sec > 0 ? "Slow mode updated" : "Slow mode off")
-                    }
-                )) {
-                    ForEach(Vault.ChatSettings.slowModeOptions, id: \.seconds) { opt in
-                        Text(opt.label).tag(opt.seconds)
-                    }
+                .disabled(roomDescription.trimmingCharacters(in: .whitespacesAndNewlines) == (chat.description ?? ""))
+            }
+            Toggle("Only admins can post (broadcast mode)", isOn: Binding(
+                get: { chat.onlyAdminsPost == true },
+                set: { on in
+                    var next = chat
+                    next.onlyAdminsPost = on ? true : nil
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can post" : "Editors can post again")
+                }
+            ))
+            Toggle("Only admins can pin messages", isOn: Binding(
+                get: { chat.onlyAdminsPin == true },
+                set: { on in
+                    var next = chat
+                    next.onlyAdminsPin = on ? true : nil
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: on ? "Only admins can pin" : "Editors can pin")
+                }
+            ))
+            Picker("Slow mode (non-admins)", selection: Binding(
+                get: { chat.slowModeSeconds ?? 0 },
+                set: { sec in
+                    var next = chat
+                    next.slowModeSeconds = sec > 0 ? sec : nil
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: sec > 0 ? "Slow mode updated" : "Slow mode off")
+                }
+            )) {
+                ForEach(Vault.ChatSettings.slowModeOptions, id: \.seconds) { opt in
+                    Text(opt.label).tag(opt.seconds)
                 }
             }
         } else {
@@ -507,49 +506,70 @@ struct VaultDetail: View {
                 chat.onlyAdminsPin == true ? "Only admins can pin" : nil,
                 (chat.slowModeSeconds ?? 0) > 0 ? "Slow mode: \(chat.slowModeSeconds!)s" : nil,
             ].compactMap { $0 }
-            if chat.description != nil || !rules.isEmpty {
-                Section("About this space") {
-                    if let desc = chat.description { Text(desc).foregroundStyle(Theme.muted) }
-                    if !rules.isEmpty { Text(rules.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted) }
-                }
-            }
+            if let desc = chat.description { Text(desc).foregroundStyle(Theme.muted) }
+            if !rules.isEmpty { Text(rules.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.muted) }
         }
     }
 
     @ViewBuilder
-    private func archiveDoneSection(_ vault: Vault) -> some View {
+    private func archiveDoneRows(_ vault: Vault) -> some View {
         let chat = vault.chat ?? Vault.ChatSettings()
         let days = chat.archiveDoneDays ?? 0
         if vault.isAdmin {
-            Section {
-                Picker("Archive done todos", selection: Binding(
-                    get: { days },
-                    set: { nextDays in
-                        var next = chat
-                        next.archiveDoneDays = nextDays > 0 ? nextDays : nil
-                        let label = Vault.ChatSettings.archiveDoneLabel(nextDays).lowercased()
-                        change(vault, VaultChanges(chat: .some(next.normalized)), done: nextDays > 0 ? "Done todos archived \(label)" : "Done todos stay where they are")
-                    }
-                )) {
-                    ForEach(Vault.ChatSettings.archiveDoneOptions, id: \.days) { opt in
-                        Text(opt.label).tag(opt.days)
-                    }
-                    if !Vault.ChatSettings.archiveDoneOptions.contains(where: { $0.days == days }) {
-                        Text("After \(days) days").tag(days)
-                    }
+            Picker("Archive done todos", selection: Binding(
+                get: { days },
+                set: { nextDays in
+                    var next = chat
+                    next.archiveDoneDays = nextDays > 0 ? nextDays : nil
+                    let label = Vault.ChatSettings.archiveDoneLabel(nextDays).lowercased()
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: nextDays > 0 ? "Done todos archived \(label)" : "Done todos stay where they are")
                 }
-            } header: {
-                Text("Todos")
-            } footer: {
-                Text("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+            )) {
+                ForEach(Vault.ChatSettings.archiveDoneOptions, id: \.days) { opt in
+                    Text(opt.label).tag(opt.days)
+                }
+                if !Vault.ChatSettings.archiveDoneOptions.contains(where: { $0.days == days }) {
+                    Text("After \(days) days").tag(days)
+                }
             }
+            Text("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+                .font(.caption).foregroundStyle(Theme.muted)
         } else if days > 0 {
-            Section("Todos") {
-                Text("Done todos left unchanged move to the Archive \(Vault.ChatSettings.archiveDoneLabel(days).lowercased()).")
-                    .font(.callout)
-                    .foregroundStyle(Theme.muted)
-            }
+            Text("Done todos left unchanged move to the Archive \(Vault.ChatSettings.archiveDoneLabel(days).lowercased()).")
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
         }
+    }
+
+    @ViewBuilder
+    private func placeChoiceRow(_ vault: Vault) -> some View {
+        let prefs = DisplayPrefs.shared
+        let defaultWord = prefs.addPlace == "on" ? "On" : "Off"
+        Picker("Add location to new entries", selection: Binding(
+            get: { prefs.placeChoices[vault.id] ?? "default" },
+            set: { next in
+                if next == "on" {
+                    Task {
+                        do {
+                            _ = try await LocationFetcher.shared.fetch()
+                            prefs.setPlaceChoice(vault.id, "on")
+                        } catch LocationFetcher.FetchError.denied {
+                            model.say("Location access is turned off. Allow it in Settings.")
+                        } catch {
+                            prefs.setPlaceChoice(vault.id, "on")
+                        }
+                    }
+                } else {
+                    prefs.setPlaceChoice(vault.id, next == "off" ? "off" : nil)
+                }
+            }
+        )) {
+            Text("Default (\(defaultWord))").tag("default")
+            Text("On").tag("on")
+            Text("Off").tag("off")
+        }
+        Text("Whether entries you write in this space on this device get where they were written.")
+            .font(.caption).foregroundStyle(Theme.muted)
     }
 
     @ViewBuilder

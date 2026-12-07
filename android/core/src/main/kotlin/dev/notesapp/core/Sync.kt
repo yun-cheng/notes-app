@@ -87,6 +87,7 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                 if (repo.applyAccess(vaults.await(), access.cards, access.vaults ?: emptyList())) repo.setCursor(0)
                 repo.putCommentCounts(access.comments ?: emptyList())
                 access.folders?.let { repo.putChatFolders(it) }
+                access.notify_default?.let { repo.putNotifyDefault(it) }
             }
             pull()
             if (refused > 0) next = State.error else synced = System.currentTimeMillis()

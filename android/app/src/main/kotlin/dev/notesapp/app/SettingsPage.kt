@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
@@ -131,7 +132,7 @@ fun SettingsPage(
                 FormDivider()
                 OpenRow("Appearance", Icons.Outlined.Image, "Theme, text size, previews, calendar") { route = SettingsRoute.Appearance }
                 FormDivider()
-                OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as") { route = SettingsRoute.Writing }
+                OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as, location") { route = SettingsRoute.Writing }
                 FormDivider()
                 OpenRow("Privacy and security", Icons.Outlined.Lock, "When private spaces lock, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
                 FormDivider()
@@ -297,13 +298,22 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
                 })
             }
-            FormSection("Shared spaces", "Configure mute, throttle, and quiet hours per shared space.") {
+            FormSection("Shared spaces", "The default for every shared space. A space can have its own instead, from its settings.") {
+                val notifyModes = listOf("all" to "All messages", "replies" to "Replies to me", "off" to "Off")
+                ChoiceRow("Notify me of", notifyModes.firstOrNull { it.first == model.notifyDefault }?.second ?: "All messages") { close ->
+                    for ((k, l) in notifyModes) MenuCheck(l, model.notifyDefault == k) {
+                        close()
+                        model.saveNotifyDefault(k)
+                    }
+                }
+                FormDivider()
                 if (shared.isEmpty()) {
                     FormText("No shared spaces yet. Their messages and replies notify you here once you have some.")
                 } else {
                     shared.forEachIndexed { idx, v ->
                         if (idx > 0) FormDivider()
-                        val desc = (v.notify ?: VaultNotify()).describe()
+                        val prefix = if (v.notify?.mode != null) "Its own: " else "Default: "
+                        val desc = prefix + (v.notify ?: VaultNotify()).describe(defaultMode = model.notifyDefault)
                         OpenRow(v.name, Icons.Outlined.ChatBubbleOutline, desc) { openVaultId = v.id }
                     }
                 }
@@ -347,6 +357,25 @@ private fun SettingsAppearancePage(back: () -> Unit) {
 
 @Composable
 private fun SettingsWritingPage(back: () -> Unit) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var openVaultId by remember { mutableStateOf<String?>(null) }
+    val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true || granted[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+            Settings.addPlaceAs("on")
+        } else {
+            model.say("Location access is turned off. Allow it in Android's settings.")
+        }
+    }
+
+    openVaultId?.let { vid ->
+        val close = { openVaultId = null }
+        BackHandler(onBack = close)
+        VaultDetail(vid, close)
+        return
+    }
+
+    val own = model.vaults.filter { Settings.placeChoices[it.id] != null }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Writing", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
@@ -361,6 +390,30 @@ private fun SettingsWritingPage(back: () -> Unit) {
                 ChoiceRow("Copy as", styles[Settings.copyStyle] ?: "Rich text") { close -> for ((k, l) in styles) MenuCheck(l, Settings.copyStyle == k) { Settings.copyAs(k); close() } }
                 ChoiceRow("Paste as", pasteChoice.label) { close -> for (p in PasteStyle.entries) MenuCheck(p.label, Settings.pasteStyle == p.key) { Settings.pasteAs(p.key); close() } }
             }
+            val locNote = if (Settings.addPlace == "on") {
+                "Each entry written on this device gets where it was written, shown under it and in the open entry, where it can be taken off. Everyone in a shared space sees it; an encrypted space keeps it encrypted."
+            } else {
+                "Entries get a place only when you add one from + in the writing box. On, each entry written on this device gets where it was written."
+            }
+            FormSection("Location", locNote) {
+                val opts = listOf("off" to "Off", "on" to "On")
+                ChoiceRow("Add location to new entries", if (Settings.addPlace == "on") "On" else "Off") { close ->
+                    for ((k, l) in opts) MenuCheck(l, Settings.addPlace == k) {
+                        close()
+                        if (k == "on" && !hasLocationPermission(context)) {
+                            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        } else {
+                            Settings.addPlaceAs(k)
+                        }
+                    }
+                }
+                for (v in own) {
+                    FormDivider()
+                    OpenRow(v.name, Icons.Outlined.LocationOn, if (Settings.placeChoices[v.id] == "on") "On (this space's own)" else "Off (this space's own)") {
+                        openVaultId = v.id
+                    }
+                }
+            }
         }
     }
 }
@@ -371,6 +424,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
     var defaultAiAccess by remember { mutableStateOf<String?>(null) }
+    var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
     var savingAiDefault by remember { mutableStateOf(false) }
     var aiVaultFilter by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
@@ -384,6 +438,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
             val info = model.api.aiAppsInfo()
             apps = info.apps
             defaultAiAccess = info.default_access ?: "off"
+            settingsAllowed = info.settings == true
             model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
         }
     }
@@ -438,6 +493,21 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     }
                 }
                 FormText("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Private spaces default to off; end-to-end encrypted spaces are always off.")
+                FormDivider()
+                SwitchRow("Let AI apps change settings", settingsAllowed == true) { on ->
+                    if (settingsAllowed == null) return@SwitchRow
+                    settingsAllowed = on
+                    model.scope.launch {
+                        try {
+                            model.api.setAiSettingsAllowed(on)
+                            model.say(if (on) "AI apps may change settings" else "AI apps may no longer change settings")
+                        } catch (_: Exception) {
+                            settingsAllowed = !on
+                            model.say("Connect to the internet to change this.")
+                        }
+                    }
+                }
+                FormText("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.")
                 if (ownedConfigurable.size > 6) FormField(aiVaultFilter, { aiVaultFilter = it }, "Filter spaces…")
                 val q = aiVaultFilter.trim().lowercase()
                 val shownVaults = if (q.isEmpty()) ownedConfigurable else ownedConfigurable.filter { it.name.lowercase().contains(q) }

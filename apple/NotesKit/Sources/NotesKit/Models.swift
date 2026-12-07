@@ -239,12 +239,14 @@ public struct SharedResponse: Codable, Sendable {
     public var vaults: [VaultShare]?
     public var comments: [CommentCount]?
     public var folders: [ChatFolder]?
+    public var notify_default: NotifyMode?
 
-    public init(cards: [SharedCard], vaults: [VaultShare]? = nil, comments: [CommentCount]? = nil, folders: [ChatFolder]? = nil) {
+    public init(cards: [SharedCard], vaults: [VaultShare]? = nil, comments: [CommentCount]? = nil, folders: [ChatFolder]? = nil, notify_default: NotifyMode? = nil) {
         self.cards = cards
         self.vaults = vaults
         self.comments = comments
         self.folders = folders
+        self.notify_default = notify_default
     }
 }
 

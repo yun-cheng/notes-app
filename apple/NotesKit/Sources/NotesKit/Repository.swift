@@ -512,6 +512,18 @@ public actor Repository {
         }
     }
 
+    /// The account's default notification mode for shared spaces.
+    public func notifyDefault() throws -> NotifyMode {
+        try store.getMeta("notifyDefault", as: NotifyMode.self) ?? .all
+    }
+
+    public func putNotifyDefault(_ mode: NotifyMode) throws {
+        if (try store.getMeta("notifyDefault", as: NotifyMode.self) ?? .all) != mode {
+            try store.setMeta("notifyDefault", mode)
+            changeHandler?()
+        }
+    }
+
     /// Removes a flushed vault op, keeping any newer edits made while it was in flight.
     public func finishVaultOp(_ sent: PendingVaultOp) throws {
         let ops = try pendingVaultOps()

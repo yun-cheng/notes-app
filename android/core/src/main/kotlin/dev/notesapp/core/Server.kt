@@ -105,7 +105,7 @@ object UrlConnectionTransport : Transport {
 
 @Serializable data class Pairing(val pair: String, val code: String)
 
-@Serializable data class AiAppsInfo(val apps: List<ConnectedApp>, val default_access: String? = null)
+@Serializable data class AiAppsInfo(val apps: List<ConnectedApp>, val default_access: String? = null, val settings: Boolean? = null)
 @Serializable data class AiSettingsUpdate(val default_access: String, val vaults: List<Vault>)
 
 /**
@@ -510,6 +510,8 @@ class ServerApi(
     suspend fun aiAppsInfo() = json(AiAppsInfo.serializer(), "/ai/apps")
     suspend fun aiApps() = aiAppsInfo().apps
     suspend fun setAiDefaultAccess(access: String) = json(AiSettingsUpdate.serializer(), "/ai/settings", "PATCH", jobj("default_access" to j(access)))
+    suspend fun setAiSettingsAllowed(settings: Boolean) { ok(send("/ai/settings", "PATCH", jobj("settings" to j(settings)))) }
+    suspend fun updateNotifyDefault(mode: String) { ok(send("/notify-default", "PUT", jobj("mode" to j(mode)))) }
     suspend fun disconnectAiApp(id: String) { ok(send("/ai/apps/" + part(id), "DELETE")) }
     /** The address AI apps connect to. */
     val mcpUrl get() = site.trimEnd('/') + "/api/mcp"

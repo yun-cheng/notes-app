@@ -99,6 +99,18 @@ final class DisplayPrefs {
     var sidebarHidden: Bool {
         didSet { UserDefaults.standard.set(sidebarHidden, forKey: "sidebarHidden") }
     }
+    /// Default for automatically attaching location to new entries on this device (`"off"` or `"on"`).
+    var addPlace: String {
+        didSet { UserDefaults.standard.set(addPlace, forKey: "addPlace") }
+    }
+    /// Per-space overrides for auto-location (`vaultId -> "on" | "off"`).
+    var placeChoices: [String: String] {
+        didSet {
+            if let data = try? JSONEncoder().encode(placeChoices) {
+                UserDefaults.standard.set(data, forKey: "placeChoices")
+            }
+        }
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -107,6 +119,23 @@ final class DisplayPrefs {
         weekStart = d.string(forKey: "weekStart") ?? "auto"
         lockAfter = d.string(forKey: "lockAfter") ?? "5"
         sidebarHidden = d.bool(forKey: "sidebarHidden")
+        addPlace = d.string(forKey: "addPlace") ?? "off"
+        if let data = d.data(forKey: "placeChoices"), let map = try? JSONDecoder().decode([String: String].self, from: data) {
+            placeChoices = map
+        } else {
+            placeChoices = [:]
+        }
+    }
+
+    func setPlaceChoice(_ vaultId: String, _ choice: String?) {
+        var next = placeChoices
+        if choice == "on" || choice == "off" { next[vaultId] = choice } else { next.removeValue(forKey: vaultId) }
+        placeChoices = next
+    }
+
+    func shouldAddPlace(forVault vaultId: String?) -> Bool {
+        if let vaultId, let own = placeChoices[vaultId] { return own == "on" }
+        return addPlace == "on"
     }
 
     var colorScheme: ColorScheme? {

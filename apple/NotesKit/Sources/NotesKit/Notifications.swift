@@ -71,7 +71,8 @@ public struct VaultNotify: Codable, Sendable, Hashable {
     public var timeZone: String?
 
     public init(mode: NotifyMode? = nil, throttleSeconds: Int? = nil, mutedUntil: Int64? = nil, quiet: QuietSchedule? = nil, timeZone: String? = nil) {
-        self.mode = mode == .all ? nil : mode
+        // Keep explicit `.all` too: nil means follow the account's `notify_default`.
+        self.mode = mode
         self.throttleSeconds = (throttleSeconds ?? 0) > 0 ? throttleSeconds : nil
         self.mutedUntil = (mutedUntil ?? 0) > 0 ? mutedUntil : nil
         self.quiet = quiet
@@ -96,7 +97,11 @@ public struct VaultNotify: Codable, Sendable, Hashable {
     ]
 
     public var isDefault: Bool {
-        (mode == nil || mode == .all) && (throttleSeconds ?? 0) == 0 && (mutedUntil ?? 0) == 0 && quiet == nil
+        mode == nil && (throttleSeconds ?? 0) == 0 && (mutedUntil ?? 0) == 0 && quiet == nil
+    }
+
+    public func effectiveMode(_ fallback: NotifyMode = .all) -> NotifyMode {
+        mode ?? fallback
     }
 
     public var normalized: VaultNotify? {
@@ -108,17 +113,18 @@ public struct VaultNotify: Codable, Sendable, Hashable {
         timeZone.flatMap(TimeZone.init(identifier:)) ?? fallback
     }
 
-    public func isMuted(at now: Date = Date(), timeZone fallback: TimeZone = .current) -> Bool {
-        if mode == .off { return true }
+    public func isMuted(at now: Date = Date(), timeZone fallback: TimeZone = .current, defaultMode: NotifyMode = .all) -> Bool {
+        if effectiveMode(defaultMode) == .off { return true }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         if let until = mutedUntil, until > nowMs { return true }
         if let quiet, quiet.isQuiet(at: now, timeZone: resolvedTimeZone(fallback)) { return true }
         return false
     }
 
-    public func shouldNotify(isReplyToMe: Bool, lastNotifiedAt: Int64?, at now: Date = Date(), timeZone fallback: TimeZone = .current) -> Bool {
-        if mode == .replies && !isReplyToMe { return false }
-        if isMuted(at: now, timeZone: fallback) { return false }
+    public func shouldNotify(isReplyToMe: Bool, lastNotifiedAt: Int64?, at now: Date = Date(), timeZone fallback: TimeZone = .current, defaultMode: NotifyMode = .all) -> Bool {
+        let resolved = effectiveMode(defaultMode)
+        if resolved == .replies && !isReplyToMe { return false }
+        if isMuted(at: now, timeZone: fallback, defaultMode: defaultMode) { return false }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         if let throttle = throttleSeconds, throttle > 0, let last = lastNotifiedAt, nowMs - last < Int64(throttle) * 1000 {
             return false
@@ -126,8 +132,9 @@ public struct VaultNotify: Codable, Sendable, Hashable {
         return true
     }
 
-    public func describe(at now: Date = Date(), timeZone fallback: TimeZone = .current) -> String {
-        if mode == .off { return "Off" }
+    public func describe(at now: Date = Date(), timeZone fallback: TimeZone = .current, defaultMode: NotifyMode = .all) -> String {
+        let resolved = effectiveMode(defaultMode)
+        if resolved == .off { return "Off" }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         if let until = mutedUntil, until > nowMs {
             let target = Date(timeIntervalSince1970: Double(until) / 1000)
@@ -137,7 +144,7 @@ public struct VaultNotify: Codable, Sendable, Hashable {
                 : target.formatted(.dateTime.month(.abbreviated).day().hour().minute())
             return "Muted until \(formatted)"
         }
-        var parts = [(mode ?? .all).label]
+        var parts = [resolved.label]
         if let sec = throttleSeconds, sec > 0 {
             let span = sec >= 3600 ? "\(sec / 3600)h" : sec >= 60 ? "\(sec / 60)m" : "\(sec)s"
             parts.append("every \(span)")

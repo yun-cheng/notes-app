@@ -20,6 +20,10 @@ object Settings {
         textSize = prefs?.getString("textSize", null) ?: "default"
         weekStart = prefs?.getString("weekStart", null) ?: "auto"
         lockAfter = prefs?.getString("lockAfter", null) ?: "5"
+        addPlace = prefs?.getString("addPlace", null) ?: "off"
+        placeChoices = prefs?.getString("placeChoices", null)?.let { raw ->
+            runCatching { dev.notesapp.core.json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        } ?: emptyMap()
         voiceVolume = prefs?.getFloat("voiceVolume", 1f) ?: 1f
         voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
         folded = prefs?.getStringSet("sidebarFolded", null)?.toSet() ?: emptySet()
@@ -100,6 +104,26 @@ object Settings {
     /** `1`, `5`, `15` minutes or `leave` (only on leaving the app). */
     var lockAfter by mutableStateOf("5")
         private set
+    /** Default for auto-attaching location to new entries on this device (`off` or `on`). */
+    var addPlace by mutableStateOf("off")
+        private set
+    /** Per-space overrides for auto-location (`vaultId -> "on" | "off"`). */
+    var placeChoices by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    fun addPlaceAs(v: String) { addPlace = v; save("addPlace", v) }
+
+    fun setPlaceChoice(vaultId: String, choice: String?) {
+        val next = placeChoices.toMutableMap()
+        if (choice == "on" || choice == "off") next[vaultId] = choice else next.remove(vaultId)
+        placeChoices = next
+        save("placeChoices", dev.notesapp.core.json.encodeToString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<String>()), next))
+    }
+
+    fun shouldAddPlace(vaultId: String?): Boolean {
+        if (vaultId != null) placeChoices[vaultId]?.let { return it == "on" }
+        return addPlace == "on"
+    }
 
     /** The volume all voice messages play at, 0 to 1, and whether they're muted, as the web keeps them. */
     var voiceVolume by mutableStateOf(1f)

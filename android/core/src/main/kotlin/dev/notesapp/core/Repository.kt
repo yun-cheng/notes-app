@@ -460,6 +460,16 @@ class Repository(
     /** The cards changed here that the server doesn't have yet, which their bubbles mark with a clock. */
     suspend fun unsyncedIds(): Set<String> = locked { store.listDirty().map { it.id }.toSet() }
 
+    /** Account-wide default notification mode for shared spaces. */
+    suspend fun notifyDefault(): String = locked { store.getMeta("notifyDefault") ?: "all" }
+
+    suspend fun putNotifyDefault(mode: String) = locked {
+        if ((store.getMeta("notifyDefault") ?: "all") != mode) {
+            store.setMeta("notifyDefault", mode)
+            onChange?.invoke()
+        }
+    }
+
     private fun <T> meta(key: String, ser: kotlinx.serialization.KSerializer<T>): T? = store.getMeta(key)?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
     private fun <T> setMeta(key: String, ser: kotlinx.serialization.KSerializer<T>, value: T?) = store.setMeta(key, value?.let { json.encodeToString(ser, it) })
 

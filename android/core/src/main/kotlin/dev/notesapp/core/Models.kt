@@ -169,6 +169,7 @@ data class SharedResponse(
     val vaults: List<VaultShare>? = null,
     val comments: List<CommentCount>? = null,
     val folders: List<ChatFolder>? = null,
+    val notify_default: String? = null,
 )
 
 @Serializable

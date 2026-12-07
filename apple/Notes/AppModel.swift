@@ -111,6 +111,8 @@ final class AppModel {
     private(set) var commentCounts: [String: Int] = [:]
     /// Custom chat folders grouping vaults, synced offline-first.
     private(set) var chatFolders: [ChatFolder] = []
+    /// Account-wide default notification mode for shared spaces, synced from `/shared`.
+    private(set) var notifyDefault: NotifyMode = .all
 
     /// The folder picked above the list of spaces, kept on this device, as the web's: besides narrowing the list, it
     /// keeps the views across spaces (Today, a tag, the calendar, Photos, Search) to its spaces.
@@ -149,6 +151,20 @@ final class AppModel {
             } catch {
                 say("Couldn't save folders.")
             }
+        }
+    }
+
+    /// Updates this account's default notification mode for shared spaces, optimistically locally and on the server.
+    func setNotifyDefault(_ mode: NotifyMode) async {
+        let was = notifyDefault
+        notifyDefault = mode
+        try? await repo.putNotifyDefault(mode)
+        do {
+            try await api.updateNotifyDefault(mode)
+        } catch {
+            notifyDefault = was
+            try? await repo.putNotifyDefault(was)
+            say("Connect to the internet to change the default.")
         }
     }
 
@@ -580,6 +596,7 @@ final class AppModel {
         for share in (try? await repo.vaultShares()) ?? [] { into[share.card_id, default: []].append(share.vault_id) }
         let counts = (try? await repo.commentCounts()) ?? [:]
         let folders = (try? await repo.chatFolders()) ?? []
+        let notifyDef = (try? await repo.notifyDefault()) ?? .all
         let waiting = (try? await repo.unsyncedIds()) ?? []
         let sorted = vaults.sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
         // A newer refresh has begun: it sets everything.
@@ -590,6 +607,7 @@ final class AppModel {
         setIfChanged(\.sharedInto, into)
         setIfChanged(\.commentCounts, counts)
         setIfChanged(\.chatFolders, folders)
+        setIfChanged(\.notifyDefault, notifyDef)
         setIfChanged(\.unsynced, waiting)
         ensureQuickNotes()
         let marks = all.map(CardMark.init)
@@ -659,7 +677,7 @@ final class AppModel {
         for (vaultId, items) in byVault {
             guard let vault = vaultById[vaultId], !items.isEmpty else { continue }
             let anyReply = items.contains { $0.isReplyToMe }
-            let allowed = vault.notify?.shouldNotify(isReplyToMe: anyReply, lastNotifiedAt: lastChatNotifiedAt[vaultId], at: now) ?? true
+            let allowed = (vault.notify ?? VaultNotify()).shouldNotify(isReplyToMe: anyReply, lastNotifiedAt: lastChatNotifiedAt[vaultId], at: now, defaultMode: notifyDefault)
             guard allowed else { continue }
             let chosen = items.last(where: { $0.isReplyToMe }) ?? items.last!
             let text = items.count > 1 ? "\(items.count) new messages" : chosen.body
@@ -893,6 +911,14 @@ final class AppModel {
         var stamped = opts
         if stamped.author == nil, let account {
             stamped.author = CardAuthor(id: account.id, name: account.name, picture: account.picture)
+        }
+        let targetVaultId = stamped.vaultId ?? quickNotesVault?.id
+        let hasText = entries.contains { e in
+            !e.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            !Doc.plainText(e.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if stamped.location == nil, hasText, DisplayPrefs.shared.shouldAddPlace(forVault: targetVaultId) {
+            stamped.location = try? await LocationFetcher.shared.fetch()
         }
         do {
             return try await repo.save(entries, stamped, in: context)

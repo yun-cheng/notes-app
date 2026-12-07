@@ -159,134 +159,143 @@ struct RemindersSettings: View {
 
 /// Per-member notification controls for a shared vault (mode, temporary mute, throttle, quiet hours).
 struct VaultNotifySection: View {
+    let vault: Vault
+
+    var body: some View {
+        Section("Notifications") {
+            VaultNotifyRows(vault: vault)
+        }
+    }
+}
+
+/// Notification rows for a shared space, placed inside its "Just for you" section.
+struct VaultNotifyRows: View {
     @Environment(AppModel.self) private var model
     let vault: Vault
 
     private static let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
     private var current: VaultNotify { vault.notify ?? VaultNotify() }
-    private var effectiveMode: NotifyMode { current.mode ?? .all }
+    private var effectiveMode: NotifyMode { current.effectiveMode(model.notifyDefault) }
     private var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     private var tempMuted: Bool { (current.mutedUntil ?? 0) > nowMs }
 
     var body: some View {
-        Section {
-            Picker("Notify for", selection: Binding(
-                get: { effectiveMode },
-                set: { nextMode in
+        Picker("Notifications", selection: Binding(
+            get: { current.mode?.rawValue ?? "default" },
+            set: { nextRaw in
+                var next = current
+                let nextMode = NotifyMode(rawValue: nextRaw)
+                next.mode = nextMode
+                if nextMode == .off { next.mutedUntil = nil }
+                save(next)
+            }
+        )) {
+            Text("Default (\(model.notifyDefault.label))").tag("default")
+            Text("All messages").tag(NotifyMode.all.rawValue)
+            if !vault.isEncrypted {
+                Text("Replies to me").tag(NotifyMode.replies.rawValue)
+            }
+            Text("Off").tag(NotifyMode.off.rawValue)
+        }
+
+        if vault.isEncrypted {
+            Text("End-to-end encrypted spaces notify without revealing message text, so replies-only isn't available.")
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+        }
+
+        if effectiveMode != .off {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Silence temporarily")
+                    Spacer()
+                    if tempMuted, let until = current.mutedUntil {
+                        let target = Date(timeIntervalSince1970: Double(until) / 1000)
+                        Text("Until \(target.formatted(date: Calendar.current.isDateInToday(target) ? .omitted : .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                        Button("Unmute") {
+                            var next = current
+                            next.mutedUntil = nil
+                            save(next, toast: "Notifications unmuted")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(VaultNotify.muteDurations, id: \.label) { item in
+                            Button(item.label) {
+                                var next = current
+                                next.mutedUntil = Int64(Date().timeIntervalSince1970 * 1000) + item.ms
+                                save(next, toast: "Muted for \(item.label)")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+
+            Picker("Throttle", selection: Binding(
+                get: { current.throttleSeconds ?? 0 },
+                set: { sec in
                     var next = current
-                    next.mode = nextMode == .all ? nil : nextMode
-                    if nextMode == .off { next.mutedUntil = nil }
+                    next.throttleSeconds = sec > 0 ? sec : nil
                     save(next)
                 }
             )) {
-                Text("All messages").tag(NotifyMode.all)
-                if !vault.isEncrypted {
-                    Text("Replies to me").tag(NotifyMode.replies)
-                }
-                Text("Off").tag(NotifyMode.off)
-            }
-
-            if vault.isEncrypted {
-                Text("End-to-end encrypted spaces notify without revealing message text, so replies-only isn't available.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-            }
-
-            if effectiveMode != .off {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Silence temporarily")
-                        Spacer()
-                        if tempMuted, let until = current.mutedUntil {
-                            let target = Date(timeIntervalSince1970: Double(until) / 1000)
-                            Text("Until \(target.formatted(date: Calendar.current.isDateInToday(target) ? .omitted : .abbreviated, time: .shortened))")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                            Button("Unmute") {
-                                var next = current
-                                next.mutedUntil = nil
-                                save(next, toast: "Notifications unmuted")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(VaultNotify.muteDurations, id: \.label) { item in
-                                Button(item.label) {
-                                    var next = current
-                                    next.mutedUntil = Int64(Date().timeIntervalSince1970 * 1000) + item.ms
-                                    save(next, toast: "Muted for \(item.label)")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-
-                Picker("Throttle", selection: Binding(
-                    get: { current.throttleSeconds ?? 0 },
-                    set: { sec in
-                        var next = current
-                        next.throttleSeconds = sec > 0 ? sec : nil
-                        save(next)
-                    }
-                )) {
-                    ForEach(VaultNotify.throttleOptions, id: \.seconds) { option in
-                        Text(option.label).tag(option.seconds)
-                    }
-                }
-
-                Toggle("Scheduled quiet hours", isOn: Binding(
-                    get: { current.quiet != nil },
-                    set: { on in
-                        var next = current
-                        next.quiet = on ? QuietSchedule(start: "22:00", end: "08:00") : nil
-                        next.timeZone = on ? TimeZone.current.identifier : nil
-                        save(next)
-                    }
-                ))
-
-                if let quiet = current.quiet {
-                    DatePicker("From", selection: Binding(
-                        get: { DuePicker.date(quiet.start) },
-                        set: { d in updateQuiet(start: TimeKey.of(d), end: quiet.end, days: quiet.days) }
-                    ), displayedComponents: .hourAndMinute)
-
-                    DatePicker("To", selection: Binding(
-                        get: { DuePicker.date(quiet.end) },
-                        set: { d in updateQuiet(start: quiet.start, end: TimeKey.of(d), days: quiet.days) }
-                    ), displayedComponents: .hourAndMinute)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 4) {
-                            ForEach(0..<7, id: \.self) { day in
-                                let selected = quiet.days?.contains(day) == true
-                                let everyDay = quiet.days == nil || quiet.days?.isEmpty == true
-                                Button {
-                                    toggleDay(day, quiet: quiet)
-                                } label: {
-                                    Text(Self.dayNames[day])
-                                        .font(.caption.weight(selected ? .semibold : .regular))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 5)
-                                        .background(selected ? Theme.accent : everyDay ? Theme.accent.opacity(0.14) : Color.secondary.opacity(0.12))
-                                        .foregroundStyle(selected ? Color.white : everyDay ? Theme.accent : Color.primary)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        Text("\(quiet.days?.isEmpty == false ? "Selected days only" : "Every day") · \(current.timeZone ?? TimeZone.current.identifier)")
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
+                ForEach(VaultNotify.throttleOptions, id: \.seconds) { option in
+                    Text(option.label).tag(option.seconds)
                 }
             }
-        } header: {
-            Text("Notifications")
+
+            Toggle("Scheduled quiet hours", isOn: Binding(
+                get: { current.quiet != nil },
+                set: { on in
+                    var next = current
+                    next.quiet = on ? QuietSchedule(start: "22:00", end: "08:00") : nil
+                    next.timeZone = on ? TimeZone.current.identifier : nil
+                    save(next)
+                }
+            ))
+
+            if let quiet = current.quiet {
+                DatePicker("From", selection: Binding(
+                    get: { DuePicker.date(quiet.start) },
+                    set: { d in updateQuiet(start: TimeKey.of(d), end: quiet.end, days: quiet.days) }
+                ), displayedComponents: .hourAndMinute)
+
+                DatePicker("To", selection: Binding(
+                    get: { DuePicker.date(quiet.end) },
+                    set: { d in updateQuiet(start: quiet.start, end: TimeKey.of(d), days: quiet.days) }
+                ), displayedComponents: .hourAndMinute)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) {
+                        ForEach(0..<7, id: \.self) { day in
+                            let selected = quiet.days?.contains(day) == true
+                            let everyDay = quiet.days == nil || quiet.days?.isEmpty == true
+                            Button {
+                                toggleDay(day, quiet: quiet)
+                            } label: {
+                                Text(Self.dayNames[day])
+                                    .font(.caption.weight(selected ? .semibold : .regular))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Theme.accent : everyDay ? Theme.accent.opacity(0.14) : Color.secondary.opacity(0.12))
+                                    .foregroundStyle(selected ? Color.white : everyDay ? Theme.accent : Color.primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text("\(quiet.days?.isEmpty == false ? "Selected days only" : "Every day") · \(current.timeZone ?? TimeZone.current.identifier)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
         }
     }
 

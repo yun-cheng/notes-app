@@ -59,15 +59,17 @@ data class VaultNotify(
     val timeZone: String? = null,
 ) {
     val effectiveMode: String get() = mode ?: "all"
+    fun effectiveMode(defaultMode: String = "all"): String = mode ?: defaultMode
 
     val isDefault: Boolean
-        get() = (mode == null || mode == "all") && (throttleSeconds ?: 0) == 0 && (mutedUntil ?: 0L) == 0L && quiet == null
+        get() = mode == null && (throttleSeconds ?: 0) == 0 && (mutedUntil ?: 0L) == 0L && quiet == null
 
     fun normalized(defaultZone: ZoneId = ZoneId.systemDefault()): VaultNotify? {
         val cleanDays = quiet?.days?.filter { it in 0..6 }?.distinct()?.sorted()?.takeIf { it.isNotEmpty() && it.size < 7 }
         val cleanQuiet = quiet?.copy(days = cleanDays)
         val cleaned = VaultNotify(
-            mode = mode?.takeIf { it == "replies" || it == "off" },
+            // Keep explicit "all" too: null means follow the account's `notify_default`.
+            mode = mode?.takeIf { it == "all" || it == "replies" || it == "off" },
             throttleSeconds = throttleSeconds?.takeIf { it > 0 },
             mutedUntil = mutedUntil?.takeIf { it > 0L },
             quiet = cleanQuiet,
@@ -79,23 +81,24 @@ data class VaultNotify(
     private fun resolvedZone(fallback: ZoneId): ZoneId =
         timeZone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: fallback
 
-    fun isMuted(nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault()): Boolean {
-        if (effectiveMode == "off") return true
+    fun isMuted(nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault(), defaultMode: String = "all"): Boolean {
+        if (effectiveMode(defaultMode) == "off") return true
         if (mutedUntil != null && mutedUntil > nowMs) return true
         if (quiet != null && quiet.isQuiet(nowMs, resolvedZone(fallbackZone))) return true
         return false
     }
 
-    fun shouldNotify(isReplyToMe: Boolean, lastNotifiedAt: Long?, nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault()): Boolean {
-        if (effectiveMode == "replies" && !isReplyToMe) return false
-        if (isMuted(nowMs, fallbackZone)) return false
+    fun shouldNotify(isReplyToMe: Boolean, lastNotifiedAt: Long?, nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault(), defaultMode: String = "all"): Boolean {
+        if (effectiveMode(defaultMode) == "replies" && !isReplyToMe) return false
+        if (isMuted(nowMs, fallbackZone, defaultMode)) return false
         val throttle = throttleSeconds ?: 0
         if (throttle > 0 && lastNotifiedAt != null && nowMs - lastNotifiedAt < throttle * 1000L) return false
         return true
     }
 
-    fun describe(nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault()): String {
-        if (effectiveMode == "off") return "Off"
+    fun describe(nowMs: Long = System.currentTimeMillis(), fallbackZone: ZoneId = ZoneId.systemDefault(), defaultMode: String = "all"): String {
+        val resolved = effectiveMode(defaultMode)
+        if (resolved == "off") return "Off"
         if (mutedUntil != null && mutedUntil > nowMs) {
             val zdt = Instant.ofEpochMilli(mutedUntil).atZone(fallbackZone)
             val nowZdt = Instant.ofEpochMilli(nowMs).atZone(fallbackZone)
@@ -103,7 +106,7 @@ data class VaultNotify(
             else DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
             return "Muted until ${zdt.format(fmt)}"
         }
-        val parts = mutableListOf(if (effectiveMode == "replies") "Replies to me" else "All messages")
+        val parts = mutableListOf(if (resolved == "replies") "Replies to me" else "All messages")
         val sec = throttleSeconds ?: 0
         if (sec > 0) {
             val span = when {

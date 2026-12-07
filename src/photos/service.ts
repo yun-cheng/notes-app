@@ -207,7 +207,7 @@ export class PhotoService {
       clean === 'video'
         ? await readVideoMeta(opened.blob).then((said) => blankVideoPlace(opened.blob, said.placeBytes))
         : clean
-          ? await this.inspect.clean(opened.blob)
+          ? await this.inspect.clean(opened.blob, true)
           : null;
     if (clean && !cleaned) return false;
     const blob = cleaned?.blob ?? opened.blob;
@@ -321,7 +321,7 @@ export class PhotoService {
     let count = 1;
     const sealed = !!this.keys?.isEncrypted(vaultId);
     if (prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES) {
-      const clean = sealed && !sharePlaces ? await this.inspect.clean(file) : null;
+      const clean = sealed && !sharePlaces ? await this.inspect.clean(file, true) : null;
       const kept = sealed && !sharePlaces ? clean?.blob : file;
       if (kept) {
         const mime = (file.type && file.type !== SEALED_TYPE ? file.type : prepared.sourceMime) || file.type || SEALED_TYPE;
@@ -435,7 +435,7 @@ export class PhotoService {
     void this.upload();
     const place: PhotoPlace = {
       ...(said.place ? { lat: said.place.lat, lng: said.place.lng } : {}),
-      ...(blank?.patch.length ? { patches: { [id]: blank.patch } } : !sealed && said.placeBytes.length ? { hide: said.placeBytes } : {}),
+      ...(blank?.patch.length ? { patches: { [id]: blank.patch } } : {}),
     };
     return {
       id,

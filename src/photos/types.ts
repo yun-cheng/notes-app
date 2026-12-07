@@ -70,8 +70,8 @@ export interface PreparedPhoto {
 /** What's read from a photo's file, and how where it was taken is taken out of it (`src/photos/exif.ts`). */
 export interface PhotoInspector {
   read(blob: Blob): Promise<PhotoFacts>;
-  /** The file without where it was taken, with what was changed, or null when that couldn't be taken out. */
-  clean(blob: Blob): Promise<{ blob: Blob; patch: PlacePatch } | null>;
+  /** The file without where it was taken, with what was changed, or null when that couldn't be taken out (`strict`: nor for a kind of file it can't read). */
+  clean(blob: Blob, strict?: boolean): Promise<{ blob: Blob; patch: PlacePatch } | null>;
 }
 
 export class MemoryPhotoStore implements PhotoStore {

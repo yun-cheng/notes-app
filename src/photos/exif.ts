@@ -111,8 +111,8 @@ export async function hasPlace(blob: Blob): Promise<boolean> {
  * The file without where it was taken (`stripPlace`), and what was changed, to put back for whoever took it: checked
  * again with the reader. Null when where it was taken couldn't be taken out, so it isn't kept as it is.
  */
-export async function withoutPlace(blob: Blob): Promise<{ blob: Blob; patch: PlacePatch } | null> {
-  const stripped = stripPlace(new Uint8Array(await blob.arrayBuffer()));
+export async function withoutPlace(blob: Blob, strict = false): Promise<{ blob: Blob; patch: PlacePatch } | null> {
+  const stripped = stripPlace(new Uint8Array(await blob.arrayBuffer()), { strict });
   if (!stripped) return null;
   const out = new Blob([stripped.bytes as BlobPart], { type: blob.type });
   return (await hasPlace(out)) ? null : { blob: out, patch: stripped.patch };

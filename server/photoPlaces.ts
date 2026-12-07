@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { EDITABLE_VAULTS } from './access';
 import type { AppEnv, Database } from './db';
 import { stripPlace } from '../src/domain/exifPlace';
-import { hideRanges } from '../src/domain/photoPlaces';
+import { movieMeta } from '../src/domain/videoMeta';
 
 /**
  * Where photos were taken, kept for whoever added each (`photo_places`, since 2026-12-05), and what the others in a
@@ -84,29 +84,37 @@ export async function withoutPlaceFor(file: Response): Promise<Uint8Array | null
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.length > MAX_STRIPPED_BYTES) return null;
   // Its own copy, changed in place, with nothing kept to put back: only its bytes go on.
-  return stripPlace(bytes, { inPlace: true, keepPatch: false })?.bytes ?? null;
+  return stripPlace(bytes, { inPlace: true, keepPatch: false, strict: true })?.bytes ?? null;
 }
 
+/** The most of a movie's header the server reads, and the most pieces it asks Drive for to find it. */
+const MAX_HEADER = 24 * 1024 * 1024;
+const MAX_LOOKS = 24;
+
 /**
- * A video's bytes that say where it was shot, for someone else in a space that doesn't share that (since 2026-12-06):
- * from its owner's record, which says which they are (`hide`) where it's readable. None where there's no record, or
- * it's sealed (an encrypted space's video was blanked on the device before it came).
+ * A video's bytes that say where it was shot, for someone else in a space that doesn't share that: found in the
+ * file's own header, a piece at a time from Drive, the first time they're needed, and kept (`place_bytes`), whichever
+ * app added it and whenever (since 2026-12-08; before, from what the web app said of it, so a Live Photo's clip and a
+ * native app's videos went out as they were). Null when that can't be told, so it isn't sent.
  */
-export async function hiddenBytes(db: Database, videoId: string): Promise<[number, number][]> {
-  const row = await db.prepare(`SELECT data FROM photo_places WHERE photo_id = ?`).bind(videoId).first<{ data: string }>();
-  if (!row || row.data.startsWith('e1:')) return [];
-  try {
-    return hideRanges((JSON.parse(row.data) as { hide?: unknown }).hide);
-  } catch {
-    return [];
-  }
+export async function videoPlaceBytes(db: Database, video: { id: string; size: number; place_bytes: string | null }, piece: (range: string) => Promise<Response>): Promise<[number, number][] | null> {
+  if (video.place_bytes !== null) return JSON.parse(video.place_bytes) as [number, number][];
+  const read = async (from: number, to: number) => {
+    const res = await piece(`bytes=${from}-${to - 1}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return res.status === 206 ? bytes : bytes.subarray(from, to);
+  };
+  const meta = await movieMeta(video.size, read, { boxes: MAX_LOOKS, largest: MAX_HEADER });
+  if (meta.unread) return null;
+  await db.prepare(`UPDATE attachments SET place_bytes = ? WHERE id = ?`).bind(JSON.stringify(meta.placeBytes), video.id).run();
+  return meta.placeBytes;
 }
 
 /**
  * The bytes of a file as they stream by, from `start` in it, with those in `ranges` blanked: a piece of a video at a
  * time, as a player asks for them, so where it was shot never goes out, and nothing is held.
  */
-export function blankingStream(start: number, ranges: readonly [number, number][]): TransformStream<Uint8Array, Uint8Array> {
+function blankingStream(start: number, ranges: readonly [number, number][]): TransformStream<Uint8Array, Uint8Array> {
   let at = start;
   return new TransformStream({
     transform(chunk, out) {
@@ -123,4 +131,11 @@ export function blankingStream(start: number, ranges: readonly [number, number][
       out.enqueue(copy ?? chunk);
     },
   });
+}
+
+/** What's sent of a file from Drive, whole or a piece of it, with `ranges` of the file blanked. */
+export function blanked(file: Response, ranges: readonly [number, number][]): ReadableStream<Uint8Array> | null {
+  if (!ranges.length || !file.body) return file.body;
+  const start = file.status === 206 ? Number(/bytes (\d+)-/.exec(file.headers.get('content-range') ?? '')?.[1] ?? 0) : 0;
+  return file.body.pipeThrough(blankingStream(start, ranges));
 }

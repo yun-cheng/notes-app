@@ -91,6 +91,9 @@ export function readMoov(moov: Uint8Array, base: number): VideoMeta {
         const end = Math.min(x.end, start + length);
         meta.place ??= iso6709(text(moov, start, end));
         meta.placeBytes.push([base + start, end - start]);
+      } else if (x.type === 'loci' && x.body + 6 < x.end) {
+        // 3GPP's place, as older Androids write it: its name and coordinates, after its version and language.
+        meta.placeBytes.push([base + x.body + 6, x.end - x.body - 6]);
       } else if (x.type === '©mak') camera.make ??= text(moov, x.body + 4, x.end) || undefined;
       else if (x.type === '©mod') camera.model ??= text(moov, x.body + 4, x.end) || undefined;
       else if (x.type === 'meta') readKeys(x);
@@ -113,8 +116,9 @@ export function readMoov(moov: Uint8Array, base: number): VideoMeta {
       // The value, after its type and locale.
       const from = data.body + 8;
       const value = text(moov, from, data.end);
-      if (name === 'com.apple.quicktime.location.ISO6709') {
-        meta.place ??= iso6709(value);
+      // Where, and what else it says of there (its name, its accuracy).
+      if (name.startsWith('com.apple.quicktime.location.')) {
+        if (name.endsWith('.ISO6709')) meta.place ??= iso6709(value);
         meta.placeBytes.push([base + from, data.end - from]);
       } else if (name === 'com.apple.quicktime.make') camera.make = value || camera.make;
       else if (name === 'com.apple.quicktime.model') camera.model = value || camera.model;
@@ -125,4 +129,36 @@ export function readMoov(moov: Uint8Array, base: number): VideoMeta {
   meta.taken ??= utc;
   if (camera.make || camera.model) meta.camera = camera;
   return meta;
+}
+
+/** The largest movie header read: a phone's is a few hundred KB, an hour's a few MB. */
+export const MAX_MOOV = 64 * 1024 * 1024;
+const FIRST_BOXES = new Set(['ftyp', 'moov', 'wide', 'free', 'skip', 'mdat', 'pnot']);
+
+/**
+ * What a video of `size` bytes says of itself (`readMoov`), reading only its boxes' headers and its movie header with
+ * `read`, wherever that is in the file, so a gigabyte isn't read whole. `unread` when it's a movie whose header
+ * couldn't be found, or is too big to read: whether it says where is then not known.
+ */
+export async function movieMeta(size: number, read: (from: number, to: number) => Promise<Uint8Array>, { boxes: most = 1024, largest = MAX_MOOV } = {}): Promise<VideoMeta & { unread?: boolean }> {
+  let at = 0;
+  for (let n = 0; n < most && at + 8 <= size; n++) {
+    const head = await read(at, Math.min(size, at + 16));
+    let length = u32(head, 0);
+    const type = fourcc(head, 4);
+    if (n === 0 && !FIRST_BOXES.has(type)) return { placeBytes: [] };
+    if (length === 1) length = u32(head, 8) * 2 ** 32 + u32(head, 12);
+    else if (length === 0) length = size - at;
+    if (length < 8 || at + length > size) break;
+    if (type === 'moov') return length <= largest ? readMoov(await read(at, at + length), at) : { placeBytes: [], unread: true };
+    at += length;
+  }
+  return { placeBytes: [], unread: true };
+}
+
+/** The bytes saying where a clip inside another file was shot (a motion photo's), from where the clip starts in it. */
+export function clipPlaceBytes(b: Uint8Array, start: number): [number, number][] {
+  const found: [number, number][] = [];
+  for (const x of boxes(b, start, b.length)) if (x.type === 'moov') found.push(...readMoov(b.subarray(x.body - 8, x.end), x.body - 8).placeBytes);
+  return found;
 }

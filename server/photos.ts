@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import type { StoredAttachment } from '../src/domain/attachments';
 import type { AppEnv } from './db';
-import { blankingStream, hiddenBytes, SHARES_PLACES, withoutPlaceFor } from './photoPlaces';
+import { blanked, SHARES_PLACES, videoPlaceBytes, withoutPlaceFor } from './photoPlaces';
 import { isOriginal } from '../src/domain/content';
 import {
   deleteFile,
@@ -457,7 +457,7 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const userId = c.get('user').id;
     // Members of its vault see a photo, and so do people a card holding it was shared with.
     const row = await c.env.DB.prepare(
-      `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.sealed, a.added_by,
+      `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.size, a.sealed, a.added_by, a.place_bytes,
          (SELECT ${SHARES_PLACES('v')} FROM vaults v WHERE v.id = a.vault_id)
            AND a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) AS shares_places FROM attachments a
        WHERE a.id = ?
@@ -466,7 +466,7 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
                          WHERE c.vault_id = a.vault_id AND instr(c.payload, a.id) > 0 AND ${SHARED_WITH}))`,
     )
       .bind(userId, c.req.param('id'), userId, userId, userId)
-      .first<AttachmentRow & { sealed: number; added_by: string | null; shares_places: number | null }>();
+      .first<AttachmentRow & { size: number; sealed: number; added_by: string | null; place_bytes: string | null; shares_places: number | null }>();
     if (!row) return c.json({ error: 'Photo not found' }, 404);
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);
@@ -483,15 +483,14 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         if (!bytes) return c.json({ error: 'place_kept' }, 409);
         return new Response(bytes as BodyInit, { headers: { ...attachmentHeaders(row.mime, 'private, max-age=3600'), 'content-length': String(bytes.length) } });
       }
-      const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now(), c.req.header('range'));
+      const piece = (range?: string) => downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now(), range);
       // Someone else's video, in a space that doesn't share where it was shot, or to someone not in it: the few bytes
       // that say where blanked in each piece as it goes by (since 2026-12-06).
       const hiddenTo = row.mime.startsWith('video/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
-      const ranges = hiddenTo ? await hiddenBytes(c.env.DB, row.id) : [];
-      if (ranges.length && file.body) {
-        const start = file.status === 206 ? Number(/bytes (\d+)-/.exec(file.headers.get('content-range') ?? '')?.[1] ?? 0) : 0;
-        return sendAttachment(file, row.mime, 'private, max-age=3600', file.body.pipeThrough(blankingStream(start, ranges)));
-      }
+      const ranges = hiddenTo ? await videoPlaceBytes(c.env.DB, row, piece) : [];
+      if (!ranges) return c.json({ error: 'place_kept' }, 409);
+      const file = await piece(c.req.header('range'));
+      if (ranges.length) return sendAttachment(file, row.mime, 'private, max-age=3600', blanked(file, ranges));
       // A photo never changes under its ID, so devices may keep it.
       return sendAttachment(file, row.mime, 'private, max-age=31536000, immutable');
     } catch (err) {

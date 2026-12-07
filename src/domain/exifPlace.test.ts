@@ -52,4 +52,32 @@ describe('taking where a photo was taken out of its file', () => {
     expect(saysPlace(out.bytes)).toBe(false);
     expect(applyPatch(out.bytes, out.patch)).toEqual(file);
   });
+
+  it('finds it in Canon’s CR3 and Olympus’s ORF, and refuses a kind of file it can’t read when strict', () => {
+    // A CR3's GPS box is a TIFF whose own directory is the GPS one.
+    const gps = [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0, 1, 0, 2, 0, 0, 0, 2, 0x4e, 0, 0, 0, 0, 0, 0, 0];
+    const cr3 = new Uint8Array([...box('ftyp', ascii('crx 0001')), ...box('moov', box('uuid', [...new Array(16).fill(9), ...box('CMT4', gps)])), ...box('mdat', [1, 2, 3])]);
+    const orf = new Uint8Array([...ascii('MMOR'), ...TIFF.slice(4)]);
+    for (const file of [cr3, orf]) {
+      expect(saysPlace(file)).toBe(true);
+      const out = stripPlace(file, { strict: true })!;
+      expect(saysPlace(out.bytes)).toBe(false);
+      expect(applyPatch(out.bytes, out.patch)).toEqual(file);
+    }
+    expect(stripPlace(new Uint8Array(40).fill(3), { strict: true })).toBeNull();
+  });
+
+  it('blanks where a motion photo’s clip was shot, after a JPEG or in a HEIC', () => {
+    const where = '+34.9671+135.7727/';
+    const clip = [...box('ftyp', ascii('mp42')), ...box('mdat', [1, 2, 3]), ...box('moov', box('udta', box('\u00a9xyz', [0, where.length, 0, 0, ...ascii(where)])))];
+    const xmp = ascii('<x:xmpmeta GCamera:MotionPhoto="1"></x:xmpmeta>');
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, xmp.length + 2, ...xmp, 0xff, 0xda, 0, 2, 5, 0xff, 0xd9, ...clip]);
+    const heic = new Uint8Array([...box('ftyp', ascii('heicmif1')), ...box('mdat', [4]), ...box('mpvd', clip)]);
+    for (const file of [jpeg, heic]) {
+      expect(saysPlace(file)).toBe(true);
+      const out = stripPlace(file)!;
+      expect(new TextDecoder('latin1').decode(out.bytes)).not.toContain(where);
+      expect(applyPatch(out.bytes, out.patch)).toEqual(file);
+    }
+  });
 });

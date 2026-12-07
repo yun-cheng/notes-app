@@ -13,6 +13,7 @@ import { jsonColumn, type AppEnv, type Database, type Statement } from './db';
 import { isEmail } from './members';
 import { downloadFile, DriveFailed, DriveNotConnected, type GoogleFetch } from './drive';
 import { sendAttachment } from './photos';
+import { blanked, videoPlaceBytes } from './photoPlaces';
 
 export type ShareRole = 'view' | 'comment' | 'edit';
 const ROLES: ShareRole[] = ['view', 'comment', 'edit'];
@@ -125,15 +126,19 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
       // A video's still is a photo too.
       const ids = kind === 'photos' ? [...docs.flatMap(photoIds), ...docs.flatMap(fileAttachments).flatMap((f) => (f.poster ? [f.poster] : []))] : docs.flatMap(fileAttachments).map((f) => f.id);
       if (!card || !ids.includes(id)) return c.json({ error: 'Not found' }, 404);
-      const row = await c.env.DB.prepare(`SELECT owner_id, drive_file_id, mime FROM attachments WHERE id = ?`)
+      const row = await c.env.DB.prepare(`SELECT id, owner_id, drive_file_id, mime, size, place_bytes FROM attachments WHERE id = ?`)
         .bind(id)
-        .first<{ owner_id: string; drive_file_id: string; mime: string }>();
+        .first<{ id: string; owner_id: string; drive_file_id: string; mime: string; size: number; place_bytes: string | null }>();
       const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret } = c.env;
       if (!row || !clientId || !clientSecret) return c.json({ error: 'Not found' }, 404);
       try {
         const config = { clientId, clientSecret, redirectUri: '', fetch: googleFetch };
-        const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, at, c.req.header('range'));
-        return sendAttachment(file, row.mime, 'public, max-age=3600');
+        const piece = (range?: string) => downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, at, range);
+        // Where a video was shot never goes out by a public link (since 2026-12-08).
+        const ranges = row.mime.startsWith('video/') ? await videoPlaceBytes(c.env.DB, row, piece) : [];
+        if (!ranges) return c.json({ error: 'Not available' }, 404);
+        const file = await piece(c.req.header('range'));
+        return sendAttachment(file, row.mime, 'public, max-age=3600', blanked(file, ranges));
       } catch (err) {
         if (err instanceof DriveNotConnected || err instanceof DriveFailed) return c.json({ error: 'Not available' }, 404);
         throw err;

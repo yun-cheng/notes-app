@@ -6,6 +6,8 @@
  * who took it (`applyPatch`).
  */
 
+import { clipPlaceBytes } from './videoMeta';
+
 /** Bytes changed, by where they were: a run starting at `at`, as it was. */
 export type PlacePatch = [at: number, was: Uint8Array][];
 
@@ -199,6 +201,7 @@ function isoRegions(b: Uint8Array): Regions | null {
  */
 function regionsOf(b: Uint8Array): Regions {
   const whole: Regions = [[0, b.length]];
+  if (isCr3(b)) return isoBoxes(b, 0, b.length)?.flatMap((x): Regions => (x.type === 'mdat' ? [] : [[x.start, x.end]])) ?? whole;
   if (b[0] === 0xff && b[1] === 0xd8) return jpegRegions(b) ?? whole;
   if (b.length >= 8 && b[0] === 0x89 && fourcc(b, 1) === 'PNG\r') return pngRegions(b) ?? whole;
   if (b.length >= 12 && fourcc(b, 0) === 'RIFF' && fourcc(b, 8) === 'WEBP') return webpRegions(b) ?? whole;
@@ -209,11 +212,53 @@ function regionsOf(b: Uint8Array): Regions {
 const isTiff = (b: Uint8Array, at: number) =>
   at >= 0 && at + 8 <= b.length && ((b[at] === 0x49 && b[at + 1] === 0x49 && b[at + 2] === 0x2a && b[at + 3] === 0) || (b[at] === 0x4d && b[at + 1] === 0x4d && b[at + 2] === 0 && b[at + 3] === 0x2a));
 
+/** A camera's own TIFF at the start of its RAW file, with a mark of its own: Olympus's ORF, Panasonic's RW2. */
+const isRawTiff = (b: Uint8Array) => b.length >= 8 && ['IIRO', 'IIRS', 'MMOR', 'IIU\0'].includes(fourcc(b, 0));
+
+/** Canon's CR3: boxes like a movie's, its EXIF in four of them (CMT1 to CMT4), each a TIFF, the last its GPS alone. */
+const isCr3 = (b: Uint8Array) => b.length >= 12 && fourcc(b, 4) === 'ftyp' && fourcc(b, 8) === 'crx ';
+function cr3Gps(b: Uint8Array): number[] {
+  if (!isCr3(b)) return [];
+  return (isoBoxes(b, 0, b.length) ?? [])
+    .filter((x) => x.type === 'moov')
+    .flatMap((moov) => isoBoxes(b, moov.body, moov.end) ?? [])
+    .filter((x) => x.type === 'uuid')
+    .flatMap((uuid) => isoBoxes(b, uuid.body + 16, uuid.end) ?? [])
+    .filter((x) => x.type === 'CMT4' && isTiff(b, x.body))
+    .map((x) => x.body);
+}
+
+/**
+ * Whether the file is one whose place this knows how to find: a JPEG, PNG, WebP, HEIC, AVIF, CR3, a TIFF or a RAW
+ * like one (DNG, NEF, ARW, CR2, ORF, RW2…), Fujifilm's RAF (its EXIF in its JPEG), or a GIF or BMP, which have none.
+ */
+const known = (b: Uint8Array) =>
+  (b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89 && fourcc(b, 1) === 'PNG\r') || ['RIFF', 'GIF8', 'FUJI'].includes(fourcc(b, 0)) || (b[0] === 0x42 && b[1] === 0x4d) || fourcc(b, 4) === 'ftyp' || isTiff(b, 0) || isRawTiff(b);
+
+/**
+ * The bytes saying where the clip a motion photo carries was shot (since 2026-12-08): after a JPEG's picture, which
+ * says it has one in its XMP or ends as Samsung's do, or in a HEIC's own box for it. Only those files are searched.
+ */
+function clipBytes(b: Uint8Array, regions: Regions): [number, number][] {
+  const starts: number[] = [];
+  const ftyps = (from: number, to: number) => {
+    for (let i = find(b, ascii('ftyp'), from, to); i !== -1; i = find(b, ascii('ftyp'), i + 4, to)) if (i >= from + 4) starts.push(i - 4);
+  };
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    const head = regions[0][1];
+    const says = fourcc(b, b.length - 4) === 'SEFT' || ['MotionPhoto', 'MicroVideo'].some((w) => find(b, ascii(w), 0, head) !== -1);
+    if (says) ftyps(head < b.length ? head : 0, b.length);
+  } else if (fourcc(b, 4) === 'ftyp' && !isCr3(b)) {
+    for (const x of isoBoxes(b, 0, b.length) ?? []) if (x.type === 'mpvd' || x.type === 'sefd') ftyps(x.body, x.end);
+  }
+  return starts.flatMap((at) => clipPlaceBytes(b, at));
+}
+
 /** Where each EXIF block's TIFF starts: at 0 for a TIFF/RAW file itself, after "Exif\0\0" (JPEG, HEIC, AVIF, some WebP), in PNG's eXIf chunk, in WebP's EXIF chunk. */
 function tiffStarts(bytes: Uint8Array, regions: Regions): number[] {
   const starts = new Set<number>();
   for (const [from, to] of regions) {
-    if (from === 0 && isTiff(bytes, 0)) starts.add(0);
+    if (from === 0 && (isTiff(bytes, 0) || isRawTiff(bytes))) starts.add(0);
     for (let i = find(bytes, EXIF_HEADER, from, to); i !== -1; i = find(bytes, EXIF_HEADER, i + 1, to)) if (isTiff(bytes, i + 6)) starts.add(i + 6);
     for (const [tag, skip] of [['eXIf', 4], ['EXIF', 8]] as const)
       for (let i = find(bytes, ascii(tag), from, to); i !== -1; i = find(bytes, ascii(tag), i + 1, to)) if (isTiff(bytes, i + skip)) starts.add(i + skip);
@@ -222,6 +267,16 @@ function tiffStarts(bytes: Uint8Array, regions: Regions): number[] {
 }
 
 const SIZES: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 };
+
+/** A CR3's GPS TIFF's own directory, which is the GPS directory itself. */
+function ownDirectory(b: Uint8Array, t: number): { at: number; count: number } | false {
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const little = b[t] === 0x49;
+  const at = t + view.getUint32(t + 4, little);
+  if (at + 2 > b.length) return false;
+  const count = view.getUint16(at, little);
+  return at + 2 + count * 12 <= b.length ? { at, count } : false;
+}
 
 /** The GPS directory of the TIFF at `t`: where it is and how many entries it says it has; null for none, false for a TIFF that doesn't read. */
 function gpsOf(b: Uint8Array, t: number): { at: number; count: number } | null | false {
@@ -258,8 +313,7 @@ function writer(b: Uint8Array, patch: PlacePatch | null): Writer {
 }
 
 /** Empties the GPS directory of the TIFF at `t`, in place: its entries and what they point to zeroed, and it says it holds none. */
-function emptyGps(b: Uint8Array, t: number, write: Writer): boolean {
-  const gps = gpsOf(b, t);
+function emptyGps(b: Uint8Array, t: number, write: Writer, gps = gpsOf(b, t)): boolean {
   if (gps === false) return false;
   if (!gps) return true;
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -320,22 +374,30 @@ export function saysPlace(bytes: Uint8Array, regions: Regions = regionsOf(bytes)
     const gps = gpsOf(bytes, t);
     if (gps && gps.count > 0) return true;
   }
+  for (const t of cr3Gps(bytes)) {
+    const gps = ownDirectory(bytes, t);
+    if (gps && gps.count > 0) return true;
+  }
   for (const f of xmpFields(bytes, regions)) if (f.value.trim() && !f.ref) return true;
-  return false;
+  return clipBytes(bytes, regions).some(([at, length]) => bytes.subarray(at, at + length).some((v) => v !== 0x20 && v !== 0));
 }
 
 /**
  * The bytes without where the photo was taken, and what was changed, to put back; null when the file's EXIF doesn't
  * read, or it still says where after (so it isn't sent as it is). `bytes` isn't changed unless `inPlace` (the
- * server, which keeps no patch, saving a copy of the whole file).
+ * server, which keeps no patch, saving a copy of the whole file). `strict` refuses a kind of file it can't read, too,
+ * for an original, which has the copy shown to fall back on.
  */
-export function stripPlace(bytes: Uint8Array, { inPlace = false, keepPatch = true } = {}): { bytes: Uint8Array; patch: PlacePatch } | null {
+export function stripPlace(bytes: Uint8Array, { inPlace = false, keepPatch = true, strict = false } = {}): { bytes: Uint8Array; patch: PlacePatch } | null {
+  if (strict && !known(bytes)) return null;
   const out = inPlace ? bytes : bytes.slice();
   const patch: PlacePatch = [];
   const write = writer(out, keepPatch ? patch : null);
   // Where it is, read once: taking a place out changes no length, so it stays where it was.
   const regions = regionsOf(out);
   for (const t of tiffStarts(out, regions)) if (!emptyGps(out, t, write)) return null;
+  for (const t of cr3Gps(out)) if (!emptyGps(out, t, write, ownDirectory(out, t))) return null;
+  for (const [at, length] of clipBytes(out, regions)) write(at, 0x20, length);
   for (const f of [...xmpFields(out, regions)]) write(f.at, 0x20, f.value.length);
   if (saysPlace(out, regions)) return null;
   return { bytes: out, patch };

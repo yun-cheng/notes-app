@@ -280,7 +280,7 @@ private struct SettingsAppearancePage: View {
             Section {
                 Toggle("Stack similar photos", isOn: $prefs.photoStacks)
                 Toggle("Search inside photos", isOn: $prefs.photoSearch)
-                if !eligible.isEmpty {
+                if prefs.photoSearch, !eligible.isEmpty {
                     HStack {
                         Text(vp.running ? "Scanning \(vp.done) of \(vp.total) photos…" : "\(indexedCount.formatted()) of \(eligible.count.formatted()) photos indexed")
                             .font(.subheadline).foregroundStyle(Theme.muted)
@@ -302,7 +302,7 @@ private struct SettingsAppearancePage: View {
             } header: {
                 Text("Photos")
             } footer: {
-                Text("Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos recognizes things, scenes and text (OCR) in non-encrypted spaces so search finds them offline; encrypted spaces are never sent to the server.")
+                Text("Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.")
             }
             Section {
                 Picker("Link previews", selection: $linkStyle) {

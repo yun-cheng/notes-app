@@ -1416,7 +1416,7 @@ extension AppModel {
     // MARK: Photo vision
 
     private func applyPhotoVision(_ rows: [PhotoVisionRow]) {
-        let encrypted = Set(vaults.filter(\.isEncrypted).map(\.id))
+        let encrypted = Set(vaults.filter { $0.isEncrypted || $0.isPrivate }.map(\.id))
         var next: [String: PhotoVisionRow] = [:]
         var vecs: [String: [Int8]] = [:]
         for r in rows where !encrypted.contains(r.vault_id) {
@@ -1443,7 +1443,7 @@ extension AppModel {
     /// Scans one non-encrypted photo (or video still) via Workers AI, caching the result offline. Returns an error message on failure.
     @discardableResult
     func scanPhotoVision(photoId: String, vaultId: String, data: Data, force: Bool = false) async -> String? {
-        guard vault(vaultId)?.isEncrypted != true else { return "Encrypted spaces aren't scanned on the server." }
+        guard let v = vault(vaultId), !v.isEncrypted, !v.isPrivate else { return "Photos in encrypted spaces, or ones locked by a PIN, aren't scanned." }
         if !force, photoVision[photoId] != nil { return nil }
         let prepared = await Task.detached(operation: { Attachments.prepareVision(data) }).value ?? data
         let res = await api.analyzePhotoVision(photoId, vaultId: vaultId, data: prepared, mime: "image/jpeg", force: force)
@@ -1463,14 +1463,13 @@ extension AppModel {
 
     /// Automatically scans a freshly uploaded non-encrypted photo in the background when Search inside photos is on.
     func enqueuePhotoVision(photoId: String, vaultId: String, data: Data) {
-        guard DisplayPrefs.shared.photoSearch, vault(vaultId)?.isEncrypted != true, photoVision[photoId] == nil else { return }
+        guard DisplayPrefs.shared.photoSearch, let v = vault(vaultId), !v.isEncrypted, !v.isPrivate, photoVision[photoId] == nil else { return }
         Task { _ = await self.scanPhotoVision(photoId: photoId, vaultId: vaultId, data: data, force: false) }
     }
 
     /// All non-encrypted, writable photos and video stills eligible for vision indexing.
     func eligibleVisionMedia() -> [(id: String, displayId: String, vaultId: String)] {
-        let locked = lockedVaults
-        let allowed = Set(vaults.filter { !$0.isEncrypted && !locked.contains($0.id) && $0.withheld != true && $0.canPost }.map(\.id))
+        let allowed = Set(vaults.filter { !$0.isEncrypted && !$0.isPrivate && $0.withheld != true && $0.canPost }.map(\.id))
         var seen: Set<String> = []
         var out: [(id: String, displayId: String, vaultId: String)] = []
         for card in index.live where card.type != .tag && allowed.contains(card.vaultId) {
@@ -1539,8 +1538,11 @@ extension AppModel {
         }
     }
 
-    /// Embeds a query on the server (cached in memory) and returns matching photo IDs by Int8 cosine similarity.
-    func searchSemanticPhotos(_ query: String) async -> Set<String> {
+    /// Embeds a query on the server (cached in memory) and returns matching photo IDs by Int8 cosine similarity. Only with
+    /// Search inside photos on, and never while a private space is open among those searched (`vaultId`, or all).
+    func searchSemanticPhotos(_ query: String, vaultId: String? = nil) async -> Set<String> {
+        let among = vaults.contains { (vaultId == nil || $0.id == vaultId) && ($0.isEncrypted || $0.isPrivate) && !lockedVaults.contains($0.id) }
+        guard DisplayPrefs.shared.photoSearch, !among else { return [] }
         let clean = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard clean.count >= 2, !photoVisionVectors.isEmpty else { return [] }
         let qVec: [Int8]?

@@ -498,7 +498,7 @@ struct PhotosPage: View {
             }
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            semanticHits = await model.searchSemanticPhotos(trimmed)
+            semanticHits = await model.searchSemanticPhotos(trimmed, vaultId: inSpace)
         }
         .photosPicker(isPresented: $addingMedia, selection: $addingPicked, matching: .any(of: [.images, .videos]))
         .onChange(of: addingPicked) { _, items in

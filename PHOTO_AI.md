@@ -84,7 +84,7 @@ Every platform decodes and scores `embedding` identically (`src/domain/photoVisi
   - **Global Search snippets:** If a card matched via photo vision (and not via its own text), show `"In photo: <snippet>"`. If it matched only via semantic similarity, append after exact hits with `"Similar photo: <summary>"`.
   - **Journal, Map & Command Palette:** Automatically include `vision` text through shared `buildSearch(index, vision)`.
 - **Automatic upload indexing:**
-  - When `photoSearch` is enabled (`On` by default), newly added photos (and video poster stills) in non-encrypted spaces are enqueued serially in the background after upload preparation. Stopping/429/501 halts the queue cleanly without surfacing errors.
+  - When `photoSearch` is enabled (off until turned on, since 2026-12-08), newly added photos (and video poster stills) in spaces neither encrypted nor locked by a PIN are enqueued serially in the background after upload preparation. Stopping/429/501 halts the queue cleanly without surfacing errors.
 
 ---
 
@@ -146,7 +146,7 @@ Sections shown below Date / Video / Edited / Live Photo / Original / Camera / Lo
 3. **Text in photo** (when `ocr` is non-empty): Selectable text block (preserving line breaks) + one-click **Copy** button.
 
 ### 4.3 Settings → Appearance → Photos (`src/ui/DisplaySection.tsx`)
-1. **Search inside photos** (`On` / `Off`, default `On`): Explains that non-encrypted spaces are scanned for objects, scenes, and text while encrypted spaces are never sent to the server. Shows `"X of Y photos indexed"` + **"Scan older photos (N)"** (or `"Scanning A of B…"` + **Stop**), with clear notices if the daily limit is reached or server AI isn't configured.
+1. **Search inside photos** (`On` / `Off`, default `Off` since 2026-12-08): Says that photos, and what's searched for, then go to AI on the server, and never those of spaces encrypted or locked by a PIN. Shows `"X of Y photos indexed"` + **"Scan older photos (N)"** (or `"Scanning A of B…"` + **Stop**), with clear notices if the daily limit is reached or server AI isn't configured.
 2. **People (on-device)**: Explains 100% local execution including encrypted spaces. Shows `"X of Y photos scanned · Z people"` + **"Scan photos for people (N)"** (or loading-model / scanning progress + **Stop**) + **"Reset people"**.
 
 ---

@@ -31,7 +31,8 @@ object Settings {
         sidebarHidden = prefs?.getBoolean("sidebarHidden", false) ?: false
         chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
         photoStacks = prefs?.getBoolean("photoStacks", true) ?: true
-        photoSearch = prefs?.getBoolean("photoSearch", true) ?: true
+        // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
+        photoSearch = prefs?.getBoolean("photoScan", false) ?: false
         unstackedPhotoStacks = prefs?.getStringSet("unstackedPhotoStacks", null)?.toSet() ?: emptySet()
         photoStackTopPicks = prefs?.getString("photoStackTopPicks", null)?.let { raw ->
             runCatching { dev.notesapp.core.json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
@@ -155,7 +156,7 @@ object Settings {
 
     var photoStacks by mutableStateOf(true)
         private set
-    var photoSearch by mutableStateOf(true)
+    var photoSearch by mutableStateOf(false)
         private set
     var unstackedPhotoStacks by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -169,7 +170,7 @@ object Settings {
 
     fun photoSearchAs(on: Boolean) {
         photoSearch = on
-        prefs?.edit()?.putBoolean("photoSearch", on)?.apply()
+        prefs?.edit()?.putBoolean("photoScan", on)?.apply()
     }
 
     fun unstackPhotoStack(key: String) {

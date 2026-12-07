@@ -812,7 +812,7 @@ private fun PhotoInfoSheet(
                 }
 
                 // Recognized contents & OCR (photo_vision)
-                val encryptedSpace = model.vault(liveCard.vaultId)?.isEncrypted == true
+                val encryptedSpace = model.vault(liveCard.vaultId)?.let { it.isEncrypted || it.isPrivate } == true
                 val recognized = if (encryptedSpace) null else model.photoVision[media.id]
                 val scanTargetId = when (media) {
                     is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, liveFacts)
@@ -848,7 +848,7 @@ private fun PhotoInfoSheet(
                         }
                     }
                     when {
-                        encryptedSpace -> Text("Encrypted spaces aren’t scanned on the server.", fontSize = 13.sp, color = Theme.muted)
+                        encryptedSpace -> Text("Photos in encrypted spaces, or ones locked by a PIN, aren’t scanned.", fontSize = 13.sp, color = Theme.muted)
                         recognized != null -> {
                             val summary = recognized.summary.trim()
                             if (summary.isNotEmpty()) Text(summary, fontSize = 14.sp, color = Theme.text)

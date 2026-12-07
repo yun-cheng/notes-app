@@ -343,11 +343,11 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     for ((k, l) in sizes) MenuCheck(l, Settings.textSize == k) { Settings.textSizeAs(k); close() }
                 }
             }
-            FormSection("Photos", "Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos recognizes things, scenes and text (OCR) in non-encrypted spaces so search finds them offline; encrypted spaces are never sent to the server.") {
+            FormSection("Photos", "Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.") {
                 SwitchRow("Stack similar photos", Settings.photoStacks) { Settings.photoStacksAs(it) }
                 FormDivider()
                 SwitchRow("Search inside photos", Settings.photoSearch) { Settings.photoSearchAs(it) }
-                if (eligible.isNotEmpty()) {
+                if (Settings.photoSearch && eligible.isNotEmpty()) {
                     FormDivider()
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),

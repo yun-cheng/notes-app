@@ -1506,7 +1506,7 @@ struct PhotoInfoPanel: View {
                 }
 
                 // Recognized contents & OCR (photo_vision)
-                let encryptedSpace = model.vault(liveCard.vaultId)?.isEncrypted == true
+                let encryptedSpace = model.vault(liveCard.vaultId).map { $0.isEncrypted || $0.isPrivate } == true
                 let recognized = encryptedSpace ? nil : model.photoVision[media.id]
                 let scanTargetId: String = {
                     switch media {
@@ -1545,7 +1545,7 @@ struct PhotoInfoPanel: View {
                         }
                     }
                     if encryptedSpace {
-                        Text("Encrypted spaces aren’t scanned on the server.").font(.caption).foregroundStyle(sub)
+                        Text("Photos in encrypted spaces, or ones locked by a PIN, aren’t scanned.").font(.caption).foregroundStyle(sub)
                     } else if let rec = recognized {
                         if !rec.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(rec.summary).font(.subheadline).foregroundStyle(fg)

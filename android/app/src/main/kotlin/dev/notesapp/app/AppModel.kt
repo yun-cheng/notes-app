@@ -1355,7 +1355,7 @@ class AppModel(private val context: Context, val site: String) {
     private val visionRowsSer = kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.PhotoVisionRow.serializer())
 
     private fun applyPhotoVision(rows: List<dev.notesapp.core.PhotoVisionRow>) {
-        val encrypted = vaults.filter { it.isEncrypted }.mapTo(HashSet()) { it.id }
+        val encrypted = vaults.filter { it.isEncrypted || it.isPrivate }.mapTo(HashSet()) { it.id }
         val next = mutableMapOf<String, dev.notesapp.core.PhotoVisionRow>()
         val vecs = mutableMapOf<String, ByteArray>()
         for (r in rows) {
@@ -1381,7 +1381,7 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     suspend fun scanPhotoVision(photoId: String, vaultId: String, data: ByteArray, force: Boolean = false): String? {
-        if (vault(vaultId)?.isEncrypted == true) return "Encrypted spaces aren't scanned on the server."
+        if (vault(vaultId)?.let { it.isEncrypted || it.isPrivate } != false) return "Photos in encrypted spaces, or ones locked by a PIN, aren't scanned."
         if (!force && photoId in photoVision) return null
         val prepared = kotlinx.coroutines.withContext(Dispatchers.Default) { Attachments.prepareVision(data) } ?: data
         return when (val res = api.analyzePhotoVision(photoId, vaultId, prepared, "image/jpeg", force)) {
@@ -1400,15 +1400,14 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     fun enqueuePhotoVision(photoId: String, vaultId: String, data: ByteArray) {
-        if (!Settings.photoSearch || vault(vaultId)?.isEncrypted == true || photoId in photoVision) return
+        if (!Settings.photoSearch || vault(vaultId)?.let { it.isEncrypted || it.isPrivate } != false || photoId in photoVision) return
         scope.launch { scanPhotoVision(photoId, vaultId, data, force = false) }
     }
 
     data class EligibleVisionMedia(val id: String, val displayId: String, val vaultId: String)
 
     fun eligibleVisionMedia(): List<EligibleVisionMedia> {
-        val locked = lockedVaults
-        val allowed = vaults.filter { !it.isEncrypted && it.id !in locked && it.withheld != true && it.canPost }.mapTo(HashSet()) { it.id }
+        val allowed = vaults.filter { !it.isEncrypted && !it.isPrivate && it.withheld != true && it.canPost }.mapTo(HashSet()) { it.id }
         val seen = HashSet<String>()
         val out = mutableListOf<EligibleVisionMedia>()
         for (card in index.live) {
@@ -1475,7 +1474,13 @@ class AppModel(private val context: Context, val site: String) {
         }
     }
 
-    suspend fun searchSemanticPhotos(query: String): Set<String> {
+    /**
+     * Photos like what's searched for, whose words go to the server: only with Search inside photos on, and never while a
+     * private space is open among those searched (`vaultId`, or all).
+     */
+    suspend fun searchSemanticPhotos(query: String, vaultId: String? = null): Set<String> {
+        val locked = lockedVaults
+        if (!Settings.photoSearch || vaults.any { (vaultId == null || it.id == vaultId) && (it.isEncrypted || it.isPrivate) && it.id !in locked }) return emptySet()
         val clean = query.trim().lowercase(java.util.Locale.ROOT)
         if (clean.length < 2 || photoVisionVectors.isEmpty()) return emptySet()
         val qVec = if (visionQueryCache.containsKey(clean)) {

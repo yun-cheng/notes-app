@@ -455,7 +455,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             return@LaunchedEffect
         }
         kotlinx.coroutines.delay(300)
-        semanticHits = model.searchSemanticPhotos(trimmed)
+        semanticHits = model.searchSemanticPhotos(trimmed, filter.vaultId.takeIf { !filter.across })
     }
     val inSpace = if (!filter.across) filter.vaultId else null
     val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true

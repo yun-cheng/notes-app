@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useS
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
-import { cardPages, checklistProgress, displayPhotoId, formatLocation, linkedCardIds, locationMapUrl, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
+import { cardPages, checklistProgress, displayPhotoId, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
 import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
@@ -15,7 +15,7 @@ import { ReactionsRow } from './Reactions';
 import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon } from './Icon';
-import { cardPath, sheetState } from './paths';
+import { cardPath, mapFocusPath, sheetState } from './paths';
 import { Attachments, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import type { StreamItem } from '../domain/stream';
@@ -196,9 +196,10 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
           {!dated && waiting && <WaitingMark />}
           <VaultLabel card={card} />
           <SyncMark id={card.id} />
-          {/* Where it was written: a pin beside the time, opening Maps, the place named in its tooltip rather than its
-              coordinates on the bubble (since 2026-12-05). The open entry shows it in full, to change or take off. */}
-          {card.location && <BubblePlace location={card.location} />}
+          {/* Where it was written: a pin beside the time that jumps to our in-app Map zoomed on this spot, the place
+              named in its tooltip rather than its coordinates on the bubble (since 2026-12-05; switched from external
+              Google Maps to our Map on 2026-12-07). External Google Maps lives in the entry's context menu. */}
+          {card.location && <BubblePlace cardId={card.id} location={card.location} />}
           <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
         </span>
       </span>
@@ -1352,10 +1353,11 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
 }
 
 /**
- * Where an entry was written, as a pin beside its time that opens Maps; its name, read on the device, comes as it's
- * pointed at, so the town list loads only for someone who looks.
+ * Where an entry was written, as a pin beside its time that opens our in-app Map zoomed on this spot; its name, read
+ * on the device, comes as it's pointed at, so the town list loads only for someone who looks.
  */
-function BubblePlace({ location }: { location: CardLocation }) {
+function BubblePlace({ cardId, location }: { cardId: string; location: CardLocation }) {
+  const navigate = useNavigate();
   const [named, setNamed] = useState<string | null>(location.label?.trim() || null);
   const name = () => {
     if (named) return;
@@ -1366,18 +1368,19 @@ function BubblePlace({ location }: { location: CardLocation }) {
   };
   const where = named ?? formatLocation(location);
   return (
-    <a
+    <button
+      type="button"
       className="bubble__location"
-      href={locationMapUrl(location)}
-      target="_blank"
-      rel="noreferrer"
-      aria-label={`Written at ${where}: open in Maps`}
-      title={`Written at ${where}. Open in Maps`}
+      aria-label={`Written at ${where}: show on map`}
+      title={`Written at ${where}. Show on map`}
       onPointerEnter={name}
       onFocus={name}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        void navigate(mapFocusPath(location, { cardId }));
+      }}
     >
       <Icon name="location" size={12} />
-    </a>
+    </button>
   );
 }

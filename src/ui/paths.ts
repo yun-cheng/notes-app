@@ -138,6 +138,50 @@ export function mapShownIn(params: URLSearchParams): MapShown {
   return show === 'entries' || show === 'photos' ? show : undefined;
 }
 
+/** Neighborhood scale zoom when opening an entry or photo on our Map to find nearby location-related entries. */
+export const MAP_FOCUS_ZOOM = 14;
+
+export interface MapFocus {
+  lat: number;
+  lng: number;
+  zoom: number;
+  cardId?: string;
+  photoId?: string;
+}
+
+/** Opens our in-app Map centered and zoomed on a place, optionally highlighting a specific entry or photo. */
+export function mapFocusPath(
+  loc: { lat: number; lng: number },
+  opts: { zoom?: number; cardId?: string; photoId?: string; show?: MapShown } = {},
+): string {
+  const params = new URLSearchParams();
+  params.set('lat', loc.lat.toFixed(5));
+  params.set('lng', loc.lng.toFixed(5));
+  const z = opts.zoom ?? MAP_FOCUS_ZOOM;
+  if (Number.isFinite(z)) params.set('z', String(Math.max(1, Math.min(18, Math.round(z)))));
+  if (opts.cardId) params.set('focus', opts.cardId);
+  if (opts.photoId) params.set('photo', opts.photoId);
+  if (opts.show) params.set('show', opts.show);
+  return `${MAP_PATH}?${params}`;
+}
+
+/** Reads a deep-linked map target (`?lat=...&lng=...&z=...&focus=...&photo=...`) from the Map's address. */
+export function mapFocusIn(params: URLSearchParams): MapFocus | null {
+  const rawLat = params.get('lat');
+  const rawLng = params.get('lng');
+  if (rawLat === null || rawLng === null || !rawLat.trim() || !rawLng.trim()) return null;
+  const lat = Number(rawLat);
+  const lng = Number(rawLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (lat === 0 && lng === 0) return null;
+  const rawZoom = params.get('z');
+  const parsedZoom = rawZoom !== null && rawZoom.trim() !== '' ? Number(rawZoom) : MAP_FOCUS_ZOOM;
+  const zoom = Number.isFinite(parsedZoom) ? Math.max(1, Math.min(18, parsedZoom)) : MAP_FOCUS_ZOOM;
+  const cardId = params.get('focus') || undefined;
+  const photoId = params.get('photo') || undefined;
+  return { lat, lng, zoom, cardId, photoId };
+}
+
 /**
  * The parts of a filter the Photos, Links and Files pages take: not the type or a todo status (2026-11-20), as nobody
  * looks for a photo, link or file by the kind of entry it's in, nor the order, the board, Contains or Templates.

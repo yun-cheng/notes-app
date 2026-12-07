@@ -16,7 +16,7 @@ import { usePhotoPlaces } from './photoPlaces';
 import { usePhotoVision } from './photoVision';
 import { usePlaceName } from './placeNames';
 import { PlacePicker } from './PlacePicker';
-import { PHOTOS_PATH } from './paths';
+import { mapFocusPath, PHOTOS_PATH } from './paths';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
 
@@ -311,11 +311,22 @@ export function PhotoInfo({
                 </button>
               )}
             </div>
+            {place && town && <div className="viewer__info-sub">{formatLocation(place)}</div>}
             {place && (
               <div className="viewer__info-sub">
-                {town && `${formatLocation(place)} · `}
+                <button
+                  type="button"
+                  className="viewer__info-action"
+                  onClick={() => {
+                    onCloseViewer?.();
+                    void navigate(mapFocusPath(place, { photoId: id, cardId: card?.id }));
+                  }}
+                >
+                  Show on map
+                </button>
+                {' · '}
                 <a href={locationMapUrl(place)} target="_blank" rel="noreferrer">
-                  Open in Maps
+                  Open in Google Maps
                 </a>
               </div>
             )}

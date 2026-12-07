@@ -975,7 +975,7 @@ body:has(.composer:focus-within) .journal-dock { --dock-gap: 8px; --dock-margin:
 .location-chip__clear { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: -3px; border-radius: 50%; color: var(--muted); }
 .location-chip__clear:hover { background: var(--line); color: var(--text); }
 /* Where an entry was written: a pin beside its time, a finger's reach on a phone without crowding the row. */
-.bubble__location { display: inline-flex; align-items: center; justify-content: center; margin: -4px -2px; padding: 4px 2px; color: var(--muted); }
+.bubble__location { display: inline-flex; align-items: center; justify-content: center; margin: -4px -2px; padding: 4px 2px; border: 0; background: none; color: var(--muted); cursor: pointer; }
 .bubble__location:hover { color: var(--accent); }
 .note-sheet__location { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
 @media (min-width: 860px) {
@@ -2220,7 +2220,8 @@ body:has(.viewer) .context-menu { z-index: 70; }
 /* Where an entry was written, set or moved by hand on a map (since 2026-12-05). The chip's name opens it. */
 .location-chip__edit { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .location-chip__edit:hover span { text-decoration: underline; }
-.location-chip__out { display: inline-grid; place-items: center; margin-left: 2px; color: var(--muted); }
+.location-chip__out { display: inline-grid; place-items: center; margin-left: 2px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.location-chip__out:hover { color: var(--accent); }
 .place-picker { max-width: 640px; }
 .place-picker__find { position: relative; }
 .place-picker__find input { width: 100%; box-sizing: border-box; }

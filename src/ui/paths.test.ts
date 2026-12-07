@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FILES_PATH, libraryFilter, libraryPath, LINKS_PATH, PHOTOS_PATH, spacePath } from './paths';
+import { FILES_PATH, libraryFilter, libraryPath, LINKS_PATH, MAP_FOCUS_ZOOM, mapFocusIn, mapFocusPath, PHOTOS_PATH, spacePath } from './paths';
 
 describe('libraryPath', () => {
   it("leaves out the type and a todo status, which the Photos, Links and Files pages don't take", () => {
@@ -14,6 +14,23 @@ describe('libraryPath', () => {
     expect(libraryPath(PHOTOS_PATH, { vaultId: 'v1' }, undefined, 'photos', true)).toBe('/photos?vault=v1&show=photos&fav=1');
     expect(libraryPath(FILES_PATH, { tagId: 't1' }, new URLSearchParams('kind=pdf'))).toBe('/files?tag=t1&kind=pdf');
     expect(libraryPath(LINKS_PATH, {}, new URLSearchParams('kind=pdf&show=videos'))).toBe('/links');
+  });
+});
+
+describe('mapFocusPath / mapFocusIn', () => {
+  it('encodes and parses a zoomed map target with optional entry and photo focus', () => {
+    const url = mapFocusPath({ lat: 35.689487, lng: 139.691711 }, { cardId: 'c1', photoId: 'p1' });
+    expect(url).toBe(`/map?lat=35.68949&lng=139.69171&z=${MAP_FOCUS_ZOOM}&focus=c1&photo=p1`);
+    const parsed = mapFocusIn(new URLSearchParams(url.split('?')[1]));
+    expect(parsed).toEqual({ lat: 35.68949, lng: 139.69171, zoom: MAP_FOCUS_ZOOM, cardId: 'c1', photoId: 'p1' });
+  });
+
+  it('clamps zoom and rejects invalid or missing coordinates', () => {
+    expect(mapFocusIn(new URLSearchParams('lat=25.03&lng=121.56&z=99'))).toEqual({ lat: 25.03, lng: 121.56, zoom: 18, cardId: undefined, photoId: undefined });
+    expect(mapFocusIn(new URLSearchParams('lat=25.03&lng=121.56'))).toEqual({ lat: 25.03, lng: 121.56, zoom: MAP_FOCUS_ZOOM, cardId: undefined, photoId: undefined });
+    expect(mapFocusIn(new URLSearchParams('lat=95&lng=121.56'))).toBeNull();
+    expect(mapFocusIn(new URLSearchParams('lat=0&lng=0'))).toBeNull();
+    expect(mapFocusIn(new URLSearchParams('focus=c1'))).toBeNull();
   });
 });
 

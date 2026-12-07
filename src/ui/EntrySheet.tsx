@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import { cardPages, displayTitle, formatLocation, locationMapUrl, storedPages, withoutPage, withPage } from '../domain/content';
+import { cardPages, displayTitle, formatLocation, storedPages, withoutPage, withPage } from '../domain/content';
 import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
 import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
@@ -15,7 +15,7 @@ import { NotHere } from './NotHere';
 import { Editor } from './editor/Editor';
 import { Icon } from './Icon';
 import { LockPanel } from './LockPanel';
-import { cardPath, sheetState, type SheetState } from './paths';
+import { cardPath, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { StyleMenu } from './EntryStyle';
 import { useEntryActions } from './entryActions';
@@ -87,6 +87,7 @@ export function EntrySheet() {
 
 function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard | TodoCard; fresh: boolean; edit: boolean; comments: boolean; onClose: () => void }) {
   const { repo } = useCards();
+  const navigate = useNavigate();
   const may = usePermissions();
   const tick = useTickTodo();
   const can = may(card);
@@ -234,15 +235,26 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
                   <Icon name="location" size={14} />
                   <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
                 </button>
-                <a className="location-chip__out" href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" aria-label="Open in Maps" title="Open in Maps">
-                  <Icon name="open" size={12} />
-                </a>
+                <button
+                  type="button"
+                  className="location-chip__out"
+                  aria-label="Show on map"
+                  title="Show on map"
+                  onClick={() => void navigate(mapFocusPath(card.location!, { cardId: card.id }))}
+                >
+                  <Icon name="map" size={13} />
+                </button>
               </>
             ) : (
-              <a href={locationMapUrl(card.location)} target="_blank" rel="noreferrer" title="Open in Maps">
+              <button
+                type="button"
+                className="location-chip__edit"
+                title="Show on map"
+                onClick={() => void navigate(mapFocusPath(card.location!, { cardId: card.id }))}
+              >
                 <Icon name="location" size={14} />
                 <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
-              </a>
+              </button>
             )}
             {can.edit && (
               <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => void repo.update(card.id, { location: null })}>

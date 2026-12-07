@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
-import { displayPhotoId, mediaItems } from '../../domain/content';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { displayPhotoId, locationMapUrl, mediaItems } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
 import type { PhotoDay, PhotoItem } from '../../domain/photos';
@@ -27,7 +27,8 @@ import { usePlacePoints } from '../photoPlaces';
 import { useToast } from '../Toast';
 import { usePopover } from '../usePopover';
 import { findTowns, placesOf, townLabel, type Town } from '../../domain/placeNames';
-import { libraryPath, MAP_PATH, mapShownIn } from '../paths';
+import { libraryPath, MAP_FOCUS_ZOOM, MAP_PATH, mapFocusIn, mapShownIn } from '../paths';
+import { openOutside } from '../translate';
 import { HeldMenu, useEntryActions } from './library';
 
 const MapView = lazy(() => import('../MapView'));
@@ -62,8 +63,12 @@ export function MapPage() {
   const { photos } = useServices();
   const today = useToday();
   const filter = useJournalFilter();
+  const location = useLocation();
   const [params] = useSearchParams();
   const show = mapShownIn(params);
+  const focus = useMemo(() => mapFocusIn(params), [params]);
+  const focusKey = focus ? `${focus.lat},${focus.lng},${focus.zoom},${focus.cardId ?? ''},${focus.photoId ?? ''}` : '';
+  const keepKey = `${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`;
   const title = useSpaceTitle(filter, 'Map');
   const search = usePageSearch({ placeholder: 'Search the map' });
   const prefs = useDisplayPrefs();
@@ -100,15 +105,38 @@ export function MapPage() {
   const [you, setYou] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [pickedPlace, setPickedPlace] = useState<Town | null>(null);
+  const [focusPinned, setFocusPinned] = useState(!!focus);
+  const didMountFocus = useRef(false);
+  const prevKeepKey = useRef(keepKey);
+  useEffect(() => {
+    const sameKeep = prevKeepKey.current === keepKey;
+    prevKeepKey.current = keepKey;
+    if (!didMountFocus.current) {
+      didMountFocus.current = true;
+      return;
+    }
+    if (!focus) {
+      setFocusPinned(false);
+      return;
+    }
+    setPickedPlace(null);
+    setFocusPinned(true);
+    if (sameKeep) {
+      setGo({ key: Date.now(), to: { lat: focus.lat, lng: focus.lng, zoom: focus.zoom } });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey, location.key, keepKey]);
   const towns = useGazetteer(points.length > 0 || !!search.words);
   const places = useMemo(() => (towns ? placesOf(towns, points) : []), [towns, points]);
   const found = useMemo(() => (towns && search.words ? findTowns(towns, search.words, 4) : []), [towns, search.words]);
   const goTo = (town: Town) => {
     setPickedPlace(town);
+    setFocusPinned(false);
     setGo({ key: Date.now(), to: { lat: town.lat, lng: town.lng, zoom: 11 } });
   };
   const showAllPlaces = () => {
     setPickedPlace(null);
+    setFocusPinned(false);
     setGo({ key: Date.now(), to: 'fit' });
   };
   const onMapView = useCallback((bounds: Bounds) => {
@@ -120,6 +148,7 @@ export function MapPage() {
     try {
       const got = await getCurrentLocation();
       setPickedPlace(null);
+      setFocusPinned(false);
       setYou({ lat: got.lat, lng: got.lng });
       setGo({ key: Date.now(), to: { lat: got.lat, lng: got.lng, zoom: 13 } });
     } catch (err) {
@@ -130,6 +159,27 @@ export function MapPage() {
   };
 
   const [ringed, setRinged] = useState<MapHighlight | null>(null);
+  const focusHighlight = useMemo((): MapHighlight | null => {
+    if (!focus) return null;
+    const toSpot = (p: MapPoint) => ({ id: p.id, lat: p.lat, lng: p.lng, ...(p.thumb ? { thumb: p.thumb } : {}) });
+    if (focus.photoId) {
+      const hit = points.find((p) => p.id === focus.photoId);
+      if (hit) return { id: hit.id, at: [toSpot(hit)] };
+      return { id: focus.photoId, at: [{ id: focus.photoId, lat: focus.lat, lng: focus.lng }] };
+    }
+    if (focus.cardId) {
+      const cardPts = points.filter((p) => p.card.id === focus.cardId);
+      if (cardPts.length === 1) return { id: cardPts[0].id, at: [toSpot(cardPts[0])] };
+      if (cardPts.length > 1) {
+        const entryPin = cardPts.find((p) => p.kind === 'entry');
+        if (entryPin) return { id: entryPin.id, at: [toSpot(entryPin)] };
+        return { cardId: focus.cardId, at: cardPts.map(toSpot) };
+      }
+      return { cardId: focus.cardId, at: [{ id: focus.cardId, lat: focus.lat, lng: focus.lng }] };
+    }
+    return { at: [{ id: 'focus', lat: focus.lat, lng: focus.lng }] };
+  }, [focus, points]);
+  const activeRinged = ringed ?? (focusPinned ? focusHighlight : null);
   const highlights = useMemo(() => {
     const byPoint = new Map<string, MapHighlight>();
     const cardPoints = new Map<string, MapPoint[]>();
@@ -157,6 +207,7 @@ export function MapPage() {
     return { byPoint, byCard };
   }, [shown]);
   const highlightEntry = (cardId: string, target: EventTarget | null) => {
+    setFocusPinned(false);
     const photoId = target instanceof Element ? target.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId : undefined;
     const next = (photoId && highlights.byPoint.get(photoId)) || highlights.byCard.get(cardId) || null;
     setRinged((cur) => (cur === next ? cur : next));
@@ -353,14 +404,15 @@ export function MapPage() {
               <MapView
                 points={points}
                 styleUrl={styleUrl}
-                keep={`${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`}
+                keep={keepKey}
                 thumb={thumb}
                 onView={onMapView}
                 onOpen={open}
                 onProblem={setOffline}
+                initial={focus}
                 go={go}
                 you={you}
-                ringed={ringed}
+                ringed={activeRinged}
                 pins={showPins}
               />
             </Suspense>
@@ -441,7 +493,10 @@ export function MapPage() {
               revealRef={photoReveal}
               onOpen={(item) => openPhotoId(item.id)}
               onMenu={(item, point) => setPhotoMenu({ item, point })}
-              onPoint={(id) => setRinged(id ? (highlights.byPoint.get(id) ?? null) : null)}
+              onPoint={(id) => {
+                if (id) setFocusPinned(false);
+                setRinged(id ? (highlights.byPoint.get(id) ?? null) : null);
+              }}
             />
           </div>
         ) : (
@@ -486,31 +541,62 @@ export function MapPage() {
           cardFor={(idx) => held.cards.get(viewing.ids[idx])}
         />
       )}
-      {photoMenu && (
-        <HeldMenu
-          card={photoMenu.item.card}
-          day={photoMenu.item.day}
-          at={photoMenu.point}
-          label={photoMenu.item.video ? 'Video' : 'Photo'}
-          onClose={() => setPhotoMenu(null)}
-          onOpen={() => entry.open(photoMenu.item.card)}
-          onShow={() => entry.show(photoMenu.item.card)}
-          lead={
-            !photoMenu.item.video ? (
-              <Item
-                icon="copy"
-                onClick={() => {
-                  const target = photoMenu.item;
-                  setPhotoMenu(null);
-                  copyPhoto(displayPhotoId(target.id, target.facts));
-                }}
-              >
-                Copy photo
-              </Item>
-            ) : undefined
-          }
-        />
-      )}
+      {photoMenu && (() => {
+        const target = photoMenu.item;
+        const photoPlace = placePoints.get(target.id) ?? target.facts?.place;
+        return (
+          <HeldMenu
+            card={target.card}
+            day={target.day}
+            at={photoMenu.point}
+            label={target.video ? 'Video' : 'Photo'}
+            onClose={() => setPhotoMenu(null)}
+            onOpen={() => entry.open(target.card)}
+            onShow={() => entry.show(target.card)}
+            lead={
+              !target.video ? (
+                <div className="style-menu__group">
+                  <Item
+                    icon="copy"
+                    onClick={() => {
+                      setPhotoMenu(null);
+                      copyPhoto(displayPhotoId(target.id, target.facts));
+                    }}
+                  >
+                    Copy photo
+                  </Item>
+                </div>
+              ) : undefined
+            }
+          >
+            {photoPlace && (
+              <div className="style-menu__group">
+                <Item
+                  icon="map"
+                  onClick={() => {
+                    setPhotoMenu(null);
+                    setPickedPlace(null);
+                    setFocusPinned(false);
+                    setGo({ key: Date.now(), to: { lat: photoPlace.lat, lng: photoPlace.lng, zoom: MAP_FOCUS_ZOOM } });
+                    setRinged(highlights.byPoint.get(target.id) ?? { id: target.id, at: [{ id: target.id, lat: photoPlace.lat, lng: photoPlace.lng }] });
+                  }}
+                >
+                  Show on map
+                </Item>
+                <Item
+                  icon="open"
+                  onClick={() => {
+                    setPhotoMenu(null);
+                    openOutside(locationMapUrl(photoPlace));
+                  }}
+                >
+                  Open in Google Maps
+                </Item>
+              </div>
+            )}
+          </HeldMenu>
+        );
+      })()}
     </Page>
   );
 }

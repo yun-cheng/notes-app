@@ -81,7 +81,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
   const links = prefs.links === 'off' ? [] : found;
   const [viewing, setViewing] = useState<number | null>(null);
   // A photo right-clicked: a menu to copy it, or a video's to download it. (The entry's own menu is the bubble's, beside these.)
-  const [photoMenu, setPhotoMenu] = useState<{ id: string; video?: FileInfo; at: Point } | null>(null);
+  const [photoMenu, setPhotoMenu] = useState<{ id: string; photoId: string; video?: FileInfo; facts?: PhotoFacts; at: Point } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   if (isPureMedia(card) || (!photos.length && !voices.length && !files.length && !links.length)) return null;
   const extra = photos.length - MAX_PHOTOS;
@@ -108,7 +108,7 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
                 // Shift keeps the browser's menu.
                 if (e.shiftKey) return;
                 e.preventDefault();
-                setPhotoMenu({ id: displayPhotoId(id, facts), video, at: { x: e.clientX, y: e.clientY } });
+                setPhotoMenu({ id: displayPhotoId(id, facts), photoId: id, video, facts, at: { x: e.clientX, y: e.clientY } });
               }}
               onPointerEnter={(e) => e.pointerType === 'mouse' && facts?.motion && setHoverId(id)}
               onPointerLeave={() => setHoverId((cur) => (cur === id ? null : cur))}
@@ -147,7 +147,17 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
           cardFor={() => (card.type === 'tag' ? undefined : card)}
         />
       )}
-      {photoMenu && <PhotoMenu id={photoMenu.id} video={photoMenu.video} at={photoMenu.at} onClose={() => setPhotoMenu(null)} />}
+      {photoMenu && (
+        <PhotoMenu
+          id={photoMenu.id}
+          photoId={photoMenu.photoId}
+          video={photoMenu.video}
+          facts={photoMenu.facts}
+          cardId={card.type === 'tag' ? undefined : card.id}
+          at={photoMenu.at}
+          onClose={() => setPhotoMenu(null)}
+        />
+      )}
     </div>
   );
 });
@@ -553,7 +563,18 @@ export function PhotoViewer({
       </div>
       {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} onCloseViewer={onClose} />}
       {editing && currentId && currentCard && !video && <PhotoEditor id={currentId} facts={shown} card={currentCard} onClose={() => setEditing(false)} />}
-      {menu && currentId && <PhotoMenu id={displayId} video={video} facts={shown} at={menu} onClose={() => setMenu(null)} />}
+      {menu && currentId && (
+        <PhotoMenu
+          id={displayId}
+          photoId={currentId}
+          video={video}
+          facts={shown}
+          cardId={currentCard?.id}
+          onBeforeNavigate={onClose}
+          at={menu}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
@@ -613,11 +634,33 @@ function ViewerSocial({
 }
 
 /** A photo's own menu, on a right-click: copy it; or a video's, to download it. */
-function PhotoMenu({ id, video, facts, at, onClose }: { id: string; video?: FileInfo; facts?: PhotoFacts; at: Point; onClose: () => void }) {
+function PhotoMenu({
+  id,
+  photoId,
+  video,
+  facts,
+  cardId,
+  onBeforeNavigate,
+  at,
+  onClose,
+}: {
+  id: string;
+  photoId: string;
+  video?: FileInfo;
+  facts?: PhotoFacts;
+  cardId?: string;
+  onBeforeNavigate?: () => void;
+  at: Point;
+  onClose: () => void;
+}) {
   return createPortal(
     <Shield>
       <ContextMenu at={at} label={video ? 'Video' : 'Photo'} onClose={onClose}>
-        {video ? <VideoItems video={video} onClose={onClose} /> : <PhotoItems id={id} original={facts?.original} onClose={onClose} />}
+        {video ? (
+          <VideoItems video={video} place={facts?.place} cardId={cardId} onBeforeNavigate={onBeforeNavigate} onClose={onClose} />
+        ) : (
+          <PhotoItems id={id} photoId={photoId} original={facts?.original} place={facts?.place} cardId={cardId} onBeforeNavigate={onBeforeNavigate} onClose={onClose} />
+        )}
       </ContextMenu>
     </Shield>,
     document.body,

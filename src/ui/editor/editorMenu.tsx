@@ -113,7 +113,10 @@ export function useEditorMenu({ paste, addFiles, vaultId }: EditorMenuOptions) {
     view = createPortal(
       <Shield>
         <ContextMenu at={menu.at} label="Text" onClose={close}>
-          {menu.photo && <PhotoItems id={menu.photo} original={photoFactsIn([menu.view.state.doc.toJSON() as JSONNode], menu.photo).original} onClose={close} />}
+          {menu.photo && (() => {
+            const facts = photoFactsIn([menu.view.state.doc.toJSON() as JSONNode], menu.photo);
+            return <PhotoItems id={menu.photo} original={facts.original} place={facts.place} onClose={close} />;
+          })()}
           {menu.video && <VideoItems video={menu.video} onClose={close} />}
           {menu.href && <LinkItems href={menu.href} onClose={close} />}
           <div className="style-menu__group">

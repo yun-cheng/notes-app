@@ -22,10 +22,12 @@ import { isStack, stackPlan } from '../domain/stacks';
 import { useCanChangeVaults, VaultChoices } from './VaultChoices';
 import { useTakeOut } from './useStacking';
 import { useLocation, useNavigate } from 'react-router';
-import { displayTitle, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
+import { displayTitle, locationMapUrl, mediaItems, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
+import { onEveryPage } from '../domain/library';
 import { useFileActions } from './files';
 import { useSaveOriginal } from './photoActions';
-import { cardPath, sheetState } from './paths';
+import { usePlacePoints } from './photoPlaces';
+import { cardPath, mapFocusPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
@@ -100,9 +102,14 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
         createPortal(
           <Shield>
             {photo ? (
-              <ContextMenu at={at} label="Photo" onClose={() => setAt(null)}>
-                <PhotoItems id={photo} original={photoFactsIn([card.content, ...storedPages(card)], photo).original} onClose={() => setAt(null)} />
-              </ContextMenu>
+              (() => {
+                const facts = photoFactsIn([card.content, ...storedPages(card)], photo);
+                return (
+                  <ContextMenu at={at} label="Photo" onClose={() => setAt(null)}>
+                    <PhotoItems id={photo} original={facts.original} place={facts.place} cardId={card.id} onClose={() => setAt(null)} />
+                  </ContextMenu>
+                );
+              })()
             ) : link ? (
               <ContextMenu at={at} label="Link" onClose={() => setAt(null)}>
                 <LinkItems href={link} onClose={() => setAt(null)} />
@@ -229,14 +236,101 @@ export function WordItems({ words, vaultId, onClose }: { words: string; vaultId?
   );
 }
 
+function validPlace(loc: { lat: number; lng: number } | null | undefined): loc is { lat: number; lng: number; label?: string } {
+  return (
+    !!loc &&
+    typeof loc.lat === 'number' &&
+    typeof loc.lng === 'number' &&
+    Number.isFinite(loc.lat) &&
+    Number.isFinite(loc.lng) &&
+    Math.abs(loc.lat) <= 90 &&
+    Math.abs(loc.lng) <= 180 &&
+    !(loc.lat === 0 && loc.lng === 0)
+  );
+}
+
+/** Resolves a card's map place: its own location first, else its first geotagged photo or video. */
+function placeForCard(
+  card: Entry,
+  placePoints: ReadonlyMap<string, { lat: number; lng: number }>,
+): { lat: number; lng: number; label?: string; photoId?: string } | null {
+  if (validPlace(card.location)) return card.location;
+  for (const m of onEveryPage(card, mediaItems)) {
+    const pt = placePoints.get(m.id) ?? m.facts?.place;
+    if (validPlace(pt)) return { lat: pt.lat, lng: pt.lng, photoId: m.id };
+  }
+  return null;
+}
+
+/** Map actions for a geotagged entry, photo or video: zoom into it on our Map, or open external Google Maps. */
+export function LocationItems({
+  place,
+  cardId,
+  photoId,
+  onBeforeNavigate,
+  onClose,
+}: {
+  place: { lat: number; lng: number; label?: string };
+  cardId?: string;
+  photoId?: string;
+  onBeforeNavigate?: () => void;
+  onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  if (!validPlace(place)) return null;
+  return (
+    <div className="style-menu__group">
+      <Item
+        icon="map"
+        onClick={() => {
+          onClose();
+          onBeforeNavigate?.();
+          void navigate(mapFocusPath(place, { cardId, photoId }));
+        }}
+      >
+        Show on map
+      </Item>
+      <Item
+        icon="open"
+        onClick={() => {
+          onClose();
+          openOutside(locationMapUrl(place));
+        }}
+      >
+        Open in Google Maps
+      </Item>
+    </div>
+  );
+}
+
 /** The photo a right-click landed on, by the ID its thumbnail or block carries; null for anything else. */
 export const photoAt = (target: EventTarget | null): string | null =>
   (target instanceof Element ? target.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId : null) || null;
 
-/** A photo right-clicked: copy it, to paste as a picture, or share it by its Google Drive link. */
-export function PhotoItems({ id, original, onClose }: { id: string; original?: PhotoOriginal; onClose: () => void }) {
+/** A photo right-clicked: copy it, to paste as a picture, locate it on a map, or share it by its Google Drive link. */
+export function PhotoItems({
+  id,
+  photoId,
+  original,
+  place,
+  cardId,
+  onBeforeNavigate,
+  onClose,
+}: {
+  id: string;
+  /** Canonical photo ID in `photoPlaces` when `id` is an edited display photo ID. */
+  photoId?: string;
+  original?: PhotoOriginal;
+  place?: { lat: number; lng: number };
+  cardId?: string;
+  onBeforeNavigate?: () => void;
+  onClose: () => void;
+}) {
   const copyPhoto = useCopyPhoto();
   const saveOriginal = useSaveOriginal();
+  const placePoints = usePlacePoints();
+  const canonicalId = photoId ?? id;
+  const resolvedPlace = placePoints.get(canonicalId) ?? place;
   return (
     <>
       <div className="style-menu__group">
@@ -249,6 +343,9 @@ export function PhotoItems({ id, original, onClose }: { id: string; original?: P
           </Item>
         )}
       </div>
+      {validPlace(resolvedPlace) && (
+        <LocationItems place={resolvedPlace} cardId={cardId} photoId={canonicalId} onBeforeNavigate={onBeforeNavigate} onClose={onClose} />
+      )}
       <DriveLinkItems id={id} noun="photo" onClose={onClose} />
     </>
   );
@@ -261,9 +358,23 @@ export function videoAt(target: EventTarget | null): FileInfo | null {
   return id ? { id, name: el.dataset.videoName || 'Video', mime: el.dataset.videoMime || null, size: null } : null;
 }
 
-/** A video right-clicked: download it, as itself, or share it by its Google Drive link. */
-export function VideoItems({ video, onClose }: { video: FileInfo; onClose: () => void }) {
+/** A video right-clicked: download it, as itself, locate it on a map, or share it by its Google Drive link. */
+export function VideoItems({
+  video,
+  place,
+  cardId,
+  onBeforeNavigate,
+  onClose,
+}: {
+  video: FileInfo;
+  place?: { lat: number; lng: number };
+  cardId?: string;
+  onBeforeNavigate?: () => void;
+  onClose: () => void;
+}) {
   const act = useFileActions();
+  const placePoints = usePlacePoints();
+  const resolvedPlace = placePoints.get(video.id) ?? place;
   return (
     <>
       <div className="style-menu__group">
@@ -271,6 +382,9 @@ export function VideoItems({ video, onClose }: { video: FileInfo; onClose: () =>
           Download video
         </Item>
       </div>
+      {validPlace(resolvedPlace) && (
+        <LocationItems place={resolvedPlace} cardId={cardId} photoId={video.id} onBeforeNavigate={onBeforeNavigate} onClose={onClose} />
+      )}
       <DriveLinkItems id={video.id} noun="video" onClose={onClose} />
     </>
   );
@@ -305,6 +419,8 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const viewOnly = useViewOnly();
   const { stackOf, takeOut } = useTakeOut();
   const { said } = useUndo();
+  const placePoints = usePlacePoints();
+  const entryPlace = placeForCard(card, placePoints);
   const currentStack = stackOf(card);
   const inStack = !viewOnly && !!currentStack;
   const targetStacks = !viewOnly && !isStack(card) && !card.deleted
@@ -523,6 +639,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           )}
         </div>
       )}
+      {entryPlace && <LocationItems place={entryPlace} cardId={card.id} photoId={entryPlace.photoId} onClose={onClose} />}
       {can.edit && (
         <div className="style-menu__group">
           <span className="style-menu__label">Color</span>

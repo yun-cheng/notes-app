@@ -50,6 +50,8 @@ export interface MapViewProps {
   onOpen: (point: MapPoint) => void;
   /** Whether the map couldn't be drawn: no connection, most likely. */
   onProblem: (offline: boolean) => void;
+  /** Initial center and zoom to open on (overrides saved view and fitBounds, e.g. Show on map). */
+  initial?: { lat: number; lng: number; zoom: number } | null;
   /** A place to go to: a city searched for, current location, or `'fit'` to fit every point in view. */
   go?: { key: number; to: 'fit' | { lat: number; lng: number; zoom: number } } | null;
   /** The device's current location, shown as a blue dot once located. */
@@ -113,32 +115,41 @@ function pointsKey(points: readonly MapPoint[]): string {
 /** Shared in-memory thumbnail URL cache so markers paint synchronously on pan/zoom without flashing blank. */
 const thumbCache = new Map<string, string>();
 
-export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, go, you = null, ringed = null, pins = true }: MapViewProps) {
+export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, initial = null, go, you = null, ringed = null, pins = true }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const meMarker = useRef<Marker | null>(null);
   const hoverMarkers = useRef<{ marker: Marker; el: HTMLElement }[]>([]);
-  const latest = useRef({ points, thumb, onView, onOpen, onProblem, ringed, pins, you });
-  latest.current = { points, thumb, onView, onOpen, onProblem, ringed, pins, you };
+  const latest = useRef({ points, thumb, onView, onOpen, onProblem, initial, ringed, pins, you });
+  latest.current = { points, thumb, onView, onOpen, onProblem, initial, ringed, pins, you };
   const byId = useRef(new Map<string, MapPoint>());
   byId.current = new Map(points.map((p) => [p.id, p]));
   const markers = useRef(new Map<string, { marker: Marker; el: HTMLElement }>());
   const style = useRef(styleUrl);
   const lastPointsKey = useRef(pointsKey(points));
   const dataGen = useRef(0);
+  const firstFit = useRef(!initial && !left.has(keep) && !points.length);
 
   // Made once; the style changes with the theme, the points with the filters.
   useEffect(() => {
     if (!box.current) return;
     lastPointsKey.current = pointsKey(latest.current.points);
+    const start = latest.current.initial;
     const map_kept = left.get(keep);
     const around = boundsOf(latest.current.points);
+    firstFit.current = !start && !map_kept && !latest.current.points.length;
     let map: MapLibre;
     try {
       map = new maplibregl.Map({
         container: box.current,
         style: style.current,
-        ...(map_kept ? { center: map_kept.center, zoom: map_kept.zoom } : around ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } } : { center: [10, 30], zoom: 1 }),
+        ...(start
+          ? { center: [start.lng, start.lat] as [number, number], zoom: start.zoom }
+          : map_kept
+            ? { center: map_kept.center, zoom: map_kept.zoom }
+            : around
+              ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } }
+              : { center: [10, 30], zoom: 1 }),
         // GeoNames names the places listed beside it (`placeNames`).
         attributionControl: { compact: true, customAttribution: 'Place names <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>' },
         dragRotate: false,
@@ -311,7 +322,6 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   }, [styleUrl]);
 
   // The filters' points, in place of the last: skipped when geometry/thumbs are unchanged, and reconciled atomically on tile load.
-  const firstFit = useRef(!left.has(keep) && !points.length);
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -337,6 +347,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !go) return;
+    firstFit.current = false;
     if (go.to === 'fit') {
       const b = boundsOf(latest.current.points);
       if (b) map.fitBounds(b, { padding: 64, maxZoom: 13 });

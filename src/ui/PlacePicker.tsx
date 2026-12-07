@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { locationMapUrl } from '../domain/content';
 import { findTowns, townLabel } from '../domain/placeNames';
 import type { CardLocation } from '../domain/types';
 import { useBackToClose } from './backStack';
@@ -108,7 +109,19 @@ export function PlacePicker({
           </Suspense>
           {offline && <p className="map-view__note">The map needs a connection to draw.</p>}
         </div>
-        <p className="prose-note place-picker__name">{at ? (name ?? `${at.lat.toFixed(4)}, ${at.lng.toFixed(4)}`) : prompt}</p>
+        <p className="prose-note place-picker__name">
+          {at ? (
+            <>
+              {name ?? `${at.lat.toFixed(4)}, ${at.lng.toFixed(4)}`}
+              {' · '}
+              <a href={locationMapUrl(at)} target="_blank" rel="noreferrer">
+                Open in Google Maps
+              </a>
+            </>
+          ) : (
+            prompt
+          )}
+        </p>
         <div className="place-picker__actions">
           <button type="button" className="btn btn--quiet" disabled={finding} onClick={() => void here()}>
             <Icon name="location" size={16} />

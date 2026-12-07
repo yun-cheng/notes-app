@@ -17,6 +17,7 @@ import type { NoteCard, TodoCard } from '../../domain/types';
 import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
 import { useServices, useToday, useCards } from '../../state/CardsContext';
 import { usePhotoPeople, useUnlockedVaultIds, useVisiblePeople } from '../photoPeople';
+import { usePlacePoints } from '../photoPlaces';
 import { usePhotoVision, useSemanticPhotoMatches } from '../photoVision';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
@@ -34,7 +35,7 @@ import { canSharePhotos, usePhotoActions } from '../photoActions';
 import { restackPhotoGroup, setStackTopPick, unstackPhotoGroup, usePhotoStackPrefs } from '../photoStackPrefs';
 import { LONG_PRESS_MS } from '../selection';
 import { MOD } from '../Shortcuts';
-import { Item } from '../EntryMenu';
+import { Item, LocationItems } from '../EntryMenu';
 import { favoritesIn, libraryPath, mediaShownIn, personIn, PHOTOS_PATH } from '../paths';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
@@ -63,6 +64,7 @@ export function PhotosPage() {
   const { repo, photos } = useServices();
   const { index } = useCards();
   const vision = usePhotoVision();
+  const placePoints = usePlacePoints();
   const may = usePermissions();
   const { said } = useUndo();
   const toast = useToast();
@@ -800,7 +802,21 @@ export function PhotosPage() {
               )}
             </>
           }
-        />
+        >
+          {(() => {
+            const target = all[menu.at];
+            const photoPlace = placePoints.get(target.id) ?? target.facts?.place;
+            return photoPlace ? (
+              <LocationItems
+                place={photoPlace}
+                cardId={target.card.type !== 'tag' ? target.card.id : undefined}
+                photoId={target.id}
+                onBeforeNavigate={viewing !== null ? () => setViewing(null) : undefined}
+                onClose={() => setMenu(null)}
+              />
+            ) : null;
+          })()}
+        </HeldMenu>
       )}
     </Page>
   );

@@ -163,4 +163,41 @@ describe('photo vision indexing on the server', () => {
     expect((await analyze(ann.cookie, 'photo-pin-1', locked.id)).status).toBe(403);
     expect(calls).toHaveLength(asked);
   });
+
+  it('answers a device that has it all with nothing, until something it sees changes', async () => {
+    const { ai } = fakeAi();
+    const t = await signedIn(ai);
+    const { ann, ben, analyze, call } = t;
+    type Answer = { items?: VisionRow[]; places?: unknown[]; unchanged?: boolean; version: string };
+    const ask = async (path: string, version = '', cookie = ann.cookie) => (await (await call(`/api/${path}?version=${version}`, {}, cookie)).json()) as Answer;
+    let at = (await ask('photo-vision')).version;
+    let placesAt = (await ask('photo-places')).version;
+    /** Whether each is new to ann since last asked. */
+    const changed = async () => {
+      const [vision, places] = [await ask('photo-vision', at), await ask('photo-places', placesAt)];
+      expect([!!vision.items, !!places.places]).toEqual([!vision.unchanged, !places.unchanged]);
+      [at, placesAt] = [vision.version, places.version];
+      return [!vision.unchanged, !places.unchanged];
+    };
+    expect(await changed()).toEqual([false, false]);
+    await analyze(ann.cookie, 'photo-kyoto-1', ann.vault);
+    expect(await changed()).toEqual([true, false]);
+    const json = (method: string, body?: unknown) => ({ method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    await call('/api/photo-places/photo-kyoto-1', json('PUT', { vault: ann.vault, data: '{"lat":1,"lng":2}' }), ann.cookie);
+    expect(await changed()).toEqual([false, true]);
+    // Someone else's photos, in a space of their own.
+    await analyze(ben.cookie, 'photo-osaka-1', ben.vault);
+    expect(await changed()).toEqual([false, false]);
+    await call('/api/photo-vision/photo-kyoto-1', { method: 'DELETE' }, ann.cookie);
+    await call('/api/photo-places/photo-kyoto-1', { method: 'DELETE' }, ann.cookie);
+    expect(await changed()).toEqual([true, true]);
+    // A space of its own made private and back between two looks: what was read in it is gone.
+    const vault = (await (await call('/api/vaults', json('POST', { name: 'Trips' }), ann.cookie)).json()) as Vault;
+    await analyze(ann.cookie, 'photo-nara-1', vault.id);
+    await changed();
+    await call(`/api/vaults/${vault.id}`, json('PATCH', { pin }), ann.cookie);
+    await call(`/api/vaults/${vault.id}`, json('PATCH', { pin: null }), ann.cookie);
+    expect(await changed()).toEqual([true, false]);
+    expect((await ask('photo-vision')).items).toEqual([]);
+  });
 });

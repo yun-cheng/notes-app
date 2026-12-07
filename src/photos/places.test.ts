@@ -15,7 +15,7 @@ function setup(server: PlaceRow[] = [], { offline = false } = {}) {
     {
       list: async () => {
         if (down) throw new Error('offline');
-        return server;
+        return { places: server };
       },
       put: async (id, vault, data) => {
         if (down) throw new Error('offline');

@@ -88,4 +88,38 @@ describe('PhotoVisionStore', () => {
     expect(vi.mocked(api.list).mock.calls.map((c) => c[0])).toEqual([0, 2, 3, undefined]);
     expect([...store.getState().keys()]).toEqual(['p2', 'p3']);
   });
+
+  it('keeps the server’s version with what it has, and asks again for a space no longer private here', async () => {
+    const row = (id: string, vault: string): VisionRow => ({ photo_id: id, vault_id: vault, summary: id, labels: [], ocr: '', updated_at: 1 });
+    const { store, api, meta } = makeStore();
+    const rows = [row('p1', 'v'), row('p2', 'own-pin')];
+    vi.mocked(api.list).mockImplementation(async (_since, version) => (version === 'a' ? { version } : { items: rows, count: 2, version: 'a' }));
+    store.setPrivate(['own-pin']);
+    await store.load(true);
+    expect([...store.getState().keys()]).toEqual(['p1']);
+    expect(meta.get('photoVisionVersion')).toBe('a');
+    let shown = 0;
+    store.subscribe(() => shown++);
+    await store.load(true);
+    store.setPrivate(['own-pin']);
+    expect(shown).toBe(0);
+    store.setPrivate([]);
+    await store.load(true);
+    expect([...store.getState().keys()]).toEqual(['p1', 'p2']);
+  });
+
+  it('shows and keeps a scan of many photos together, and all of it by the end', async () => {
+    const { store, meta } = makeStore();
+    let shown = 0;
+    let was = store.getState();
+    store.subscribe(() => {
+      if (store.getState() !== was) shown++;
+      was = store.getState();
+    });
+    const items = Array.from({ length: 30 }, (_, i) => ({ id: `p${i}`, displayId: `p${i}`, vaultId: 'v-open' }));
+    await store.scanMissing(items, async () => new Blob(['img']));
+    expect(shown).toBe(1);
+    expect(store.getState().size).toBe(30);
+    expect(meta.get('photoVision')).toHaveLength(30);
+  });
 });

@@ -12,7 +12,8 @@ export interface PlaceRow {
 }
 
 export interface PlacesApi {
-  list(): Promise<PlaceRow[]>;
+  /** All of them, and the `version` they stand at; no `places` when it is still the one given. */
+  list(version?: string): Promise<{ places?: PlaceRow[]; version?: string }>;
   put(photoId: string, vaultId: string, data: string): Promise<void>;
   remove(photoId: string): Promise<void>;
 }
@@ -34,6 +35,8 @@ export interface KnownPlace {
 
 const CACHE = 'photoPlaces';
 const PENDING = 'photoPlacesPending';
+/** The server's version of what's in `CACHE`, so it's sent again only once it changes. */
+const VERSION = 'photoPlacesVersion';
 /** Asked of the server at most this often, after a sync. */
 const EVERY_MS = 60_000;
 
@@ -49,6 +52,8 @@ export class PhotoPlaces {
   private known = new Map<string, KnownPlace>();
   private listeners = new Set<() => void>();
   private last = 0;
+  private version = '';
+  private hydrated = false;
   private loading: Promise<void> | null = null;
   private shares = new Map<string, boolean>();
   /** What was taken out of each of this account's photos' files, by attachment ID. */
@@ -87,20 +92,26 @@ export class PhotoPlaces {
   load(force = false): Promise<void> {
     if (this.loading) return this.loading;
     this.loading = (async () => {
-      if (!this.rows.size) {
+      if (!this.hydrated) {
+        this.hydrated = true;
         const cached = (await this.meta.get(CACHE).catch(() => null)) as PlaceRow[] | null;
         const waiting = (await this.meta.get(PENDING).catch(() => null)) as [string, { vaultId: string; data: string } | null][] | null;
         for (const r of cached ?? []) this.rows.set(r.photo_id, r);
-        for (const [id, p] of waiting ?? []) this.pending.set(id, p);
+        for (const [id, p] of waiting ?? []) if (!this.pending.has(id)) this.pending.set(id, p);
+        if (cached) this.version = ((await this.meta.get(VERSION).catch(() => null)) as string | null) ?? '';
         await this.decode();
       }
       if (!force && this.now() - this.last < EVERY_MS) return;
       this.last = this.now();
       await this.flush();
       try {
-        const rows = await this.api.list();
+        const { places: rows, version = '' } = await this.api.list(this.version);
+        if (!rows) return;
         this.rows = new Map(rows.map((r) => [r.photo_id, r]));
+        this.version = version;
+        // The rows first: a version kept without them would never ask for them.
         await this.meta.set(CACHE, rows);
+        await this.meta.set(VERSION, version);
         await this.decode();
       } catch {
         // Offline: what was kept shows.

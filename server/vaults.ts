@@ -9,6 +9,7 @@ import type { AiAccess, AiAccessSetting, Vault } from '../src/domain/types';
 import type { Hono } from 'hono';
 import { ROLE_SQL } from './access';
 import { jsonColumn, type AppEnv, type Database } from './db';
+import { PHOTOS_CHANGED } from './photoVersions';
 import { unshare } from './shares';
 import { accountChange, logSettings, vaultChanges, type Actor } from './settingsLog';
 import type { ChatFolder } from '../src/domain/chatFolders';
@@ -313,8 +314,9 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   // Nobody a card was shared with can read it once it's encrypted, and its shares could no longer be managed: end them.
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
   // Nor does what AI read in its photos stay once it's private, by a PIN or encrypted.
-  if (pin && !current.pin) ending.push(db.prepare(`DELETE FROM photo_vision WHERE vault_id = ?`).bind(id));
-  else if (encryption && !current.encryption) ending.push(db.prepare(`DELETE FROM photo_vision WHERE vault_id = ?`).bind(id));
+  if ((pin && !current.pin) || (encryption && !current.encryption)) {
+    ending.push(db.prepare(PHOTOS_CHANGED('vision', `SELECT id AS vault_id FROM vaults WHERE id = ?`)).bind(id), db.prepare(`DELETE FROM photo_vision WHERE vault_id = ?`).bind(id));
+  }
   // Members' copies of a key that's gone are no use: readable again, they see it as before, by their own PIN if any.
   const copies = !encryption && current.encryption ? [db.prepare(`UPDATE vault_members SET encryption = NULL, key_grant = NULL WHERE vault_id = ?`).bind(id)] : [];
   const memberUpdates = [

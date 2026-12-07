@@ -1,5 +1,6 @@
 import type { Database } from './db';
 import type { DriveConfig } from './drive';
+import { PHOTOS_CHANGED } from './photoVersions';
 import type { AccountSummary } from '../src/sync/protocol';
 
 /** What deleting this account would take, for the confirmation: its own vaults, and the vaults of others it's in. */
@@ -36,6 +37,7 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
       `DELETE FROM reminders WHERE vault_id IN ${owned}`,
       `DELETE FROM attachments WHERE owner_id = ?1 OR vault_id IN ${owned}`,
       // Where its photos were taken, and the places others kept in its spaces.
+      PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE user_id = ?1`),
       `DELETE FROM photo_places WHERE user_id = ?1 OR vault_id IN ${owned}`,
       // Cards from elsewhere shared into its vaults stop being shared there.
       `DELETE FROM card_shares WHERE target_type = 'vault' AND target_id IN ${owned}`,

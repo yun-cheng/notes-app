@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { EDITABLE_VAULTS } from './access';
 import type { AppEnv, Database } from './db';
+import { PHOTOS_CHANGED, photosVersion } from './photoVersions';
 import { stripPlace } from '../src/domain/exifPlace';
 import { movieMeta } from '../src/domain/videoMeta';
 
@@ -39,7 +40,13 @@ export async function visiblePlaces(db: Database, userId: string): Promise<(Plac
 }
 
 export function photoPlaceRoutes(app: Hono<AppEnv>, now: () => number) {
-  app.get('/photo-places', async (c) => c.json({ places: await visiblePlaces(c.env.DB, c.get('user').id) }));
+  /** With the `version` a device was last given, only `unchanged` when there's nothing new since (`photosVersion`). */
+  app.get('/photo-places', async (c) => {
+    const userId = c.get('user').id;
+    const version = await photosVersion(c.env.DB, 'places', userId);
+    if (c.req.query('version') === version) return c.json({ unchanged: true, version });
+    return c.json({ places: await visiblePlaces(c.env.DB, userId), version });
+  });
 
   /**
    * Keeps where a photo this account added was taken, in a space it can change: readable, or sealed on the device in
@@ -56,17 +63,22 @@ export function photoPlaceRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!can) return c.json({ error: 'Space not found' }, 404);
     const theirs = await c.env.DB.prepare(`SELECT user_id FROM photo_places WHERE photo_id = ?`).bind(id).first<{ user_id: string }>();
     if (theirs && theirs.user_id !== userId) return c.json({ error: 'Not yours' }, 403);
-    await c.env.DB.prepare(
-      `INSERT INTO photo_places (photo_id, user_id, vault_id, data, updated_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, data = excluded.data, updated_at = excluded.updated_at`,
-    )
-      .bind(id, userId, vaultId, data, now())
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE photo_id = ?1 UNION SELECT ?2`)).bind(id, vaultId),
+      c.env.DB.prepare(
+        `INSERT INTO photo_places (photo_id, user_id, vault_id, data, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, data = excluded.data, updated_at = excluded.updated_at`,
+      ).bind(id, userId, vaultId, data, now()),
+    ]);
     return c.json({ ok: true });
   });
 
   app.delete('/photo-places/:id', async (c) => {
-    await c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ? AND user_id = ?`).bind(c.req.param('id'), c.get('user').id).run();
+    const mine = [c.req.param('id'), c.get('user').id];
+    await c.env.DB.batch([
+      c.env.DB.prepare(PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE photo_id = ? AND user_id = ?`)).bind(...mine),
+      c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ? AND user_id = ?`).bind(...mine),
+    ]);
     return c.json({ ok: true });
   });
 }

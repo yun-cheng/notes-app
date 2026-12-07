@@ -3,6 +3,7 @@ import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import type { StoredAttachment } from '../src/domain/attachments';
 import type { AppEnv } from './db';
 import { blanked, SHARES_PLACES, videoPlaceBytes, withoutPlaceFor } from './photoPlaces';
+import { PHOTOS_CHANGED } from './photoVersions';
 import { isOriginal } from '../src/domain/content';
 import {
   deleteFile,
@@ -448,7 +449,15 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         return driveError(c, err);
       }
     }
-    await c.env.DB.batch([c.env.DB.prepare(`DELETE FROM attachments WHERE id = ?`).bind(id), c.env.DB.prepare(`DELETE FROM photo_places WHERE photo_id = ?`).bind(id), c.env.DB.prepare(`DELETE FROM photo_vision WHERE photo_id = ?`).bind(id)]);
+    await c.env.DB.batch(
+      [
+        `DELETE FROM attachments WHERE id = ?`,
+        PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE photo_id = ?`),
+        `DELETE FROM photo_places WHERE photo_id = ?`,
+        PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?`),
+        `DELETE FROM photo_vision WHERE photo_id = ?`,
+      ].map((sql) => c.env.DB.prepare(sql).bind(id)),
+    );
     return c.json({ ok: true });
   });
 

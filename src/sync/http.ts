@@ -4,7 +4,7 @@ import type { ChatFolder } from '../domain/chatFolders';
 import type { StoredAttachment } from '../domain/attachments';
 import type { AiAccess, CardRecord, JSONNode, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoTransport, UploadResult } from '../photos/types';
-import type { PlaceRow, PlacesApi } from '../photos/places';
+import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
@@ -269,14 +269,14 @@ export const photoTransport: PhotoTransport = {
 
 /** Where photos were taken, kept apart from the entries (`PhotoPlaces`): this account's, and those others share. */
 export const placesApi: PlacesApi = {
-  list: async () => (await request<{ places: PlaceRow[] }>('/photo-places')).places,
+  list: (version) => request(`/photo-places${version ? `?version=${version}` : ''}`),
   put: async (photoId, vault, data) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'PUT', body: JSON.stringify({ vault, data }) })),
   remove: async (photoId) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
 };
 
 /** What Workers AI recognized inside non-encrypted photos (`PhotoVisionStore`): descriptions, labels and OCR text. */
 export const visionApi: VisionApi = {
-  list: (since = 0) => request<{ items: VisionRow[]; count: number }>(`/photo-vision${since ? `?since=${since}` : ''}`),
+  list: (since = 0, version = '') => request(`/photo-vision?since=${since}${version ? `&version=${version}` : ''}`),
   analyze: async (photoId, vaultId, blob, force = false): Promise<VisionAnalyzeResult> => {
     const query = `vault=${encodeURIComponent(vaultId)}${force ? '&force=1' : ''}`;
     const res = await rawRequest(`/photo-vision/${encodeURIComponent(photoId)}?${query}`, {

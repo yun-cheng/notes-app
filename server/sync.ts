@@ -7,6 +7,7 @@ import { MAX_PAYLOAD_BYTES, PULL_LIMIT, PUSH_LIMIT, type PullResponse, type Push
 import { EDITABLE_SHARE, EDITABLE_VAULTS, ROLE_SQL, SHARED_WITH } from './access';
 import type { Hono } from 'hono';
 import { jsonColumn, type AppEnv, type Database, type Statement } from './db';
+import { PHOTOS_CHANGED } from './photoVersions';
 import { unshare } from './shares';
 import { deviceOf, recordVersions, type Device, type Written } from './versions';
 import { syncReminders } from './reminders';
@@ -226,6 +227,7 @@ export async function pushRecords(
               .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, r.id, expected),
       );
     });
+    const photosMoved = new Set<string>();
     // A card that leaves a vault is noted, so the vault's other members hear that it went. Only if its write landed.
     writes.forEach(({ record: r }, i) => {
       const from = existing.get(r.id)?.vault_id;
@@ -237,6 +239,7 @@ export async function pushRecords(
       // What AI read in its photos goes with it, so the vault it left no longer sees it; into a private one, it's deleted.
       const media = mediaIdsIn(existing.get(r.id)!.payload);
       if (!media.length) return;
+      photosMoved.add(from).add(r.vault_id);
       const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
       statements.push(
         unread.has(r.vault_id)
@@ -244,6 +247,7 @@ export async function pushRecords(
           : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, r.id),
       );
     });
+    if (photosMoved.size) statements.push(db.prepare(PHOTOS_CHANGED('vision', `SELECT value AS vault_id FROM json_each(?)`)).bind(JSON.stringify([...photosMoved])));
     const outcomes = await db.batch<{ seq: number }>(statements);
     const written: Written[] = [];
     writes.forEach((write, i) => {

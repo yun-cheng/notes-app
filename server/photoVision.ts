@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { cleanLabels, parseVisionResponse, quantizeEmbedding, visionSearchText } from '../src/domain/photoVision';
 import { writableVault } from './access';
 import type { AppEnv, Database } from './db';
+import { PHOTOS_CHANGED, photosVersion } from './photoVersions';
 import { utcDay, type AiBinding } from './translate';
 
 /**
@@ -134,12 +135,15 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
   /**
    * With `since`, only what changed from then on, and how many there are in all (`count`), so a device asks for the
    * whole index, megabytes of it, only when its own no longer adds up: a photo deleted, or a space joined or left.
+   * With the `version` it was last given, only `unchanged` when there's nothing new since (`photosVersion`).
    */
   app.get('/photo-vision', async (c) => {
     const userId = c.get('user').id;
+    const version = await photosVersion(c.env.DB, 'vision', userId);
+    if (c.req.query('version') === version) return c.json({ unchanged: true, version });
     const since = Number(c.req.query('since')) || 0;
     const total = await c.env.DB.prepare(`SELECT count(*) AS n ${VISIBLE}`).bind(userId).first<{ n: number }>();
-    return c.json({ items: await visibleVision(c.env.DB, userId, since), count: total?.n ?? 0 });
+    return c.json({ items: await visibleVision(c.env.DB, userId, since), count: total?.n ?? 0, version });
   });
 
   /**
@@ -194,7 +198,10 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
         if (!row.embedding && c.env.AI) {
           const emb = await embedText(c.env.AI, visionSearchText(row));
           if (emb) {
-            await c.env.DB.prepare(`UPDATE photo_vision SET embedding = ?, updated_at = ? WHERE photo_id = ?`).bind(emb, now(), id).run();
+            await c.env.DB.batch([
+              c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?`)).bind(id),
+              c.env.DB.prepare(`UPDATE photo_vision SET embedding = ?, updated_at = ? WHERE photo_id = ?`).bind(emb, now(), id),
+            ]);
             row.embedding = emb;
           }
         }
@@ -233,15 +240,15 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const embedding = await embedText(ai, visionSearchText(parsed));
     const updatedAt = now();
-    await c.env.DB
-      .prepare(
+    await c.env.DB.batch([
+      c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?1 UNION SELECT id FROM vaults WHERE id = ?2`)).bind(id, vaultId),
+      c.env.DB.prepare(
         `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
          -- Not if the space was made private while the photo was being read.
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ?2 AND encryption IS NULL AND lock != 'pin')
          ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
-      )
-      .bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt)
-      .run();
+      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt),
+    ]);
 
     return c.json<VisionRow>({
       photo_id: id,
@@ -261,7 +268,10 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!row) return c.json({ ok: true });
     const vault = await writableVault(c.env.DB, row.vault_id, userId);
     if (!vault) return c.json({ error: 'Space not found' }, 404);
-    await c.env.DB.prepare(`DELETE FROM photo_vision WHERE photo_id = ?`).bind(id).run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?`)).bind(id),
+      c.env.DB.prepare(`DELETE FROM photo_vision WHERE photo_id = ?`).bind(id),
+    ]);
     return c.json({ ok: true });
   });
 }

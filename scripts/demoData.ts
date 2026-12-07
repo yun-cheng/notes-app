@@ -20,6 +20,7 @@ import { addDays, toDateKey } from '../src/domain/dates';
 import { hashPin } from '../src/domain/pin';
 import type { CardColor, CardPayload, CardRecord, JSONNode, NoteCard, Repeat, Vault } from '../src/domain/types';
 import { PUSH_LIMIT, type SessionInfo } from '../src/sync/protocol';
+import { PHOTOS_CHANGED } from '../server/photoVersions';
 import { history, type HistoryPlace } from './demoHistory';
 import { demoEmbed } from './demoEmbed.mjs';
 import { ago, at, bullets, photoNode, checklist, code, doc, h, h3, lines, list, nested, p, quote, rule, steps, text } from './demoDoc';
@@ -1032,6 +1033,7 @@ export async function seed() {
   // Where photos were taken, each kept for whoever added it; Family shares them (Share photo locations), so Sam sees
   // the demo's there and the demo Sam's, while Personal's stay the demo's own.
   runSql([
+    PHOTOS_CHANGED('places', `SELECT id AS vault_id FROM vaults`),
     `DELETE FROM photo_places WHERE photo_id LIKE 'demo-%'`,
     ...[...shotPlaces, ...past.places].map(
       (pl) =>
@@ -1067,6 +1069,7 @@ export async function seed() {
     ['demo-photo-lake-retake', family.id, 'Mountain lake view reflecting tall peaks along the shoreline.', ['lake', 'mountains', 'nature', 'reflection', 'water', 'trip'], ''],
   ];
   runSql([
+    PHOTOS_CHANGED('vision', `SELECT id AS vault_id FROM vaults`),
     `DELETE FROM photo_vision WHERE photo_id LIKE 'demo-%'`,
     ...demoVision.map(([photoId, vaultId, summary, labels, ocr]) => {
       const emb = demoEmbed([summary, labels.join(' '), ocr].filter(Boolean).join(' '));

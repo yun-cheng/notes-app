@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { collectImportItems, isJunkPath, matchTakeoutSidecar, parseTakeoutJson } from './photoImport';
+import { collectImportItems, isJunkPath, matchTakeoutSidecar, parseTakeoutJson, takenFrom } from './photoImport';
 
 describe('parseTakeoutJson', () => {
   it('parses timestamp, non-zero geoData, description, and favorited', () => {
@@ -96,6 +96,10 @@ describe('collectImportItems', () => {
     const live = plan.items.find((i) => i.kind === 'photo');
     expect(live?.file.name).toBe('IMG_0010.JPG');
     expect(live?.motionVideo?.name).toBe('IMG_0010.MOV');
+    // Read from the ZIP only now, unpacked.
+    const files = await live!.open();
+    expect(new Uint8Array(await files.file.arrayBuffer())).toEqual(jpgBytes);
+    expect(files.motionVideo!.size).toBe(2048);
     expect(live?.meta).toEqual({
       taken: '2024-03-09T16:00:00Z',
       lat: 22.3193,
@@ -104,5 +108,17 @@ describe('collectImportItems', () => {
       favorite: true,
       album: 'Hong Kong',
     });
+  });
+});
+
+describe('takenFrom', () => {
+  it('keeps the camera’s own clock when the Takeout record is the same moment, and takes a corrected date', () => {
+    // 7:10 in Taipei is the day before in UTC.
+    expect(takenFrom('2024-05-03T07:10:00', '2024-05-02T23:10:00Z')).toBe('2024-05-03T07:10:00');
+    expect(takenFrom('2024-05-03T07:10:00+08:00', '2024-05-02T23:10:00Z')).toBe('2024-05-03T07:10:00+08:00');
+    const corrected = takenFrom('2001-01-01T00:00:00', '2024-05-02T23:10:00Z')!;
+    expect(Date.parse(corrected)).toBe(Date.parse('2024-05-02T23:10:00Z'));
+    expect(corrected).toMatch(/[+-]\d{2}:\d{2}$/);
+    expect(takenFrom('2024-05-03T07:10:00', undefined)).toBe('2024-05-03T07:10:00');
   });
 });

@@ -1,4 +1,5 @@
-import { strFromU8, unzipSync } from 'fflate';
+import { localOffset } from './photoInfo';
+import { readZip } from './unzip';
 import { isHeicFile } from '../photos/heic';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
 import { isRawFile } from '../photos/raw';
@@ -18,7 +19,10 @@ export interface TakeoutMeta {
 export interface ImportMediaItem {
   path: string;
   kind: 'photo' | 'video';
+  /** Its name, type and size; from a ZIP, its bytes come only with `open`. */
   file: File;
+  /** The file itself, and its Live Photo clip, read from a ZIP as they're imported. */
+  open(): Promise<{ file: File; motionVideo?: File }>;
   /** Companion Apple Live Photo `.MOV`/`.MP4` clip paired from the same folder. */
   motionVideo?: File;
   meta?: TakeoutMeta;
@@ -224,6 +228,8 @@ interface RawEntry {
  */
 export async function collectImportItems(files: readonly File[]): Promise<ImportPlan> {
   const mediaEntries: RawEntry[] = [];
+  const packed = new Map<File, () => Promise<File>>();
+  const opened = async (file: File) => (await packed.get(file)?.()) ?? file;
   const jsonByLowerPath = new Map<string, string>();
   const jsonByDirTitle = new Map<string, string>();
   let skipped = 0;
@@ -245,21 +251,20 @@ export async function collectImportItems(files: readonly File[]): Promise<Import
 
   for (const file of files) {
     if (isZipFile(file)) {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const unpacked = unzipSync(buf);
-      for (const [rawPath, bytes] of Object.entries(unpacked)) {
-        if (isJunkPath(rawPath) || !bytes.length) continue;
-        const path = normPath(rawPath);
+      for (const entry of await readZip(file)) {
+        if (isJunkPath(entry.path) || !entry.size) continue;
+        const path = normPath(entry.path);
         const name = baseName(path);
         const ext = extOf(name);
         if (ext === 'json') {
-          ingestJson(path, strFromU8(bytes));
+          ingestJson(path, await (await entry.open()).text());
           continue;
         }
-        const mime = MIME_BY_EXT[ext] ?? '';
-        const extracted = new File([bytes as BlobPart], name, { type: mime });
-        if (isPictureFile(extracted) || isVideoFile(extracted)) {
-          mediaEntries.push({ path, file: extracted });
+        // Stands for it until it's imported: its name, type and size, without its bytes.
+        const standIn = Object.defineProperty(new File([], name, { type: MIME_BY_EXT[ext] ?? '' }), 'size', { value: entry.size });
+        if (isPictureFile(standIn) || isVideoFile(standIn)) {
+          packed.set(standIn, async () => new File([await entry.open()], name, { type: standIn.type }));
+          mediaEntries.push({ path, file: standIn });
         } else {
           skipped++;
         }
@@ -312,9 +317,29 @@ export async function collectImportItems(files: readonly File[]): Promise<Import
       } else {
         videos++;
       }
-      items.push({ path, kind, file, ...(motionVideo ? { motionVideo } : {}), ...(meta ? { meta } : {}) });
+      items.push({ path, kind, file, open: async () => ({ file: await opened(file), ...(motionVideo ? { motionVideo: await opened(motionVideo) } : {}) }), ...(motionVideo ? { motionVideo } : {}), ...(meta ? { meta } : {}) });
     }
   }
 
   return { items, photos, videos, livePhotos, withSidecar, skipped };
+}
+
+/**
+ * When a photo was taken, from its own file and its Takeout record. The record has only the moment, in UTC, which
+ * would put a morning in Taipei on the day before: so when both say the same moment, whatever the zone, the file's
+ * is kept, on its camera's clock. A date corrected in Google Photos, or one the file doesn't say, is put on this
+ * device's clock, the likeliest of any.
+ */
+export function takenFrom(file: string | undefined, record: string | undefined): string | undefined {
+  if (!record) return file;
+  const at = Date.parse(record);
+  if (file) {
+    const zoned = /([+-]\d{2}:\d{2}|Z)$/.test(file);
+    const off = Math.abs(Date.parse(zoned ? file : `${file}Z`) - at) / 60_000;
+    // Without a zone of its own, the two differ by the zone's offset: up to 14 hours, in quarters of one.
+    if (zoned ? off <= 2 : off <= 14 * 60 + 2 && Math.min(off % 15, 15 - (off % 15)) <= 2) return file;
+  }
+  const zone = localOffset(new Date(at));
+  const [, sign, h, m] = /([+-])(\d{2}):(\d{2})/.exec(zone)!;
+  return new Date(at + (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)) * 60_000).toISOString().slice(0, 19) + zone;
 }

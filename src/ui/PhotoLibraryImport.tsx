@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
+import { toBase64 } from '../domain/base64';
 import { canPostWithRole } from '../domain/chatSettings';
-import { collectImportItems, type ImportPlan } from '../domain/photoImport';
+import { fileAttachments, photoOriginals } from '../domain/content';
+import { collectImportItems, takenFrom, type ImportPlan } from '../domain/photoImport';
 import { count as plural } from '../domain/plural';
 import type { JSONNode, Vault } from '../domain/types';
 import { RAW_ACCEPT } from '../photos/raw';
 import { useCards } from '../state/CardsContext';
+import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 
 const NEW_SPACE = '__new__';
@@ -22,10 +26,11 @@ type Stage = 'pick' | 'review' | 'importing' | 'done';
 /**
  * Guided bulk photo & video library importer (since 2026-12-06): accepts a Google Takeout ZIP or folder (keeping
  * `.json` sidecar dates taken, places, captions, and favorites), an iCloud Photos export (pairing Live Photo stills
- * with companion `.MOV` clips), or any local folder, creating pure media entries in one undoable action.
+ * with companion `.MOV` clips), or any local folder, saving a pure media entry for each as it goes.
  */
 export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId?: string; onClose: () => void }) {
-  const { repo, photos, engine, accountId, vaults, locked } = useCards();
+  const { repo, photos, engine, accountId, vaults, locked, index } = useCards();
+  const author = useAuthor();
   const navigate = useNavigate();
   const toast = useToast();
   const { said } = useUndo();
@@ -34,9 +39,15 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
   const [reading, setReading] = useState(false);
   const [plan, setPlan] = useState<ImportPlan | null>(null);
   const [progress, setProgress] = useState({ done: 0, total: 0, current: '' });
-  const [result, setResult] = useState<{ imported: number; failed: number; cancelled: boolean; vault: Vault } | null>(null);
+  const [result, setResult] = useState<{ imported: number; failed: number; had: number; cancelled: boolean; vault: Vault } | null>(null);
 
   const cancelledRef = useRef(false);
+  // Ends a wait for uploads, so Stop doesn't wait behind a long video.
+  const wakeRef = useRef<() => void>(() => {});
+  const stop = () => {
+    cancelledRef.current = true;
+    wakeRef.current();
+  };
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
 
@@ -58,7 +69,7 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
 
   const closeSafe = () => {
     if (stage === 'importing') {
-      cancelledRef.current = true;
+      stop();
       return;
     }
     onClose();
@@ -120,82 +131,86 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
     }
 
     const sharePlaces = !!photos.places?.sharesPlaces(vault.id);
-    const drafts: { content: JSONNode; media: 'photo' | 'video' }[] = [];
     let failed = 0;
+    let had = 0;
+    let imported = 0;
+    let action = '';
+    // What's in the space already, by name and size: an import stopped partway goes on from there when it's run again,
+    // and a photo Takeout has in an album too comes in once. What was undone or deleted since comes in again.
+    const key = (name: string, size: number | null | undefined) => `${name}|${size}`;
+    const here = new Set<string>();
+    const live = new Set<string>();
+    for (const card of index.live) {
+      if (card.type === 'tag' || card.vaultId !== vault.id) continue;
+      live.add(card.id);
+      for (const f of [...photoOriginals(card.content), ...fileAttachments(card.content)]) here.add(key(f.name, f.size));
+    }
+    // A small PNG, WebP or GIF is kept as it is, without its name: this device remembers its entry, by a hash of the
+    // name, so an encrypted space's file names aren't left readable.
+    const unnamedKey = `photo-import:${vault.id}`;
+    const unnamed = ((await repo.getMeta(unnamedKey)) ?? {}) as Record<string, string>;
+    const hashed = async (text: string) => toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${vault.id}|${text}`))).slice(0, 12));
 
     for (let i = 0; i < plan.items.length; i++) {
       if (cancelledRef.current) break;
       const item = plan.items[i];
       setProgress({ done: i, total: plan.items.length, current: item.file.name });
+      const name = key(item.file.name, item.file.size);
+      const hash = item.kind === 'photo' ? await hashed(name) : '';
+      if (here.has(name) || live.has(unnamed[hash])) {
+        had++;
+        continue;
+      }
       try {
-        const captionNode: JSONNode[] = item.meta?.description
-          ? [{ type: 'paragraph', content: [{ type: 'text', text: item.meta.description }] }]
-          : [];
-
+        const { file, motionVideo } = await item.open();
+        const caption: JSONNode[] = item.meta?.description ? [{ type: 'paragraph', content: [{ type: 'text', text: item.meta.description }] }] : [];
+        const at = item.meta?.lat != null && item.meta?.lng != null ? { lat: item.meta.lat, lng: item.meta.lng } : {};
+        const favorite = item.meta?.favorite ? { favorite: true } : {};
+        let node: JSONNode;
+        let taken: string | undefined;
         if (item.kind === 'photo') {
-          const { id, width, height, facts, place } = await photos.addPhoto(item.file, vault.id, {
-            sharePlaces,
-            motionVideo: item.motionVideo,
-          });
-          const mergedPlace =
-            item.meta?.lat != null && item.meta?.lng != null
-              ? { ...(place ?? {}), lat: item.meta.lat, lng: item.meta.lng }
-              : place;
-          if (mergedPlace) await photos.places?.put(id, vault.id, mergedPlace);
-
-          const mergedFacts = {
-            ...facts,
-            ...(item.meta?.taken ? { taken: item.meta.taken } : {}),
-            ...(item.meta?.favorite ? { favorite: true } : {}),
-          };
-          const node: JSONNode = {
-            type: 'photo',
-            attrs: { id, ...(width && height ? { width, height } : {}), ...mergedFacts },
-          };
-          drafts.push({ content: { type: 'doc', content: [node, ...captionNode] }, media: 'photo' });
+          const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces, motionVideo });
+          if (place || item.meta?.lat != null) await photos.places?.put(id, vault.id, { ...place, ...at });
+          taken = takenFrom(facts.taken, item.meta?.taken);
+          node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts, ...(taken ? { taken } : {}), ...favorite } };
         } else {
-          const { place, ...attrs } = await photos.addVideo(item.file, vault.id, { sharePlaces });
-          const mergedPlace =
-            item.meta?.lat != null && item.meta?.lng != null
-              ? { ...(place ?? {}), lat: item.meta.lat, lng: item.meta.lng }
-              : place;
-          if (mergedPlace) await photos.places?.put(attrs.id, vault.id, mergedPlace);
-
-          const node: JSONNode = {
-            type: 'file',
-            attrs: {
-              ...attrs,
-              ...(item.meta?.taken ? { taken: item.meta.taken } : {}),
-              ...(item.meta?.favorite ? { favorite: true } : {}),
-            },
-          };
-          drafts.push({ content: { type: 'doc', content: [node, ...captionNode] }, media: 'video' });
+          const { place, ...attrs } = await photos.addVideo(file, vault.id, { sharePlaces });
+          if (place || item.meta?.lat != null) await photos.places?.put(attrs.id, vault.id, { ...place, ...at });
+          taken = takenFrom(attrs.taken, item.meta?.taken);
+          node = { type: 'file', attrs: { ...attrs, ...(taken ? { taken } : {}), ...favorite } };
         }
-      } catch {
+        // Its entry is saved with it, on the day it was taken, so stopping partway, or closing the page, keeps what's
+        // in; all of it one action to undo.
+        const when = taken ? Date.parse(taken) : NaN;
+        action = repo.action({ more: action || undefined });
+        const card = await repo.createNote({ title: '', content: { type: 'doc', content: [node, ...caption] }, tags: [], vaultId: vault.id, media: item.kind, author, ...(Number.isFinite(when) ? { createdAt: when } : {}) });
+        here.add(name);
+        if (item.kind === 'photo' && !node.attrs?.original) {
+          unnamed[hash] = card.id;
+          await repo.setMeta(unnamedKey, unnamed);
+        }
+        imported++;
+      } catch (err) {
         failed++;
+        if (/quota/i.test(`${(err as Error)?.name} ${(err as Error)?.message}`)) {
+          toast('This device is out of space. Run the import again once there’s room: it goes on from here.');
+          failed += plan.items.length - i - 1;
+          break;
+        }
       }
       setProgress({ done: i + 1, total: plan.items.length, current: item.file.name });
+      // Sent up as it goes, so the device holds a few at a time rather than the whole library.
+      if (imported % 10 === 0 && !cancelledRef.current) await Promise.race([photos.upload(), new Promise<void>((done) => (wakeRef.current = done))]);
     }
 
-    const imported = drafts.length;
     if (imported > 0) {
-      // Request all creates synchronously under one `repo.action()` so a single Undo reverts the whole import.
-      const action = repo.action();
-      await Promise.all(
-        drafts.map((d) =>
-          repo.createNote({
-            title: '',
-            content: d.content,
-            tags: [],
-            vaultId: vault.id,
-            media: d.media,
-          }),
-        ),
-      );
       void photos.upload();
-      said(`Imported ${plural(imported, 'item')} into ${vault.name}`, action);
+      // Only the newest changes are kept to undo: past that, Undo would take back some of it and leave the rest.
+      const text = `Imported ${plural(imported, 'item')} into ${vault.name}`;
+      if (imported <= LOG_LIMIT) said(text, action);
+      else toast(text);
     }
-    setResult({ imported, failed, cancelled: cancelledRef.current, vault });
+    setResult({ imported, failed, had, cancelled: cancelledRef.current, vault });
     setStage('done');
   };
 
@@ -278,7 +293,7 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
               </select>
             </label>
             <p className="prose-note">
-              Each photo or video becomes its own entry in that space and uploads to your Google Drive in the background. You can undo the whole import in one step.
+              Each photo or video becomes its own entry in that space and uploads to your Google Drive in the background. {plan.items.length <= LOG_LIMIT ? 'You can undo the whole import in one step. ' : ''}Stopped partway, run it again to go on from there.
             </p>
             <div className="photo-import__actions">
               <button type="button" className="btn btn--quiet" onClick={() => (setPlan(null), setStage('pick'))}>
@@ -303,7 +318,7 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
               {progress.current && <p className="prose-note photo-import__file">{progress.current}</p>}
             </div>
             <div className="photo-import__actions">
-              <button type="button" className="btn btn--quiet" onClick={() => (cancelledRef.current = true)}>
+              <button type="button" className="btn btn--quiet" onClick={stop}>
                 Stop
               </button>
             </div>
@@ -314,8 +329,10 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
           <div className="photo-import__body">
             <p className="photo-import__done" role="status">
               {result.cancelled ? 'Import stopped. ' : ''}
-              Imported {plural(result.imported, 'item')} into <strong>{result.vault.name}</strong>.
-              {result.failed > 0 ? ` ${plural(result.failed, 'file')} couldn’t be read.` : ''}
+              {result.imported > 0 || !result.had ? `Imported ${plural(result.imported, 'item')} into ` : 'Nothing new for '}
+              <strong>{result.vault.name}</strong>.
+              {result.had > 0 ? ` ${plural(result.had, 'item')} ${result.had === 1 ? 'was' : 'were'} already there.` : ''}
+              {result.failed > 0 ? ` ${plural(result.failed, 'file')} couldn’t be imported.` : ''}
             </p>
             <div className="photo-import__actions">
               <button type="button" className="btn btn--quiet" onClick={onClose}>

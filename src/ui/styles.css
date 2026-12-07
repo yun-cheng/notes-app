@@ -2965,3 +2965,314 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
   gap: 6px;
 }
 .held__item:hover .held__social .bubble__add { opacity: 1; }
+
+/* Telegram/WhatsApp-style Send Media preview sheet (since 2026-12-07). */
+.media-send {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(560px, 100%);
+  max-height: min(90dvh, 760px);
+  padding: 16px 18px 18px;
+}
+.media-send.is-dragging {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+.media-send__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+.media-send__title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.media-send__title-wrap h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.media-send__sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.media-send__stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+  max-height: min(46dvh, 380px);
+  border-radius: 12px;
+  background: var(--sunken);
+  overflow: hidden;
+}
+.media-send__preview {
+  display: block;
+  max-width: 100%;
+  max-height: min(46dvh, 380px);
+  object-fit: contain;
+}
+.media-send__fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 36px 20px;
+  text-align: center;
+}
+.media-send__format {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.media-send__filename {
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 500;
+  word-break: break-all;
+}
+.media-send__filesize {
+  font-size: 12px;
+  color: var(--muted);
+}
+.media-send__live {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 58%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.media-send__counter {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 56%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.media-send__nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 48%);
+  color: #fff;
+  cursor: pointer;
+}
+.media-send__nav:hover { background: rgb(0 0 0 / 68%); }
+.media-send__nav--prev { left: 10px; }
+.media-send__nav--next { right: 10px; }
+
+.media-send__strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px 2px;
+  scrollbar-width: thin;
+}
+.media-send__thumb-wrap {
+  position: relative;
+  flex: none;
+}
+.media-send__thumb {
+  position: relative;
+  display: block;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: var(--sunken);
+  overflow: hidden;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.12s, border-color 0.12s;
+}
+.media-send__thumb:hover,
+.media-send__thumb-wrap.is-active .media-send__thumb {
+  opacity: 1;
+}
+.media-send__thumb-wrap.is-active .media-send__thumb {
+  border-color: var(--accent);
+}
+.media-send__thumb img,
+.media-send__thumb video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.media-send__thumb-raw {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.media-send__thumb-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 62%);
+  color: #fff;
+}
+.media-send__thumb-cap {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.media-send__thumb-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1.5px solid var(--surface);
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--surface);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.media-send__thumb-wrap:hover .media-send__thumb-remove,
+.media-send__thumb-wrap:focus-within .media-send__thumb-remove,
+.media-send__thumb-wrap.is-active .media-send__thumb-remove {
+  opacity: 1;
+}
+.media-send__add {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 1.5px dashed var(--line);
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.media-send__add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.media-send__note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.media-send__foot {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.media-send__caption {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 88px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--sunken);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  resize: none;
+  overflow-y: auto;
+}
+.media-send__caption:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.media-send__btn {
+  flex: none;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 12px;
+  white-space: nowrap;
+}
+.media-bubble__more-captions {
+  display: inline;
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.media-bubble__more-captions:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 599px) {
+  .media-send {
+    width: 100%;
+    max-height: 92dvh;
+    padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
+    border-radius: 18px 18px 0 0;
+  }
+  .media-send__stage {
+    min-height: 180px;
+    max-height: 40dvh;
+  }
+  .media-send__preview {
+    max-height: 40dvh;
+  }
+  .media-send__thumb,
+  .media-send__add {
+    width: 52px;
+    height: 52px;
+  }
+  .media-send__nav {
+    display: none;
+  }
+}

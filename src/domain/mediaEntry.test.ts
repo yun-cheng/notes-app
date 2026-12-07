@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { displayTitle } from './content';
 import { entriesFromDoc } from './entry';
-import { detectPureMediaKind, groupMediaBatches, isPureMedia, mediaCaption, mediaKindOf, pureMediaPayload, splitPureMediaEntries } from './mediaEntry';
+import { captionParagraph, detectPureMediaKind, extractShortCaption, groupMediaBatches, isPureMedia, mediaCaption, mediaKindOf, pureMediaPayload, splitPureMediaEntries } from './mediaEntry';
 import { doc, note, p, text } from './testFixtures';
 import type { JSONNode, NoteCard } from './types';
 
@@ -99,5 +99,22 @@ describe('pure media entries', () => {
       // A batch with only 1 remaining entry renders as a single photo bubble.
       ['single', 'p4'],
     ]);
+  });
+
+  it('recognizes empty or short plain composer text for the Send Media sheet and builds caption paragraphs', () => {
+    expect(extractShortCaption(doc(p()))).toBe('');
+    expect(extractShortCaption(doc(p(text('Weekend hike'))))).toBe('Weekend hike');
+    expect(extractShortCaption(doc(p(text('Line 1')), p(text('Line 2'))))).toBe('Line 1\nLine 2');
+    expect(extractShortCaption(doc({ type: 'heading', attrs: { level: 2 }, content: [text('Heading')] }))).toBeNull();
+    expect(extractShortCaption(doc({ type: 'taskList', content: [] }))).toBeNull();
+    expect(extractShortCaption(doc(photo('p1')))).toBeNull();
+    expect(extractShortCaption(doc(p(text('x '.repeat(200)))))).toBeNull();
+
+    const para = captionParagraph('First line\nSecond line');
+    expect(para).toEqual({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'First line' }, { type: 'hardBreak' }, { type: 'text', text: 'Second line' }],
+    });
+    expect(captionParagraph('   ')).toBeNull();
   });
 });

@@ -230,3 +230,38 @@ export const hasMediaCaption = (card: Card) => mediaCaption(card).length > 0;
 
 /** Plain text search fallback: caption text (already indexed by `plainText`). */
 export const hasPureText = (card: Card) => plainText(card.content).length > 0;
+
+/**
+ * Checks whether a composer document is empty or holds only a short plain caption (at most 2 paragraphs and
+ * `MAX_CAPTION_CHARS`, with no attachments, lists, headings, code blocks, or card links). Used to decide whether
+ * picking/dropping/pasting photos should open the Telegram/WhatsApp-style Send Media sheet (`string`, possibly `''`)
+ * or stay inline inside a rich note (`null`).
+ */
+export function extractShortCaption(doc: JSONNode): string | null {
+  const blocks = doc.content ?? [];
+  const lines: string[] = [];
+  let chars = 0;
+  for (const block of blocks) {
+    if (block.type !== 'paragraph' || hasCardLink(block)) return null;
+    if (block.content?.some((n) => nodeMediaKind(n) !== null)) return null;
+    const text = paragraphText(block);
+    if (!text) continue;
+    lines.push(text);
+    chars += text.length;
+    if (lines.length > MAX_CAPTION_PARAGRAPHS || chars > MAX_CAPTION_CHARS) return null;
+  }
+  return lines.join('\n');
+}
+
+/** Builds a TipTap paragraph node for a photo/video caption (preserving line breaks as `hardBreak`), or null if blank. */
+export function captionParagraph(caption: string): JSONNode | null {
+  const trimmed = caption.trim();
+  if (!trimmed) return null;
+  const lines = trimmed.split(/\r?\n/);
+  const content: JSONNode[] = [];
+  lines.forEach((line, i) => {
+    if (i > 0) content.push({ type: 'hardBreak' });
+    if (line) content.push({ type: 'text', text: line });
+  });
+  return content.length ? { type: 'paragraph', content } : null;
+}

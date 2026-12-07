@@ -10,18 +10,21 @@ import { useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
 import { formatDuration, isVaultAdmin } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
-import { DUE, dueWord, entriesFromDoc, parseDue, TAG } from '../domain/entry';
-import { splitPureMediaEntries } from '../domain/mediaEntry';
+import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../domain/entry';
+import { captionParagraph, extractShortCaption, splitPureMediaEntries } from '../domain/mediaEntry';
+import { count as plural } from '../domain/plural';
 import { parseRepeat, REPEAT_CHOICES, repeatLabel, repeatWord } from '../domain/repeat';
 import { isGroupName } from '../domain/tagGroups';
 import { effectiveType, type StreamFilter } from '../domain/stream';
 import { displayTitle, formatLocation } from '../domain/content';
 import type { CardLocation, CardReply, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { getCurrentLocation, warmPlace } from './location';
-import { isAndroidBrowser } from '../photos/raw';
+import { ANDROID_LOCATION_NOTE, isAndroidBrowser } from '../photos/raw';
+import { MediaSendSheet, type StagedMediaSendItem } from './MediaSendSheet';
 import { PlacePicker } from './PlacePicker';
 import { usePlaceName } from './placeNames';
 import { useCards, useToday } from '../state/CardsContext';
+import { useNavigate } from 'react-router';
 import { linkTitle } from '../domain/cardIndex';
 import { clipboardProps, titleResolver } from './editor/clipboardStyle';
 import { ClipboardChoices } from './editor/clipboardChoices';
@@ -35,6 +38,7 @@ import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuIte
 import { Icon } from './Icon';
 import { LockPanel } from './LockPanel';
 import { useToast } from './Toast';
+import { useUndo } from './useUndo';
 import { BOX_PASTE, type ForwardedPaste } from './useEntryShortcuts';
 import { journalDefaults, useSaveEntries } from './useSaveEntry';
 import { journalPath } from './paths';
@@ -94,16 +98,20 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
  * vault, a todo when it shows todos (due today when it shows what's due today), and the day it shows.
  */
 export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFilter; replyTo?: NoteCard | TodoCard | null; onClearReply?: () => void }) {
-  const { index, vaults, accountId, locked, drafts, sharedInto } = useCards();
+  const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
   const today = useToday();
+  const navigate = useNavigate();
   useKeyboardLift();
   const toast = useToast();
+  const { said } = useUndo();
   const { saveEntries } = useSaveEntries();
   const menu = useTypeaheadMenu();
   const [, redraw] = useState(0);
   // The vault to unlock before the text can be saved (a `#diary` line, say); its PIN is asked for right above the box.
   const [unlock, setUnlock] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string } | null>(null);
+  const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
   // Where it's written, picked on a map instead of where the device is (`PlacePicker`).
@@ -176,7 +184,15 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   });
   const editorRef = useRef<TiptapEditor | null>(null);
 
-  const photoInput = usePhotoInput(editorRef, () => latest.current.photoVault);
+  const stageVisual = (files: File[]): boolean => {
+    const ed = editorRef.current;
+    if (!ed) return false;
+    const shortCaption = extractShortCaption(ed.getJSON() as JSONNode);
+    if (shortCaption === null) return false;
+    setStagedMedia({ files, caption: shortCaption });
+    return true;
+  };
+  const photoInput = usePhotoInput(editorRef, () => latest.current.photoVault, stageVisual);
   const linkTitleOf = () => (id: string, label: string) => linkTitle(latest.current.index, id, label);
   const resolveLink = () => titleResolver(latest.current.index.live);
   const clipboard = useRef(clipboardProps(linkTitleOf, (message, actions) => toast(message, { actions }), resolveLink)).current;
@@ -230,6 +246,105 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   };
   const submitRef = useRef(submit);
   submitRef.current = submit;
+
+  const sendStagedMedia = async (items: StagedMediaSendItem[]) => {
+    if (!items.length || latest.current.saving) return;
+    if (latest.current.slowRemaining > 0) {
+      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
+      return;
+    }
+    const { filter: f, today: day, photoVault: vault, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
+    if (!vault) return;
+    if (locked.has(vault)) {
+      setStagedMedia(null);
+      setUnlock(vault);
+      return;
+    }
+    setSaving(true);
+    setSendProgress({ done: 0, total: items.length });
+    const sharePlaces = !!photos.places?.sharesPlaces(vault);
+    const batch = items.length > 1 ? crypto.randomUUID() : undefined;
+    const entries: Entry[] = [];
+    let photoCount = 0;
+    let videoCount = 0;
+    let missingPlace = 0;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        try {
+          let node: JSONNode;
+          if (item.kind === 'photo') {
+            const { id, width, height, facts, place } = await photos.addPhoto(item.file, vault, { sharePlaces, motionVideo: item.motionVideo });
+            if (place) await photos.places?.put(id, vault, place);
+            if (!place?.lat && !place?.lng) missingPlace++;
+            node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
+            photoCount++;
+          } else {
+            const { place, ...attrs } = await photos.addVideo(item.file, vault, { sharePlaces });
+            if (place) await photos.places?.put(attrs.id, vault, place);
+            if (!place?.lat && !place?.lng) missingPlace++;
+            node = { type: 'file', attrs: { ...attrs } };
+            videoCount++;
+          }
+          const cap = captionParagraph(item.caption);
+          entries.push({
+            kind: 'note',
+            title: '',
+            content: { type: 'doc', content: cap ? [node, cap] : [node] },
+            tags: [],
+            due: null,
+            diary: false,
+            media: item.kind,
+            ...(batch ? { batch } : {}),
+          });
+        } catch (err) {
+          console.error('Preparing media failed', err);
+          toast(err instanceof Error ? err.message : `Couldn't add ${item.file.name}.`);
+        }
+        setSendProgress({ done: i + 1, total: items.length });
+      }
+      if (!entries.length) return;
+      const replyPayload: CardReply | undefined = target
+        ? { id: target.id, ...(target.author?.name ? { authorName: target.author.name } : {}), preview: displayTitle(target).slice(0, 120) }
+        : undefined;
+      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: replyPayload });
+      setUnlock(result.saved ? null : (result.unlock ?? null));
+      if (result.saved) {
+        setStagedMedia(null);
+        editorRef.current?.commands.setContent(start, { emitUpdate: false });
+        setLocation(null);
+        clearReply?.();
+        drafts.set('journal', draftKey, null);
+        if (latest.current.slowSeconds > 0) {
+          const t = Date.now();
+          setNowSec(t);
+          setSlowUntil(t + latest.current.slowSeconds * 1000);
+        }
+        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        const label =
+          photoCount === result.saved
+            ? `Sent ${plural(result.saved, 'photo')}`
+            : videoCount === result.saved
+              ? `Sent ${plural(result.saved, 'video')}`
+              : `Sent ${plural(result.saved, 'item')}`;
+        if (result.action) {
+          said(missingPlace > 0 && isAndroidBrowser() ? `${label} · ${ANDROID_LOCATION_NOTE}` : label, result.action);
+        }
+        void photos.upload().then(() => {
+          const { problem } = photos.getState();
+          const these = result.saved > 1 ? 'These stay' : 'This stays';
+          if (problem === 'needs_drive') {
+            toast(`${these} on this device until Google Drive is connected.`, { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
+          } else if (problem === 'not_configured') {
+            toast(`${these} on this device for now: storage isn't set up on the server yet.`);
+          }
+        });
+      }
+    } finally {
+      setSaving(false);
+      setSendProgress(null);
+    }
+  };
 
   const slashItems = (query: string): MenuItem[] => {
     const replace = (text: string): MenuItem['run'] => (editor, range) => editor.chain().focus().insertContentAt(range, text).run();
@@ -414,6 +529,16 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         </div>
       )}
       {placing && <PlacePicker initial={location} onSave={setLocation} onClose={() => setPlacing(false)} />}
+      {stagedMedia && (
+        <MediaSendSheet
+          initialFiles={stagedMedia.files}
+          initialCaption={stagedMedia.caption}
+          sending={saving}
+          progress={sendProgress}
+          onSend={sendStagedMedia}
+          onClose={() => setStagedMedia(null)}
+        />
+      )}
       {slowSeconds > 0 && (
         <div className="composer__slow" role="status">
           {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatDuration(slowSeconds)}`}

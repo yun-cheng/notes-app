@@ -46,7 +46,11 @@ type Adding = () => Promise<AddedNode>;
  * follow the words when the paste keeps formatting. `editorProps` goes to `useEditor`, `input` somewhere on the page,
  * `pick` opens the photo and video picker and `pickFile` the file picker; `record` records a voice message.
  */
-export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: () => string | undefined) {
+export function usePhotoInput(
+  editor: RefObject<TiptapEditor | null>,
+  vaultId: () => string | undefined,
+  onStageVisual?: (files: File[]) => boolean,
+) {
   const { photos, vaults } = useCards();
   const toast = useToast();
   const navigate = useNavigate();
@@ -128,8 +132,11 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
     return { node: { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } } };
   };
   /** Pictures as photos (pairing Apple Live Photo still + MOV), videos and sounds to play where they are, and any other file as it is, in the order given. */
-  const add = (files: File[], at?: number) =>
-    addAll(
+  const add = (files: File[], at?: number) => {
+    if (onStageVisual && files.length && files.every((f) => isPicture(f) || isVideoFile(f)) && onStageVisual(files)) {
+      return Promise.resolve();
+    }
+    return addAll(
       pairLivePhotoFiles(files).map(({ file, motionVideo }) =>
         isPicture(file)
           ? photo(async () => file, motionVideo)
@@ -147,6 +154,7 @@ export function usePhotoInput(editor: RefObject<TiptapEditor | null>, vaultId: (
       ),
       at,
     );
+  };
   /** A voice message just recorded goes in where the cursor was, named for when it was made, and is transcribed. */
   const recorder = useVoiceRecorder((recorded) => {
     const file = new File([recorded.blob], voiceName(new Date(recorded.startedAt), voiceExtension(recorded.blob.type)), { type: recorded.blob.type });

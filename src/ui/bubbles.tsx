@@ -963,7 +963,9 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
     [items],
   );
   const allMedia = useMemo(() => entries.map((e) => e.media), [entries]);
-  const caption = useMemo(() => entries.map((e) => mediaCaption(e.card)).find(Boolean) ?? '', [entries]);
+  const captions = useMemo(() => entries.map((e, i) => ({ i, text: mediaCaption(e.card) })).filter((c) => c.text), [entries]);
+  const caption = captions[0]?.text ?? '';
+  const extraCaptions = captions.length > 1 ? captions.length - 1 : 0;
   const openMenuCard = useOpen(menuCard);
   const menu = useEntryMenu(menuCard, {
     open: openMenuCard,
@@ -1020,6 +1022,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
             type="button"
             className={`media-collage__tile${entry.video ? ' is-video' : ''}${selection?.has(entry.card.id) ? ' is-selected' : ''}`}
             data-entry-id={entry.card.id}
+            title={mediaCaption(entry.card) || undefined}
             aria-label={entry.video ? `Play video ${i + 1} of ${entries.length}` : `Open photo ${i + 1} of ${entries.length}`}
             onClick={(e) => {
               if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
@@ -1048,6 +1051,18 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
         {caption && (
           <p className="media-bubble__caption" onDoubleClick={() => openLead(true)}>
             <LinkedText text={caption} />
+            {extraCaptions > 0 && (
+              <button
+                type="button"
+                className="media-bubble__more-captions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setViewing(captions[1]?.i ?? 0);
+                }}
+              >
+                +{extraCaptions} more {extraCaptions === 1 ? 'caption' : 'captions'}
+              </button>
+            )}
           </p>
         )}
         <BubbleMeta card={lead} at={items[items.length - 1].at} fold={NO_FOLD} pager={ONE_PAGE} />

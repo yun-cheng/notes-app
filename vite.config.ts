@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
@@ -27,6 +28,25 @@ function demoSignIn(): Plugin {
         return who === 'sam' ? (kept?.sam ?? null) : kept;
       };
       const who = (url: string | undefined) => (/(?:^\/sam\b|[?&]as=sam\b)/.test(url ?? '') ? 'sam' : undefined);
+      /** The address of the demo account a request is from (Sam's, or the demo's own); null for any other account. */
+      const demoEmail = ({ headers }: IncomingMessage) => {
+        const account = String(headers['x-account'] ?? '');
+        const token = (/(?:^|;\s*)session=([^;]*)/.exec(headers.cookie ?? '')?.[1] ?? '').split('.')[0];
+        const isFrom = (demo: Session | null) => !!demo && (account ? account === demo.user.id : token === demo.token);
+        return isFrom(session('sam')) ? 'sam@demo.local' : isFrom(session()) ? 'demo@demo.local' : null;
+      };
+      /** Sends a file as the API does: whole, or the range of it a player asks for. */
+      const sendBytes = (req: IncomingMessage, res: ServerResponse, file: string) => {
+        const bytes = readFileSync(file);
+        res.setHeader('accept-ranges', 'bytes');
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+        if (!range || (!range[1] && !range[2])) return res.end(bytes);
+        const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2]));
+        const end = range[1] && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+        res.statusCode = 206;
+        res.setHeader('content-range', `bytes ${start}-${end}/${bytes.length}`);
+        return res.end(bytes.subarray(start, end + 1));
+      };
       // A dev build of a native app signs in to the demo here (Use the demo account, on its sign-in screen, against a
       // local server): its own session, not the browser's, so signing out there leaves the browser signed in. Signing
       // out deletes it; it's made again the next time it's asked for.
@@ -74,16 +94,8 @@ function demoSignIn(): Plugin {
       // sample quota so the storage meter in Settings can be tried against the demo.
       server.middlewares.use('/api/drive/storage', (req, res, next) => {
         if (req.method !== 'GET') return next();
-        const demo = session();
-        const sam = session('sam');
-        const account = String(req.headers['x-account'] ?? '');
-        const cookie = /(?:^|;\s*)session=([^;]*)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
-        const firstToken = cookie.split('.')[0];
-        const isDemo =
-          (demo && (account === demo.user.id || (!account && firstToken === demo.token))) ||
-          (sam && (account === sam.user.id || (!account && firstToken === sam.token)));
-        if (!isDemo) return next();
-        const email = sam && (account === sam.user.id || (!account && firstToken === sam.token)) ? 'sam@demo.local' : 'demo@demo.local';
+        const email = demoEmail(req);
+        if (!email) return next();
         res.setHeader('content-type', 'application/json');
         res.end(
           JSON.stringify({
@@ -99,15 +111,7 @@ function demoSignIn(): Plugin {
       // same deterministic demo topic space seeded in scripts/demoData.ts so semantic photo search works locally.
       server.middlewares.use('/api/photo-vision/embed', (req, res, next) => {
         if (req.method !== 'POST') return next();
-        const demo = session();
-        const sam = session('sam');
-        const account = String(req.headers['x-account'] ?? '');
-        const cookie = /(?:^|;\s*)session=([^;]*)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
-        const firstToken = cookie.split('.')[0];
-        const isDemo =
-          (demo && (account === demo.user.id || (!account && firstToken === demo.token))) ||
-          (sam && (account === sam.user.id || (!account && firstToken === sam.token)));
-        if (!isDemo) return next();
+        if (!demoEmail(req)) return next();
         const chunks: Buffer[] = [];
         req.on('data', (c) => chunks.push(Buffer.from(c)));
         req.on('end', () => {
@@ -139,17 +143,9 @@ function demoSignIn(): Plugin {
         if (name?.endsWith('-motion')) {
           const motionFile = 'scripts/demoFiles/waves.mp4';
           if (req.method === 'GET' && existsSync(motionFile)) {
-            const bytes = readFileSync(motionFile);
             res.setHeader('content-type', 'video/mp4');
-            res.setHeader('accept-ranges', 'bytes');
             res.setHeader('cache-control', 'private, max-age=31536000, immutable');
-            const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
-            if (!range || (!range[1] && !range[2])) return res.end(bytes);
-            const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2]));
-            const end = range[1] && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
-            res.statusCode = 206;
-            res.setHeader('content-range', `bytes ${start}-${end}/${bytes.length}`);
-            return res.end(bytes.subarray(start, end + 1));
+            return sendBytes(req, res, motionFile);
           }
         }
         const file = name && `scripts/demoPhotos/${name.replace(/-original$/, '')}.jpg`;
@@ -171,15 +167,7 @@ function demoSignIn(): Plugin {
           res.setHeader('content-security-policy', 'sandbox');
         }
         res.setHeader('x-content-type-options', 'nosniff');
-        res.setHeader('accept-ranges', 'bytes');
-        const bytes = readFileSync(`scripts/demoFiles/${file}`);
-        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
-        if (!range || (!range[1] && !range[2])) return res.end(bytes);
-        const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2]));
-        const end = range[1] && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
-        res.statusCode = 206;
-        res.setHeader('content-range', `bytes ${start}-${end}/${bytes.length}`);
-        res.end(bytes.subarray(start, end + 1));
+        sendBytes(req, res, `scripts/demoFiles/${file}`);
       });
       // The Diary's sealed photo and voice message (`demo-sealed-<name>`), sealed by `npm run demo` into
       // .wrangler/demo-sealed, sent as the API sends a sealed one: bytes that say nothing, a range at a time if asked.
@@ -190,15 +178,7 @@ function demoSignIn(): Plugin {
         res.setHeader('content-type', 'application/octet-stream');
         res.setHeader('content-disposition', 'attachment');
         res.setHeader('x-content-type-options', 'nosniff');
-        res.setHeader('accept-ranges', 'bytes');
-        const bytes = readFileSync(file);
-        const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
-        if (!range) return res.end(bytes);
-        const start = Number(range[1]);
-        const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
-        res.statusCode = 206;
-        res.setHeader('content-range', `bytes ${start}-${end}/${bytes.length}`);
-        res.end(bytes.subarray(start, end + 1));
+        sendBytes(req, res, file);
       });
       server.middlewares.use('/demo', (req, res) => {
         res.setHeader('content-type', 'text/html; charset=utf-8');

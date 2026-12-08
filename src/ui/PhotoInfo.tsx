@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { clipLength, displayPhotoId, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
 import { isPureMedia, photoCaptionIn, withMediaCaption } from '../domain/mediaEntry';
-import { patchMediaAttrs } from '../domain/mediaPatch';
+import { patchMediaAttrs, type MediaPatch } from '../domain/mediaPatch';
 import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
 import { peopleInPhoto } from '../domain/photoPeople';
 import { pointOf } from '../domain/photoPlaces';
@@ -106,6 +106,12 @@ export function PhotoInfo({
     captionRef.current?.blur();
     settled.current = false;
   };
+  const save = (patch: MediaPatch | null, words: string) => {
+    if (!card || !patch) return;
+    const action = repo.action();
+    void repo.update(card.id, patch);
+    said(words, action);
+  };
   const saveCaption = () => {
     if (!editableCaption || !card) return;
     const next = captionVal.trim();
@@ -113,19 +119,11 @@ export function PhotoInfo({
       setCaptionVal(storedCaption);
       return;
     }
+    const words = next ? 'Caption saved' : 'Caption removed';
     if (isPureMedia(card)) {
       const content = withMediaCaption(card, next);
-      if (!content) return;
-      const action = repo.action();
-      void repo.update(card.id, { content });
-      said(next ? 'Caption saved' : 'Caption removed', action);
-    } else {
-      const patch = patchMediaAttrs(card, id, { alt: next || null });
-      if (!patch) return;
-      const action = repo.action();
-      void repo.update(card.id, patch);
-      said(next ? 'Caption saved' : 'Caption removed', action);
-    }
+      save(content && { content }, words);
+    } else save(patchMediaAttrs(card, id, { alt: next || null }), words);
   };
 
   const scanTargetId = video ? (video.poster ?? '') : displayPhotoId(id, facts);
@@ -182,22 +180,14 @@ export function PhotoInfo({
       toast('Enter a valid date and time.');
       return;
     }
-    const patch = patchMediaAttrs(card, id, { taken: formatted });
     setEditingDate(false);
-    if (!patch) return;
-    const action = repo.action();
-    void repo.update(card.id, patch);
-    said('Date updated', action);
+    save(patchMediaAttrs(card, id, { taken: formatted }), 'Date updated');
   };
 
   const clearDate = () => {
     if (!card) return;
-    const patch = patchMediaAttrs(card, id, { taken: null });
     setEditingDate(false);
-    if (!patch) return;
-    const action = repo.action();
-    void repo.update(card.id, patch);
-    said('Date removed', action);
+    save(patchMediaAttrs(card, id, { taken: null }), 'Date removed');
   };
 
   const savePlace = async (next: CardLocation | null) => {
@@ -366,10 +356,7 @@ export function PhotoInfo({
                       baseWidth: null,
                       baseHeight: null,
                     });
-                    if (!patch) return;
-                    const action = repo.action();
-                    void repo.update(card.id, patch);
-                    said('Reverted to original', action);
+                    save(patch, 'Reverted to original');
                   }}
                 >
                   Revert to original

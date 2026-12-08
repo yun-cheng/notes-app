@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { patchMediaAttrs, removePhotoFromCard } from './mediaPatch';
+import { patchEach, patchMediaAttrs, removePhotoFromCard } from './mediaPatch';
 import type { JSONNode, NoteCard } from './types';
 
 const doc = (...content: JSONNode[]): JSONNode => ({ type: 'doc', content });
@@ -56,5 +56,14 @@ describe('patchMediaAttrs', () => {
     expect(res?.content?.content).toHaveLength(2);
     expect(res?.content?.content?.[1].attrs?.id).toBe('p2');
     expect(removePhotoFromCard(c, 'missing')).toBeNull();
+  });
+
+  it('changes several in one patch, on the front and other pages, and counts them', () => {
+    const c = card(doc({ type: 'photo', attrs: { id: 'p1' } }, { type: 'photo', attrs: { id: 'p2' } }), [doc({ type: 'photo', attrs: { id: 'p3' } })]);
+    const { patch, changed } = patchEach(c, ['p1', 'p2', 'p3', 'missing'], (at, id) => patchMediaAttrs(at, id, { favorite: true }));
+    expect(changed).toBe(3);
+    expect(patch?.content?.content?.map((n) => n.attrs?.favorite)).toEqual([true, true]);
+    expect(patch?.pages?.[0].content?.[0].attrs?.favorite).toBe(true);
+    expect(patchEach(c, ['missing'], removePhotoFromCard)).toEqual({ patch: null, changed: 0 });
   });
 });

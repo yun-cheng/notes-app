@@ -9,7 +9,7 @@ import { visionMatches } from '../../domain/photoVision';
 import { buildSearch } from '../../domain/search';
 import { isFiltered } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
-import { patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
+import { patchEach, patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
 import { findBurstCandidates, stackPhotoDays, type PhotoSlot } from '../../domain/photoStacks';
 import { reactionCounts } from '../../domain/reactions';
 import { count as plural } from '../../domain/plural';
@@ -398,30 +398,26 @@ export function PhotosPage() {
   const canTrashChosen = selecting && chosen.every((item) => isPureMedia(item.card) && may(item.card).edit);
   const editableChosen = chosen.filter((item) => item.card.type !== 'tag' && may(item.card).edit);
   const allChosenFav = editableChosen.length > 0 && editableChosen.every((item) => !!item.facts?.favorite);
-  const setFavorites = (items: readonly PhotoItem[], next: boolean) => {
+  /** Makes `change` to each of these photos and videos in the entries they're in, and counts those it changed. */
+  const changeMedia = (items: readonly PhotoItem[], change: Parameters<typeof patchEach>[2]): number => {
     const byCard = new Map<string, { card: NoteCard | TodoCard; ids: string[] }>();
-    for (const item of items) {
-      if (item.card.type === 'tag' || !may(item.card).edit) continue;
-      const entry = byCard.get(item.card.id) ?? { card: item.card, ids: [] };
-      entry.ids.push(item.id);
-      byCard.set(item.card.id, entry);
+    for (const { id, card } of items) {
+      if (card.type === 'tag' || !may(card).edit) continue;
+      const entry = byCard.get(card.id) ?? { card, ids: [] };
+      entry.ids.push(id);
+      byCard.set(card.id, entry);
     }
-    if (!byCard.size) return;
-    const action = repo.action();
-    let changed = 0;
+    let total = 0;
     for (const { card, ids } of byCard.values()) {
-      let draft: NoteCard | TodoCard = card;
-      let patch: ReturnType<typeof patchMediaAttrs> = null;
-      for (const id of ids) {
-        const step = patchMediaAttrs(draft, id, { favorite: next });
-        if (step) {
-          draft = { ...draft, ...(step.content ? { content: step.content } : {}), ...(step.pages ? { pages: step.pages } : {}) };
-          patch = { ...(patch ?? {}), ...step };
-          changed++;
-        }
-      }
+      const { patch, changed } = patchEach(card, ids, change);
       if (patch) void repo.update(card.id, patch);
+      total += changed;
     }
+    return total;
+  };
+  const setFavorites = (items: readonly PhotoItem[], next: boolean) => {
+    const action = repo.action();
+    const changed = changeMedia(items, (card, id) => patchMediaAttrs(card, id, { favorite: next }));
     if (!changed) return;
     said(
       next
@@ -441,36 +437,10 @@ export function PhotosPage() {
   const removeStackExtras = (slot: PhotoSlot, keepId: string) => {
     const extras = slot.items.filter((i) => i.id !== keepId && i.card.type !== 'tag' && may(i.card).edit);
     if (!extras.length) return;
-    const pureCardIds = new Set<string>();
-    const inlineByCard = new Map<string, { card: NoteCard | TodoCard; ids: string[] }>();
-    for (const item of extras) {
-      if (item.card.type === 'tag') continue;
-      if (isPureMedia(item.card)) pureCardIds.add(item.card.id);
-      else {
-        const bucket = inlineByCard.get(item.card.id) ?? { card: item.card, ids: [] };
-        bucket.ids.push(item.id);
-        inlineByCard.set(item.card.id, bucket);
-      }
-    }
     const action = repo.action();
-    let removed = 0;
-    for (const id of pureCardIds) {
-      void repo.setDeleted(id, true);
-      removed++;
-    }
-    for (const { card, ids } of inlineByCard.values()) {
-      let draft: NoteCard | TodoCard = card;
-      let patch: ReturnType<typeof removePhotoFromCard> = null;
-      for (const mediaId of ids) {
-        const step = removePhotoFromCard(draft, mediaId);
-        if (step) {
-          draft = { ...draft, ...(step.content ? { content: step.content } : {}), ...(step.pages ? { pages: step.pages } : {}) };
-          patch = { ...(patch ?? {}), ...step };
-          removed++;
-        }
-      }
-      if (patch) void repo.update(card.id, patch);
-    }
+    const pureCardIds = new Set(extras.filter((i) => isPureMedia(i.card)).map((i) => i.card.id));
+    for (const id of pureCardIds) void repo.setDeleted(id, true);
+    const removed = pureCardIds.size + changeMedia(extras.filter((i) => !isPureMedia(i.card)), removePhotoFromCard);
     if (!removed) return;
     said(removed === 1 ? 'Removed 1 other shot' : `Removed ${plural(removed, 'other shot')}`, action);
   };

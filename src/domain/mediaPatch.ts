@@ -1,35 +1,41 @@
 import { storedPages } from './content';
 import type { JSONNode, NoteCard, TodoCard } from './types';
 
-/** Immutably updates `attrs` on any `photo` or `file` block matching `mediaId` inside a TipTap document. */
-function patchDocMedia(node: JSONNode, mediaId: string, patch: Record<string, unknown>): { node: JSONNode; changed: boolean } {
+type Paged = Pick<NoteCard | TodoCard, 'type' | 'content' | 'pages' | 'back'>;
+
+/** What to save on a card whose photos or videos changed: only the parts that did. */
+export type MediaPatch = { content?: JSONNode; pages?: JSONNode[]; back?: null };
+
+/** Runs `change` over a card's front and its other pages; it returns the same node where there's nothing to change. */
+function patchPages(card: Paged, change: (doc: JSONNode) => JSONNode): MediaPatch | null {
+  const content = change(card.content);
+  const was = storedPages(card);
+  const pages = was.map(change);
+  const turned = pages.some((page, i) => page !== was[i]);
+  if (content === card.content && !turned) return null;
+  return {
+    ...(content !== card.content ? { content } : {}),
+    ...(turned ? { pages, ...(card.back != null ? { back: null } : {}) } : {}),
+  };
+}
+
+const unset = (value: unknown) => value === undefined || value === null || value === false;
+
+function patchDocMedia(node: JSONNode, mediaId: string, patch: Record<string, unknown>): JSONNode {
   if ((node.type === 'photo' || node.type === 'file') && node.attrs?.id === mediaId) {
-    const prev = node.attrs ?? {};
-    const next: Record<string, unknown> = { ...prev };
+    const attrs: Record<string, unknown> = { ...node.attrs };
     let changed = false;
     for (const [k, v] of Object.entries(patch)) {
-      if (v === undefined || v === null || v === false) {
-        if (k in next && next[k] !== undefined && next[k] !== null && next[k] !== false) {
-          delete next[k];
-          changed = true;
-        } else if (k in next) {
-          delete next[k];
-        }
-      } else if (JSON.stringify(next[k]) !== JSON.stringify(v)) {
-        next[k] = v;
-        changed = true;
-      }
+      if (unset(v) ? !unset(attrs[k]) : JSON.stringify(attrs[k]) !== JSON.stringify(v)) changed = true;
+      if (unset(v)) delete attrs[k];
+      else attrs[k] = v;
     }
-    return changed ? { node: { ...node, attrs: next }, changed: true } : { node, changed: false };
+    return changed ? { ...node, attrs } : node;
   }
-  if (!node.content?.length) return { node, changed: false };
-  let changed = false;
-  const content = node.content.map((child) => {
-    const res = patchDocMedia(child, mediaId, patch);
-    if (res.changed) changed = true;
-    return res.node;
-  });
-  return changed ? { node: { ...node, content }, changed: true } : { node, changed: false };
+  const was = node.content;
+  if (!was?.length) return node;
+  const content = was.map((child) => patchDocMedia(child, mediaId, patch));
+  return content.some((child, i) => child !== was[i]) ? { ...node, content } : node;
 }
 
 /**
@@ -37,59 +43,29 @@ function patchDocMedia(node: JSONNode, mediaId: string, patch: Record<string, un
  * editing `taken`, or saving a non-destructive `edit`). Keys set to `null`, `undefined` or `false` are removed so
  * TipTap JSON stays compact. Returns `null` when the media block wasn't found or nothing changed.
  */
-export function patchMediaAttrs(
-  card: Pick<NoteCard | TodoCard, 'type' | 'content' | 'pages' | 'back'>,
-  mediaId: string,
-  patch: Record<string, unknown>,
-): { content?: JSONNode; pages?: JSONNode[]; back?: null } | null {
-  const front = patchDocMedia(card.content, mediaId, patch);
-  const pages = storedPages(card);
-  let pagesChanged = false;
-  const nextPages = pages.map((page) => {
-    const res = patchDocMedia(page, mediaId, patch);
-    if (res.changed) pagesChanged = true;
-    return res.node;
-  });
-  if (!front.changed && !pagesChanged) return null;
-  return {
-    ...(front.changed ? { content: front.node } : {}),
-    ...(pagesChanged ? { pages: nextPages, ...(card.back != null ? { back: null } : {}) } : {}),
-  };
-}
+export const patchMediaAttrs = (card: Paged, mediaId: string, patch: Record<string, unknown>): MediaPatch | null =>
+  patchPages(card, (doc) => patchDocMedia(doc, mediaId, patch));
 
-function stripDocPhoto(node: JSONNode, mediaId: string): { node: JSONNode; changed: boolean } {
-  if (!node.content?.length) return { node, changed: false };
-  let changed = false;
-  const next: JSONNode[] = [];
-  for (const child of node.content) {
-    if (child.type === 'photo' && child.attrs?.id === mediaId) {
-      changed = true;
-      continue;
-    }
-    const res = stripDocPhoto(child, mediaId);
-    if (res.changed) changed = true;
-    next.push(res.node);
-  }
-  if (!changed) return { node, changed: false };
-  return { node: { ...node, content: next.length ? next : [{ type: 'paragraph' }] }, changed: true };
+function stripDocPhoto(node: JSONNode, mediaId: string): JSONNode {
+  if (!node.content?.length) return node;
+  const kept = node.content.filter((child) => !(child.type === 'photo' && child.attrs?.id === mediaId));
+  const content = kept.map((child) => stripDocPhoto(child, mediaId));
+  if (kept.length === node.content.length && content.every((child, i) => child === kept[i])) return node;
+  return { ...node, content: content.length ? content : [{ type: 'paragraph' }] };
 }
 
 /** Removes a single inline `photo` block matching `mediaId` from a card's front and extra pages. */
-export function removePhotoFromCard(
-  card: Pick<NoteCard | TodoCard, 'type' | 'content' | 'pages' | 'back'>,
-  mediaId: string,
-): { content?: JSONNode; pages?: JSONNode[]; back?: null } | null {
-  const front = stripDocPhoto(card.content, mediaId);
-  const pages = storedPages(card);
-  let pagesChanged = false;
-  const nextPages = pages.map((page) => {
-    const res = stripDocPhoto(page, mediaId);
-    if (res.changed) pagesChanged = true;
-    return res.node;
-  });
-  if (!front.changed && !pagesChanged) return null;
-  return {
-    ...(front.changed ? { content: front.node } : {}),
-    ...(pagesChanged ? { pages: nextPages, ...(card.back != null ? { back: null } : {}) } : {}),
-  };
+export const removePhotoFromCard = (card: Paged, mediaId: string): MediaPatch | null => patchPages(card, (doc) => stripDocPhoto(doc, mediaId));
+
+/** Makes `change` to each of a card's `mediaIds`, all in one patch, and counts those it changed. */
+export function patchEach(card: Paged, mediaIds: readonly string[], change: (card: Paged, mediaId: string) => MediaPatch | null): { patch: MediaPatch | null; changed: number } {
+  const patch: MediaPatch = {};
+  let changed = 0;
+  for (const id of mediaIds) {
+    const step = change({ ...card, ...patch }, id);
+    if (!step) continue;
+    Object.assign(patch, step);
+    changed++;
+  }
+  return { patch: changed ? patch : null, changed };
 }

@@ -4,14 +4,15 @@ import type { ExpressionSpecification, GeoJSONSource, Map as MapLibre, Marker } 
 // The package lets only its script be imported by name; its style sheet and worker are taken by path.
 import '../../node_modules/maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from '../../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { heatPeak, type HeatSpot } from '../domain/heat';
 import { boundsOf, type Bounds, type MapPoint } from '../domain/mapPoints';
 
 maplibregl.setWorkerUrl(workerUrl);
 
 /**
  * The map itself (since 2026-12-05), MapLibre over OpenFreeMap's tiles: free, with no key or account, drawn from
- * OpenStreetMap. Loaded only when a map is first shown, as it's most of a megabyte. Zoomed out, a heat map shows where
- * most was written; it gives way, zooming in, to clusters, each a circle with its count, or the newest photo in it
+ * OpenStreetMap. Loaded only when a map is first shown, as it's most of a megabyte. A heat map shows where most
+ * was written of what's in view, and over it are clusters, each a circle with its count, or the newest photo in it
  * when it holds any, as a photo library's map does, and then to each entry's pin and each photo. A cluster pressed
  * zooms into it; a pin or a photo opens it. Nothing of the entries leaves the device: the tile server learns only
  * which part of the world is looked at.
@@ -67,19 +68,32 @@ const asFeatures = (points: readonly MapPoint[]) => ({
   features: points.map((p) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] }, properties: { id: p.id, kind: p.kind, at: p.at, thumb: p.thumb ?? '' } })),
 });
 
-const HEAT: ExpressionSpecification = ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(255,237,160,0)', 0.15, 'rgba(254,217,118,0.55)', 0.4, 'rgba(253,141,60,0.7)', 0.7, 'rgba(240,59,32,0.8)', 1, 'rgba(189,0,38,0.88)'];
-
-/** Always-on heat map opacity: vibrant everywhere when pins are hidden, gently softer at street zoom when pins are on. */
-const HEAT_WITH_PINS: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 0, 0.85, 10, 0.78, 15, 0.55];
-
-function heatOpacity(map: MapLibre, pinsShown: boolean) {
-  if (!map.getLayer('heat')) return;
-  map.setPaintProperty('heat', 'heatmap-opacity', pinsShown ? HEAT_WITH_PINS : 0.88);
+/**
+ * The heat map's colors, as a weather map's: from blue where there's least to red at the busiest place in view, which
+ * is always all of `heatmap-density` (`heatPeak`). Spaced by how many times less a place has, not how many, as a home
+ * can have a thousand times a day trip's.
+ */
+const HEAT: ExpressionSpecification = [
+  'interpolate', ['linear'], ['heatmap-density'],
+  0, 'rgba(70,90,255,0)', 0.015, 'rgba(70,90,255,0.7)', 0.05, 'rgba(0,180,255,0.75)', 0.12, 'rgba(20,205,120,0.8)', 0.28, 'rgba(255,225,40,0.85)', 0.55, 'rgba(255,135,20,0.88)', 1, 'rgba(225,20,35,0.92)',
+];
+/** What entries at one spot count for: less than each alone, or a day trip's few couldn't be seen beside a home's hundreds. */
+const HEAT_POWER = 0.5;
+/** How far a spot's heat reaches, in pixels, by zoom. */
+const HEAT_RADIUS = [[0, 12], [5, 20], [11, 34], [16, 44]];
+function heatRadius(zoom: number): number {
+  const to = HEAT_RADIUS.findIndex(([z]) => z >= zoom);
+  if (to <= 0) return HEAT_RADIUS.at(to)![1];
+  const [[z0, r0], [z1, r1]] = [HEAT_RADIUS[to - 1], HEAT_RADIUS[to]];
+  return r0 + ((zoom - z0) / (z1 - z0)) * (r1 - r0);
 }
+/** Softer near the streets, whose names it covers. The same with pins or without, so Pins changes only the pins. */
+const HEAT_OPACITY: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 0, 0.88, 10, 0.8, 15, 0.65];
 
 function addLayers(map: MapLibre, points: readonly MapPoint[]) {
   const data = asFeatures(points);
-  if (!map.getSource('heat')) map.addSource('heat', { type: 'geojson', data });
+  // Entries at nearly one spot are drawn as one that counts for more: a thousand drawn each would end in a hard edge.
+  if (!map.getSource('heat')) map.addSource('heat', { type: 'geojson', data, cluster: true, clusterRadius: 8, clusterMaxZoom: 16 });
   if (!map.getSource('points'))
     map.addSource('points', {
       type: 'geojson',
@@ -95,9 +109,11 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
       type: 'heatmap',
       source: 'heat',
       paint: {
-        'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 0, 0.75, 11, 1.8, 16, 2.2],
-        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 0, 12, 5, 20, 11, 34, 16, 44],
-        'heatmap-opacity': HEAT_WITH_PINS,
+        'heatmap-weight': ['^', ['coalesce', ['get', 'point_count'], 1], HEAT_POWER],
+        'heatmap-intensity': 0,
+        'heatmap-intensity-transition': { duration: 250, delay: 0 },
+        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], ...HEAT_RADIUS.flat()] as unknown as ExpressionSpecification,
+        'heatmap-opacity': HEAT_OPACITY,
         'heatmap-color': HEAT,
       },
     });
@@ -176,6 +192,31 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       const center = map.getCenter();
       left.set(keep, { center: [center.lng, center.lat], zoom: map.getZoom() });
       latest.current.onView([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
+    };
+
+    /** Sets the heat map's red to the busiest place in view. */
+    let heat = 0;
+    const scaleHeat = () => {
+      if (!map.getLayer('heat') || !map.isSourceLoaded('heat')) return;
+      // A spot near a tile's edge is in both tiles.
+      const spots = new Map<string, HeatSpot>();
+      for (const f of map.querySourceFeatures('heat')) {
+        const [lng, lat] = (f.geometry as { coordinates: [number, number] }).coordinates;
+        const { x, y } = map.project([lng, lat]);
+        spots.set(`${Math.round(x)},${Math.round(y)}`, { x, y, weight: ((f.properties.point_count as number | undefined) ?? 1) ** HEAT_POWER });
+      }
+      const { clientWidth: width, clientHeight: shown } = map.getContainer();
+      const peak = heatPeak([...spots.values()], heatRadius(map.getZoom()), (s) => s.x >= 0 && s.x <= width && s.y >= 0 && s.y <= shown);
+      if (!peak || Math.abs(1 / peak / heat - 1) < 0.02) return;
+      heat = 1 / peak;
+      map.setPaintProperty('heat', 'heatmap-intensity', heat);
+    };
+    let heatTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleHeat = () => {
+      heatTimer ??= setTimeout(() => {
+        heatTimer = undefined;
+        scaleHeat();
+      }, 120);
     };
 
     let drawFrame = 0;
@@ -260,7 +301,8 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     map.on('style.load', () => {
       dataGen.current += 1;
       addLayers(map, latest.current.points);
-      heatOpacity(map, latest.current.pins);
+      heat = 0;
+      scheduleHeat();
       scheduleMarkers();
     });
     map.on('load', () => {
@@ -274,9 +316,14 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       report();
       scheduleMarkers();
     });
-    map.on('idle', scheduleMarkers);
+    map.on('move', scheduleHeat);
+    map.on('idle', () => {
+      scaleHeat();
+      scheduleMarkers();
+    });
     map.on('sourcedata', (e: { sourceId?: string; isSourceLoaded?: boolean }) => {
       if (e.sourceId === 'points' && e.isSourceLoaded) scheduleMarkers();
+      if (e.sourceId === 'heat' && e.isSourceLoaded) scheduleHeat();
     });
     map.on('error', (event) => {
       const e = event as unknown as { error?: Error & { status?: number } };
@@ -300,6 +347,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     }
     return () => {
       cancelAnimationFrame(drawFrame);
+      clearTimeout(heatTimer);
       window.removeEventListener('online', online);
       resize.disconnect();
       for (const { marker } of markers.current.values()) marker.remove();
@@ -375,11 +423,6 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       meMarker.current.setLngLat([you.lng, you.lat]);
     }
   }, [you]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (map?.isStyleLoaded()) heatOpacity(map, pins);
-  }, [pins]);
 
   /** Highlights the hovered entry/photo on the map: rings matching pin(s) if unclustered and pops a pulsing photo preview (or entry beacon) when clustered or Pins are off. */
   const ring = () => {

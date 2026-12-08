@@ -220,12 +220,14 @@ fun SpacesHome() {
     // Back from another tab goes to the first one (Spaces, or Views with a single space) before it leaves the app.
     val first = shownTab("", model.shownVaults.size, home = true)
     BackHandler(tab != first) { Settings.sidebarTabAs(first) }
+    // One of the settings' own pages is open, with a title bar of its own.
+    var inside by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         Column(Modifier.fillMaxSize()) {
-            TopBar(tabLabel(tab), null, filters = false, eye = false) {
+            if (!onAccount || !inside) TopBar(tabLabel(tab), null, filters = false, eye = false) {
                 if (!onAccount) androidx.compose.material3.IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
-            Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true) }
+            Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true, onInside = { inside = it }) }
         }
         if (!onAccount) androidx.compose.material3.FloatingActionButton(
             onClick = { model.newNote() },
@@ -358,6 +360,8 @@ fun Sidebar(
     onPick: () -> Unit, phone: Boolean = false,
     /** The phone's first page, its list of spaces: the switch between Spaces, Views and Tags as its tabs, a page for each folder, and no Done. */
     home: Boolean = false,
+    /** Told as a page of the Account tab's settings opens, and as it closes. */
+    onInside: (Boolean) -> Unit = {},
 ) {
     val model = LocalModel.current
     val index = model.index
@@ -487,7 +491,7 @@ fun Sidebar(
     Column(Modifier.fillMaxSize()) {
         if (home && activeTab == "account") {
             // Who's signed in and the others to switch to, then the settings, as the web's Account tab.
-            Box(Modifier.weight(1f)) { SettingsPage(null, tab = true) }
+            Box(Modifier.weight(1f)) { SettingsPage(null, tab = true, onInside = onInside) }
         } else if (paged) {
             folderTabsRow()
             androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f), key = { folderTabs[it].id }) { page ->

@@ -85,10 +85,13 @@ fun SettingsPage(
     openDrawer: (() -> Unit)?,
     /** As the phone's Account tab: no title bar of its own on the root list. */
     tab: Boolean = false,
+    /** Told as one of its pages opens, and as it closes. */
+    onInside: (Boolean) -> Unit = {},
 ) {
     val model = LocalModel.current
     val context = LocalContext.current
     var route by remember { mutableStateOf<SettingsRoute?>(null) }
+    androidx.compose.runtime.SideEffect { onInside(route != null) }
     // The phone's Account tab may be there behind it: only the page itself goes on.
     LaunchedEffect(model.openYourData) {
         if (model.openYourData && !tab) { model.openYourData = false; route = SettingsRoute.Data }

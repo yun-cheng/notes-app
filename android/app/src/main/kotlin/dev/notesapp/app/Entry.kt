@@ -75,6 +75,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Archive
@@ -84,12 +85,16 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardColor
 import dev.notesapp.core.CardType
@@ -118,9 +123,15 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun FullScreen(title: String, dismiss: () -> Unit, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // Its window's own, or the clock and battery stay white on a light page.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dark = appDark()
+        SideEffect {
+            if (window != null) WindowCompat.getInsetsController(window, window.decorView).run { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+        }
         Column(Modifier.fillMaxSize().background(Theme.bg)) {
             Row(Modifier.fillMaxWidth().padding(top = statusBarTop()).height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Done", tint = Theme.text) }
+                IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Theme.text) }
                 Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text, maxLines = 1)
                 actions()
             }
@@ -239,15 +250,19 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
             // under it, as the journal shows them.
             if (page == 0) EntryLinks(card)
             SheetTags(card, edit)
+            // Pressed to change it, where this account may, with a way to see it on the Map and an × to take it off.
             card.location?.let { loc ->
-                val context = LocalContext.current
+                val show = { model.showOnMap(loc.place, card.id) }
                 Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { openLocationInMaps(context, loc) }.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { if (edit) model.panel = EntryPanel.Place(card.id) else show() }.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.LocationOn, "Open in Maps", Modifier.size(14.dp), tint = Theme.muted)
-                    Text(loc.displayName, fontSize = 13.sp, color = Theme.text, maxLines = 1)
-                    if (edit) Icon(Icons.Outlined.Close, "Remove location", Modifier.size(14.dp).clickable { model.update(card.id) { it.withLocation(null) } }, tint = Theme.muted)
+                    Icon(Icons.Outlined.LocationOn, if (edit) "Change where it was written" else "Show on map", Modifier.size(14.dp), tint = Theme.muted)
+                    Text(PlaceNames.name(loc), Modifier.weight(1f, fill = false), fontSize = 13.sp, color = Theme.text, maxLines = 1)
+                    if (edit) {
+                        Icon(Icons.Outlined.Map, "Show on map", Modifier.size(18.dp).clickable(onClick = show), tint = Theme.muted)
+                        Icon(Icons.Outlined.Close, "Remove location", Modifier.size(18.dp).clickable { model.update(card.id) { it.withLocation(null) } }, tint = Theme.muted)
+                    }
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
@@ -325,7 +340,6 @@ fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit,
     val model = LocalModel.current
     val context = LocalContext.current
     var style by remember { mutableStateOf(false) }
-    val locator = rememberLocationRequester { loc -> model.update(card.id) { it.withLocation(loc) } }
     @Composable
     fun tool(icon: ImageVector, label: String, on: Boolean = false, action: () -> Unit) {
         Icon(icon, label, Modifier.size(38.dp, 36.dp).clip(RoundedCornerShape(7.dp)).background(if (on) Theme.accentSoft else Color.Transparent).clickable(onClick = action).padding(8.dp), tint = Theme.muted)
@@ -347,7 +361,7 @@ fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit,
                 tool(Icons.AutoMirrored.Outlined.Label, "Tags") { model.panel = EntryPanel.Tags(card.id) }
                 if (behind == 0) tool(Icons.AutoMirrored.Outlined.MenuBook, "Add a second page", action = addPage)
                 if (!showTitle) Text("T", Modifier.height(36.dp).clickable(onClick = addTitle).padding(horizontal = 12.dp).wrapContentHeight(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                tool(Icons.Outlined.LocationOn, if (card.location == null) "Add current location" else "Update location", on = card.location != null) { locator.request() }
+                tool(Icons.Outlined.LocationOn, if (card.location == null) "Add location" else "Location", on = card.location != null) { model.panel = EntryPanel.Place(card.id) }
                 Box {
                     Box(Modifier.size(38.dp, 36.dp).clickable { style = true }, contentAlignment = Alignment.Center) {
                         val tint = card.color?.let { Theme.tint(it) }
@@ -539,6 +553,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         if (edit) {
             item("Tags…") { model.panel = EntryPanel.Tags(card.id) }()
             if (card.type == CardType.todo) item("Due date…") { model.panel = EntryPanel.Due(card.id) }()
+            item(if (card.location == null) "Add location…" else "Location…") { model.panel = EntryPanel.Place(card.id) }()
             item(if (card.type == CardType.todo) "Make it a note" else "Make it a todo") {
                 model.perform { it.retype(card.id, if (card.type == CardType.todo) CardType.note else CardType.todo) }
             }()
@@ -547,6 +562,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             Swatches(card.color) { c -> onDismiss(); model.update(card.id) { it.withColor(c) } }
         }
         HorizontalDivider()
+        model.placeOf(card)?.let { (place, photo) -> LocationItems(place, card.id, photo, onDismiss); HorizontalDivider() }
         val t = Translations.states[card.id]
         if (t is Translations.State.Done) item(if (t.shown) "Show original" else "Show in ${java.util.Locale.forLanguageTag(t.to).displayLanguage}") { Translations.show(card.id, !t.shown) }()
         else item("Translate") { Translations.translate(card, model) }()
@@ -646,9 +662,18 @@ fun AppModel.startFrom(template: Card) {
 @Composable
 fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
     val model = LocalModel.current
+    // Its own bar and buttons, as it's saved or not.
+    if (panel is EntryPanel.Place) {
+        PlacePicker("written", model.card(panel.id)?.location?.place, dismiss) { place ->
+            model.update(panel.id) { it.withLocation(place?.let { p -> dev.notesapp.core.CardLocation(p.lat, p.lng) }) }
+            model.say(if (place == null) "Location removed" else "Location saved", undoable = true)
+        }
+        return
+    }
     val title = when (panel) {
         is EntryPanel.Tags -> "Tags"
         is EntryPanel.Due -> "Due date"
+        is EntryPanel.Place -> "Location"
         is EntryPanel.Vaults -> "Spaces"
         is EntryPanel.Share -> "Share “${model.card(panel.id)?.displayTitle ?: ""}”"
         is EntryPanel.History -> "History"
@@ -657,6 +682,7 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
         when (panel) {
             is EntryPanel.Tags -> TagPicker(panel.id)
             is EntryPanel.Due -> DuePicker(panel.id)
+            is EntryPanel.Place -> {}
             is EntryPanel.Vaults -> VaultPicker(panel.id)
             is EntryPanel.Share -> SharePanel(panel.id)
             is EntryPanel.History -> EntryHistory(panel.id, dismiss)

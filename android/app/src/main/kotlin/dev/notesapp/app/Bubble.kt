@@ -1015,21 +1015,10 @@ fun AddToStackRow(stack: Card) {
 @Composable
 fun BubbleTags(card: Card, dates: Boolean = true) {
     val model = LocalModel.current
-    val context = androidx.compose.ui.platform.LocalContext.current
     val tags = model.shown.resolveTags(model.shown.tagGroups.order(card.tags))
     val dated = dates && card.type == CardType.todo && (card.due != null || card.start != null)
-    val loc = card.location
-    if (tags.isEmpty() && !dated && loc == null) return
+    if (tags.isEmpty() && !dated) return
     FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-        if (loc != null) {
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { openLocationInMaps(context, loc) }.padding(horizontal = 7.dp, vertical = 1.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(Icons.Outlined.LocationOn, "Open in Maps", Modifier.size(12.dp), tint = Theme.muted)
-                Text(loc.displayName, fontSize = 11.sp, color = Theme.muted, maxLines = 1)
-            }
-        }
         // As on the web, a tag on a bubble is only a label: pressing it does what pressing the bubble does.
         for (tag in tags) TagChip(tag)
         if (dated) {
@@ -1122,6 +1111,13 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
                     if (stuck) Icons.Outlined.WarningAmber else Icons.Outlined.Schedule,
                     if (stuck) "Couldn't sync yet. Saved on this device." else "Saved on this device, not synced yet",
                     Modifier.size(12.dp), tint = if (stuck) Theme.alert else Theme.muted,
+                )
+            }
+            // Where it was written, shown on the Map when pressed, as the web's.
+            card.location?.let { loc ->
+                Icon(
+                    Icons.Outlined.LocationOn, "Written at ${loc.displayName}: show on map",
+                    Modifier.size(22.dp).clip(CircleShape).clickable { model.showOnMap(loc.place, card.id) }.padding(4.dp), tint = Theme.muted,
                 )
             }
             Text(formatMillis(card.createdAt, date = null), Modifier.padding(start = 4.dp))

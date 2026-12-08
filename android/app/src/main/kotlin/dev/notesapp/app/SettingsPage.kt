@@ -373,6 +373,11 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     }
                 }
             }
+            FormSection("Map", "How maps look on this device: the Map, and where you pick a place. Places are named on this device, from GeoNames.") {
+                ChoiceRow("Map style", MapLook.of(Settings.mapLook).label) { close ->
+                    for (l in MapLook.entries) MenuCheck(l.label, Settings.mapLook == l.key) { Settings.mapLookAs(l.key); close() }
+                }
+            }
             FormSection("Journal display", "How web links and photos show under entries on this device. Links in the text can always be opened. The rail beside a long page gives each year room for its entries, or, nearer years larger, more room to the years nearest the one you're reading, less the further off. It changes once the rail is let go.") {
                 val links = mapOf("card" to "Cards", "compact" to "One line", "off" to "Off")
                 ChoiceRow("Link previews", links[Settings.linkStyle] ?: "Cards") { close -> for ((k, l) in links) MenuCheck(l, Settings.linkStyle == k) { Settings.linksAs(k); close() } }

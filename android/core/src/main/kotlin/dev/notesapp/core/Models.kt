@@ -51,6 +51,7 @@ data class VaultChatSettings(
             "list" to "List",
             "photos" to "Photos",
             "files" to "Files",
+            "map" to "Map",
             "board" to "Board",
             "calendar" to "Calendar",
             "timeline" to "Timeline",

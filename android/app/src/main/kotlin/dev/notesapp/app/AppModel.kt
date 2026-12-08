@@ -50,6 +50,7 @@ enum class SpaceLayout(val label: String, val isHeld: Boolean = false) {
     Board("Board"),
     Calendar("Calendar"),
     Timeline("Timeline"),
+    Map("Map"),
     Photos("Photos", isHeld = true),
     Links("Links", isHeld = true),
     Files("Files", isHeld = true),
@@ -65,6 +66,7 @@ sealed class Page {
     data class History(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Calendar(val filter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) : Page()
     data class Timeline(val filter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) : Page()
+    data class Map(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Photos(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Links(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Files(val filter: StreamFilter = StreamFilter(across = true)) : Page()
@@ -82,6 +84,7 @@ sealed class Page {
                 "board" -> Journal(StreamFilter(vaultId = vault.id, board = "state"))
                 "calendar" -> Calendar(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
                 "timeline" -> Timeline(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
+                "map" -> Map(StreamFilter(vaultId = vault.id, across = false))
                 "photos" -> Photos(StreamFilter(vaultId = vault.id, across = false))
                 "links" -> Links(StreamFilter(vaultId = vault.id, across = false))
                 "files" -> Files(StreamFilter(vaultId = vault.id, across = false))
@@ -111,6 +114,7 @@ val Page.place: String
         }
         is Page.Calendar -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "calendar"
         is Page.Timeline -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "timeline"
+        is Page.Map -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "map"
         is Page.Photos -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "photos"
         is Page.Links -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "links"
         is Page.Files -> if (filter.vaultId != null && !filter.across) "space:${filter.vaultId}" else "files"
@@ -131,6 +135,7 @@ fun trailAfter(trail: List<Page>, old: Page, new: Page): List<Page> = when {
 sealed class EntryPanel(open val id: String) {
     data class Tags(override val id: String) : EntryPanel(id)
     data class Due(override val id: String) : EntryPanel(id)
+    data class Place(override val id: String) : EntryPanel(id)
     data class Vaults(override val id: String) : EntryPanel(id)
     data class Share(override val id: String) : EntryPanel(id)
     data class History(override val id: String) : EntryPanel(id)
@@ -203,6 +208,8 @@ class AppModel(private val context: Context, val site: String) {
     var notifyDefault by mutableStateOf("all"); private set
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
     /** Decoded private photo/video locations (`photo_places`), keyed by photo/video ID. */
+    /** Where the Map is to open, from Show on map, until it has. */
+    var mapFocus by mutableStateOf<MapFocus?>(null)
     var photoPlaces by mutableStateOf<Map<String, dev.notesapp.core.KnownPhotoPlace>>(emptyMap()); private set
     /** What was taken out of each of this account's photos' and videos' files before they were sealed, by attachment ID. */
     var placePatches: Map<String, dev.notesapp.core.PlacePatch> = emptyMap(); private set

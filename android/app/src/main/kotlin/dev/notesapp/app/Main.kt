@@ -66,6 +66,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material.icons.outlined.ViewSidebar
@@ -274,6 +275,7 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         is Page.History -> androidx.compose.runtime.key(page.filter) { HistoryPage(openDrawer, initialFilter = page.filter) }
         is Page.Calendar -> androidx.compose.runtime.key(page.filter) { CalendarPage(openDrawer, page.filter) }
         is Page.Timeline -> androidx.compose.runtime.key(page.filter) { TimelinePage(openDrawer, page.filter) }
+        is Page.Map -> androidx.compose.runtime.key(page.filter) { MapPage(openDrawer, page.filter) }
         is Page.Photos -> androidx.compose.runtime.key(page.filter) { PhotosPage(openDrawer, page.filter) }
         is Page.Links -> androidx.compose.runtime.key(page.filter) { LinksPage(openDrawer, page.filter) }
         is Page.Files -> androidx.compose.runtime.key(page.filter) { FilesPage(openDrawer, page.filter) }
@@ -299,6 +301,7 @@ val destinations = listOf(
     Destination("history", "History", Icons.Outlined.History, Page.History()),
     Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar()),
     Destination("timeline", "Timeline", Icons.Outlined.Timeline, Page.Timeline()),
+    Destination("map", "Map", Icons.Outlined.Map, Page.Map()),
     Destination("photos", "Photos", Icons.Outlined.Photo, Page.Photos()),
     Destination("links", "Links", Icons.Outlined.Link, Page.Links()),
     Destination("files", "Files", Icons.Outlined.InsertDriveFile, Page.Files()),
@@ -475,7 +478,7 @@ fun Sidebar(
                 "views" -> {
                     val groups = listOf(
                         listOf("today", "history"),
-                        listOf("calendar", "timeline", "photos", "links", "files"),
+                        listOf("calendar", "timeline", "map", "photos", "links", "files"),
                         listOf("archive", "trash"),
                     )
                     groups.forEachIndexed { gi, keys ->
@@ -620,6 +623,7 @@ private fun ChatVaultRow(
         "board" -> Icons.Outlined.ViewKanban
         "calendar" -> Icons.Outlined.CalendarMonth
         "timeline" -> Icons.Outlined.Timeline
+        "map" -> Icons.Outlined.Map
         "photos" -> Icons.Outlined.Photo
         "links" -> Icons.Outlined.Link
         "files" -> Icons.Outlined.InsertDriveFile

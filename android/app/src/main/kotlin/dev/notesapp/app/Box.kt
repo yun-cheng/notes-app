@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -151,6 +152,9 @@ fun JournalBox(filter: StreamFilter) {
     val recording = remember { VoiceRecording() }
     var location by remember(draftKey) { mutableStateOf<CardLocation?>(null) }
     val locator = rememberLocationRequester { location = it }
+    // Picking where it's written on a map, instead of where the device is.
+    var placing by remember { mutableStateOf(false) }
+    if (placing) PlacePicker("written", location?.place, { placing = false }) { p -> location = p?.let { CardLocation(it.lat, it.lng) } }
     val pickers = rememberAttachmentPickers(targetVault) { attached.add(it) }
 
     fun shortCaptionForSheet(): String? {
@@ -438,7 +442,7 @@ fun JournalBox(filter: StreamFilter) {
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(Icons.Outlined.LocationOn, null, Modifier.size(14.dp), tint = Theme.muted)
-                Text(if (locator.locating) "Getting location…" else location!!.displayName, fontSize = 12.sp, color = Theme.text, maxLines = 1)
+                Text(if (locator.locating) "Getting location…" else PlaceNames.name(location!!), Modifier.clickable(enabled = !locator.locating) { placing = true }, fontSize = 12.sp, color = Theme.text, maxLines = 1)
                 if (location != null && !locator.locating) {
                     Icon(Icons.Outlined.Close, "Remove location", Modifier.size(14.dp).clickable { location = null }, tint = Theme.muted)
                 }
@@ -488,6 +492,11 @@ fun JournalBox(filter: StreamFilter) {
                         text = { Text(if (location == null) "Current location" else "Update location") },
                         leadingIcon = { Icon(Icons.Outlined.LocationOn, null, tint = if (location != null) Theme.accent else Theme.muted) },
                         onClick = { plusOpen = false; locator.request() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Choose on map") },
+                        leadingIcon = { Icon(Icons.Outlined.Map, null, tint = Theme.muted) },
+                        onClick = { plusOpen = false; placing = true },
                     )
                 }
             }

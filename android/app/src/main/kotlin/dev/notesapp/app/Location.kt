@@ -3,12 +3,10 @@ package dev.notesapp.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
-import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,9 +31,12 @@ import kotlin.math.roundToLong
 
 class LocationRequester(val locating: Boolean, val request: () -> Unit)
 
-/** Requests permission if needed and reads the device's current coordinates (works offline via GPS/OS providers). */
+/**
+ * Requests permission if needed and reads the device's current coordinates (works offline via GPS/OS providers).
+ * `named` asks what the place is called too; a map only needs where it is.
+ */
 @Composable
-fun rememberLocationRequester(onLocation: (CardLocation) -> Unit): LocationRequester {
+fun rememberLocationRequester(named: Boolean = true, onLocation: (CardLocation) -> Unit): LocationRequester {
     val model = LocalModel.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -46,7 +47,7 @@ fun rememberLocationRequester(onLocation: (CardLocation) -> Unit): LocationReque
         locating = true
         scope.launch {
             try {
-                val loc = readCurrentLocation(context)
+                val loc = readCurrentLocation(context, named)
                 if (loc != null) onLocation(loc)
                 else model.say("Could not determine your current location.")
             } catch (_: SecurityException) {
@@ -81,7 +82,7 @@ fun hasLocationPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 @SuppressLint("MissingPermission")
-suspend fun readCurrentLocation(context: Context): CardLocation? {
+suspend fun readCurrentLocation(context: Context, named: Boolean = true): CardLocation? {
     val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
     val providers = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
         .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
@@ -111,7 +112,7 @@ suspend fun readCurrentLocation(context: Context): CardLocation? {
     val found = fix ?: return null
     val lat = (found.latitude * 1_000_000.0).roundToLong() / 1_000_000.0
     val lng = (found.longitude * 1_000_000.0).roundToLong() / 1_000_000.0
-    val label = withTimeoutOrNull(2_000L) { reverseGeocode(context, lat, lng) }
+    val label = if (named) withTimeoutOrNull(2_000L) { reverseGeocode(context, lat, lng) } else null
     return CardLocation(lat, lng, label)
 }
 
@@ -127,15 +128,4 @@ private suspend fun reverseGeocode(context: Context, lat: Double, lng: Double): 
             .distinct()
         parts.take(2).joinToString(", ").ifEmpty { null }
     }.getOrNull()
-}
-
-/** Opens the location in the device's Maps app (falling back to Google Maps in a browser). */
-fun openLocationInMaps(context: Context, loc: CardLocation) {
-    val label = Uri.encode(loc.displayName)
-    val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:${loc.lat},${loc.lng}?q=${loc.lat},${loc.lng}($label)"))
-    if (runCatching { context.startActivity(geo) }.isFailure) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=${loc.lat},${loc.lng}")))
-        }
-    }
 }

@@ -29,6 +29,8 @@ object Settings {
         sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
         sidebarHidden = prefs?.getBoolean("sidebarHidden", false) ?: false
         chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
+        mapLook = prefs?.getString("mapLook", null) ?: "auto"
+        mapPins = prefs?.getBoolean("mapPins", true) ?: true
         photoStacks = prefs?.getBoolean("photoStacks", true) ?: true
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
         photoSearch = prefs?.getBoolean("photoScan", false) ?: false
@@ -131,6 +133,15 @@ object Settings {
         voiceMuted = muted
         prefs?.edit()?.putFloat("voiceVolume", voiceVolume)?.putBoolean("voiceMuted", muted)?.apply()
     }
+
+    /** How maps look (`MapLook`), and whether the Map shows pins over its heat map. */
+    var mapLook by mutableStateOf("auto")
+        private set
+    var mapPins by mutableStateOf(true)
+        private set
+
+    fun mapLookAs(v: String) { mapLook = v; save("mapLook", v) }
+    fun mapPinsAs(on: Boolean) { mapPins = on; prefs?.edit()?.putBoolean("mapPins", on)?.apply() }
 
     fun copyAs(v: String) { copyStyle = v; save("copyStyle", v) }
     fun pasteAs(v: String) { pasteStyle = v; save("pasteStyle", v) }

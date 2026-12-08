@@ -289,6 +289,7 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
     })
     DropdownMenuItem(text = { Text("Open entry") }, onClick = { close(); model.openEntry = liveCard.id })
     DropdownMenuItem(text = { Text("Show in journal") }, onClick = { close(); model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = liveCard.vaultId)); model.lastSaved = liveCard.id })
+    model.placeOfPhoto(id, facts)?.let { LocationItems(it, liveCard.id, id, close) }
     PublicLinkMenu(id, liveCard.vaultId, close)
     if (dev.notesapp.core.MediaEntry.isPureMedia(liveCard) && model.canManage(liveCard)) {
         HorizontalDivider()
@@ -610,6 +611,7 @@ fun MediaViewer(
                         model.pendingPhotosQuery = label
                         model.page = Page.Photos()
                     },
+                    closeViewer = dismiss,
                     dismiss = { infoOpen = false },
                 )
             }
@@ -635,6 +637,7 @@ private fun PhotoInfoSheet(
     openEntry: () -> Unit,
     showInSpace: () -> Unit,
     onSearchLabel: (String) -> Unit,
+    closeViewer: () -> Unit,
     dismiss: () -> Unit,
 ) {
     val model = LocalModel.current
@@ -782,34 +785,30 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Location (private photo_places)
-                model.photoPlaces[media.id]?.let { known ->
+                // Where it was taken: this account's own record, or what its uploader shares.
+                val known = model.photoPlaces[media.id]
+                val place = model.placeOfPhoto(media.id, liveFacts)
+                val canPlace = canEdit && known?.mine ?: true
+                var placing by remember { mutableStateOf(false) }
+                if (place != null || canPlace) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Location", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                            Spacer(Modifier.weight(1f))
-                            if (known.mine) {
-                                TextButton(onClick = { model.removePhotoPlace(media.id) }) {
-                                    Text("Remove", fontSize = 12.sp, color = Theme.muted)
-                                }
-                            }
-                        }
-                        InfoRow(
-                            Icons.Outlined.Place,
-                            known.place.coordsLabel,
-                            if (known.mine) "Only visible to you unless shared in space settings" else "Shared by uploader",
-                        )
-                        OutlinedButton(
-                            onClick = { runCatching { uriHandler.openUri(known.place.googleMapsUrl) } },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.Map, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Open in Google Maps")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Location", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                        Spacer(Modifier.weight(1f))
+                        if (canPlace) Text(if (place == null) "Add" else "Edit", Modifier.clickable { placing = true }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                    }
+                    if (place == null) InfoRow(Icons.Outlined.Place, "No location", "")
+                    else {
+                        val town = PlaceNames.name(place)
+                        val who = known?.let { if (it.mine) "Only visible to you unless shared in space settings" else "Shared by uploader" }
+                        InfoRow(Icons.Outlined.Place, town ?: place.coordsLabel, listOfNotNull(place.coordsLabel.takeIf { town != null }, who).joinToString("\n"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { dismiss(); closeViewer(); model.showOnMap(place, liveCard.id, media.id) }, modifier = Modifier.weight(1f)) { Text("Show on map") }
+                            OutlinedButton(onClick = { runCatching { uriHandler.openUri(place.googleMapsUrl) } }, modifier = Modifier.weight(1f)) { Text("Google Maps") }
                         }
                     }
                 }
+                if (placing) PlacePicker(if (isVideo) "shot" else "taken", place, { placing = false }) { model.savePlaceOfPhoto(media.id, liveCard, it) }
 
                 // Recognized contents & OCR (photo_vision)
                 val encryptedSpace = model.vault(liveCard.vaultId)?.let { it.isEncrypted || it.isPrivate } == true

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewKanban
@@ -107,9 +108,9 @@ import java.time.temporal.WeekFields
 import java.util.Locale
 
 enum class FilterRowMode {
-    Journal, Archive, Trash, History, Dated, Photos, Links, Files;
+    Journal, Archive, Trash, History, Dated, Map, Photos, Links, Files;
     val isDated get() = this == Dated
-    val isLibrary get() = this == Photos || this == Links || this == Files
+    val isLibrary get() = this == Map || this == Photos || this == Links || this == Files
     val offerTemplates get() = this != Archive && this != Trash && !isDated && !isLibrary
 }
 
@@ -121,6 +122,8 @@ data class FilterPickItem(
     val headingId: String? = null,
     val headingTitle: String? = null,
     val topRank: Int? = null,
+    /** Said at its right: how many there are. */
+    val hint: String? = null,
     val checked: Boolean,
     val onPick: () -> Unit,
 )
@@ -139,6 +142,8 @@ fun FilterRow(
     space: Boolean = true,
     leadOn: Boolean = false,
     onClear: (() -> Unit)? = null,
+    /** On the Map, the entries in view of it under a filter: only their tags are offered. */
+    inView: ((StreamFilter) -> Set<String>)? = null,
     lead: @Composable () -> Unit = {},
     end: @Composable () -> Unit = {},
 ) {
@@ -260,7 +265,7 @@ fun FilterRow(
                     tint = pickedTag?.color?.let { Theme.tint(it) },
                     searchNoun = "tags",
                     emptyText = "No entries shown here have tags.",
-                ) { buildTagItems(model, filter, mode, set) }
+                ) { buildTagItems(model, filter, mode, inView, set) }
 
                 // Space chip on cross-space views
                 if (space) {
@@ -304,15 +309,16 @@ fun FilterRow(
     if (localDates) DatesDialog(filter, null, set) { localDates = false }
 }
 
-private fun buildTagItems(model: AppModel, filter: StreamFilter, mode: FilterRowMode, set: (StreamFilter) -> Unit): List<FilterPickItem> {
+private fun buildTagItems(model: AppModel, filter: StreamFilter, mode: FilterRowMode, inView: ((StreamFilter) -> Set<String>)?, set: (StreamFilter) -> Unit): List<FilterPickItem> {
     val byPhotoDay = mode == FilterRowMode.Photos
-    val restFilter = model.scoped(filter).copy(tagId = null, `when` = if (byPhotoDay) null else filter.`when`)
+    val restFilter = model.scoped(filter).copy(tagId = null, `when` = if (byPhotoDay || mode == FilterRowMode.Map) null else filter.`when`)
     val range = if (byPhotoDay) filter.`when`?.let { Stream.whenRange(it, model.today) } else null
     val rest = Stream.matcher(restFilter, model.today, model.sharedInto)
     val source = if (mode == FilterRowMode.Trash) model.index.trash else model.index.live
+    val near = inView?.invoke(model.scoped(filter).copy(tagId = null))
     val uses = HashMap<String, Int>()
     for (c in source) {
-        if (!c.isEntry || !rest(c, null)) continue
+        if (!c.isEntry || (near != null && c.id !in near) || !rest(c, null)) continue
         if (mode != FilterRowMode.History && mode != FilterRowMode.Trash) {
             if (c.archived != filter.archived || c.template != filter.template) continue
             if (mode == FilterRowMode.Dated && (c.type != CardType.todo || c.due == null)) continue
@@ -526,6 +532,7 @@ private fun PickMenuRow(item: FilterPickItem, dismiss: () -> Unit) {
         if (item.icon != null) Icon(item.icon, null, Modifier.size(18.dp), tint = item.tint ?: Theme.muted)
         else Spacer(Modifier.size(18.dp))
         Text(item.label, Modifier.weight(1f), fontSize = 15.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (item.hint != null) Text(item.hint, fontSize = 13.sp, color = Theme.muted)
         if (item.checked) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = Theme.accent)
     }
 }
@@ -903,12 +910,13 @@ private fun layoutIcon(l: SpaceLayout): ImageVector = when (l) {
     SpaceLayout.Board -> Icons.Outlined.ViewKanban
     SpaceLayout.Calendar -> Icons.Outlined.CalendarMonth
     SpaceLayout.Timeline -> Icons.Outlined.Timeline
+    SpaceLayout.Map -> Icons.Outlined.Map
     SpaceLayout.Photos -> Icons.Outlined.Photo
     SpaceLayout.Links -> Icons.Outlined.Link
     SpaceLayout.Files -> Icons.Outlined.InsertDriveFile
 }
 
-/** Layout switcher at the filter row's right: List, Board, Calendar, Timeline, then under What they hold: Photos, Links, Files. */
+/** Layout switcher at the filter row's right: List, Board, Calendar, Timeline, Map, then under What they hold: Photos, Links, Files. */
 @Composable
 fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onlyLists: Boolean = false) {
     val model = LocalModel.current
@@ -937,6 +945,7 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
                             val status = if (filter.status == StreamFilter.TodoStatus.today || filter.status == StreamFilter.TodoStatus.upcoming) null else filter.status
                             Page.Timeline(StreamFilter(type = StreamFilter.EntryType.todo, status = status, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
                         }
+                        SpaceLayout.Map -> Page.Map(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
                         SpaceLayout.Photos -> Page.Photos(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
                         SpaceLayout.Links -> Page.Links(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))
                         SpaceLayout.Files -> Page.Files(StreamFilter(`when` = filter.`when`, tagId = filter.tagId, vaultId = filter.vaultId, across = false))

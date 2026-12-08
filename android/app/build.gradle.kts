@@ -12,6 +12,8 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        // Every chip but 32-bit x86, which no phone on Android 10 has: its copy of the libraries would add 30 MB.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         applicationId = "dev.notesapp.notes"
         minSdk = 29
         targetSdk = 36
@@ -113,4 +115,6 @@ dependencies {
     // Translation on the device, where the server can't: offline, the day's translations used up, or an encrypted vault.
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.google.mlkit:language-id:17.0.6")
+    // The Map, over the web's own tiles (OpenFreeMap, no key). Drawn with OpenGL ES, as every phone has it.
+    implementation("org.maplibre.gl:android-sdk-opengl:13.8.0")
 }

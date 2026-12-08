@@ -152,16 +152,18 @@ fun LibraryFilterRow(
     compact: Boolean = true,
     leadOn: Boolean = false,
     onClear: (() -> Unit)? = null,
+    inView: ((StreamFilter) -> Set<String>)? = null,
     lead: @Composable () -> Unit = {},
 ) {
     val layout = when (mode) {
+        FilterRowMode.Map -> SpaceLayout.Map
         FilterRowMode.Photos -> SpaceLayout.Photos
         FilterRowMode.Links -> SpaceLayout.Links
         FilterRowMode.Files -> SpaceLayout.Files
         else -> SpaceLayout.List
     }
     FilterRow(
-        filter, set, mode = mode, space = space, leadOn = leadOn, onClear = onClear, lead = lead,
+        filter, set, mode = mode, space = space, leadOn = leadOn, onClear = onClear, inView = inView, lead = lead,
         end = { LayoutMenu(layout, filter, compact = compact) },
     )
 }

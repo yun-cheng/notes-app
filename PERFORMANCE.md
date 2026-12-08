@@ -4,7 +4,7 @@ How fast each app is with a real person's amount of notes, measured, so it needn
 was tried, how, the numbers before and after each fix, and what's still slow. Measure again after a change that could
 move these numbers, and update this file with the new ones and the date.
 
-_Last measured 2026-12-03._
+_Last measured 2026-12-08 (the Photos pages; the rest 2026-12-03)._
 
 ## The data
 
@@ -69,6 +69,7 @@ cpu-clock -f 1000 -g --duration 15"`; the bench build's names are shrunk, so loo
 | Ticking a todo, dev server, bubbles drawn only when theirs changes | 93–111 ms | 58–93 ms | Bubbles memoized, reading the cards through `useCardsSelect` and `useServices`; the selection object kept; the rail's days kept when the same |
 | Ticking a todo, production build | 69–107 ms | 19–23 ms (first tick 46 ms; dev 62–77 ms) | Optimistic in-memory update before IndexedDB commit (`DexieStore`); incremental `updateIndex` + pre-sorted `entriesByCreated` + cached `entryDay`; `FilterPanel`, `SortMenu`, and `PageOrNotHere` read via `useCardsSelect`; skip encrypted-vault scans when none are open |
 | Photos tiles moving as they load | moved (laid out as squares) | none of 40 moved | Each photo's size kept in its block (`width`, `height`) |
+| Opening a HEIC photo (900×1200), longest the page stood still | 12 ms | 5 ms | Decoded in a worker (`heic.worker.ts`); a phone's full-size photo, not measured, takes far longer |
 
 Already fine, unchanged: the journal reloads in about 1.2 s on the dev server; Calendar, Timeline, Tags, History and
 Vaults open in under 0.1 s; Trash, Archive and a tag's journal in 0.2–0.4 s (150 entries drawn); an open entry in 0.3 s;
@@ -81,6 +82,7 @@ a jump on the rail settles in under 0.2 s; typing in the journal box takes 17 ms
 | iPhone first sync, storing all 10,322 cards | | 3.5 s | Pulled pages put away 2,000 cards at a time; each card parsed once until it changes |
 | iPhone Photos, CPU in its first 8 s | 27 s | 2.7 s | Draws only the tiles near the screen |
 | Mac Photos, CPU in its first 8 s | | 2.2 s | The same |
+| iPhone scrolling Photos, main thread busy over two flicks (`sample <pid> 7 1`) | 38% of samples, half of them the page worked out again | 10%, almost none of it the page | Days, memories, stacks and layout kept until something they're made of changes (`PhotoShelf`). CPU in all is about the same (2.0 and 2.3 s for three flicks) |
 | Other pages, CPU in their first 8 s | | iPhone 2.2–3.0 s, Mac 1.5–2.5 s | |
 | An empty journal while loading | "Nothing yet" until the cards were read | blank until read | `loaded` |
 | Mac scrolling the journal, main thread busy over 8 s of scrolling (`sample <pid> 8 1`) | 922 samples, 683 of them the rail working out its marks again each frame | 574, none of them the rail (about 300 of those were the measuring tool's accessibility reads) | The rail's marks kept until its days or height change (`RailMarks`) |

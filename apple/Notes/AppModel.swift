@@ -82,8 +82,12 @@ final class AppModel {
     private(set) var loaded = false
     /// Search over `index`, built off the main actor when first asked for after `index` changes so searching thousands
     /// of cards never stalls the UI.
-    private(set) var readySearch: CardSearch?
-    @ObservationIgnored private var indexVersion = 0
+    private(set) var readySearch: CardSearch? {
+        didSet { searchVersion += 1 }
+    }
+    @ObservationIgnored private(set) var searchVersion = 0
+    @ObservationIgnored private var lastSearch: (query: String, version: Int, hits: [CardSearch.Hit])?
+    @ObservationIgnored private(set) var indexVersion = 0
     @ObservationIgnored private var searchedVersion = -1
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
@@ -103,24 +107,69 @@ final class AppModel {
                 }
             }
         }
-        return readySearch?.search(query) ?? []
+        guard let ready = readySearch else { return [] }
+        // A page asks again each time it's drawn, with the same words.
+        if let last = lastSearch, last.query == query, last.version == searchVersion { return last.hits }
+        let hits = ready.search(query)
+        lastSearch = (query, searchVersion, hits)
+        return hits
+    }
+
+    /// What AI read in photos, to search: made off the main actor, as `readySearch`, when asked for after either changes.
+    private(set) var readyPhotoText: PhotoTextSearch? {
+        didSet { photoTextVersion += 1 }
+    }
+    @ObservationIgnored private(set) var photoTextVersion = 0
+    @ObservationIgnored private var photoTextFor = (index: -1, vision: -1)
+    @ObservationIgnored private var photoTextTask: Task<Void, Never>?
+    @ObservationIgnored private var photoWords: (vision: Int, words: PhotoWords)?
+    @ObservationIgnored private var lastPhotoText: (query: String, version: Int, ids: Set<String>)?
+
+    /// The photos with every word of `query` in what AI read in them.
+    func photoTextMatches(_ query: String) -> Set<String> {
+        let vision = photoVision
+        let snapshot = index
+        guard !vision.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let target = (index: indexVersion, vision: visionVersion)
+        if photoTextFor != target {
+            photoTextFor = target
+            let words = photoWords.flatMap { $0.vision == target.vision ? $0.words : nil }
+            photoTextTask?.cancel()
+            photoTextTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let words = words ?? PhotoWords(vision)
+                guard !Task.isCancelled else { return }
+                let built = PhotoTextSearch(snapshot, vision: vision, words: words)
+                await MainActor.run {
+                    guard let self, self.photoTextFor == target else { return }
+                    self.photoWords = (target.vision, words)
+                    self.readyPhotoText = built
+                }
+            }
+        }
+        guard let ready = readyPhotoText else { return [] }
+        if let last = lastPhotoText, last.query == query, last.version == photoTextVersion { return last.ids }
+        let ids = ready.words.matching(query)
+        lastPhotoText = (query, photoTextVersion, ids)
+        return ids
+    }
+
+    private func forgetPhotoText() {
+        photoTextTask?.cancel()
+        photoTextFor = (-1, -1)
+        photoWords = nil
+        lastPhotoText = nil
+        readyPhotoText = nil
     }
 
     func searchHits(_ query: String) -> [CardSearch.Hit] {
         let base = textSearchHits(query)
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !photoVision.isEmpty else { return base }
-        var seen = Set(base.map(\.card.id))
-        var extra: [CardSearch.Hit] = []
-        for card in index.live where card.type != .tag && !seen.contains(card.id) {
-            for page in [card.content] + card.morePages {
-                if let matched = Doc.media(page).compactMap({ photoVision[$0.id] }).first(where: { PhotoVision.matches($0, query: query) }) {
-                    seen.insert(card.id)
-                    extra.append(CardSearch.Hit(card: card, snippet: PhotoVision.snippet(matched)))
-                    break
-                }
-            }
+        let photos = photoTextMatches(query)
+        guard !photos.isEmpty, let ready = readyPhotoText else { return base }
+        let seen = Set(base.map(\.card.id))
+        return base + ready.holders.compactMap { holder in
+            guard !seen.contains(holder.card.id), let row = holder.photos.first(where: photos.contains).flatMap({ photoVision[$0] }) else { return nil }
+            return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
         }
-        return extra.isEmpty ? base : base + extra
     }
     /// The vaults each card is shared into besides its own.
     private(set) var sharedInto: SharedInto = [:]
@@ -135,9 +184,14 @@ final class AppModel {
     /// What was taken out of each of this account's photos' and videos' files before they were sealed, by attachment ID.
     private(set) var placePatches: [String: PlacePatch] = [:]
     @ObservationIgnored private var rawPhotoPlaces: [PhotoPlaceRow] = []
+    /// The places read now, each as it was read: one that hasn't changed isn't opened again. A locked space's aren't kept.
+    @ObservationIgnored private var placeRecords: [String: (data: String, record: PlaceRecord)] = [:]
 
     /// Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID.
-    private(set) var photoVision: [String: PhotoVisionRow] = [:]
+    private(set) var photoVision: [String: PhotoVisionRow] = [:] {
+        didSet { visionVersion += 1 }
+    }
+    @ObservationIgnored private var visionVersion = 0
     @ObservationIgnored private var photoVisionVectors: [String: [Int8]] = [:]
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
@@ -474,6 +528,8 @@ final class AppModel {
         placePatches = [:]
         photoVision = [:]
         photoVisionVectors = [:]
+        placeRecords = [:]
+        forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
         visionProgress = VisionScanProgress()
@@ -577,6 +633,7 @@ final class AppModel {
         searchTask?.cancel()
         searchedVersion = -1
         readySearch = nil
+        lastSearch = nil
         indexed = ([], [])
         vaults = []
         openVaults = []
@@ -586,6 +643,8 @@ final class AppModel {
         placePatches = [:]
         photoVision = [:]
         photoVisionVectors = [:]
+        placeRecords = [:]
+        forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
         visionProgress = VisionScanProgress()
@@ -1319,20 +1378,29 @@ extension AppModel {
         let locked = lockedVaults
         var out: [String: KnownPhotoPlace] = [:]
         var patches: [String: PlacePatch] = [:]
+        var records: [String: (data: String, record: PlaceRecord)] = [:]
         for row in rawPhotoPlaces {
             if locked.contains(row.vault_id) { continue }
             if vault(row.vault_id)?.isWithheld == true { continue }
-            let rawText: String?
-            if VaultCrypto.isEncrypted(row.data) {
-                guard let key = repo.keyring.key(row.vault_id) else { continue }
-                rawText = VaultCrypto.decryptPayload(key, row.data, cardId: row.photo_id, vaultId: row.vault_id)
+            let record: PlaceRecord
+            if let known = placeRecords[row.photo_id], known.data == row.data {
+                record = known.record
             } else {
-                rawText = row.data
+                let text: String?
+                if VaultCrypto.isEncrypted(row.data) {
+                    guard let key = repo.keyring.key(row.vault_id) else { continue }
+                    text = VaultCrypto.decryptPayload(key, row.data, cardId: row.photo_id, vaultId: row.vault_id)
+                } else {
+                    text = row.data
+                }
+                guard let read = text.flatMap(PlaceRecord.parse) else { continue }
+                record = read
             }
-            guard let record = rawText.flatMap(PlaceRecord.parse) else { continue }
+            records[row.photo_id] = (row.data, record)
             if let place = record.place { out[row.photo_id] = KnownPhotoPlace(vaultId: row.vault_id, mine: row.mine, place: place) }
             if row.mine { patches.merge(record.patches) { _, b in b } }
         }
+        placeRecords = records
         if out != photoPlaces { photoPlaces = out }
         if patches != placePatches { placePatches = patches }
     }
@@ -1358,7 +1426,8 @@ extension AppModel {
             pending = remaining
             try? await repoRef.setMeta("photoPlacesPending", remaining)
         }
-        if let rows = try? await apiClient.listPhotoPlaces() {
+        let known = try? await repoRef.meta("photoPlacesVersion", as: String.self)
+        if let got = try? await apiClient.listPhotoPlaces(version: known), let rows = got.places, repo === repoRef {
             var merged = Dictionary(rows.map { ($0.photo_id, $0) }, uniquingKeysWith: { _, b in b })
             for item in pending {
                 if item.deleted {
@@ -1369,8 +1438,10 @@ extension AppModel {
             }
             let list = Array(merged.values)
             rawPhotoPlaces = list
-            try? await repoRef.setMeta("photoPlaces", list)
             decodePhotoPlaces()
+            // The rows first: a version kept without them would never ask for them.
+            guard (try? await repoRef.setMeta("photoPlaces", list)) != nil else { return }
+            try? await repoRef.setMeta("photoPlacesVersion", got.version ?? "")
         }
     }
 
@@ -1447,29 +1518,64 @@ extension AppModel {
 
     // MARK: Photo vision
 
-    private func applyPhotoVision(_ rows: [PhotoVisionRow]) {
-        let encrypted = Set(vaults.filter { $0.isEncrypted || $0.isPrivate }.map(\.id))
-        var next: [String: PhotoVisionRow] = [:]
-        var vecs: [String: [Int8]] = [:]
-        for r in rows where !encrypted.contains(r.vault_id) {
-            next[r.photo_id] = r
-            if let v = PhotoVision.decodeEmbedding(r.embedding) { vecs[r.photo_id] = v }
-        }
+    /// Shows `rows`, those of private spaces left out, each embedding decoded once, off the main actor. The rows kept.
+    @discardableResult
+    private func applyPhotoVision(_ rows: [PhotoVisionRow]) async -> [PhotoVisionRow] {
+        let from = repo
+        let hidden = Set(vaults.filter { $0.isEncrypted || $0.isPrivate }.map(\.id))
+        let (had, vectors) = (photoVision, photoVisionVectors)
+        let (next, vecs) = await Task.detached {
+            var next: [String: PhotoVisionRow] = [:]
+            var vecs: [String: [Int8]] = [:]
+            for r in rows where !hidden.contains(r.vault_id) {
+                next[r.photo_id] = r
+                let known = had[r.photo_id]?.updated_at == r.updated_at ? vectors[r.photo_id] : nil
+                if let v = known ?? PhotoVision.decodeEmbedding(r.embedding) { vecs[r.photo_id] = v }
+            }
+            return (next, vecs)
+        }.value
+        // Another account was opened meanwhile.
+        guard repo === from, account != nil else { return [] }
         if next != photoVision { photoVision = next }
         photoVisionVectors = vecs
+        return Array(next.values)
     }
 
     private func loadPhotoVisionCache() async {
         let cached = (try? await repo.meta("photoVision", as: [PhotoVisionRow].self)) ?? []
-        applyPhotoVision(cached)
+        await applyPhotoVision(cached)
     }
 
+    /// Asks only for what changed, and for everything when that doesn't add up to what the server has: one deleted, or a
+    /// space joined or left.
     func syncPhotoVision() async {
-        guard account != nil else { return }
-        if let rows = try? await api.listPhotoVision() {
-            applyPhotoVision(rows)
-            try? await repo.setMeta("photoVision", rows)
+        // A scan's are kept as it goes, and fetched with the rest once it's done.
+        guard account != nil, !visionProgress.running else { return }
+        let (apiClient, repoRef) = (api, repo)
+        let known = try? await repoRef.meta("photoVisionVersion", as: String.self)
+        let since = photoVision.values.map(\.updated_at).max() ?? 0
+        guard var got = try? await apiClient.listPhotoVision(since: since, version: known), let items = got.items, repo === repoRef else { return }
+        var merged = since > 0 ? photoVision : [:]
+        for r in items { merged[r.photo_id] = r }
+        if since > 0, merged.count != got.count {
+            guard let all = try? await apiClient.listPhotoVision(), let items = all.items, repo === repoRef else { return }
+            got = all
+            merged = Dictionary(items.map { ($0.photo_id, $0) }, uniquingKeysWith: { _, b in b })
         }
+        let rows = await applyPhotoVision(Array(merged.values))
+        guard repo === repoRef, account != nil, (try? await repoRef.setMeta("photoVision", rows)) != nil else { return }
+        try? await repoRef.setMeta("photoVisionVersion", got.version ?? "")
+    }
+
+    /// What was read in photos since it was last shown to search and kept: while many are scanned, every few seconds, as
+    /// each time costs the whole index.
+    private func takeVision(_ rows: inout [PhotoVisionRow], to: Repository) async {
+        // Another account was opened meanwhile: these aren't its.
+        guard !rows.isEmpty, repo === to, account != nil else { return }
+        photoVision.merge(rows.map { ($0.photo_id, $0) }) { _, b in b }
+        for row in rows { if let v = PhotoVision.decodeEmbedding(row.embedding) { photoVisionVectors[row.photo_id] = v } }
+        rows = []
+        try? await to.setMeta("photoVision", Array(photoVision.values))
     }
 
     /// Scans one non-encrypted photo (or video still) via Workers AI, caching the result offline. Returns an error message on failure.
@@ -1477,16 +1583,13 @@ extension AppModel {
     func scanPhotoVision(photoId: String, vaultId: String, data: Data, force: Bool = false) async -> String? {
         guard let v = vault(vaultId), !v.isEncrypted, !v.isPrivate else { return "Photos in encrypted spaces, or ones locked by a PIN, aren't scanned." }
         if !force, photoVision[photoId] != nil { return nil }
+        let from = repo
         let prepared = await Task.detached(operation: { Attachments.prepareVision(data) }).value ?? data
         let res = await api.analyzePhotoVision(photoId, vaultId: vaultId, data: prepared, mime: "image/jpeg", force: force)
         switch res {
         case .ok(let row):
-            var next = photoVision
-            next[row.photo_id] = row
-            photoVision = next
-            if let v = PhotoVision.decodeEmbedding(row.embedding) { photoVisionVectors[row.photo_id] = v }
-            let allRows = Array(next.values)
-            try? await repo.setMeta("photoVision", allRows)
+            var rows = [row]
+            await takeVision(&rows, to: from)
             return nil
         case .limited(let msg), .unavailable(let msg), .encrypted(let msg), .error(let msg):
             return msg
@@ -1536,7 +1639,11 @@ extension AppModel {
         visionProgress = VisionScanProgress(running: true, done: 0, total: missing.count, limited: false, unavailable: false)
         Task {
             var done = 0
+            var read: [PhotoVisionRow] = []
+            var shown = ContinuousClock.now
+            let from = repo
             for item in missing {
+                if repo !== from { return }
                 if visionStopRequested || account == nil { break }
                 if photoVision[item.id] != nil {
                     done += 1
@@ -1548,15 +1655,17 @@ extension AppModel {
                     let res = await api.analyzePhotoVision(item.id, vaultId: item.vaultId, data: prepared, mime: "image/jpeg", force: false)
                     switch res {
                     case .ok(let row):
-                        var next = photoVision
-                        next[row.photo_id] = row
-                        photoVision = next
-                        if let v = PhotoVision.decodeEmbedding(row.embedding) { photoVisionVectors[row.photo_id] = v }
-                        try? await repo.setMeta("photoVision", Array(next.values))
+                        read.append(row)
+                        if shown.duration(to: .now) > .seconds(5) {
+                            await takeVision(&read, to: from)
+                            shown = .now
+                        }
                     case .limited:
+                        await takeVision(&read, to: from)
                         visionProgress = VisionScanProgress(running: false, done: done, total: missing.count, limited: true, unavailable: false)
                         return
                     case .unavailable:
+                        await takeVision(&read, to: from)
                         visionProgress = VisionScanProgress(running: false, done: done, total: missing.count, limited: false, unavailable: true)
                         return
                     case .encrypted, .error:
@@ -1566,6 +1675,7 @@ extension AppModel {
                 done += 1
                 visionProgress.done = done
             }
+            await takeVision(&read, to: from)
             visionProgress.running = false
         }
     }

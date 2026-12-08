@@ -32,47 +32,6 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
         }
         return days
     }
-
-    /// Photos and videos grouped and filtered by their date taken (`PhotoInfo.shotAt`), newest first, matching `photos.ts`.
-    @MainActor
-    static func photoDays(_ model: AppModel, _ filter: StreamFilter, take: (Card) -> [Doc.Media]) -> [HeldDay<Doc.Media>] {
-        var f = model.scoped(filter)
-        let range = f.when.map { Stream.whenRange($0, today: model.today) }
-        f.when = nil
-        f.sort = .newest
-        let cards = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
-            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
-        var seen = Set<String>()
-        var placed: [(item: Doc.Media, card: Card, day: String, at: Int64, order: Int)] = []
-        var order = 0
-        for card in cards {
-            var mine = Set<String>()
-            let found = take(card).filter { !seen.contains($0.id) && mine.insert($0.id).inserted }
-            guard !found.isEmpty else { continue }
-            var factsMap: [String: PhotoFacts] = [:]
-            for page in [card.content] + card.morePages {
-                for (k, v) in Doc.mediaFacts(page) where factsMap[k] == nil { factsMap[k] = v }
-            }
-            for media in found {
-                seen.insert(media.id)
-                let (day, at) = PhotoInfo.shotAt(facts: factsMap[media.id], card: card)
-                if let range, day < range.0 || day > range.1 { continue }
-                placed.append((media, card, day, at, order))
-                order += 1
-            }
-        }
-        placed.sort { a, b in
-            if a.day != b.day { return a.day > b.day }
-            if a.at != b.at { return a.at > b.at }
-            return a.order < b.order
-        }
-        var days: [HeldDay<Doc.Media>] = []
-        for p in placed {
-            if days.last?.day != p.day { days.append(HeldDay<Doc.Media>(day: p.day, items: [])) }
-            days[days.count - 1].items.append((p.item, p.card))
-        }
-        return days
-    }
 }
 
 /// The library pages' filter row, delegating to `FilterRow` with its page's mode, optional lead control, and Layout menu when in a space.
@@ -140,9 +99,20 @@ final class PhotoShapes {
     func keep(_ id: String, _ ratio: Double) {
         guard ratio.isFinite, ratio > 0, abs((ratios[id] ?? 1) - ratio) >= 0.01 else { return }
         ratios[id] = ratio
-        if ratios.count > 3000 { ratios = Dictionary(uniqueKeysWithValues: ratios.prefix(2000).map { ($0.key, $0.value) }) }
-        UserDefaults.standard.set(ratios, forKey: "photoShapes")
+        if ratios.count > 12000 { ratios = Dictionary(uniqueKeysWithValues: ratios.prefix(10000).map { ($0.key, $0.value) }) }
+        version += 1
+        // All of them are written each time, so once for the photos seen together.
+        guard saving == nil else { return }
+        saving = Task {
+            try? await Task.sleep(for: .seconds(1))
+            UserDefaults.standard.set(ratios, forKey: "photoShapes")
+            saving = nil
+        }
     }
+
+    /// Goes up with each shape learned.
+    private(set) var version = 0
+    @ObservationIgnored private var saving: Task<Void, Never>?
 }
 
 /// Days of photos, each as its width over its height, laid out as the web's `layoutPhotos`: whole photos in rows of
@@ -209,6 +179,160 @@ enum PhotoLayout {
     }
 }
 
+/// What the Photos page shows, worked out again only when something it's made of changes: drawing the page happens with
+/// every half screen scrolled, and reading thousands of entries' photos each time made it stutter.
+@MainActor
+final class PhotoShelf {
+    typealias Item = PhotosPage.Item
+
+    /// Everything the content depends on. The versions stand for the entries and what a search found in them.
+    struct Key: Equatable {
+        var index: Int
+        var filter: StreamFilter
+        var today: String
+        var sharedInto: SharedInto
+        var kind: PhotosPage.Kind
+        var favoritesOnly: Bool
+        var query: String
+        var search: Int
+        var photoText: Int
+        var semantic: Set<String>
+        var stacks: Bool
+        var unstacked: Set<String>
+        var topPicks: [String: String]
+    }
+
+    struct Day {
+        let day: String
+        var items: [Item] = []
+        var slots: [PhotoStackSlot<Item>] = []
+    }
+
+    struct Content {
+        /// By the day each was taken (`PhotoInfo.shotAt`), newest first, as `photos.ts`.
+        var days: [Day] = []
+        var all: [Item] = []
+        var facts: [String: PhotoFacts] = [:]
+        var memories: [PhotoMemory<Item>] = []
+        /// Each photo's shape as its entry says it, for those not yet seen here.
+        var told: [String: Double] = [:]
+        var count = ""
+        /// Each tile's day and photo, for the rail.
+        var railKeys: [String] = []
+        var railIds: [String] = []
+    }
+
+    typealias Laid = (tiles: [[PhotoLayout.Box]], heads: [PhotoLayout.Box], height: CGFloat)
+
+    private var key: Key?
+    private var content = Content()
+    private var contentVersion = 0
+    private var laidFor: (content: Int, shapes: Int, width: CGFloat)?
+    private var laid: Laid = ([], [], 0)
+
+    func content(_ key: Key, model: AppModel) -> Content {
+        guard key != self.key else { return content }
+        self.key = key
+        contentVersion += 1
+        content = Self.make(key, model)
+        return content
+    }
+
+    func layout(_ width: CGFloat) -> Laid {
+        let shapes = PhotoShapes.shared
+        let now = (content: contentVersion, shapes: shapes.version, width: width)
+        if let was = laidFor, was == now { return laid }
+        laidFor = now
+        laid = PhotoLayout.layout(content.days.map { $0.slots.map { slot in
+            let m = slot.top.media
+            if let r = shapes.ratios[m.id] ?? content.told[m.id] { return r }
+            if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
+            return 1
+        } }, PhotoLayout.options(width))
+        return laid
+    }
+
+    private static func isVideo(_ item: Item) -> Bool { if case .video = item.media { true } else { false } }
+
+    private static func make(_ key: Key, _ model: AppModel) -> Content {
+        var filter = key.filter
+        let range = filter.when.map { Stream.whenRange($0, today: key.today) }
+        filter.when = nil
+        filter.sort = .newest
+        let searching = !key.query.isEmpty
+        let hits = searching ? Set(model.textSearchHits(key.query).map(\.card.id)) : []
+        let read = searching ? model.photoTextMatches(key.query) : []
+        let cards = Stream.items(model.index, filter, today: key.today, sharedInto: key.sharedInto).map(\.card)
+            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
+
+        var out = Content()
+        var seen = Set<String>()
+        var placed: [(item: Item, day: String, at: Int64, order: Int)] = []
+        for card in cards {
+            let pages = [card.content] + card.morePages
+            let media = pages.flatMap(Doc.media).filter { m in
+                if seen.contains(m.id) { return false }
+                switch (key.kind, m) {
+                case (.photos, .video), (.videos, .photo): return false
+                default: return !searching || hits.contains(card.id) || read.contains(m.id) || key.semantic.contains(m.id)
+                }
+            }
+            guard !media.isEmpty else { continue }
+            var facts: [String: PhotoFacts] = [:]
+            for page in pages {
+                facts.merge(Doc.mediaFacts(page)) { a, _ in a }
+                out.told.merge(Doc.photoRatios(page)) { a, _ in a }
+            }
+            for m in media where !key.favoritesOnly || facts[m.id]?.favorite == true {
+                guard seen.insert(m.id).inserted else { continue }
+                let (day, at) = PhotoInfo.shotAt(facts: facts[m.id], card: card)
+                if let range, day < range.0 || day > range.1 { continue }
+                out.facts[m.id] = facts[m.id]
+                placed.append((Item(media: m, card: card), day, at, placed.count))
+            }
+        }
+        placed.sort { a, b in
+            if a.day != b.day { return a.day > b.day }
+            if a.at != b.at { return a.at > b.at }
+            return a.order < b.order
+        }
+        var dayOf: [String: String] = [:]
+        for p in placed {
+            if out.days.last?.day != p.day { out.days.append(Day(day: p.day)) }
+            out.days[out.days.count - 1].items.append(p.item)
+            dayOf[p.item.id] = p.day
+        }
+        out.all = placed.map(\.item)
+        let facts = out.facts
+        if !searching, !key.filter.isFiltered, !key.favoritesOnly {
+            out.memories = PhotoMemories.buildOnThisDay(
+                items: out.all,
+                today: key.today,
+                dayOf: { dayOf[$0.id] ?? "" },
+                isVideo: isVideo,
+                isFavorite: { facts[$0.id]?.favorite == true }
+            )
+        }
+        for d in out.days.indices {
+            out.days[d].slots = PhotoStacks.groupDay(
+                items: out.days[d].items,
+                enabled: key.stacks && !key.favoritesOnly && key.kind != .videos,
+                idOf: \.id,
+                factsOf: { facts[$0.id] },
+                isVideo: isVideo,
+                unstacked: key.unstacked,
+                topPicks: key.topPicks
+            )
+            for slot in out.days[d].slots {
+                out.railKeys.append(out.days[d].day)
+                out.railIds.append(slot.id)
+            }
+        }
+        out.count = countLine(EntryAttachments.mediaCount(out.all.map(\.media)), entries: Set(out.all.map(\.card.id)).count)
+        return out
+    }
+}
+
 /// Every photo and video in the journal's entries, as the web app's Photos page: whole, in rows that fill the width
 /// under the day each entry was written, a day beside the one before when it fits; a count of them over it; opening
 /// full screen to page through them all; picked to share, with a menu to open their entry or share it by a public link.
@@ -230,6 +354,7 @@ struct PhotosPage: View {
     @State private var near: ClosedRange<CGFloat> = 0...2000
     /// Where the photos' canvas starts in the scrolled content, under the count line.
     @State private var canvasTop: CGFloat = 0
+    @State private var shelf = PhotoShelf()
     @State private var query = ""
     @State private var searching = false
     @State private var semanticHits: Set<String> = []
@@ -252,72 +377,19 @@ struct PhotosPage: View {
         var id: String { media.id }
     }
 
-    /// Each photo's shape as its entry says it, by ID (`Doc.photoRatios`), each entry read once.
-    static func told(_ items: [(Doc.Media, Card)]) -> [String: Double] {
-        var told: [String: Double] = [:]
-        var read: Set<String> = []
-        for (media, card) in items {
-            guard case .photo = media, told[media.id] == nil, read.insert(card.id).inserted else { continue }
-            for page in [card.content] + card.morePages { told.merge(Doc.photoRatios(page)) { a, _ in a } }
-        }
-        return told
-    }
-
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
-        let hits = q.isEmpty ? nil : Set(model.textSearchHits(q).map(\.card.id))
-        let vision = model.photoVision
-        let semantic = q.isEmpty ? Set<String>() : semanticHits
-        let days = HeldDay<Doc.Media>.photoDays(model, filter) { card in
-            let cardHit = hits == nil || hits!.contains(card.id)
-            return ([card.content] + card.morePages).flatMap(Doc.media).filter { m in
-                switch (kind, m) {
-                case (.photos, .video), (.videos, .photo): return false
-                default: break
-                }
-                if favoritesOnly && Doc.mediaFacts(in: card, id: m.id)?.favorite != true { return false }
-                if let _ = hits {
-                    if !cardHit && !PhotoVision.matches(vision[m.id], query: q) && !semantic.contains(m.id) {
-                        return false
-                    }
-                }
-                return true
-            }
-        }
-        let all = days.flatMap { $0.items.map { Item(media: $0.item, card: $0.card) } }
-        let memories: [PhotoMemory<Item>] = (q.isEmpty && !filter.isFiltered && !favoritesOnly)
-            ? PhotoMemories.buildOnThisDay(
-                items: all,
-                today: model.today,
-                dayOf: { PhotoInfo.shotAt(facts: Doc.mediaFacts(in: $0.card, id: $0.id), card: $0.card).day },
-                isVideo: { if case .video = $0.media { return true } else { return false } },
-                isFavorite: { Doc.mediaFacts(in: $0.card, id: $0.id)?.favorite == true }
-            )
-            : []
+        // Asked here too, as what they find may be ready only later, and the page is drawn again then.
+        let _ = model.textSearchHits(q)
+        let _ = model.photoTextMatches(q)
+        let _ = model.index
         let prefs = DisplayPrefs.shared
-        let stackedDays: [(day: String, slots: [PhotoStackSlot<Item>])] = days.map { d in
-            let dayItems = d.items.map { Item(media: $0.item, card: $0.card) }
-            let slots = PhotoStacks.groupDay(
-                items: dayItems,
-                enabled: prefs.photoStacks && !favoritesOnly && kind != .videos,
-                idOf: \.id,
-                factsOf: { Doc.mediaFacts(in: $0.card, id: $0.id) },
-                isVideo: { if case .video = $0.media { return true } else { return false } },
-                unstacked: prefs.unstackedPhotoStacks,
-                topPicks: prefs.photoStackTopPicks
-            )
-            return (d.day, slots)
-        }
-        let allSlots = stackedDays.flatMap(\.slots)
-        let shapes = PhotoShapes.shared.ratios
-        // What the entries say of their photos' shapes, for those not yet seen here.
-        let told = Self.told(days.flatMap { $0.items.map { ($0.item, $0.card) } })
-        let ratios = stackedDays.map { $0.slots.map { slot -> Double in
-            let m = slot.top.media
-            if let r = shapes[m.id] ?? told[m.id] { return r }
-            if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
-            return 1
-        } }
+        let shown = shelf.content(PhotoShelf.Key(
+            index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
+            favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
+            semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks
+        ), model: model)
+        let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
         VStack(spacing: 0) {
             LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all || favoritesOnly, onClear: { kind = .all; favoritesOnly = false }) {
@@ -362,24 +434,24 @@ struct PhotosPage: View {
                 ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        if !memories.isEmpty {
-                            memoriesStrip(memories)
+                        if !shown.memories.isEmpty {
+                            memoriesStrip(shown.memories)
                         }
-                        Text(countLine(EntryAttachments.mediaCount(all.map(\.media)), entries: Set(all.map(\.card.id)).count))
+                        Text(shown.count)
                             .font(.subheadline).foregroundStyle(Theme.muted)
                         GeometryReader { geo in
-                            let laid = PhotoLayout.layout(ratios, PhotoLayout.options(geo.size.width))
+                            let laid = shelf.layout(geo.size.width)
                             ZStack(alignment: .topLeading) {
-                                ForEach(Array(stackedDays.enumerated()), id: \.element.day) { d, sday in
+                                ForEach(Array(shown.days.enumerated()), id: \.element.day) { d, sday in
                                     let head = laid.heads[d]
                                     let boxes = laid.tiles[d]
                                     let foot = boxes.reduce(head.y + head.h) { max($0, $1.y + $1.h) }
                                     if canvasTop + foot >= near.lowerBound && canvasTop + head.y <= near.upperBound {
-                                        dayHead(days[d]).frame(width: max(head.w, 120), height: head.h, alignment: .bottomLeading).offset(x: head.x, y: head.y)
+                                        dayHead(sday).frame(width: max(head.w, 120), height: head.h, alignment: .bottomLeading).offset(x: head.x, y: head.y)
                                         ForEach(Array(sday.slots.enumerated()), id: \.element.id) { i, slot in
                                             let box = boxes[i]
                                             if canvasTop + box.y + box.h >= near.lowerBound && canvasTop + box.y <= near.upperBound {
-                                                tile(slot.top, stackSlot: slot.items.count > 1 ? slot : nil)
+                                                tile(slot.top, facts: shown.facts[slot.top.id], stackSlot: slot.items.count > 1 ? slot : nil)
                                                     .frame(width: box.w, height: box.h)
                                                     .offset(x: box.x, y: box.y)
                                             }
@@ -392,12 +464,12 @@ struct PhotosPage: View {
                             .onGeometryChange(for: [CGFloat].self) { g in
                                 // Again when the photos are laid out anew, though the frame stays.
                                 let f = g.frame(in: .named(RailPlace.space))
-                                return [f.minX, f.minY, laid.height, CGFloat(allSlots.count)]
+                                return [f.minX, f.minY, laid.height, CGFloat(shown.railIds.count)]
                             } action: { place in
                                 let frame = CGPoint(x: place[0], y: place[1])
                                 canvasTop = place[1]
                                 var rows: [String: CGRect] = [:]
-                                for (d, sday) in stackedDays.enumerated() {
+                                for (d, sday) in shown.days.enumerated() where d < laid.tiles.count {
                                     for (i, slot) in sday.slots.enumerated() where i < laid.tiles[d].count {
                                         let b = laid.tiles[d][i]
                                         rows[slot.id] = CGRect(x: frame.x + b.x, y: frame.y + b.y, width: b.w, height: b.h)
@@ -421,10 +493,10 @@ struct PhotosPage: View {
                     near = range
                 }
                 // Each photo by the day it was taken, as the web's.
-                .pageRail(keys: stackedDays.flatMap { d in d.slots.map { _ in d.day } }, ids: allSlots.map(\.id),
+                .pageRail(keys: shown.railKeys, ids: shown.railIds,
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) photos")
                 .overlay(alignment: .bottomTrailing) {
-                    if allSlots.count > 20 {
+                    if shown.railIds.count > 20 {
                         ScrollTopBottomButtons(
                             onTop: { withAnimation { position.scrollTo(edge: .top) } },
                             onBottom: { withAnimation { position.scrollTo(edge: .bottom) } }
@@ -441,7 +513,7 @@ struct PhotosPage: View {
                 if !picked.isEmpty {
                     let chosen = all.filter { picked.contains($0.id) }
                     let editable = chosen.filter { model.canEdit($0.card) }
-                    let allStarred = !editable.isEmpty && editable.allSatisfy { Doc.mediaFacts(in: $0.card, id: $0.id)?.favorite == true }
+                    let allStarred = !editable.isEmpty && editable.allSatisfy { shown.facts[$0.id]?.favorite == true }
                     let trashable = Array(Set(chosen.filter { MediaEntry.isPureMedia($0.card) && model.canManage($0.card) }.map(\.card.id)))
                     Text("\(picked.count) picked")
                     if !editable.isEmpty {
@@ -595,8 +667,8 @@ struct PhotosPage: View {
         }
     }
 
-    private func dayHead(_ day: HeldDay<Doc.Media>) -> some View {
-        let ids = day.items.map(\.item.id)
+    private func dayHead(_ day: PhotoShelf.Day) -> some View {
+        let ids = day.items.map(\.id)
         let all = ids.allSatisfy(picked.contains)
         return HStack(spacing: 6) {
             if !picked.isEmpty {
@@ -651,8 +723,7 @@ struct PhotosPage: View {
         }
     }
 
-    private func tile(_ item: Item, stackSlot: PhotoStackSlot<Item>? = nil) -> some View {
-        let facts = Doc.mediaFacts(in: item.card, id: item.id)
+    private func tile(_ item: Item, facts: PhotoFacts?, stackSlot: PhotoStackSlot<Item>? = nil) -> some View {
         let isFav = facts?.favorite == true
         return ShapedFill(media: item.media, facts: facts, vaultId: item.card.vaultId)
             .overlay(alignment: .topLeading) {

@@ -248,17 +248,52 @@ public enum PhotoInfo {
     }
 
     /// Parses a `taken` ISO timestamp into epoch ms (using camera clock or local zone if zone omitted).
+    /// By hand: the Photos page reads every photo's, and Foundation's parsers take far longer.
     public static func parseTakenMs(_ taken: String) -> Int64? {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime, .withTimeZone]
-        if let d = iso.date(from: taken) { return Int64(d.timeIntervalSince1970 * 1000) }
-        // No zone: parse on device's local wall clock.
-        guard let m = taken.wholeMatch(of: /(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/) else { return nil }
-        var comps = DateComponents()
-        comps.year = Int(m.1); comps.month = Int(m.2); comps.day = Int(m.3)
-        comps.hour = Int(m.4); comps.minute = Int(m.5); comps.second = m.6.flatMap { Int($0) } ?? 0
-        guard let d = Calendar.current.date(from: comps) else { return nil }
-        return Int64(d.timeIntervalSince1970 * 1000)
+        let c = Array(taken.utf8)
+        func number(_ from: Int, _ count: Int) -> Int? {
+            guard from + count <= c.count else { return nil }
+            var n = 0
+            for d in c[from..<from + count] {
+                guard d >= 48, d <= 57 else { return nil }
+                n = n * 10 + Int(d - 48)
+            }
+            return n
+        }
+        func has(_ mark: Character, _ i: Int) -> Bool { i < c.count && c[i] == mark.asciiValue }
+        guard let year = number(0, 4), has("-", 4), let month = number(5, 2), has("-", 7), let day = number(8, 2), has("T", 10),
+              let hour = number(11, 2), has(":", 13), let minute = number(14, 2),
+              (1...12).contains(month), (1...31).contains(day), hour < 24, minute < 60 else { return nil }
+        var i = 16, second = 0
+        if has(":", i) {
+            guard let s = number(i + 1, 2), s < 61 else { return nil }
+            second = s
+            i += 3
+            if has(".", i) {
+                i += 1
+                while i < c.count, c[i] >= 48, c[i] <= 57 { i += 1 }
+            }
+        }
+        if i == c.count {
+            // No zone: parse on device's local wall clock.
+            guard let d = Calendar.current.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)) else { return nil }
+            return Int64(d.timeIntervalSince1970 * 1000)
+        }
+        var offset = 0
+        if has("Z", i) {
+            guard i + 1 == c.count else { return nil }
+        } else {
+            guard has("+", i) || has("-", i), let h = number(i + 1, 2) else { return nil }
+            let at = has(":", i + 3) ? i + 4 : i + 3
+            guard let m = number(at, 2), at + 2 == c.count else { return nil }
+            offset = (h * 60 + m) * (has("-", i) ? -1 : 1)
+        }
+        // Days since 1970, counting years from March so a leap day comes last.
+        let y = month > 2 ? year : year - 1
+        let era = y / 400, yoe = y - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+        return Int64(((days * 24 + hour) * 60 + minute - offset) * 60 + second) * 1000
     }
 
     /// When it was taken, on the camera's clock wherever it was.
@@ -1040,6 +1075,44 @@ public enum PhotoVision {
             : (!row.labels.isEmpty ? row.labels.joined(separator: ", ") : row.ocr.trimmingCharacters(in: .whitespacesAndNewlines))
         let body = raw.count > 120 ? String(raw.prefix(120)) + "…" : raw
         return body.isEmpty ? prefix : "\(prefix): \(body)"
+    }
+}
+
+/// What AI read in photos, by word, so a search looks through the words there are, not through every photo.
+public struct PhotoWords: Sendable {
+    private var photos: [String: Set<String>] = [:]
+
+    public init(_ vision: [String: PhotoVisionRow]) {
+        for (id, row) in vision {
+            for word in PhotoVision.tokenize(PhotoVision.searchText(row)) { photos[word, default: []].insert(id) }
+        }
+    }
+
+    /// The photos with every word of `query`, each by its start, as `PhotoVision.matches`.
+    public func matching(_ query: String) -> Set<String> {
+        var found: Set<String>?
+        for q in Set(PhotoVision.tokenize(query)) {
+            var these: Set<String> = []
+            for (word, ids) in photos where word.hasPrefix(q) { these.formUnion(ids) }
+            found = found?.intersection(these) ?? these
+            if found?.isEmpty == true { return [] }
+        }
+        return found ?? []
+    }
+}
+
+/// `PhotoWords`, with the entries that hold those photos, in the index's order.
+public struct PhotoTextSearch: Sendable {
+    public let words: PhotoWords
+    public let holders: [(card: Card, photos: [String])]
+
+    public init(_ index: CardIndex, vision: [String: PhotoVisionRow], words: PhotoWords) {
+        self.words = words
+        holders = vision.isEmpty ? [] : index.live.compactMap { card in
+            guard card.type != .tag else { return nil }
+            let ids = ([card.content] + card.morePages).flatMap(Doc.media).map(\.id).filter { vision[$0] != nil }
+            return ids.isEmpty ? nil : (card, ids)
+        }
     }
 }
 

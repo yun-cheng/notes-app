@@ -652,6 +652,12 @@ import Testing
         #expect(PhotoVision.matches(row, query: "京都"))
         #expect(PhotoVision.matches(row, query: "cof"))
         #expect(!PhotoVision.matches(row, query: "sunset"))
+        // The same, by word across every photo.
+        let words = PhotoWords([row.photo_id: row, "other": PhotoVisionRow(photo_id: "other", vault_id: "v", summary: "Sunset launch", labels: [], ocr: "")])
+        #expect(words.matching("white launch") == [row.photo_id])
+        #expect(words.matching("京都") == [row.photo_id])
+        #expect(words.matching("laun") == [row.photo_id, "other"])
+        #expect(words.matching("  ") == [])
         #expect(PhotoVision.snippet(row).hasPrefix("In photo: Whiteboard"))
 
         let ocean: [Int8] = [100, 20, -10, 0]
@@ -706,5 +712,17 @@ import Testing
         #expect(paired[0].motion?.name == "IMG_4127.MOV")
         #expect(paired[1].item.name == "clip.mp4")
         #expect(paired[1].motion == nil)
+    }
+
+    @Test func readsWhenAPhotoWasTaken() throws {
+        let iso = ISO8601DateFormatter()
+        for text in ["2024-02-29T23:59:58Z", "2026-12-08T16:22:04+08:00", "1999-03-01T00:00:00-05:30", "2000-01-01T00:00:00+00:00", "1969-12-31T20:00:00Z", "2100-03-01T12:00:00+14:00"] {
+            let ms = try #require(iso.date(from: text)).timeIntervalSince1970 * 1000
+            #expect(PhotoInfo.parseTakenMs(text) == Int64(ms), "\(text)")
+        }
+        let wall = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 7, day: 4, hour: 9, minute: 5)))
+        #expect(PhotoInfo.parseTakenMs("2025-07-04T09:05") == Int64(wall.timeIntervalSince1970 * 1000))
+        #expect(PhotoInfo.parseTakenMs("2025-07-04T09:05:00") == Int64(wall.timeIntervalSince1970 * 1000))
+        for text in ["", "2025-07-04", "2025-13-04T09:05:00Z", "2025-07-04T25:05:00Z", "2025-07-04T09:05:00+8", "soon"] { #expect(PhotoInfo.parseTakenMs(text) == nil, "\(text)") }
     }
 }

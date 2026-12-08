@@ -482,9 +482,14 @@ extension ServerAPI {
     public func driveStatus() async throws -> DriveStatus { try await json(DriveStatus.self, "/drive") }
     public func driveStorage() async throws -> DriveStorageStatus { try await json(DriveStorageStatus.self, "/drive/storage") }
 
-    public func listPhotoPlaces() async throws -> [PhotoPlaceRow] {
-        struct R: Decodable { let places: [PhotoPlaceRow] }
-        return try await json(R.self, "/photo-places").places
+    public struct PhotoPlaceList: Decodable, Sendable {
+        /// All of them; nil when nothing changed since the version given.
+        public let places: [PhotoPlaceRow]?
+        public let version: String?
+    }
+
+    public func listPhotoPlaces(version: String? = nil) async throws -> PhotoPlaceList {
+        try await json(PhotoPlaceList.self, "/photo-places" + (version.map { "?version=" + Self.part($0) } ?? ""))
     }
 
     public func putPhotoPlace(_ photoId: String, vaultId: String, data: String) async throws {
@@ -498,9 +503,16 @@ extension ServerAPI {
         guard (200..<300).contains(status) else { throw APIError.status(status) }
     }
 
-    public func listPhotoVision() async throws -> [PhotoVisionRow] {
-        struct R: Decodable { let items: [PhotoVisionRow] }
-        return try await json(R.self, "/photo-vision").items
+    public struct PhotoVisionList: Decodable, Sendable {
+        /// Those changed since `since`; nil when nothing changed since the version given.
+        public let items: [PhotoVisionRow]?
+        /// How many there are in all.
+        public let count: Int?
+        public let version: String?
+    }
+
+    public func listPhotoVision(since: Int64 = 0, version: String? = nil) async throws -> PhotoVisionList {
+        try await json(PhotoVisionList.self, "/photo-vision?since=\(since)" + (version.map { "&version=" + Self.part($0) } ?? ""))
     }
 
     public func analyzePhotoVision(_ photoId: String, vaultId: String, data: Data, mime: String = "image/jpeg", force: Bool = false) async -> VisionAnalyzeResult {

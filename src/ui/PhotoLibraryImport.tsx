@@ -131,7 +131,6 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
       }
     }
 
-    const sharePlaces = !!photos.places?.sharesPlaces(vault.id);
     let failed = 0;
     let had = 0;
     let imported = 0;
@@ -165,21 +164,10 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
       try {
         const { file, motionVideo } = await item.open();
         const caption: JSONNode[] = item.meta?.description ? [{ type: 'paragraph', content: [{ type: 'text', text: item.meta.description }] }] : [];
-        const at = item.meta?.lat != null && item.meta?.lng != null ? { lat: item.meta.lat, lng: item.meta.lng } : {};
-        const favorite = item.meta?.favorite ? { favorite: true } : {};
-        let node: JSONNode;
-        let taken: string | undefined;
-        if (item.kind === 'photo') {
-          const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces, motionVideo });
-          if (place || item.meta?.lat != null) await photos.places?.put(id, vault.id, { ...place, ...at });
-          taken = takenFrom(facts.taken, item.meta?.taken);
-          node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts, ...(taken ? { taken } : {}), ...favorite } };
-        } else {
-          const { place, ...attrs } = await photos.addVideo(file, vault.id, { sharePlaces });
-          if (place || item.meta?.lat != null) await photos.places?.put(attrs.id, vault.id, { ...place, ...at });
-          taken = takenFrom(attrs.taken, item.meta?.taken);
-          node = { type: 'file', attrs: { ...attrs, ...(taken ? { taken } : {}), ...favorite } };
-        }
+        const at = item.meta?.lat != null && item.meta?.lng != null ? { lat: item.meta.lat, lng: item.meta.lng } : undefined;
+        const { node } = await photos.addBlock(item.kind, file, vault.id, { motionVideo, at });
+        const taken = takenFrom(node.attrs?.taken as string | undefined, item.meta?.taken);
+        node.attrs = { ...node.attrs, ...(taken ? { taken } : {}), ...(item.meta?.favorite ? { favorite: true } : {}) };
         // Its entry is saved with it, on the day it was taken, so stopping partway, or closing the page, keeps what's
         // in; all of it one action to undo.
         const when = taken ? Date.parse(taken) : NaN;

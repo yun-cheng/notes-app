@@ -1,8 +1,7 @@
 import { localOffset } from './photoInfo';
 import { readZip } from './unzip';
-import { isHeicFile } from '../photos/heic';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
-import { isRawFile } from '../photos/raw';
+import { isPictureFile } from '../photos/raw';
 import { isVideoFile } from '../photos/video';
 
 /** Metadata recovered from a Google Takeout sidecar `.json` file beside a photo or video. */
@@ -88,7 +87,6 @@ export function isJunkPath(path: string): boolean {
 }
 
 const isZipFile = (file: File) => file.name.toLowerCase().endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed';
-const isPictureFile = (file: File) => (file.type.startsWith('image/') && file.type !== 'image/svg+xml') || isHeicFile(file) || isRawFile(file);
 
 /** Parses a Google Takeout photo/video sidecar JSON string, or returns null if not a Takeout media record. */
 export function parseTakeoutJson(text: string): TakeoutMeta | null {

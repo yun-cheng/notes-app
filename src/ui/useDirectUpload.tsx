@@ -4,9 +4,8 @@ import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import type { JSONNode, MediaKind } from '../domain/types';
 import { isAudioFile, probeAudio } from '../photos/audio';
-import { isHeicFile } from '../photos/heic';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
-import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isRawFile, mediaPickerAccept } from '../photos/raw';
+import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isPictureFile, mediaPickerAccept } from '../photos/raw';
 import { fileProblem } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useCards } from '../state/CardsContext';
@@ -15,8 +14,6 @@ import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly } from './viewOnly';
-
-const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
 
 export interface DirectUploadOptions {
   vaultId?: string;
@@ -66,7 +63,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
 
   const addFiles = async (rawFiles: File[]) => {
     if (!canUpload || !vault || !rawFiles.length) return;
-    const paired = mode === 'media' ? pairLivePhotoFiles(rawFiles).filter(({ file }) => isPicture(file) || isVideoFile(file)) : rawFiles.map((file) => ({ file, motionVideo: undefined }));
+    const paired = mode === 'media' ? pairLivePhotoFiles(rawFiles).filter(({ file }) => isPictureFile(file) || isVideoFile(file)) : rawFiles.map((file) => ({ file, motionVideo: undefined }));
     if (!paired.length) {
       toast('Only photos and videos can be added here.');
       return;
@@ -80,7 +77,6 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
     }
     const waiting: (() => Promise<unknown>)[] = [];
 
-    const sharePlaces = !!photos.places?.sharesPlaces(vault.id);
     const visualCount = mode === 'media' ? paired.length : 0;
     const batch = visualCount > 1 ? crypto.randomUUID() : null;
     const tagIds = tagId ? [tagId] : [];
@@ -97,20 +93,13 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
         try {
           let media: MediaKind;
           let node: JSONNode;
-          if (mode === 'media' && isPicture(file)) {
-            const { id, width, height, facts, place } = await photos.addPhoto(file, vault.id, { sharePlaces, motionVideo });
-            if (place) await photos.places?.put(id, vault.id, place);
-            if (!place?.lat && !place?.lng) missingPlace++;
-            media = 'photo';
-            node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
-            photoCount++;
-          } else if (mode === 'media' && isVideoFile(file)) {
-            const { place, ...attrs } = await photos.addVideo(file, vault.id, { sharePlaces });
-            if (place) await photos.places?.put(attrs.id, vault.id, place);
-            if (!place?.lat && !place?.lng) missingPlace++;
-            media = 'video';
-            node = { type: 'file', attrs: { ...attrs } };
-            videoCount++;
+          if (mode === 'media') {
+            media = isPictureFile(file) ? 'photo' : 'video';
+            const added = await photos.addBlock(media, file, vault.id, { motionVideo });
+            node = added.node;
+            if (!added.placed) missingPlace++;
+            if (media === 'photo') photoCount++;
+            else videoCount++;
           } else if (isAudioFile(file)) {
             const problem = fileProblem(file);
             if (problem) throw new Error(problem);

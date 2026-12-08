@@ -6,9 +6,8 @@ import type { EditorView } from '@tiptap/pm/view';
 import { NodeSelection } from '@tiptap/pm/state';
 import type { JSONNode } from '../../domain/types';
 import { picturesInHtml } from '../../photos/pasted';
-import { isHeicFile } from '../../photos/heic';
 import { pairLivePhotoFiles } from '../../photos/motionPhoto';
-import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isRawFile, mediaPickerAccept } from '../../photos/raw';
+import { ANDROID_LOCATION_NOTE, isAndroidBrowser, isPictureFile, mediaPickerAccept } from '../../photos/raw';
 import { isVideoFile } from '../../photos/video';
 import { isAudioFile, probeAudio } from '../../photos/audio';
 import { fileProblem } from '../../photos/service';
@@ -20,8 +19,6 @@ import { SyncOffline } from '../../sync/engine';
 import { fetchWebPicture } from '../../sync/http';
 import { clipboardPrefs } from '../clipboardPrefs';
 import { useToast } from '../Toast';
-
-const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
 
 /** A picture pasted as an address: a `data:` one is read here, a web one fetched by the server. */
 async function pictureAt(src: string): Promise<Blob> {
@@ -57,11 +54,8 @@ export function usePhotoInput(
   const picker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const photo = (picture: () => Promise<Blob>, motionVideo?: File): Adding => async () => {
-    // Where it was taken is kept apart from the entry, for whoever added it, and the others where the space shares it.
-    const vault = vaultId()!;
-    const { id, width, height, facts, place } = await photos.addPhoto(await picture(), vault, { sharePlaces: !!photos.places?.sharesPlaces(vault), motionVideo });
-    if (place) await photos.places?.put(id, vault, place);
-    return { node: { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } }, missingPlace: !place?.lat && !place?.lng };
+    const { node, placed } = await photos.addBlock('photo', await picture(), vaultId()!, { motionVideo });
+    return { node, missingPlace: !placed };
   };
 
   /** Adds each in turn, in order: at the cursor, or from `at` on. */
@@ -133,20 +127,17 @@ export function usePhotoInput(
   };
   /** Pictures as photos (pairing Apple Live Photo still + MOV), videos and sounds to play where they are, and any other file as it is, in the order given. */
   const add = (files: File[], at?: number) => {
-    if (onStageVisual && files.length && files.every((f) => isPicture(f) || isVideoFile(f)) && onStageVisual(files)) {
+    if (onStageVisual && files.length && files.every((f) => isPictureFile(f) || isVideoFile(f)) && onStageVisual(files)) {
       return Promise.resolve();
     }
     return addAll(
       pairLivePhotoFiles(files).map(({ file, motionVideo }) =>
-        isPicture(file)
+        isPictureFile(file)
           ? photo(async () => file, motionVideo)
           : isVideoFile(file)
             ? async () => {
-                // Where it was shot goes to its owner's record, as a photo's does, not in its block.
-                const vault = vaultId()!;
-                const { place, ...attrs } = await photos.addVideo(file, vault, { sharePlaces: !!photos.places?.sharesPlaces(vault) });
-                if (place) await photos.places?.put(attrs.id, vault, place);
-                return { node: { type: 'file', attrs: { ...attrs } }, missingPlace: !place?.lat && !place?.lng };
+                const { node, placed } = await photos.addBlock('video', file, vaultId()!);
+                return { node, missingPlace: !placed };
               }
             : isAudioFile(file)
               ? sound(file)

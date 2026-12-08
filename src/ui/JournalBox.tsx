@@ -266,7 +266,6 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
     }
     setSaving(true);
     setSendProgress({ done: 0, total: items.length });
-    const sharePlaces = !!photos.places?.sharesPlaces(vault);
     const batch = items.length > 1 ? crypto.randomUUID() : undefined;
     const entries: Entry[] = [];
     const failed: StagedMediaSendItem[] = [];
@@ -277,20 +276,10 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         try {
-          let node: JSONNode;
-          if (item.kind === 'photo') {
-            const { id, width, height, facts, place } = await photos.addPhoto(item.file, vault, { sharePlaces, motionVideo: item.motionVideo });
-            if (place) await photos.places?.put(id, vault, place);
-            if (!place?.lat && !place?.lng) missingPlace++;
-            node = { type: 'photo', attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
-            photoCount++;
-          } else {
-            const { place, ...attrs } = await photos.addVideo(item.file, vault, { sharePlaces });
-            if (place) await photos.places?.put(attrs.id, vault, place);
-            if (!place?.lat && !place?.lng) missingPlace++;
-            node = { type: 'file', attrs: { ...attrs } };
-            videoCount++;
-          }
+          const { node, placed } = await photos.addBlock(item.kind, item.file, vault, { motionVideo: item.motionVideo });
+          if (!placed) missingPlace++;
+          if (item.kind === 'photo') photoCount++;
+          else videoCount++;
           const cap = captionParagraph(item.caption);
           // Its #tags are tags, as typed in the box; anything else it could mean there (a todo) is just its words.
           const read = cap ? entriesFromDoc({ type: 'doc', content: [cap] }, day) : [];

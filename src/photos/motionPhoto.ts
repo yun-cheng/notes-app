@@ -7,8 +7,7 @@
  *   clip (`IMG_1234.MOV`) are dropped or picked together.
  */
 
-import { isHeicFile } from './heic';
-import { isRawFile } from './raw';
+import { isPictureFile } from './raw';
 import { isVideoFile } from './video';
 
 const MAX_LIVE_PAIR_BYTES = 30 * 1024 * 1024;
@@ -132,8 +131,6 @@ export async function extractMotionVideo(blob: Blob): Promise<{ blob: Blob; mime
   if (clip.length < MIN_MP4_BYTES) return null;
   return { blob: new Blob([clip], { type: 'video/mp4' }), mime: 'video/mp4' };
 }
-
-const isPictureFile = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
 
 /** Lowercase filename without extension (e.g. "IMG_4127.HEIC" -> "img_4127"). */
 function stemOf(name: string): string {

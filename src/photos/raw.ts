@@ -4,6 +4,8 @@
  * keeping the RAW file itself as the original.
  */
 
+import { isHeicFile } from './heic';
+
 const RAW_MIME_BY_EXT: Record<string, string> = {
   dng: 'image/x-adobe-dng',
   cr2: 'image/x-canon-cr2',
@@ -83,6 +85,9 @@ export function isRawMimeOrName(mime?: string | null, name?: string | null): boo
 export function isRawFile(file: Blob): boolean {
   return isRawMimeOrName(file.type, file instanceof File ? file.name : null);
 }
+
+/** Whether a picked, pasted or dropped file is a picture to keep as a photo: an SVG isn't, and is kept as a file. */
+export const isPictureFile = (file: Blob) => (file.type.startsWith('image/') && file.type !== 'image/svg+xml') || isHeicFile(file) || isRawFile(file);
 
 /** Whether the opening bytes identify a camera RAW container (RAF, CR3, ORF, RW2, or TIFF with a RAW extension). */
 export function isRawBytes(bytes: Uint8Array, file?: Blob): boolean {

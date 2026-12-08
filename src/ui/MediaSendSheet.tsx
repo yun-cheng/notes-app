@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { count as plural } from '../domain/plural';
-import { isHeicFile } from '../photos/heic';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
-import { isAndroidBrowser, isRawFile, mediaPickerAccept } from '../photos/raw';
+import { isAndroidBrowser, isPictureFile, isRawFile, mediaPickerAccept } from '../photos/raw';
 import { fileSize } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useBackToClose } from './backStack';
@@ -11,8 +10,7 @@ import { Icon } from './Icon';
 import { useTouchSwipe } from './photoZoom';
 import { useBackdropClose } from './useBackdrop';
 
-const isPicture = (f: File) => (f.type.startsWith('image/') && f.type !== 'image/svg+xml') || isHeicFile(f) || isRawFile(f);
-const isVisual = (f: File) => isPicture(f) || isVideoFile(f);
+const isVisual = (f: File) => isPictureFile(f) || isVideoFile(f);
 const enterSaves = () => typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches;
 
 export interface StagedMediaSendItem {

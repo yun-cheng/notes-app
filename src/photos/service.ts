@@ -3,6 +3,7 @@ import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { isMotion, isOriginal, motionId, originalId, posterId, type PhotoCamera, type PhotoFacts, type PhotoMotion, type PhotoOriginal } from '../domain/content';
 import type { PlacePatch } from '../domain/exifPlace';
 import type { PhotoPlace } from '../domain/photoPlaces';
+import type { JSONNode } from '../domain/types';
 import type { PhotoPlaces } from './places';
 import type { PhotoVisionStore } from './vision';
 import type { PhotoPeopleStore } from './people';
@@ -276,6 +277,26 @@ export class PhotoService {
   private publish(change: Partial<PhotoState>) {
     this.state = { ...this.state, ...change };
     this.listeners.forEach((l) => l());
+  }
+
+  /**
+   * Adds a photo or video and returns the block an entry shows it with. Where it was taken is kept apart from the
+   * entry, for whoever added it, and the others where the space shares it: `at`, else what its file says, and
+   * `placed` tells whether the file did.
+   */
+  async addBlock(kind: 'photo' | 'video', file: File | Blob, vaultId: string, { motionVideo, at }: { motionVideo?: File; at?: { lat: number; lng: number } } = {}): Promise<{ node: JSONNode; placed: boolean }> {
+    const sharePlaces = !!this.places?.sharesPlaces(vaultId);
+    const added = async () => {
+      if (kind === 'video') {
+        const { place, ...attrs } = await this.addVideo(file as File, vaultId, { sharePlaces });
+        return { place, attrs };
+      }
+      const { id, width, height, facts, place } = await this.addPhoto(file, vaultId, { sharePlaces, motionVideo });
+      return { place, attrs: { id, ...(width && height ? { width, height } : {}), ...facts } };
+    };
+    const { place, attrs } = await added();
+    if (place || at) await this.places?.put(attrs.id, vaultId, { ...place, ...at });
+    return { node: { type: kind === 'photo' ? 'photo' : 'file', attrs: { ...attrs } }, placed: !!(place?.lat || place?.lng) };
   }
 
   /** Shrinks and saves a photo for a card in `vaultId`, and returns its ID right away. */

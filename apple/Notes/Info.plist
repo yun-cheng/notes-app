@@ -35,6 +35,14 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>$(UPDATE_FEED)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(UPDATE_PUBLIC_KEY)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

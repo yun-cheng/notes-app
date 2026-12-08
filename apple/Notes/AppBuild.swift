@@ -7,6 +7,7 @@ import NotesKit
 enum AppBuild {
     static let id = Bundle.main.bundleIdentifier ?? "dev.notesapp.notes"
     static let scheme = Bundle.main.object(forInfoDictionaryKey: "AppScheme") as? String ?? "notesapp"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     static var isDev: Bool { scheme == "notesapp-dev" }
 
     /// The server the app uses: the real one, or `-server http://localhost:5191` at launch for another.

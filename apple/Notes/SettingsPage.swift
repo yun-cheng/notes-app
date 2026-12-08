@@ -58,6 +58,13 @@ struct SettingsPage: View {
                 OpenRow(title: "Privacy and security", icon: "lock", detail: "When private spaces lock, hidden spaces, AI apps") { route = .privacy }
                 OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
             }
+            #if os(macOS)
+            Section("App version") {
+                LabeledContent("Notes \(AppBuild.version)") {
+                    if let updates = Updates.shared { CheckForUpdatesButton(updates: updates) }
+                }
+            }
+            #endif
             Section {
                 Button(role: .destructive) { deleting = true } label: {
                     HStack(spacing: 10) {

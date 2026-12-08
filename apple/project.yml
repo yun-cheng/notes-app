@@ -16,6 +16,10 @@ settings:
 packages:
   NotesKit:
     path: NotesKit
+  # Updates the released Mac app (Updates.swift).
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 targets:
   Notes:
     type: application
@@ -27,6 +31,8 @@ targets:
         buildPhase: resources
     dependencies:
       - package: NotesKit
+      - package: Sparkle
+        destinationFilters: [macOS]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.notesapp.notes
@@ -52,6 +58,14 @@ targets:
         INFOPLIST_KEY_NSFaceIDUsageDescription: Opens a private vault with Face ID, once you turn that on in its lock settings.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Adds photos and videos to your notes.
         ENABLE_HARDENED_RUNTIME: YES
+        # Lets the sandboxed Mac app talk to Sparkle's installer; Xcode adds the sandbox's own from the settings above.
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Notes/Mac.entitlements
+        # Where a Mac app keeps its frameworks (Sparkle's); XcodeGen gives an app for both the iPhone's place alone.
+        "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "$(inherited) @executable_path/../Frameworks"
+        # Where the Mac app looks for a newer release, and the key it must be signed with: the release workflow gives
+        # both, and a build without them doesn't look.
+        UPDATE_FEED: ""
+        UPDATE_PUBLIC_KEY: ""
         # The scheme the app's links come back to; Info.plist names it, and AppBuild.swift reads it.
         APP_SCHEME: notesapp
       # A build from Xcode is its own app, installed beside the released one: "Notes Dev" on an amber icon, with its
@@ -74,3 +88,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes: [$(APP_SCHEME)]
+        SUFeedURL: $(UPDATE_FEED)
+        SUPublicEDKey: $(UPDATE_PUBLIC_KEY)
+        SUEnableInstallerLauncherService: true
+        # About once a day, without asking first whether it may look.
+        SUEnableAutomaticChecks: true

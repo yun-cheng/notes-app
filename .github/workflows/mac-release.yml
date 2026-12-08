@@ -57,12 +57,17 @@ jobs:
 
       - name: Build
         working-directory: apple
+        env:
+          # The public half of the key updates are signed with; without it, the app doesn't look for updates.
+          UPDATE_PUBLIC_KEY: ${{ vars.MAC_UPDATE_PUBLIC_KEY }}
         run: |
           xcodegen -q
-          # Signed ad hoc: no team, no certificate. The sandbox and the rest of its entitlements still apply.
+          # Signed ad hoc: no team, no certificate. The sandbox and the rest of its entitlements still apply. With no
+          # team, the app may load Sparkle's framework only with library validation off.
           xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Release -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/build" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES \
+            UPDATE_FEED="https://github.com/$GITHUB_REPOSITORY/releases/download/app-updates/mac.xml" UPDATE_PUBLIC_KEY="$UPDATE_PUBLIC_KEY" \
             MARKETING_VERSION=${{ steps.version.outputs.name }} CURRENT_PROJECT_VERSION=${{ steps.version.outputs.code }} \
             build
 
@@ -82,6 +87,11 @@ jobs:
           codesign --force --sign - --options runtime --entitlements "$RUNNER_TEMP/entitlements.plist" "$app"
           codesign -d --entitlements - "$app" | grep -q app-sandbox
           codesign --verify --deep --strict "$app"
+          # It has to open: an installed app that updates to one that can't has no way to the next.
+          "$app/Contents/MacOS/Notes App" &
+          opened=$!
+          sleep 10
+          kill $opened
           # hdiutil now and then finds the folder busy on a fresh runner; it works on a second try.
           for try in 1 2 3; do
             hdiutil create -volname "Notes App" -srcfolder "$stage" -fs APFS -format UDZO -ov "notes-app-$VERSION.dmg" && break
@@ -100,9 +110,36 @@ jobs:
           {
             echo "Download \`$dmg\`, open it and drag Notes App to Applications."
             echo
-            echo "It isn't notarized by Apple, so the first time it opens, macOS says it can't check it. Click Done, then open System Settings, Privacy & Security, scroll to \"Notes App was blocked\", click Open Anyway and confirm. Each update asks once more."
+            echo "It isn't notarized by Apple, so the first time it opens, macOS says it can't check it. Click Done, then open System Settings, Privacy & Security, scroll to \"Notes App was blocked\", click Open Anyway and confirm. After that it updates itself."
             echo
             echo "Changes:"
             git log --format='- %s' ${last:+$last..}HEAD -- apple | head -50
           } > notes.md
           gh release create "mac-v$VERSION" "$dmg" --title "Mac $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+
+      - name: Tell the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          MAC_UPDATE_KEY: ${{ secrets.MAC_UPDATE_KEY }}
+        run: |
+          if [ -z "$MAC_UPDATE_KEY" ]; then
+            echo "::warning::No update key, so installed apps aren't told of this release: run scripts/mac-update-key.sh (README, Mac releases)."
+            exit 0
+          fi
+          # What an installed app reads to know of this release (Updates.swift), always at the same address.
+          dmg="notes-app-$VERSION.dmg"
+          signature=$(echo "$MAC_UPDATE_KEY" | "$RUNNER_TEMP/build/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update" --ed-key-file - -p "$dmg")
+          test -n "$signature"
+          {
+            echo '<?xml version="1.0" encoding="utf-8"?>'
+            echo '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Notes</title><item>'
+            echo "<title>$VERSION</title><sparkle:version>$CODE</sparkle:version><sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>"
+            echo '<sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>'
+            echo "<enclosure url=\"https://github.com/$GITHUB_REPOSITORY/releases/download/mac-v$VERSION/$dmg\" length=\"$(stat -f %z "$dmg")\" type=\"application/octet-stream\" sparkle:edSignature=\"$signature\"/>"
+            echo '</item></channel></rss>'
+          } > mac.xml
+          xmllint --noout mac.xml
+          gh release view app-updates >/dev/null 2>&1 || gh release create app-updates --prerelease --latest=false --target "$GITHUB_SHA" --title "App updates" --notes "What the installed apps read to find the newest version. Nothing to download here." || true
+          gh release upload app-updates mac.xml --clobber

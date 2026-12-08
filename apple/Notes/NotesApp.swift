@@ -21,6 +21,9 @@ struct NotesApp: App {
                 .preferredColorScheme(DisplayPrefs.shared.colorScheme)
                 .task {
                     DisplayPrefs.shared.applyMacAppearance()
+                    #if os(macOS)
+                    Updates.shared?.start()
+                    #endif
                     UNUserNotificationCenter.current().delegate = ReminderDelegate.shared
                     ReminderDelegate.shared.open = { id in model.openEntry = id }
                     ReminderDelegate.shared.openVault = { vaultId in model.page = .journal(StreamFilter(vaultId: vaultId)) }
@@ -54,6 +57,9 @@ struct NotesApp: App {
         #if os(macOS)
         .defaultSize(width: 1100, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) {
+                if let updates = Updates.shared { CheckForUpdatesButton(updates: updates) }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Note") { model.newNote() }
                 .keyboardShortcut("n")

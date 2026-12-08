@@ -419,6 +419,7 @@ struct TimelinePage: View {
             DateNav(label: label, earlier: "Two weeks earlier", later: "Two weeks later", onEarlier: { from = DateKey.adding(-Self.step, to: start) }, onLater: { from = DateKey.adding(Self.step, to: start) }, onToday: { from = nil })
             if rows.isEmpty {
                 ContentUnavailableView("No todos with dates in these weeks", systemImage: "align.horizontal.left", description: Text("Give a todo a due date, and a start date for one that takes days."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {

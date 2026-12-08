@@ -396,7 +396,7 @@ struct MapPage: View {
 
     private func emptyText(_ q: String) -> String {
         if !q.isEmpty { return "No entries with “\(q)” were written somewhere, nor have photos that say where they were taken." }
-        if filter.with({ if inSpace != nil { $0.vaultId = nil } }).isFiltered || show != .all {
+        if filter.isNarrowed || show != .all {
             return "Nothing here has a place. Entries show once written somewhere, and photos once they say where they were taken."
         }
         return "Nothing’s on the map yet. Entries show here once they’re written somewhere, with Add location to new entries on (Settings, Writing) or Current location from +, and photos once they say where they were taken."

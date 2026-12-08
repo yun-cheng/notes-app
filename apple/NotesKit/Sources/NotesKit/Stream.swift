@@ -70,6 +70,9 @@ public struct StreamFilter: Sendable, Hashable {
 
     public var isFiltered: Bool { type != nil || status != nil || when != nil || tagId != nil || vaultId != nil || has != nil || archived || template }
 
+    /// Narrowed by more than the space it's opened in, which isn't a filter to take off: what an empty page goes by.
+    public var isNarrowed: Bool { across ? isFiltered : with { $0.vaultId = nil }.isFiltered }
+
     /// A todo status only makes sense for todos, so it narrows to them.
     public var effectiveType: EntryType? { status != nil ? .todo : type }
 

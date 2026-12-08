@@ -813,14 +813,17 @@ struct DayBadge: View {
 }
 
 struct EmptyJournal: View {
+    @Environment(AppModel.self) private var model
     let filter: StreamFilter
     let searching: Bool
 
     var body: some View {
+        // In a space that's only read, there's no box below to write in.
+        let writes = filter.vaultId.flatMap { model.vault($0) }?.canPost ?? true
         ContentUnavailableView(
-            searching ? "Nothing found" : filter.isFiltered ? "Nothing here" : "Nothing yet",
+            searching ? "Nothing found" : filter.isNarrowed ? "Nothing here" : "Nothing yet",
             systemImage: searching ? "magnifyingglass" : "text.bubble",
-            description: Text(searching ? "Try other words." : filter.isFiltered ? "No entries match this filter." : "Write a note below, or [] for a todo."))
+            description: Text(searching ? "Try other words." : filter.isNarrowed ? "No entries match this filter." : writes ? "Write a note below, or [] for a todo." : "What’s written in this space shows here."))
         .padding(.top, 60)
     }
 }

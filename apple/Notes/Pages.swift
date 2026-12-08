@@ -108,7 +108,7 @@ struct TrashPage: View {
     }
 
     private func emptyText(_ tags: [Card]) -> String {
-        if filter.isFiltered { return "Nothing in the Trash matches these filters." }
+        if filter.isNarrowed { return "Nothing in the Trash matches these filters." }
         if !tags.isEmpty || !AttachmentKeeper.shared.trash.isEmpty { return "No entries in the Trash." }
         return "The Trash is empty. Entries you move to the Trash wait here until you restore them."
     }
@@ -200,14 +200,15 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
             if searching { PageSearchField(query: $query, placeholder: "Search \((!filter.across ? filter.vaultId.flatMap { model.vault($0)?.name } : nil) ?? title)", close: { searching = false; query = "" }) }
             if all.isEmpty {
                 ContentUnavailableView {
-                    Text(q.isEmpty ? "" : "No \(noun.1) here have “\(q)” in them or their entries.")
+                    Label(!q.isEmpty ? "No \(noun.1) here have “\(q)”" : (filtered ? "No \(noun.1) here match" : "No \(noun.1) yet"), systemImage: mode == .links ? "link" : "doc")
                 } description: {
-                    Text(q.isEmpty ? (filtered ? emptyFiltered : empty) : "")
+                    Text(!q.isEmpty ? "Try other words." : (filtered ? emptyFiltered : empty))
                 } actions: {
                     if let onAdd, q.isEmpty && !filtered {
                         Button(addLabel, action: onAdd).buttonStyle(.borderedProminent)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
@@ -300,9 +301,9 @@ struct LinksPage: View {
         let days = HeldDay<Link>.of(model, filter, once: false) { card in
             ([card.content] + card.morePages).flatMap { Doc.linkUrls($0) }.map(Link.init)
         }
-        HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isFiltered, text: { $0.id },
-            empty: "No links yet. Paste or type a web address into an entry and it shows here.",
-            emptyFiltered: "No links here match. Take a filter off above, or pick another.", mode: .links) {
+        HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isNarrowed, text: { $0.id },
+            empty: "Paste or type a web address into an entry and it shows here.",
+            emptyFiltered: "Take a filter off above, or pick another.", mode: .links) {
             EmptyView()
         } row: { link, card in
             LinkCard(url: link.id, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
@@ -335,9 +336,9 @@ struct FilesPage: View {
         let held = Set(every.flatMap { $0.items.map { FileKind.of($0.item) } })
         let kinds = FileKind.allCases.filter { held.contains($0) || $0 == kind }
         let days = kind.map { k in every.map { HeldDay(day: $0.day, items: $0.items.filter { FileKind.of($0.item) == k }) }.filter { !$0.items.isEmpty } } ?? every
-        HeldList(title: "Files", noun: ("file", "files"), days: days, filter: $filter, filtered: filter.isFiltered || kind != nil, text: { $0.name },
-            empty: "No files yet. Attach one to an entry with the paperclip, or upload directly here.",
-            emptyFiltered: kind.map { "No \($0 == .audio || $0 == .video ? "\($0.label.lowercased()) files" : $0.label.lowercased()) here. Pick All above, or take a filter off." } ?? "No files here match. Take a filter off above, or pick another.",
+        HeldList(title: "Files", noun: ("file", "files"), days: days, filter: $filter, filtered: filter.isNarrowed || kind != nil, text: { $0.name },
+            empty: "Attach one to an entry with the paperclip\(canUpload ? ", or add it here" : "").",
+            emptyFiltered: "Take a filter off above, or pick another.",
             mode: .files, leadOn: kind != nil, onClear: { kind = nil }, onAdd: canUpload ? { addingFiles = true } : nil, addLabel: "Add files") {
             if kinds.count > 1 || kind != nil {
                 PickMenuChip(title: "Type", label: kind?.label ?? "Type", isSet: kind != nil) {

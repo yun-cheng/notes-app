@@ -80,7 +80,7 @@ struct HistoryPage: View {
                             .foregroundStyle(Theme.muted).padding(.bottom, 8)
                         if offline { Text("Connect to the internet to see changes made elsewhere.").foregroundStyle(Theme.muted).padding(.bottom, 8) }
                         if rows.isEmpty {
-                            Text(!q.isEmpty ? "No changes here match “\(query.trimmingCharacters(in: .whitespaces))”." : (filter.isFiltered ? "No changes here match. Take a filter off above, or pick another." : "Nothing has been changed yet."))
+                            Text(!q.isEmpty ? "No changes here match “\(query.trimmingCharacters(in: .whitespaces))”." : (filter.isNarrowed ? "No changes here match. Take a filter off above, or pick another." : "Nothing has been changed yet."))
                                 .foregroundStyle(Theme.muted).padding(.vertical, 24)
                         }
                         ForEach(days, id: \.key) { day, groups in

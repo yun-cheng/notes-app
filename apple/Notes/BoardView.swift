@@ -15,6 +15,7 @@ struct BoardView: View {
         let columns = board == Board.state ? Board.stateColumns(items) : group.map { Board.columns(items, group: $0) } ?? []
         if columns.isEmpty {
             ContentUnavailableView("No board", systemImage: "rectangle.split.3x1", description: Text("The tag group for this board is gone."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 12) {

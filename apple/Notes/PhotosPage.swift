@@ -408,17 +408,18 @@ struct PhotosPage: View {
             if all.isEmpty {
                 ContentUnavailableView {
                     Label(
-                        !q.isEmpty ? "No photos here have “\(q)”" : (favoritesOnly ? "No favorited photos here yet" : (filter.isFiltered || kind != .all ? "No photos here match" : "No photos yet")),
+                        !q.isEmpty ? "No photos here have “\(q)”" : (favoritesOnly ? "No favorited photos here yet" : (filter.isNarrowed || kind != .all ? "No photos here match" : "No photos yet")),
                         systemImage: "photo"
                     )
                 } description: {
-                    Text(!q.isEmpty ? "Try other words." : (favoritesOnly ? "Star any photo from its viewer or menu." : (filter.isFiltered || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button, or upload directly here.")))
+                    Text(!q.isEmpty ? "Try other words." : (favoritesOnly ? "Star any photo from its viewer or menu." : (filter.isNarrowed || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button\(canUpload ? ", or here" : "").")))
                 } actions: {
-                    if canUpload && q.isEmpty && !filter.isFiltered && kind == .all && !favoritesOnly {
+                    if canUpload && q.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
                         Button("Add photos or videos") { addingMedia = true }
                             .buttonStyle(.borderedProminent)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {

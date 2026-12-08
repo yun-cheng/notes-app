@@ -137,14 +137,8 @@ export function findBurstCandidates(days: readonly PhotoDay[]): PhotoItem[] {
         flush();
         continue;
       }
-      if (!run.length) {
-        run.push(item);
-      } else if (withinTimeWindow(run[run.length - 1], item)) {
-        run.push(item);
-      } else {
-        flush();
-        run.push(item);
-      }
+      if (run.length && !withinTimeWindow(run[run.length - 1], item)) flush();
+      run.push(item);
     }
     flush();
   }
@@ -195,14 +189,8 @@ export function stackPhotoDays(days: readonly PhotoDay[], options: StackOptions)
         slots.push({ id: item.id, top: item, items: [item] });
         continue;
       }
-      if (!run.length) {
-        run.push(item);
-      } else if (canJoinStack(run, item, options.signatures)) {
-        run.push(item);
-      } else {
-        flush();
-        run.push(item);
-      }
+      if (run.length && !canJoinStack(run, item, options.signatures)) flush();
+      run.push(item);
     }
     flush();
 

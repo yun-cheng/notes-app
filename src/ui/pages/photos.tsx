@@ -3,7 +3,7 @@ import { rangeBetween } from '../../domain/batch';
 import { displayPhotoId, displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { useNavigate, useSearchParams } from 'react-router';
-import { layoutPhotos, mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
+import { mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } from '../../domain/photos';
 import { photosMatchingPersonQuery } from '../../domain/photoPeople';
 import { visionMatches } from '../../domain/photoVision';
 import { buildSearch } from '../../domain/search';
@@ -11,7 +11,6 @@ import { isFiltered } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
 import { patchEach, patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
 import { findBurstCandidates, stackPhotoDays, type PhotoSlot } from '../../domain/photoStacks';
-import { reactionCounts } from '../../domain/reactions';
 import { count as plural } from '../../domain/plural';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { cachedPhotoSignature, cachedPhotoSignatures, computePhotoSignature, type PhotoSignature } from '../../photos/photoHash';
@@ -22,7 +21,7 @@ import { usePhotoVision, useSemanticPhotoMatches } from '../photoVision';
 import { usePermissions } from '../viewOnly';
 import { useUndo } from '../useUndo';
 import { useToast } from '../Toast';
-import { factsIn, LiveBadge, mediaCount, PhotoViewer, videosIn } from '../Attachments';
+import { factsIn, mediaCount, PhotoViewer, videosIn } from '../Attachments';
 import { Empty, Page } from '../components';
 import { useDisplayPrefs } from '../displayPrefs';
 import type { Point } from '../EntryMenu';
@@ -45,8 +44,7 @@ import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
 import { PeopleStrip } from '../PeopleStrip';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
-import { HoverPlay, VideoMark, VideoStill } from '../video';
-import { keepPhotoShape, photoShape, photoSizes, PhotoTileImage } from '../photoGrid';
+import { TileFace, usePhotoCanvas } from '../photoGrid';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
 
 /**
@@ -251,58 +249,7 @@ export function PhotosPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // The width to fill, and a count of shapes learned, each a new layout.
-  const canvas = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  const [learned, setLearned] = useState(0);
-  const any = all.length > 0;
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el) return;
-    // At once, as well: a page in the background may not hear from the observer until it's shown.
-    setWidth(el.clientWidth);
-    const watch = new ResizeObserver(() => setWidth(el.clientWidth));
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [any]);
-  const layout = useMemo(
-    () =>
-      width
-        ? layoutPhotos(
-            stackedDays.map((d) => d.slots.map((s) => photoShape(displayPhotoId(s.top.id, s.top.facts)) ?? s.top.ratio ?? 1)),
-            photoSizes(width),
-          )
-        : null,
-    [stackedDays, width, learned],
-  );
-  // The stretch of the canvas near the screen, in its own pixels: only what's in it is drawn, as thousands of tiles
-  // at once take seconds to lay out. It moves in steps of half a screen, so scrolling redraws now and then, not on
-  // every frame.
-  const [near, setNear] = useState<readonly [number, number]>([0, 0]);
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el) return;
-    let frame = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const top = el.getBoundingClientRect().top;
-        const screen = window.innerHeight;
-        const step = Math.max(200, screen / 2);
-        const from = Math.floor((-top - screen * 1.5) / step) * step;
-        const to = Math.ceil((-top + screen * 2.5) / step) * step;
-        setNear((was) => (was[0] === from && was[1] === to ? was : [from, to]));
-      });
-    };
-    update();
-    window.addEventListener('scroll', update, { passive: true });
-    window.addEventListener('resize', update);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
-  }, [any]);
+  const { canvas, layout, near, onShape } = usePhotoCanvas(useMemo(() => stackedDays.map((d) => d.slots.map((s) => s.top)), [stackedDays]));
   const tiles = useMemo(() => layout?.tiles.flat() ?? [], [layout]);
   // What's on screen stays where it is when photos above it stack or turn out another shape.
   const placed = useRef<{ days: typeof days; tiles: Box[]; slots: PhotoSlot[] } | null>(null);
@@ -329,35 +276,26 @@ export function PhotosPage() {
   useEffect(() => {
     if (!stacksOn || !burstCandidates.length) return;
     let cancelled = false;
-    const known = new Map<string, PhotoSignature | null>();
-    const missing = new Set<string>();
-    for (const item of burstCandidates) {
-      const key = displayPhotoId(item.id, item.facts);
-      if (known.has(key) || missing.has(key)) continue;
-      const cached = cachedPhotoSignature(key);
-      if (cached !== undefined) known.set(key, cached);
-      else missing.add(key);
-    }
-    if (known.size) {
-      setSignatures((prev) => {
-        let changed = false;
-        for (const [k, v] of known) if (!prev.has(k) || prev.get(k) !== v) changed = true;
-        return changed ? new Map([...prev, ...known]) : prev;
-      });
-    }
-    if (!missing.size) return;
+    const keys = new Set(burstCandidates.map((item) => displayPhotoId(item.id, item.facts)));
+    const missing = [...keys].filter((key) => cachedPhotoSignature(key) === undefined);
+    // The ones looked at before, by a look that was cut short, too.
+    const take = () => {
+      const now = cachedPhotoSignatures();
+      setSignatures((was) => (now.size === was.size ? was : now));
+    };
+    take();
+    if (!missing.length) return;
     void (async () => {
-      const computed = new Map<string, PhotoSignature | null>();
       for (const key of missing) {
         if (cancelled) return;
         try {
           const blob = await photos.blob(key);
-          if (blob) computed.set(key, await computePhotoSignature(key, blob));
+          if (blob) await computePhotoSignature(key, blob);
         } catch {
           // Offline or unavailable; leave unstacked rather than guessing on time alone.
         }
       }
-      if (!cancelled && computed.size) setSignatures((prev) => new Map([...prev, ...computed]));
+      if (!cancelled) take();
     })();
     return () => {
       cancelled = true;
@@ -368,11 +306,6 @@ export function PhotosPage() {
     const el = canvas.current;
     const box = tiles[index];
     if (el && box) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY + box.y - window.innerHeight / 3, behavior: 'instant' });
-  };
-  const onShape = (id: string, ratio: number) => {
-    if (Math.abs((photoShape(id) ?? 1) - ratio) < 0.01) return;
-    keepPhotoShape(id, ratio);
-    setLearned((n) => n + 1);
   };
 
   const caption = (at: number) => {
@@ -811,11 +744,6 @@ export function PhotosPage() {
   );
 }
 
-/**
- * A photo in the layout, at its place; it loads once it's near the screen. Pressed, it opens, or while picking it's
- * picked (with Shift, everything from the last one). Its check, Cmd/Ctrl-click or a long press on a touch screen
- * picks it. A right-click with a mouse opens its menu.
- */
 /** The switch first in the filter row: everything, or photos alone, or videos alone. */
 const SHOWN: [MediaShown, string, IconName | undefined][] = [
   [undefined, 'Any type', undefined],
@@ -828,6 +756,11 @@ function emptyText(show: MediaShown, filtered: boolean): string {
   return filtered ? 'No photos or videos here match. Take a filter off above, or pick another.' : 'No photos or videos yet. Add one to an entry with its photo button, or paste or drop one in.';
 }
 
+/**
+ * A photo in the layout, at its place; it loads once it's near the screen. Pressed, it opens, or while picking it's
+ * picked (with Shift, everything from the last one). Its check, Cmd/Ctrl-click or a long press on a touch screen
+ * picks it. A right-click with a mouse opens its menu.
+ */
 function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpen, onPick, onMenu }: { item: PhotoItem; stackCount?: number; at: number; box: Box; picked: boolean; selecting: boolean; onShape: (id: string, ratio: number) => void; onOpen: () => void; onPick: (range: boolean) => void; onMenu: (at: Point) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const seen = useInView(ref, '600px 0px');
@@ -835,8 +768,6 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
   const title = displayTitle(item.card) || 'Untitled';
   // A mouse resting on a video plays it, muted; a finger's touch doesn't.
   const [hover, setHover] = useState(false);
-  const reactions = item.card.type === 'tag' ? [] : reactionCounts(item.card.reactions, '');
-  const reactionTotal = reactions.reduce((sum, r) => sum + r.count, 0);
   return (
     <div ref={ref} className={`photo-tile${picked ? ' is-picked' : ''}`} data-rail-at={at} style={{ left: box.x, top: box.y, width: box.w, height: box.h }}>
       <button
@@ -854,27 +785,14 @@ function Tile({ item, stackCount = 0, at, box, picked, selecting, onShape, onOpe
         onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(true)}
         onPointerLeave={() => setHover(false)}
       >
-        {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <PhotoTileImage id={displayPhotoId(item.id, item.facts)} onShape={(r) => onShape(displayPhotoId(item.id, item.facts), r)} />)}
-        {seen && (item.video ?? item.facts?.motion) && <HoverPlay file={(item.video ?? item.facts!.motion)!} on={hover} />}
-        {!item.video && item.facts?.motion && <LiveBadge />}
-        {item.video && <VideoMark duration={item.video.duration} />}
-        {stackCount > 1 && (
-          <span className="photo-tile__stack" aria-label={`Stack of ${stackCount} similar photos`} title={`Stack of ${stackCount} similar photos`}>
-            <Icon name="stack" size={11} />
-            {stackCount}
-          </span>
-        )}
-        {item.facts?.favorite && (
-          <span className="photo-tile__fav" aria-label="Favorite" title="Favorite">
-            <Icon name="star" size={14} />
-          </span>
-        )}
-        {reactions.length > 0 && (
-          <span className="photo-tile__react" aria-label={`${reactionTotal} reactions`}>
-            <span>{reactions.slice(0, 2).map((r) => r.emoji).join('')}</span>
-            {reactionTotal > 1 && <span>{reactionTotal}</span>}
-          </span>
-        )}
+        <TileFace item={item} seen={seen} hover={hover} onShape={onShape}>
+          {stackCount > 1 && (
+            <span className="photo-tile__stack" aria-label={`Stack of ${stackCount} similar photos`} title={`Stack of ${stackCount} similar photos`}>
+              <Icon name="stack" size={11} />
+              {stackCount}
+            </span>
+          )}
+        </TileFace>
       </button>
       <button
         type="button"

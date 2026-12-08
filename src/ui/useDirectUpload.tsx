@@ -145,7 +145,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
     said(missingPlace > 0 && isAndroidBrowser() ? `${label} · ${ANDROID_LOCATION_NOTE}` : label, action);
 
     await photos.upload();
-    keptHere(saved > 1 ? 'These stay' : 'This stays', vault.id);
+    keptHere(saved > 1 ? 'These stay' : 'This stays', vault.id, action);
   };
 
   const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');

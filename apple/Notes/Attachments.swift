@@ -626,10 +626,13 @@ final class Attachments {
 
     /// Says what was just added to a space stays on this device when it can't go up, as the web's `useKeptHere`: what
     /// waits in another space doesn't count, and only the space's owner, whose Google Drive it needs, gets the way to
-    /// Settings. `sent` is for photos and files that are entries already, which can still be undone from here.
+    /// Settings. `sent` is for photos and files that are entries already: while the message that said so still shows,
+    /// this takes its place and keeps its Undo. Later, Undo could take back something else.
     func tellKept(_ nodes: [JSONValue], vaultId: String, model: AppModel, sent: Bool = false) async {
         guard !nodes.isEmpty else { return }
+        let said = model.toast
         await upload(model: model)
+        let undo = sent && said?.undo == true && model.toast == said
         let one = nodes.count == 1
         var these = one ? "This" : "These"
         if !sent {
@@ -643,9 +646,9 @@ final class Attachments {
         these += one ? " stays" : " stay"
         if model.uploads.noDrive.contains(vaultId) {
             let mine = model.vault(vaultId)?.isOwner ?? true
-            model.toast = Toast(message: "\(these) on this device until \(mine ? "Google Drive is connected" : "the space's owner connects Google Drive").", undo: sent, settings: mine)
+            model.toast = Toast(message: "\(these) on this device until \(mine ? "Google Drive is connected" : "the space's owner connects Google Drive").", undo: undo, settings: mine)
         } else if model.uploads.problem == .notConfigured {
-            model.say("\(these) on this device for now: storage isn't set up on the server yet.", undoable: sent)
+            model.say("\(these) on this device for now: storage isn't set up on the server yet.", undoable: undo)
         }
     }
 }

@@ -322,7 +322,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         if (result.action) {
           said(missingPlace > 0 && isAndroidBrowser() ? `${label} · ${ANDROID_LOCATION_NOTE}` : label, result.action);
         }
-        void photos.upload().then(() => keptHere(result.saved > 1 ? 'These stay' : 'This stays', vault));
+        void photos.upload().then(() => keptHere(result.saved > 1 ? 'These stay' : 'This stays', vault, result.action));
       }
     } finally {
       setSaving(false);

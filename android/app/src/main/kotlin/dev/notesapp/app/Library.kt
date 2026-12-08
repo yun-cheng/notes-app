@@ -101,28 +101,32 @@ fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -
     return days.map { HeldDay(it.first, it.second) }
 }
 
-/** Photos and videos grouped and filtered by their date taken (`PhotoInfo.shotAt`), newest first, matching `photos.ts`. */
-fun photoDays(model: AppModel, filter: StreamFilter, take: (Card) -> List<Doc.Media>): List<HeldDay<Doc.Media>> {
+/**
+ * Photos and videos grouped and filtered by their date taken (`PhotoInfo.shotAt`), newest first, matching `photos.ts`,
+ * with what each one's entry says of it, by ID, so an entry is read once.
+ */
+fun photoDays(
+    model: AppModel, filter: StreamFilter, take: (Card, Doc.Media) -> Boolean, favoritesOnly: Boolean,
+): Pair<List<HeldDay<Doc.Media>>, Map<String, dev.notesapp.core.PhotoFacts>> {
     val range = filter.`when`?.let { Stream.whenRange(it, model.today) }
-    val cards = Stream.items(model.index, model.scoped(filter).copy(`when` = null, sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
+    val cards = Stream.items(model.index, filter.copy(`when` = null, sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
-    val seen = mutableSetOf<String>()
+    val seen = HashSet<String>()
+    val facts = HashMap<String, dev.notesapp.core.PhotoFacts>()
     data class Placed(val item: Doc.Media, val card: Card, val day: String, val at: Long, val order: Int)
     val placed = mutableListOf<Placed>()
-    var order = 0
     for (card in cards) {
-        val mine = mutableSetOf<String>()
-        val found = take(card).filter { it.id !in seen && mine.add(it.id) }
+        val pages = listOf(card.content) + card.morePages
+        val found = pages.flatMap { Doc.media(it) }.filter { it.id !in seen && take(card, it) }
         if (found.isEmpty()) continue
-        val factsMap = HashMap<String, dev.notesapp.core.PhotoFacts>()
-        for (page in listOf(card.content) + card.morePages) {
-            for ((k, v) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) factsMap.putIfAbsent(k, v)
-        }
+        val mine = HashMap<String, dev.notesapp.core.PhotoFacts>()
+        for (page in pages) for ((k, v) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) mine.putIfAbsent(k, v)
         for (media in found) {
-            seen.add(media.id)
-            val (day, at) = dev.notesapp.core.PhotoInfo.shotAt(factsMap[media.id], card)
+            if ((favoritesOnly && mine[media.id]?.favorite != true) || !seen.add(media.id)) continue
+            val (day, at) = dev.notesapp.core.PhotoInfo.shotAt(mine[media.id], card)
             if (range != null && (day < range.first || day > range.second)) continue
-            placed.add(Placed(media, card, day, at, order++))
+            mine[media.id]?.let { facts[media.id] = it }
+            placed.add(Placed(media, card, day, at, placed.size))
         }
     }
     placed.sortWith(compareByDescending<Placed> { it.day }.thenByDescending { it.at }.thenBy { it.order })
@@ -131,7 +135,7 @@ fun photoDays(model: AppModel, filter: StreamFilter, take: (Card) -> List<Doc.Me
         if (days.lastOrNull()?.first != p.day) days.add(p.day to mutableListOf())
         days.last().second.add(p.item to p.card)
     }
-    return days.map { HeldDay(it.first, it.second) }
+    return days.map { HeldDay(it.first, it.second) } to facts
 }
 
 /** "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries". */
@@ -179,7 +183,7 @@ fun <T> HeldList(
     var datesFrom by remember { mutableStateOf<String?>(null) }
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.searchFor(q).map { it.card.id }.toSet() }
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
     val shown = days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
     val all = shown.flatMap { it.items }
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: title
@@ -355,6 +359,15 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
 /** Each photo's width over its height, once it's been shown, kept while the app runs, so the Photos page lays out at once next time. */
 object PhotoShapes {
     val ratios = mutableStateMapOf<String, Float>()
+
+    /** Goes up with each shape learned. */
+    var version by androidx.compose.runtime.mutableIntStateOf(0); private set
+
+    fun keep(id: String, ratio: Float) {
+        if (kotlin.math.abs((ratios[id] ?: 0f) - ratio) < 0.01f) return
+        ratios[id] = ratio
+        version++
+    }
 }
 
 /**
@@ -480,43 +493,52 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     }
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.textSearchFor(q).map { it.card.id }.toSet() }
-    val vision = model.photoVision
-    val semantic = if (q.isEmpty()) emptySet() else semanticHits
-    val days = photoDays(model, filter) { card ->
-        val cardHit = hits == null || card.id in hits
-        (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.filter { m ->
-            if ((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) return@filter false
-            if (favoritesOnly && dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)?.favorite != true) return@filter false
-            if (hits != null && !cardHit && !dev.notesapp.core.PhotoVision.matches(vision[m.id], q) && m.id !in semantic) return@filter false
-            true
-        }
+    val read = if (q.isEmpty()) emptySet() else {
+        val known = model.photoTextMatches(q)
+        remember(known) { known }
     }
-    val all = days.flatMap { it.items }
+    val semantic = if (q.isEmpty()) emptySet() else semanticHits
+    // Worked out again only when something it's made of changes: the page is drawn again for much less.
+    val scoped = model.scoped(filter)
+    val (days, facts) = remember(model.index, model.today, model.sharedInto, scoped, kind, favoritesOnly, hits, read, semantic) {
+        photoDays(model, scoped, { card, m ->
+            !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) && (hits == null || card.id in hits || m.id in read || m.id in semantic)
+        }, favoritesOnly)
+    }
+    val all = remember(days) { days.flatMap { it.items } }
+    val count = remember(all) { countLine(mediaCount(all.map { it.first }), all.mapTo(HashSet()) { it.second.id }.size) }
     var viewingCustom by remember { mutableStateOf<Triple<List<Pair<Doc.Media, Card>>, String, String?>?>(null) }
-    val memories = if (q.isEmpty() && !filter.isFiltered && !favoritesOnly) {
+    val withMemories = q.isEmpty() && !filter.isFiltered && !favoritesOnly
+    val memories = remember(all, withMemories, model.today) {
+        if (!withMemories) return@remember emptyList()
+        val dayOf = HashMap<String, String>()
+        for (d in days) for ((m, _) in d.items) dayOf[m.id] = d.day
         dev.notesapp.core.PhotoMemories.buildOnThisDay(
             items = all,
             today = model.today,
-            dayOf = { (m, c) -> dev.notesapp.core.PhotoInfo.shotAt(dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id), c).first },
+            dayOf = { (m, _) -> dayOf[m.id] ?: "" },
             isVideo = { (m, _) -> m is Doc.Media.Video },
-            isFavorite = { (m, c) -> dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id)?.favorite == true },
-        )
-    } else emptyList()
-    val stackedDays = days.map { d ->
-        d.day to dev.notesapp.core.PhotoStacks.groupDay(
-            items = d.items,
-            enabled = Settings.photoStacks && !favoritesOnly && kind != "Videos",
-            idOf = { it.first.id },
-            factsOf = { (m, c) -> dev.notesapp.core.PhotoMeta.mediaFactsIn(c, m.id) },
-            isVideo = { it.first is Doc.Media.Video },
-            unstacked = Settings.unstackedPhotoStacks,
-            topPicks = Settings.photoStackTopPicks,
+            isFavorite = { (m, _) -> facts[m.id]?.favorite == true },
         )
     }
-    val allSlots = stackedDays.flatMap { it.second }
+    val stacks = Settings.photoStacks && !favoritesOnly && kind != "Videos"
+    val stackedDays = remember(days, stacks, Settings.unstackedPhotoStacks, Settings.photoStackTopPicks) {
+        days.map { d ->
+            d.day to dev.notesapp.core.PhotoStacks.groupDay(
+                items = d.items,
+                enabled = stacks,
+                idOf = { it.first.id },
+                factsOf = { (m, _) -> facts[m.id] },
+                isVideo = { it.first is Doc.Media.Video },
+                unstacked = Settings.unstackedPhotoStacks,
+                topPicks = Settings.photoStackTopPicks,
+            )
+        }
+    }
+    val railKeys = remember(stackedDays) { stackedDays.flatMap { (day, slots) -> slots.map { day } } }
     val chosenItems = if (picked.isEmpty()) emptyList() else all.filter { it.first.id in picked }
     val editableChosen = chosenItems.filter { model.canEdit(it.second) }
-    val allChosenFav = editableChosen.isNotEmpty() && editableChosen.all { dev.notesapp.core.PhotoMeta.mediaFactsIn(it.second, it.first.id)?.favorite == true }
+    val allChosenFav = editableChosen.isNotEmpty() && editableChosen.all { facts[it.first.id]?.favorite == true }
     val trashableCardIds = chosenItems.map { it.second }.distinctBy { it.id }
         .filter { dev.notesapp.core.MediaEntry.isPureMedia(it) && model.canManage(it) }.map { it.id }
     val baseTitle = inSpace?.let { model.vault(it)?.name } ?: "Photos"
@@ -634,7 +656,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 ) {
                     for (mem in memories) {
                         val (coverMedia, coverCard) = mem.cover
-                        val coverFacts = dev.notesapp.core.PhotoMeta.mediaFactsIn(coverCard, coverMedia.id)
+                        val coverFacts = facts[coverMedia.id]
                         Box(
                             Modifier.size(170.dp, 120.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Theme.line, RoundedCornerShape(12.dp))
                                 .clickable { viewingCustom = Triple(mem.items, coverMedia.id, null) },
@@ -653,18 +675,20 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                     }
                 }
             }
-            Text(countLine(mediaCount(all.map { it.first }), all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 4.dp), color = Theme.muted, fontSize = 14.sp)
+            Text(count, Modifier.padding(bottom = 4.dp), color = Theme.muted, fontSize = 14.sp)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = maxWidth.value
-                val ratios = stackedDays.map { (_, slots) ->
-                    slots.map { slot ->
-                        val m = slot.top.first
-                        PhotoShapes.ratios[m.id] ?: (m as? Doc.Media.Photo)?.ratio?.toFloat()
-                            ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1f)
-                    }
+                val laid = remember(stackedDays, width, PhotoShapes.version) {
+                    PhotoLayout.layout(stackedDays.map { (_, slots) ->
+                        slots.map { slot ->
+                            val m = slot.top.first
+                            PhotoShapes.ratios[m.id] ?: (m as? Doc.Media.Photo)?.ratio?.toFloat()
+                                ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1f)
+                        }
+                    }, PhotoLayout.options(width))
                 }
-                val (tiles, heads, height) = PhotoLayout.layout(ratios, PhotoLayout.options(width))
-                laidTiles = tiles.flatten()
+                val (tiles, heads, height) = laid
+                laidTiles = remember(laid) { tiles.flatten() }
                 // In bands no taller than BAND, each starting with a day below all that's above it: one box as tall as
                 // thousands of photos is more than a layout can say (its constraints top out at about 260,000 pixels).
                 val bands = remember(heads, tiles, height) {
@@ -704,7 +728,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                                         val b = tiles[d][i]
                                         if (shown(b.y, b.h)) key(slot.id) {
                                             var menu by remember { mutableStateOf(false) }
-                                            val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)
+                                            val told = facts[m.id]
                                             Box(Modifier.offset(b.x.dp, (b.y - top).dp).size(b.w.dp, b.h.dp)) {
                                                 FillThumb(
                                                     m, card.vaultId,
@@ -720,9 +744,9 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                                                         },
                                                         onLongClick = { menu = true },
                                                     ),
-                                                    facts = facts,
+                                                    facts = told,
                                                 )
-                                                if (facts?.favorite == true) {
+                                                if (told?.favorite == true) {
                                                     Icon(Icons.Outlined.Star, "Favorited", Modifier.align(Alignment.BottomStart).padding(5.dp).size(16.dp), tint = Color(0xFFFFD54F))
                                                 }
                                                 if (picked.isNotEmpty()) {
@@ -752,9 +776,11 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
         }
         // Each photo by the day it was taken, as the web's.
-        LaidRail(scroll, stackedDays.flatMap { (day, slots) -> slots.map { day } }, laidTiles.map { boxTop + it.y * density }, laidTiles.map { boxTop + (it.y + it.h) * density },
+        val railTops = remember(laidTiles, boxTop, density) { laidTiles.map { boxTop + it.y * density } }
+        val railFeet = remember(laidTiles, boxTop, density) { laidTiles.map { boxTop + (it.y + it.h) * density } }
+        LaidRail(scroll, railKeys, railTops, railFeet,
             { DateKey.relativeDay(it, model.today) }, Modifier.align(Alignment.CenterEnd))
-        if (allSlots.size > 20) {
+        if (railKeys.size > 20) {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             ScrollTopBottomButtons(
                 onTop = { scope.launch { scroll.animateScrollTo(0) } },
@@ -784,7 +810,7 @@ fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier, facts: dev.
     }
     val image by produceState<android.graphics.Bitmap?>(null, id) {
         value = Attachments.bitmap(id, model, 800)
-        value?.let { if (it.height > 0) PhotoShapes.ratios[media.id] = it.width.toFloat() / it.height }
+        value?.let { if (it.height > 0) PhotoShapes.keep(media.id, it.width.toFloat() / it.height) }
     }
     Box(modifier.clip(RoundedCornerShape(6.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image

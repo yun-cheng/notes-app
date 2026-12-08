@@ -504,7 +504,8 @@ class ServerApi(
     suspend fun driveStatus() = json(DriveStatus.serializer(), "/drive")
     suspend fun driveStorage() = json(DriveStorageStatus.serializer(), "/drive/storage")
 
-    suspend fun listPhotoPlaces(): List<PhotoPlaceRow> = json(PhotoPlacesResponse.serializer(), "/photo-places").places
+    suspend fun listPhotoPlaces(version: String? = null): PhotoPlacesResponse =
+        json(PhotoPlacesResponse.serializer(), "/photo-places" + (version?.let { "?version=" + part(it) } ?: ""))
     suspend fun putPhotoPlace(photoId: String, vaultId: String, data: String) {
         ok(send("/photo-places/" + part(photoId), "PUT", jobj("vault" to j(vaultId), "data" to j(data))))
     }
@@ -512,7 +513,8 @@ class ServerApi(
         ok(send("/photo-places/" + part(photoId), "DELETE"))
     }
 
-    suspend fun listPhotoVision(): List<PhotoVisionRow> = json(PhotoVisionListResponse.serializer(), "/photo-vision").items
+    suspend fun listPhotoVision(since: Long = 0, version: String? = null): PhotoVisionListResponse =
+        json(PhotoVisionListResponse.serializer(), "/photo-vision?since=$since" + (version?.let { "&version=" + part(it) } ?: ""))
 
     suspend fun analyzePhotoVision(photoId: String, vaultId: String, data: ByteArray, mime: String = "image/jpeg", force: Boolean = false): VisionAnalyzeResult {
         val path = "/photo-vision/" + part(photoId) + "?vault=" + part(vaultId) + if (force) "&force=1" else ""

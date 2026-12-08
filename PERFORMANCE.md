@@ -93,6 +93,7 @@ a jump on the rail settles in under 0.2 s; typing in the journal box takes 17 ms
 | What | Before | After | Fix |
 |---|---|---|---|
 | Photos page | crashed: one box 391,838 px tall | opens, about 3 s of CPU | Drawn in bands of at most 20,000 points, and only tiles near the screen |
+| Scrolling Photos, six flicks (photos seen before) | main thread 1.8 s, 4.9 s of CPU in all; slowest 5% of frames over 200 ms | 0.57 s, 3.0 s in all; over 117 ms | Days, memories, stacks and layout kept until something they're made of changes; each entry read once for what it says of its photos |
 | Main thread's share of a first sync (debug) | 56%, mostly the attachment sweep and parsing replies | 10% | Replies parsed and the sweep planned off the main thread |
 | Launch with 10,000 cards, CPU | 5–6 s, 28% of it making regular expressions | 4 s | Patterns made once (`DateKey`, `TimeKey`, `Doc`) |
 | Launch with 10,000 cards, until the journal shows | 7.0–8.3 s (one 12 s), timed by screenshots 0.4 s apart | 6.0–7.6 s | Cards read on every core at once when there are many (`allCards`) |

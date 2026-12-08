@@ -793,7 +793,8 @@ data class PhotoPlaceRow(
 )
 
 @kotlinx.serialization.Serializable
-data class PhotoPlacesResponse(val places: List<PhotoPlaceRow> = emptyList())
+/** All of them; no `places` when nothing changed since the version given. */
+data class PhotoPlacesResponse(val places: List<PhotoPlaceRow>? = null, val version: String? = null)
 
 data class KnownPhotoPlace(val vaultId: String, val mine: Boolean, val place: PhotoPlace)
 
@@ -810,7 +811,8 @@ data class PhotoVisionRow(
 )
 
 @kotlinx.serialization.Serializable
-data class PhotoVisionListResponse(val items: List<PhotoVisionRow> = emptyList())
+/** Those changed since the time given, and how many there are in all; no `items` when nothing changed since the version given. */
+data class PhotoVisionListResponse(val items: List<PhotoVisionRow>? = null, val count: Int? = null, val version: String? = null)
 
 @kotlinx.serialization.Serializable
 data class PhotoVisionEmbedResponse(val embedding: String? = null)
@@ -821,6 +823,36 @@ sealed class VisionAnalyzeResult {
     data class Unavailable(val message: String) : VisionAnalyzeResult()
     data class Encrypted(val message: String) : VisionAnalyzeResult()
     data class Error(val message: String) : VisionAnalyzeResult()
+}
+
+/** What AI read in photos, by word, so a search looks through the words there are, not through every photo. */
+class PhotoWords(vision: Map<String, PhotoVisionRow>) {
+    private val photos = HashMap<String, MutableSet<String>>()
+
+    init {
+        for ((id, row) in vision) for (word in PhotoVision.tokenize(PhotoVision.searchText(row))) photos.getOrPut(word) { HashSet() }.add(id)
+    }
+
+    /** The photos with every word of `query`, each by its start, as `PhotoVision.matches`. */
+    fun matching(query: String): Set<String> {
+        var found: Set<String>? = null
+        for (q in PhotoVision.tokenize(query).toSet()) {
+            val these = HashSet<String>()
+            for ((word, ids) in photos) if (word.startsWith(q)) these.addAll(ids)
+            found = found?.intersect(these) ?: these
+            if (found.isEmpty()) return emptySet()
+        }
+        return found ?: emptySet()
+    }
+}
+
+/** `PhotoWords`, with the entries that hold those photos, in the index's order. */
+class PhotoTextSearch(index: CardIndex, vision: Map<String, PhotoVisionRow>, val words: PhotoWords) {
+    val holders: List<Pair<Card, List<String>>> = if (vision.isEmpty()) emptyList() else index.live.mapNotNull { card ->
+        if (card.type == CardType.tag) return@mapNotNull null
+        val ids = (listOf(card.content) + card.morePages).flatMap { Doc.media(it) }.map { it.id }.filter { it in vision }
+        if (ids.isEmpty()) null else card to ids
+    }
 }
 
 /** Offline keyword/OCR matching and Int8-quantized cosine similarity search for `photo_vision`, matching `photoVision.ts`. */

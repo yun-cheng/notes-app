@@ -143,7 +143,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val partial = !model.loaded
     var all = remember(model.shown, filter, scope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
     all = if (searching && query.isNotBlank()) {
-        val hits = remember(model.index, model.readySearch, query) { model.searchFor(query).map { it.card.id }.toSet() }
+        val hits = remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) { model.searchFor(query).map { it.card.id }.toSet() }
         all.filter { it.card.id in hits }
     } else Stream.foldStacks(all, model.shown.stackOf)
     // Whether the stream reads like a chat, newest at the bottom.

@@ -235,6 +235,12 @@ class StackOrderTest {
         assertTrue(PhotoVision.matches(row, "京都"))
         assertTrue(PhotoVision.matches(row, "cof"))
         assertTrue(!PhotoVision.matches(row, "sunset"))
+        // The same, by word across every photo.
+        val words = PhotoWords(mapOf("p1" to row, "p2" to PhotoVisionRow(photo_id = "p2", vault_id = "v1", summary = "Sunset launch", labels = emptyList(), ocr = "")))
+        assertEquals(setOf("p1"), words.matching("white launch"))
+        assertEquals(setOf("p1"), words.matching("京都"))
+        assertEquals(setOf("p1", "p2"), words.matching("laun"))
+        assertEquals(emptySet<String>(), words.matching("  "))
         assertTrue(PhotoVision.snippet(row).startsWith("In photo: Whiteboard"))
 
         val ocean = byteArrayOf(100, 20, -10, 0)

@@ -207,6 +207,8 @@ class AppModel(private val context: Context, val site: String) {
     /** What was taken out of each of this account's photos' and videos' files before they were sealed, by attachment ID. */
     var placePatches: Map<String, dev.notesapp.core.PlacePatch> = emptyMap(); private set
     private var rawPhotoPlaces: List<dev.notesapp.core.PhotoPlaceRow> = emptyList()
+    /** The places read now, each as it was read: one that hasn't changed isn't opened again. A locked space's aren't kept. */
+    private var placeRecords: Map<String, Pair<String, dev.notesapp.core.PlaceRecord>> = emptyMap()
 
     /** Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID. */
     var photoVision by mutableStateOf<Map<String, dev.notesapp.core.PhotoVisionRow>>(emptyMap()); private set
@@ -348,23 +350,51 @@ class AppModel(private val context: Context, val site: String) {
         return readySearch?.search(query) ?: emptyList()
     }
 
-    fun searchFor(query: String): List<CardSearch.Hit> {
-        val base = textSearchFor(query)
-        if (query.isBlank() || photoVision.isEmpty()) return base
-        val seen = base.mapTo(HashSet()) { it.card.id }
-        val extra = mutableListOf<CardSearch.Hit>()
-        for (card in index.live) {
-            if (card.type == dev.notesapp.core.CardType.tag || card.id in seen) continue
-            for (page in listOf(card.content) + card.morePages) {
-                val matched = Doc.media(page).mapNotNull { photoVision[it.id] }.firstOrNull { dev.notesapp.core.PhotoVision.matches(it, query) }
-                if (matched != null) {
-                    seen.add(card.id)
-                    extra.add(CardSearch.Hit(card, dev.notesapp.core.PhotoVision.snippet(matched)))
-                    break
+    /** What AI read in photos, to search: made off the main thread, as `readySearch`, when asked for after either changes. */
+    var readyPhotoText by mutableStateOf<dev.notesapp.core.PhotoTextSearch?>(null, referentialEqualityPolicy()); private set
+    private var photoTextFor: Pair<CardIndex, Map<String, dev.notesapp.core.PhotoVisionRow>>? = null
+    private var photoTextJob: kotlinx.coroutines.Job? = null
+    private var photoWords: Pair<Map<String, dev.notesapp.core.PhotoVisionRow>, dev.notesapp.core.PhotoWords>? = null
+
+    /** The photos with every word of `query` in what AI read in them. */
+    fun photoTextMatches(query: String): Set<String> {
+        val vision = photoVision
+        val of = index
+        if (query.isBlank() || vision.isEmpty()) return emptySet()
+        if (photoTextFor?.let { it.first === of && it.second === vision } != true) {
+            val target = of to vision
+            photoTextFor = target
+            val known = photoWords?.takeIf { it.first === vision }?.second
+            photoTextJob?.cancel()
+            photoTextJob = scope.launch {
+                val built = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    dev.notesapp.core.PhotoTextSearch(of, vision, known ?: dev.notesapp.core.PhotoWords(vision))
                 }
+                if (photoTextFor !== target) return@launch
+                photoWords = vision to built.words
+                readyPhotoText = built
             }
         }
-        return if (extra.isEmpty()) base else base + extra
+        return readyPhotoText?.words?.matching(query) ?: emptySet()
+    }
+
+    private fun forgetPhotoText() {
+        photoTextJob?.cancel()
+        photoTextFor = null
+        photoWords = null
+        readyPhotoText = null
+    }
+
+    fun searchFor(query: String): List<CardSearch.Hit> {
+        val base = textSearchFor(query)
+        val photos = photoTextMatches(query)
+        if (photos.isEmpty()) return base
+        val seen = base.mapTo(HashSet()) { it.card.id }
+        return base + readyPhotoText?.holders.orEmpty().mapNotNull { (card, ids) ->
+            if (card.id in seen) return@mapNotNull null
+            val row = ids.firstOrNull { it in photos }?.let { photoVision[it] } ?: return@mapNotNull null
+            CardSearch.Hit(card, dev.notesapp.core.PhotoVision.snippet(row))
+        }
     }
 
     /** Goes up each time `cards` changes: a cheap key for an effect to watch instead of every card. */
@@ -523,6 +553,8 @@ class AppModel(private val context: Context, val site: String) {
         placePatches = emptyMap()
         photoVision = emptyMap()
         photoVisionVectors = emptyMap()
+        placeRecords = emptyMap()
+        forgetPhotoText()
         visionQueryCache.clear()
         visionStopRequested = true
         visionProgress = VisionScanProgress()
@@ -645,6 +677,8 @@ class AppModel(private val context: Context, val site: String) {
         placePatches = emptyMap()
         photoVision = emptyMap()
         photoVisionVectors = emptyMap()
+        placeRecords = emptyMap()
+        forgetPhotoText()
         visionQueryCache.clear()
         visionStopRequested = true
         visionProgress = VisionScanProgress()
@@ -1265,20 +1299,24 @@ class AppModel(private val context: Context, val site: String) {
         val locked = lockedVaults
         val out = mutableMapOf<String, dev.notesapp.core.KnownPhotoPlace>()
         val patches = mutableMapOf<String, dev.notesapp.core.PlacePatch>()
+        val records = HashMap<String, Pair<String, dev.notesapp.core.PlaceRecord>>()
         for (row in rawPhotoPlaces) {
             if (row.vault_id in locked) continue
             if (vault(row.vault_id)?.isWithheld == true) continue
-            val text = if (dev.notesapp.core.VaultCrypto.isEncrypted(row.data)) {
+            val known = placeRecords[row.photo_id]?.takeIf { it.first == row.data }?.second
+            val text = if (known != null) null else if (dev.notesapp.core.VaultCrypto.isEncrypted(row.data)) {
                 val key = repo.keyring.key(row.vault_id) ?: continue
                 dev.notesapp.core.VaultCrypto.decryptPayload(key, row.data, row.photo_id, row.vault_id)
             } else {
                 row.data
             }
-            val record = text?.let { dev.notesapp.core.PlaceRecord.parse(it) } ?: continue
+            val record = known ?: text?.let { dev.notesapp.core.PlaceRecord.parse(it) } ?: continue
+            records[row.photo_id] = row.data to record
             record.place?.let { out[row.photo_id] = dev.notesapp.core.KnownPhotoPlace(row.vault_id, row.mine, it) }
             if (row.mine) patches += record.patches
         }
         placePatches = patches
+        placeRecords = records
         if (out != photoPlaces) photoPlaces = out
     }
 
@@ -1300,8 +1338,10 @@ class AppModel(private val context: Context, val site: String) {
             pending = remaining
             runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, remaining)) }
         }
-        val remote = runCatching { apiClient.listPhotoPlaces() }.getOrNull()
-        if (remote != null) {
+        val known = runCatching { repoRef.metaString("photoPlacesVersion") }.getOrNull()
+        val got = runCatching { apiClient.listPhotoPlaces(known) }.getOrNull()
+        val remote = got?.places
+        if (remote != null && repo === repoRef) {
             val merged = remote.associateBy { it.photo_id }.toMutableMap()
             for (item in pending) {
                 if (item.deleted) merged.remove(item.photoId)
@@ -1309,8 +1349,12 @@ class AppModel(private val context: Context, val site: String) {
             }
             val list = merged.values.toList()
             rawPhotoPlaces = list
-            runCatching { repoRef.setMetaString("photoPlaces", dev.notesapp.core.json.encodeToString(placeRowsSer, list)) }
             decodePhotoPlaces()
+            // The rows first: a version kept without them would never ask for them.
+            runCatching {
+                repoRef.setMetaString("photoPlaces", kotlinx.coroutines.withContext(Dispatchers.Default) { dev.notesapp.core.json.encodeToString(placeRowsSer, list) })
+                repoRef.setMetaString("photoPlacesVersion", got.version ?: "")
+            }
         }
     }
 
@@ -1387,42 +1431,89 @@ class AppModel(private val context: Context, val site: String) {
 
     private val visionRowsSer = kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.PhotoVisionRow.serializer())
 
-    private fun applyPhotoVision(rows: List<dev.notesapp.core.PhotoVisionRow>) {
-        val encrypted = vaults.filter { it.isEncrypted || it.isPrivate }.mapTo(HashSet()) { it.id }
-        val next = mutableMapOf<String, dev.notesapp.core.PhotoVisionRow>()
-        val vecs = mutableMapOf<String, ByteArray>()
-        for (r in rows) {
-            if (r.vault_id in encrypted) continue
-            next[r.photo_id] = r
-            dev.notesapp.core.PhotoVision.decodeEmbedding(r.embedding)?.let { vecs[r.photo_id] = it }
+    /** Shows `rows`, those of private spaces left out, each embedding decoded once, off the main thread. The rows kept. */
+    private suspend fun applyPhotoVision(rows: Collection<dev.notesapp.core.PhotoVisionRow>): List<dev.notesapp.core.PhotoVisionRow> {
+        val from = repo
+        val hidden = vaults.filter { it.isEncrypted || it.isPrivate }.mapTo(HashSet()) { it.id }
+        val had = photoVision
+        val vectors = photoVisionVectors
+        val next = HashMap<String, dev.notesapp.core.PhotoVisionRow>()
+        val vecs = HashMap<String, ByteArray>()
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            for (r in rows) {
+                if (r.vault_id in hidden) continue
+                next[r.photo_id] = r
+                val known = if (had[r.photo_id]?.updated_at == r.updated_at) vectors[r.photo_id] else null
+                (known ?: dev.notesapp.core.PhotoVision.decodeEmbedding(r.embedding))?.let { vecs[r.photo_id] = it }
+            }
         }
+        // Another account was opened meanwhile.
+        if (repo !== from || account == null) return emptyList()
         if (next != photoVision) photoVision = next
         photoVisionVectors = vecs
+        return next.values.toList()
+    }
+
+    private suspend fun keepPhotoVision(to: Repository, rows: Collection<dev.notesapp.core.PhotoVisionRow>) {
+        to.setMetaString("photoVision", kotlinx.coroutines.withContext(Dispatchers.Default) { dev.notesapp.core.json.encodeToString(visionRowsSer, rows.toList()) })
     }
 
     private suspend fun loadPhotoVisionCache() {
         val raw = runCatching { repo.metaString("photoVision") }.getOrNull()
-        val cached = raw?.let { runCatching { dev.notesapp.core.json.decodeFromString(visionRowsSer, it) }.getOrNull() } ?: emptyList()
+        val cached = kotlinx.coroutines.withContext(Dispatchers.Default) { raw?.let { runCatching { dev.notesapp.core.json.decodeFromString(visionRowsSer, it) }.getOrNull() } } ?: emptyList()
         applyPhotoVision(cached)
     }
 
+    /**
+     * Asks only for what changed, and for everything when that doesn't add up to what the server has: one deleted, or a
+     * space joined or left.
+     */
     suspend fun syncPhotoVision() {
-        if (account == null) return
-        val remote = runCatching { api.listPhotoVision() }.getOrNull() ?: return
-        applyPhotoVision(remote)
-        runCatching { repo.setMetaString("photoVision", dev.notesapp.core.json.encodeToString(visionRowsSer, remote)) }
+        // A scan's are kept as it goes, and fetched with the rest once it's done.
+        if (account == null || visionProgress.running) return
+        val apiClient = api
+        val repoRef = repo
+        val known = runCatching { repoRef.metaString("photoVisionVersion") }.getOrNull()
+        val since = photoVision.values.maxOfOrNull { it.updated_at } ?: 0L
+        var got = runCatching { apiClient.listPhotoVision(since, known) }.getOrNull() ?: return
+        val items = got.items ?: return
+        if (repo !== repoRef) return
+        var merged = (if (since > 0) photoVision else emptyMap()) + items.associateBy { it.photo_id }
+        if (since > 0 && merged.size != got.count) {
+            got = runCatching { apiClient.listPhotoVision() }.getOrNull() ?: return
+            merged = (got.items ?: return).associateBy { it.photo_id }
+            if (repo !== repoRef) return
+        }
+        val rows = applyPhotoVision(merged.values)
+        if (repo !== repoRef || account == null) return
+        // The rows first: a version kept without them would never ask for them.
+        runCatching {
+            keepPhotoVision(repoRef, rows)
+            repoRef.setMetaString("photoVisionVersion", got.version ?: "")
+        }
+    }
+
+    /**
+     * Shows to search, and keeps, what was read in photos: while many are scanned, every few seconds, as each time costs
+     * the whole index.
+     */
+    private suspend fun takeVision(rows: MutableList<dev.notesapp.core.PhotoVisionRow>, to: Repository) {
+        // Another account was opened meanwhile: these aren't its.
+        if (rows.isEmpty() || repo !== to || account == null) return
+        photoVision = photoVision + rows.associateBy { it.photo_id }
+        photoVisionVectors = photoVisionVectors + rows.mapNotNull { r -> dev.notesapp.core.PhotoVision.decodeEmbedding(r.embedding)?.let { r.photo_id to it } }
+        rows.clear()
+        runCatching { keepPhotoVision(to, photoVision.values) }
     }
 
     suspend fun scanPhotoVision(photoId: String, vaultId: String, data: ByteArray, force: Boolean = false): String? {
         if (vault(vaultId)?.let { it.isEncrypted || it.isPrivate } != false) return "Photos in encrypted spaces, or ones locked by a PIN, aren't scanned."
         if (!force && photoId in photoVision) return null
+        val from = repo
         val prepared = kotlinx.coroutines.withContext(Dispatchers.Default) { Attachments.prepareVision(data) } ?: data
         return when (val res = api.analyzePhotoVision(photoId, vaultId, prepared, "image/jpeg", force)) {
             is dev.notesapp.core.VisionAnalyzeResult.Ok -> {
-                val next = photoVision + (res.row.photo_id to res.row)
-                photoVision = next
-                dev.notesapp.core.PhotoVision.decodeEmbedding(res.row.embedding)?.let { photoVisionVectors = photoVisionVectors + (res.row.photo_id to it) }
-                runCatching { repo.setMetaString("photoVision", dev.notesapp.core.json.encodeToString(visionRowsSer, next.values.toList())) }
+                takeVision(mutableListOf(res.row), from)
                 null
             }
             is dev.notesapp.core.VisionAnalyzeResult.Limited -> res.message
@@ -1472,7 +1563,11 @@ class AppModel(private val context: Context, val site: String) {
         visionProgress = VisionScanProgress(running = true, done = 0, total = missing.size)
         scope.launch {
             var done = 0
+            val read = mutableListOf<dev.notesapp.core.PhotoVisionRow>()
+            var shown = System.nanoTime()
+            val from = repo
             for (item in missing) {
+                if (repo !== from) return@launch
                 if (visionStopRequested || account == null) break
                 if (item.id in photoVision) {
                     done++
@@ -1484,16 +1579,19 @@ class AppModel(private val context: Context, val site: String) {
                     val prepared = kotlinx.coroutines.withContext(Dispatchers.Default) { Attachments.prepareVision(raw) } ?: raw
                     when (val res = api.analyzePhotoVision(item.id, item.vaultId, prepared, "image/jpeg", false)) {
                         is dev.notesapp.core.VisionAnalyzeResult.Ok -> {
-                            val next = photoVision + (res.row.photo_id to res.row)
-                            photoVision = next
-                            dev.notesapp.core.PhotoVision.decodeEmbedding(res.row.embedding)?.let { photoVisionVectors = photoVisionVectors + (res.row.photo_id to it) }
-                            runCatching { repo.setMetaString("photoVision", dev.notesapp.core.json.encodeToString(visionRowsSer, next.values.toList())) }
+                            read.add(res.row)
+                            if (System.nanoTime() - shown > 5_000_000_000) {
+                                takeVision(read, from)
+                                shown = System.nanoTime()
+                            }
                         }
                         is dev.notesapp.core.VisionAnalyzeResult.Limited -> {
+                            takeVision(read, from)
                             visionProgress = VisionScanProgress(running = false, done = done, total = missing.size, limited = true)
                             return@launch
                         }
                         is dev.notesapp.core.VisionAnalyzeResult.Unavailable -> {
+                            takeVision(read, from)
                             visionProgress = VisionScanProgress(running = false, done = done, total = missing.size, unavailable = true)
                             return@launch
                         }
@@ -1503,6 +1601,7 @@ class AppModel(private val context: Context, val site: String) {
                 done++
                 visionProgress = visionProgress.copy(done = done)
             }
+            takeVision(read, from)
             visionProgress = visionProgress.copy(running = false)
         }
     }

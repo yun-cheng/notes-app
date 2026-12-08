@@ -398,7 +398,6 @@ private fun BoxScope.MapTools(any: Boolean, onHere: (PhotoPlace) -> Unit) {
     ) { content() }
     Row(Modifier.align(Alignment.BottomStart).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         var open by remember { mutableStateOf(false) }
-        val uris = LocalUriHandler.current
         val look = MapLook.of(Settings.mapLook)
         Box {
             tool(false, "Choose map theme", { open = true }) {
@@ -411,8 +410,6 @@ private fun BoxScope.MapTools(any: Boolean, onHere: (PhotoPlace) -> Unit) {
                     text = { Text(l.label, fontWeight = if (l == look) FontWeight.SemiBold else FontWeight.Normal, color = if (l == look) Theme.accent else Theme.text) },
                     leadingIcon = { MapSwatch(l) }, onClick = { open = false; Settings.mapLookAs(l.key) },
                 )
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("Place names by GeoNames", color = Theme.muted, fontSize = 13.sp) }, onClick = { open = false; runCatching { uris.openUri("https://www.geonames.org/") } })
             }
         }
         if (any) tool(Settings.mapPins, if (Settings.mapPins) "Hide pins" else "Show pins", { Settings.mapPinsAs(!Settings.mapPins) }) {

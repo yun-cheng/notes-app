@@ -530,7 +530,6 @@ private struct MapLookMenu: View {
                 ForEach(MapLook.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.inline)
-            Link("Place names by GeoNames", destination: URL(string: "https://www.geonames.org/")!)
         } label: {
             let (land, water) = prefs.mapLook.swatch(dark: scheme == .dark)
             HStack(spacing: 6) {

@@ -32,7 +32,7 @@ type VaultInfoRow = { id: string; name: string; encryption: string | null; membe
 type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>;
 
 /** How pushes are sent: the one given (tests), else Web Push with the server's keys, or none without them. */
-function pushSender(env: PushEnv, now: number, override?: SendPush): SendPush | null {
+export function pushSender(env: PushEnv, now: number, override?: SendPush): SendPush | null {
   if (override) return override;
   const keys = vapidKeys(env);
   return keys ? webPushSender(keys, pushSubject(env), () => now) : null;

@@ -1,12 +1,13 @@
 import type { Database } from './db';
 import { DRAFT_DAYS } from './drafts';
+import { SHOT_DAYS } from './reports';
 import { utcDay } from './translate';
 
 /**
  * Removes what has expired and can never be used again: sessions, one-time sign-in and pairing codes, Drive
  * connection attempts, AI app grants whose refresh token ran out (with their access tokens), the record of
- * reminders sent a week ago, translation counts for days gone by, drafts left 30 days, and uploads of big files
- * left unfinished a week. Run once a day.
+ * reminders sent a week ago, translation counts for days gone by, drafts left 30 days, uploads of big files
+ * left unfinished a week, and screenshots of reports done or closed 90 days ago. Run once a day.
  * Public links are left: their page says when one has expired.
  */
 export async function removeExpired(db: Database, now: number): Promise<void> {
@@ -27,6 +28,7 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     // before that, or of a photo never uploaded.
     db.prepare(`DELETE FROM photo_vision WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`).bind(now - 7 * 86_400_000),
     db.prepare(`DELETE FROM drafts WHERE updated_at < ?`).bind(now - DRAFT_DAYS * 86_400_000),
+    db.prepare(`DELETE FROM report_shots WHERE report_id IN (SELECT id FROM reports WHERE resolved_at < ?)`).bind(now - SHOT_DAYS * 86_400_000),
     // Drive keeps a resumable upload's session for a week.
     db.prepare(`DELETE FROM attachment_uploads WHERE created_at < ?`).bind(now - 7 * 86_400_000),
   ]);

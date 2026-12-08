@@ -26,6 +26,8 @@ export interface Bindings {
   VAPID_PRIVATE_KEY?: string;
   /** Who push services are told sends the reminders: the app's address, or a mailto: link. */
   PUSH_SUBJECT?: string;
+  /** Who runs the app: their accounts' emails, apart by commas, who hear of new reports and whose coding agent reads them (server/reports.ts). A secret, set by the owner. */
+  OWNER_EMAILS?: string;
   /** Workers AI, for translating where the browser can't (server/translate.ts) and transcribing voice (server/transcribe.ts). A binding, not a secret. */
   AI?: AiBinding;
 }

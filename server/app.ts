@@ -33,6 +33,7 @@ import { versionRoutes } from './versions';
 import { transcribeRoutes } from './transcribe';
 import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
+import { reportRoutes } from './reports';
 import { imageRoutes, unfurlRoutes, type WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import { settingsLogRoutes } from './settingsLog';
@@ -222,6 +223,7 @@ export function createApp({
   pairingSessionRoutes(app, now);
   reminderRoutes(app, now);
   draftRoutes(app, now);
+  reportRoutes(app, now, sendPush);
 
   app.onError((err, c) => {
     console.error(err);

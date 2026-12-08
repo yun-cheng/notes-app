@@ -51,7 +51,7 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
       `DELETE FROM card_share_invites WHERE shared_by = ?1`,
       `DELETE FROM public_links WHERE created_by = ?1`,
       `DELETE FROM vault_invites WHERE invited_by = ?1`,
-      // With the user go its sessions, memberships, AI app grants, Drive connection, device pairings, browsers
+      // With the user go its sessions, memberships, AI app grants, reports, Drive connection, device pairings, browsers
       // for reminders and translation counts; its versions in other vaults keep their words without its name.
       `DELETE FROM users WHERE id = ?1`,
     ].map((sql) => db.prepare(sql).bind(userId)),

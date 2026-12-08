@@ -96,7 +96,7 @@ export function isVisuallySimilar(a: PhotoSignature, b: PhotoSignature): boolean
 }
 
 const STORAGE_KEY = 'notes-app:photo-sigs';
-const MAX_STORED = 2000;
+const MAX_STORED = 8000;
 
 function encodeSig(s: PhotoSignature): string {
   let hex = '';
@@ -147,7 +147,7 @@ function persistCache() {
     } catch {
       // Storage full or disabled.
     }
-  }, 400);
+  }, 2000);
 }
 
 /** Snapshot of all signatures currently cached on this device (available synchronously on startup). */

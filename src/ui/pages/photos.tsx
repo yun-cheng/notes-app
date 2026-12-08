@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { rangeBetween } from '../../domain/batch';
 import { displayPhotoId, displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
@@ -124,7 +124,7 @@ export function PhotosPage() {
       setParams(next, { replace: true });
     }
   }, [search.field, params, setParams]);
-  const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index).search(search.words).map((h) => h.card.id)) : null), [index, search.words]);
+  const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index, vision).search(search.words, { photos: false }).map((h) => h.card.id)) : null), [index, vision, search.words]);
   const semanticHits = useSemanticPhotoMatches(search.words, filter.vaultId);
   const personHits = useMemo(() => (search.words ? photosMatchingPersonQuery(peopleData, unlockedVaults, search.words) : null), [peopleData, unlockedVaults, search.words]);
   const days = useMemo(() => {
@@ -143,47 +143,7 @@ export function PhotosPage() {
       .filter((d) => d.items.length);
   }, [found, show, favOnly, pickedPersonPhotos, search.words, cardTextHits, vision, semanticHits, personHits]);
 
-  // Visually confirm only the handful of photos that sit in time-debounced bursts (cached in memory & localStorage).
-  const burstCandidates = useMemo(() => (stacksOn ? findBurstCandidates(days) : []), [days, stacksOn]);
   const [signatures, setSignatures] = useState<ReadonlyMap<string, PhotoSignature | null>>(() => cachedPhotoSignatures());
-  useEffect(() => {
-    if (!stacksOn || !burstCandidates.length) return;
-    let cancelled = false;
-    const known = new Map<string, PhotoSignature | null>();
-    const missing: string[] = [];
-    for (const item of burstCandidates) {
-      const key = displayPhotoId(item.id, item.facts);
-      if (known.has(key) || missing.includes(key)) continue;
-      const cached = cachedPhotoSignature(key);
-      if (cached !== undefined) known.set(key, cached);
-      else missing.push(key);
-    }
-    if (known.size) {
-      setSignatures((prev) => {
-        let changed = false;
-        for (const [k, v] of known) if (!prev.has(k) || prev.get(k) !== v) changed = true;
-        return changed ? new Map([...prev, ...known]) : prev;
-      });
-    }
-    if (!missing.length) return;
-    void (async () => {
-      const computed = new Map<string, PhotoSignature | null>();
-      for (const key of missing) {
-        if (cancelled) return;
-        try {
-          const blob = await photos.blob(key);
-          if (blob) computed.set(key, await computePhotoSignature(key, blob));
-        } catch {
-          // Offline or unavailable; leave unstacked rather than guessing on time alone.
-        }
-      }
-      if (!cancelled && computed.size) setSignatures((prev) => new Map([...prev, ...computed]));
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [stacksOn, burstCandidates, photos]);
-
   const stackedDays = useMemo(
     () => stackPhotoDays(days, { enabled: stacksOn, signatures, unstacked: stackPrefs.unstacked, topPicks: stackPrefs.topPicks }),
     [days, stacksOn, signatures, stackPrefs],
@@ -344,6 +304,65 @@ export function PhotosPage() {
     };
   }, [any]);
   const tiles = useMemo(() => layout?.tiles.flat() ?? [], [layout]);
+  // What's on screen stays where it is when photos above it stack or turn out another shape.
+  const placed = useRef<{ days: typeof days; tiles: Box[]; slots: PhotoSlot[] } | null>(null);
+  useLayoutEffect(() => {
+    const was = placed.current;
+    placed.current = layout && { days, tiles, slots: gridSlots };
+    const el = canvas.current;
+    if (!was || !el || !layout || was.days !== days) return;
+    const top = -el.getBoundingClientRect().top;
+    const at = top > 0 ? was.tiles.findIndex((b) => b.y + b.h > top) : -1;
+    if (at < 0) return;
+    const id = was.slots[at].top.id;
+    const now = gridSlots.findIndex((s) => s.items.some((i) => i.id === id));
+    const moved = now < 0 ? 0 : tiles[now].y - was.tiles[at].y;
+    if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: 'instant' });
+  }, [layout]);
+  // Photos taken moments apart are looked at to see whether they're one shot retaken (kept in memory and localStorage):
+  // those of the days near the screen, as each is fetched for it, and a library holds thousands.
+  const nearDays = useMemo(() => {
+    if (!stacksOn || !layout || near[1] <= near[0]) return '';
+    return days.flatMap((_, d) => ((layout.tiles[d].at(-1)?.y ?? 0) + (layout.tiles[d].at(-1)?.h ?? 0) < near[0] || layout.heads[d].y > near[1] ? [] : [d])).join(' ');
+  }, [stacksOn, layout, near, days]);
+  const burstCandidates = useMemo(() => (nearDays ? findBurstCandidates(nearDays.split(' ').map((d) => days[Number(d)])) : []), [days, nearDays]);
+  useEffect(() => {
+    if (!stacksOn || !burstCandidates.length) return;
+    let cancelled = false;
+    const known = new Map<string, PhotoSignature | null>();
+    const missing = new Set<string>();
+    for (const item of burstCandidates) {
+      const key = displayPhotoId(item.id, item.facts);
+      if (known.has(key) || missing.has(key)) continue;
+      const cached = cachedPhotoSignature(key);
+      if (cached !== undefined) known.set(key, cached);
+      else missing.add(key);
+    }
+    if (known.size) {
+      setSignatures((prev) => {
+        let changed = false;
+        for (const [k, v] of known) if (!prev.has(k) || prev.get(k) !== v) changed = true;
+        return changed ? new Map([...prev, ...known]) : prev;
+      });
+    }
+    if (!missing.size) return;
+    void (async () => {
+      const computed = new Map<string, PhotoSignature | null>();
+      for (const key of missing) {
+        if (cancelled) return;
+        try {
+          const blob = await photos.blob(key);
+          if (blob) computed.set(key, await computePhotoSignature(key, blob));
+        } catch {
+          // Offline or unavailable; leave unstacked rather than guessing on time alone.
+        }
+      }
+      if (!cancelled && computed.size) setSignatures((prev) => new Map([...prev, ...computed]));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [stacksOn, burstCandidates, photos]);
   // The rail going to a photo not drawn: scroll near it, which draws it, and the rail finds it the frame after.
   const reveal = (index: number) => {
     const el = canvas.current;

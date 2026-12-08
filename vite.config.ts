@@ -260,7 +260,18 @@ function faceModels(): Plugin {
   };
 }
 
-export default defineConfig({
+/** The commit being built, for reports to name: Cloudflare's builds say it, this computer's git does. "dev" on the dev server. */
+function appVersion(): string {
+  if (process.env.WORKERS_CI_COMMIT_SHA) return process.env.WORKERS_CI_COMMIT_SHA.slice(0, 12);
+  try {
+    return execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+export default defineConfig(({ command }) => ({
+  define: { __APP_VERSION__: JSON.stringify(command === 'build' ? appVersion() : 'dev') },
   plugins: [
     react(),
     demoSignIn(),
@@ -309,4 +320,4 @@ export default defineConfig({
     // Cloudflare's build machines are slower than a laptop, and the first date formatting there can take seconds.
     testTimeout: 30_000,
   },
-});
+}));

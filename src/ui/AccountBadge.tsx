@@ -3,6 +3,8 @@ import { Link, NavLink } from 'react-router';
 import { isDemoAccount } from '../auth/account';
 import { useAccount } from '../auth/AuthContext';
 import { Avatar } from './Avatar';
+import { useReportsSummary } from '../state/reports';
+import { reportUnder } from './reportHere';
 import { Icon } from './Icon';
 import { usePopover } from './usePopover';
 
@@ -53,6 +55,10 @@ function AccountMenu({ close, style }: { close: () => void; style: CSSProperties
         <Icon name="settings" />
         Settings
       </Link>
+      <button type="button" className="account-menu__item" onClick={run(() => reportUnder('bug'))}>
+        <Icon name="comment" />
+        Send feedback
+      </button>
       <button type="button" className="account-menu__item" onClick={run(() => void signOut())}>
         <Icon name="signout" />
         {others.length ? `Sign out of ${account.name}` : 'Sign out'}
@@ -63,6 +69,7 @@ function AccountMenu({ close, style }: { close: () => void; style: CSSProperties
 
 /** Who is signed in, at the foot of the sidebar, so it's plain which account the notes belong to. */
 export function SidebarAccount() {
+  const { unread } = useReportsSummary();
   const { account } = useAccount();
   const menu = usePopover<HTMLDivElement>();
   const demo = isDemoAccount(account);
@@ -89,10 +96,11 @@ export function SidebarAccount() {
         <NavLink
           to="/settings"
           className="icon-btn sidebar__settings-btn"
-          aria-label="Settings"
+          aria-label={unread ? 'Settings, with news about feedback' : 'Settings'}
           title="Settings"
         >
           <Icon name="settings" size={18} />
+          {unread > 0 && <span className="new-dot" />}
         </NavLink>
       </div>
       {menu.open && <AccountMenu close={menu.close} style={menu.fixedStyle(MENU_WIDTH)} />}
@@ -147,5 +155,17 @@ export function DemoTag() {
     <Link to="/settings" className="demo-tag demo-tag--head" title={DEMO_WORDS}>
       Demo
     </Link>
+  );
+}
+
+/** The phone's Account tab's icon: the account's photo, with a dot for news about feedback. */
+export function AccountIcon() {
+  const { account } = useAccount();
+  const { unread } = useReportsSummary();
+  return (
+    <span className="account-icon">
+      <Avatar account={account} size={20} />
+      {unread > 0 && <span className="new-dot" role="img" aria-label="News about feedback" />}
+    </span>
   );
 }

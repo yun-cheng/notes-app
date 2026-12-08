@@ -32,6 +32,8 @@ export function setSidebarHidden(next: boolean) {
 
 export const toggleSidebar = () => setSidebarHidden(!hidden);
 
+export const isSidebarHidden = () => hidden;
+
 export function useSidebarHidden(): boolean {
   return useSyncExternalStore(subscribe, () => hidden);
 }

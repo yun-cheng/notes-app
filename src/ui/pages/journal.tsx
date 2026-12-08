@@ -13,8 +13,7 @@ import { useShownItems } from '../useShownItems';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
-import { useAccount } from '../../auth/AuthContext';
-import { Avatar } from '../Avatar';
+import { AccountIcon } from '../AccountBadge';
 import { AccountTab } from './SettingsPage';
 import { useBackToClose } from '../backStack';
 import { PinnedBanner } from '../PinnedBanner';
@@ -93,7 +92,6 @@ function SpaceOrSpaces() {
  */
 function SpacesHome() {
   const newNote = useNewNote();
-  const { account } = useAccount();
   const [picked, pickTab] = useSidebarTab();
   // Counted as the panel counts them: a hidden space stays out until it's unlocked.
   const spaces = useCardsSelect((v) => v.vaults.filter((x) => !(x.hidden && v.locked.has(x.id))).length);
@@ -117,7 +115,7 @@ function SpacesHome() {
         )
       }
     >
-      <FilterPanel account={{ icon: <Avatar account={account} size={20} />, panel: <AccountTab /> }} />
+      <FilterPanel account={{ icon: <AccountIcon />, panel: <AccountTab /> }} />
       {!onAccount && (
         <button type="button" className="fab" aria-label="New note" title="New note" onClick={() => void newNote()}>
           <Icon name="edit" size={22} />

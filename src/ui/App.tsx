@@ -38,6 +38,11 @@ import { journalPath, type SheetState } from './paths';
 import { BackStack } from './backStack';
 import { isMac, MOD, ShortcutsDialog } from './Shortcuts';
 import { setSidebarHidden, toggleSidebar, useSidebarHidden } from './sidebarState';
+import { CrashScreen } from './CrashScreen';
+import { FeedbackPage, ReportPage } from './pages/feedback';
+import { ReportHost } from './ReportDialog';
+import { reportHere } from './reportHere';
+import { note, plainPage } from '../state/trail';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 
@@ -118,6 +123,12 @@ function Layout() {
           return;
         }
       }
+      // `!` reports what's on screen, over anything that's open.
+      if (e.key === '!' && !typing && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        reportHere('bug');
+        return;
+      }
       // `/` opens it too, and `?` the list of shortcuts, when they aren't being typed into something.
       if (typing || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.dialog-backdrop')) return;
       if (e.key === '/' || e.key === '?') {
@@ -133,7 +144,7 @@ function Layout() {
   useEffect(() => {
     const onFailure = (e: PromiseRejectionEvent) => {
       console.error(e.reason);
-      toast("Something couldn't be saved. Try again, and download a backup if it keeps happening.", { sticky: true });
+      toast("Something couldn't be saved. Try again, and download a backup if it keeps happening.", { sticky: true, action: { label: 'Report', run: () => reportHere('bug') } });
     };
     window.addEventListener('unhandledrejection', onFailure);
     return () => window.removeEventListener('unhandledrejection', onFailure);
@@ -172,6 +183,7 @@ function Layout() {
       </main>
       {commands && <CommandPalette onClose={() => setCommands(false)} onShortcuts={() => setShortcuts(true)} />}
       {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+      <ReportHost />
     </div>
   );
 }
@@ -198,16 +210,26 @@ function PageOrNotHere() {
   );
 }
 
+/** Keeps the pages opened, for a report to say what came before it. */
+function PageTrail() {
+  const { pathname, search } = useLocation();
+  useEffect(() => note('page', plainPage(pathname, search)), [pathname, search]);
+  return null;
+}
+
 export function App() {
   useBubbleWordsCopy();
   useNoBrowserMenu();
   return (
     <ToastProvider>
-      <Routes>
-        {/* A public link needs no account, so it sits outside sign-in. */}
-        <Route path="s/:token" element={<PublicPage />} />
-        <Route path="*" element={<SignedInApp />} />
-      </Routes>
+      <PageTrail />
+      <CrashScreen>
+        <Routes>
+          {/* A public link needs no account, so it sits outside sign-in. */}
+          <Route path="s/:token" element={<PublicPage />} />
+          <Route path="*" element={<SignedInApp />} />
+        </Routes>
+      </CrashScreen>
       {/* After the routes, so what a page opens registers before it looks. */}
       <BackStack />
     </ToastProvider>
@@ -253,6 +275,8 @@ function SignedInApp() {
           <Route path="search" element={<SearchPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="settings/:group" element={<SettingsGroupPage />} />
+          <Route path="feedback" element={<FeedbackPage />} />
+          <Route path="feedback/:id" element={<ReportPage />} />
           <Route path="card/:id" element={<CardPage />} />
           <Route path="card/:id/history" element={<HistoryPage />} />
           <Route path="day/:date" element={<DayPage />} />

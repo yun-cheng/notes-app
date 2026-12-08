@@ -19,6 +19,7 @@ import { Choice, LookSection, PrivacyDeviceSection } from '../DisplaySection';
 import { Icon, type IconName } from '../Icon';
 import { NotHere } from '../NotHere';
 import { RemindersSection } from '../RemindersSection';
+import { useReportsSummary } from '../../state/reports';
 import { useToast } from '../Toast';
 import { useSaveEntries } from '../useSaveEntry';
 import { useUndo } from '../useUndo';
@@ -66,8 +67,9 @@ const GROUPS: readonly Group[] = [
   { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, export, import, Google Drive' },
 ];
 
-/** The groups of settings, as rows to their pages, with Delete account apart at the end. */
+/** The groups of settings, as rows to their pages, then help and feedback, with Delete account apart at the end. */
 function SettingsGroups() {
+  const { unread } = useReportsSummary();
   return (
     <>
       <div className="list settings-groups">
@@ -84,6 +86,16 @@ function SettingsGroups() {
         ))}
       </div>
       <div className="list settings-groups">
+        <Link className="row row--link" to="/feedback">
+          <span className="row__icon">
+            <Icon name="comment" size={18} />
+          </span>
+          <span className="row__body">
+            <span className="row__title">Help and feedback</span>
+            <span className="row__preview">Report a problem, suggest something, see the answers</span>
+          </span>
+          {unread > 0 && <span className="new-dot" role="img" aria-label={`${unread} new`} title={`${unread} new`} />}
+        </Link>
         <Link className="row row--link row--danger" to="/settings/delete">
           <span className="row__icon">
             <Icon name="trash" size={18} />

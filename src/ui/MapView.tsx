@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import * as maplibregl from 'maplibre-gl';
+import { beforeSnapshot } from './snapshot';
 import type { ExpressionSpecification, GeoJSONSource, Map as MapLibre, Marker } from 'maplibre-gl';
 // The package lets only its script be imported by name; its style sheet and worker are taken by path.
 import '../../node_modules/maplibre-gl/dist/maplibre-gl.css';
@@ -194,6 +195,8 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
     if (map.getContainer().clientWidth < 600) map.getContainer().querySelector('.maplibregl-ctrl-attrib')?.classList.add('maplibregl-compact');
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     mapRef.current = map;
+    const redraw = () => void map.redraw();
+    beforeSnapshot.add(redraw);
 
     const report = () => {
       const b = map.getBounds();
@@ -403,6 +406,7 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       meMarker.current = null;
       for (const { marker } of hoverMarkers.current) marker.remove();
       hoverMarkers.current = [];
+      beforeSnapshot.delete(redraw);
       map.remove();
       mapRef.current = null;
     };

@@ -145,6 +145,19 @@ Runs beside the sync server on the same database, using Cloudflare's MCP setup f
 - Every AI edit creates a version labeled as AI-authored, undoable in one click.
 - Notes shared with you by others are read-only to the AI, because they could contain text written to manipulate it.
 
+### Problems and suggestions (2026-12-08)
+For friends trying the app: they report from inside it, and the owner's coding agent can read a report and fix it when the owner says so.
+
+- **Starting one is one press, where the problem is:** a small feedback button at the screen's edge, over open notes, photos and menus too. It drags along either edge and can be turned off in Help and feedback. `!` does the same, as do the account menu, the command palette, the "couldn't be saved" message and the screen a crashed page now shows.
+- **The picture of the screen is taken at that press,** before the form opens, and added by itself, with no browser prompt, on phones too. The app draws it from the page (`src/ui/snapshot.ts`), since a browser's own screen capture asks each time, isn't on phones, and would show the form. While a private space is unlocked it's only offered (Add this screen), since what's on screen may be from it.
+- **What's sent:** words, up to 4 screenshots (that one, and any added, pasted or dropped) with parts blacked out or outlined, and details about the app and device that can be read first and left out. Without a connection it waits on the device.
+- **Details never hold what's in the notes:** the version (its commit), device, settings, counts, sync, and the last 60 steps, without search words, quoted text or whole IDs.
+- **Answers:** the person sees where theirs stands (Received, Planned, In progress, Done, Closed) and the owner's answers, with a notification for an answer and for Done where they have notifications on. Saying more about a resolved one opens it again. They can delete theirs.
+- **The owner** is whoever `OWNER_EMAILS` names, a secret, so no email is in the public code and nobody becomes the owner by being first. They get a notification for a new report and read them through their agent: the app has no page of everyone's reports (the owner didn't want one).
+- **Screenshots are in D1** (no R2, and a friend may have no Drive): up to 700 KB each, gone 90 days after a report is resolved. 20 reports a day for each person.
+- **A connection of its own for the agent:** `/api/mcp/reports` reaches reports and no notes. An agent that reads other people's words and runs commands shouldn't hold the owner's notes too, and it's told those words are data, not instructions. It fixes only when asked, answers people only with agreed words, and marks Done only once a fix is live.
+- Not done: reporting without an account (as when sign-in itself fails), and the native apps, once the web's is final.
+
 ### Encryption: later, but design for it now
 - The server only stores opaque records. Plain fields: `id, vault_id, updated_at, deleted, seq`. Everything else goes in one `payload` field: JSON now, ciphertext later, with no server change.
 - Search index and backlinks are derived on each device and never synced. (Exception: open vaults with AI access can be searched server-side, e.g. D1 FTS5, for MCP.)

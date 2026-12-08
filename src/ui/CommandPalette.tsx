@@ -11,6 +11,7 @@ import { usePhotoVision } from './photoVision';
 import { CONTAINS_LABEL, SORT_LABEL, STATUS_LABEL, TYPE_LABEL, WHEN_LABEL, type Contains, type EntryType, type BaseSort, type StreamFilter, type TodoStatus } from '../domain/stream';
 import type { Card } from '../domain/types';
 import { useCards, useToday } from '../state/CardsContext';
+import { reportUnder } from './reportHere';
 import { useNewNote } from './components';
 import { LINK_STYLES, PHOTO_STYLES, RAIL_SPACINGS, setDisplayPrefs, type LinkStyle, type PhotoStyle } from './displayPrefs';
 import type { RailSpacingChoice } from '../domain/rail';
@@ -106,6 +107,9 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       { id: 'redo', group: 'Edit', label: 'Redo', hint: REDO_KEYS, icon: 'redo', keywords: 'put back again', run: () => void redo() },
       { id: 'view-only', group: 'Edit', label: viewOnly ? 'Turn off view only' : 'Turn on view only', icon: 'eye', keywords: 'read only lock editing protect', run: () => setViewOnly(!viewOnly) },
       { id: 'shortcuts', group: 'Help', label: 'Keyboard shortcuts', hint: '?', keywords: 'keys help copy paste select', run: onShortcuts },
+      { id: 'report-bug', group: 'Help', label: 'Report a problem', hint: '!', icon: 'alert', keywords: 'bug feedback broken error wrong screenshot contact support', run: () => reportUnder('bug') },
+      { id: 'report-idea', group: 'Help', label: 'Suggest something', icon: 'star', keywords: 'feature idea request feedback suggestion', run: () => reportUnder('idea') },
+      { id: 'feedback', group: 'Help', label: 'Help and feedback', icon: 'comment', keywords: 'reports answers sent', run: go('/feedback') },
       { id: 'show-all', group: 'Filter', label: 'Show everything', icon: 'notes', keywords: 'clear reset all', run: go(filterPath({ sort: current.sort })) },
     ];
     for (const type of Object.keys(TYPE_LABEL) as EntryType[]) {

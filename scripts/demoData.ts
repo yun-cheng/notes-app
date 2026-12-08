@@ -114,6 +114,49 @@ function runSql(statements: string[]) {
 }
 
 /**
+ * Reports from Sam, which the demo account, the app's owner on the local server (`npm run dev:api`), can read over MCP: a new
+ * problem with a screenshot and details, one being fixed with an answer and a note, and a suggestion done. And one of
+ * the demo's own.
+ */
+async function reports() {
+  runSql([`DELETE FROM reports WHERE client_id LIKE 'demo-%' AND user_id IN (${sql(DEMO.id)}, ${sql(SAM.id)})`]);
+  const details = {
+    facts: {
+      App: { version: 'demo', installed: true, 'newer version waiting': false },
+      Device: { browser: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Safari/604.1', window: '390 × 664', screen: '390 × 844, 3x', touch: true, language: 'en-US', online: true },
+      Settings: { theme: 'system', textSize: 'large', mapStyle: 'auto' },
+      Sync: { state: 'idle', 'changes not sent': 0, 'photos waiting': 0 },
+    },
+    trail: [
+      { ago: 74, kind: 'page', what: '/settings' },
+      { ago: 31, kind: 'press', what: 'a.row.row--link' },
+      { ago: 30, kind: 'page', what: '/settings/data' },
+      { ago: 12, kind: 'request', what: 'GET /drive/storage answered 502' },
+    ],
+  };
+  const shot = { mime: 'image/jpeg', width: 500, height: 640, data: readFileSync('scripts/demoReports/privacy.jpg').toString('base64') };
+  const send = async (who: typeof DEMO, name: string, kind: string, body: string, more: object, when: number) => {
+    const { id } = await call<{ id: number }>(who, '/reports', { client_id: `demo-report-${name}`, kind, body, platform: 'Safari on iPhone', version: 'demo', shots: [], ...more });
+    return { id, when };
+  };
+  const sent = [
+    await send(SAM, 'privacy', 'bug', 'With larger text, the privacy page is hard to read on my phone: the lines go right up to the edges.\n\nI got there from Settings.', { details, shots: [shot] }, ago(95)),
+    await send(SAM, 'reminder', 'bug', 'A reminder came an hour late after I flew home.', { details }, at(2, 18)),
+    await send(SAM, 'stickers', 'idea', 'Could reactions have the flag emoji too?', {}, at(9, 12)),
+    await send(DEMO, 'own', 'idea', 'Let me drag a photo from the map straight into a note.', {}, at(5, 20)),
+  ];
+  const [, reminder, stickers] = sent;
+  // As the owner's coding agent would, over MCP.
+  runSql([
+    `INSERT INTO report_messages (report_id, author, app, body, created_at) VALUES (${reminder.id}, 'note', 'Claude Code', 'The time zone is only sent when the app opens.', ${at(1, 9)})`,
+    `INSERT INTO report_messages (report_id, author, app, body, created_at) VALUES (${reminder.id}, 'owner', 'Claude Code', 'Thanks! Did you open the app after landing?', ${at(1, 10)})`,
+    `UPDATE reports SET status = 'doing', reporter_unread = 1, owner_unread = 0 WHERE id = ${reminder.id}`,
+    `UPDATE reports SET status = 'done', reporter_unread = 1, owner_unread = 0, resolved_at = ${at(8, 12)} WHERE id = ${stickers.id}`,
+  ]);
+  runSql(sent.map(({ id, when }) => `UPDATE reports SET created_at = ${when}, updated_at = ${when} WHERE id = ${id}`));
+}
+
+/**
  * Photos and files taken out of every entry wait in the Trash (`GET /api/attachments`), so the demo has three there,
  * served by the dev server like its others: a second, crooked shot of the lake and a video panning over it (with its
  * still, which goes with it), out of the Summer trip a couple of hours ago, and the Kyoto itinerary's first draft, out of the Kyoto note 27 days ago, so it shows 3 days left. With no
@@ -1021,6 +1064,8 @@ export async function seed() {
 
   await chatRooms(family.id, workVault.id, health.id, samDraft, samAuthor);
   await sharedEncrypted(samDraft);
+
+  await reports();
 
   trashedAttachments(DEMO.id, family.id, personal);
   heldAttachments();

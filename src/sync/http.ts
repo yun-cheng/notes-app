@@ -12,6 +12,8 @@ import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChan
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
+import type { FullReport, NewReport, NewShot, Report, ReportsSummary } from '../domain/reports';
+import { note, plainRequest } from '../state/trail';
 export type { VaultPeople } from './protocol';
 
 let requestAccount: string | null = null;
@@ -30,10 +32,13 @@ async function rawRequest(path: string, init?: RequestInit): Promise<Response> {
   if (requestAccount) headers.set('X-Account', requestAccount);
   try {
     const res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init, headers });
+    if (!res.ok) note('request', `${init?.method ?? 'GET'} ${plainRequest(path)} answered ${res.status}`);
     if (res.status === 401) throw new SyncAuthExpired('Not signed in');
     return res;
   } catch (err) {
     if (err instanceof SyncAuthExpired) throw err;
+    // One given up on (a page left) isn't a failure.
+    if (!init?.signal?.aborted) note('request', `${init?.method ?? 'GET'} ${plainRequest(path)} didn’t get through`);
     throw new SyncOffline('The server could not be reached');
   }
 }
@@ -496,3 +501,19 @@ export const putSealedReminders = (vaultId: string, reminders: { card_id: string
   request<{ kept: number }>(`/vaults/${encodeURIComponent(vaultId)}/sealed-reminders`, { method: 'PUT', body: JSON.stringify({ reminders }) });
 
 export const sendTestPush = () => request<{ sent: number; browsers: number }>('/push/test', { method: 'POST' });
+
+/** Reports' requests: the server's own words when it turns one down. */
+async function reportRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await rawRequest(`/reports${path}`, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  if (res.ok) return (await res.json()) as T;
+  const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
+  throw new SyncHttpError(res.status, error ?? "That didn't go through. Try again.");
+}
+
+export const sendReport = (report: NewReport) => reportRequest<{ id: number }>('', 'POST', report);
+export const fetchReportsSummary = () => reportRequest<ReportsSummary>('/summary');
+export const fetchReports = async () => (await reportRequest<{ reports: Report[] }>('')).reports;
+export const fetchReport = (id: string) => reportRequest<FullReport>(`/${encodeURIComponent(id)}`);
+export const answerReport = (id: number, message: { body: string; shots?: NewShot[] }) => reportRequest<FullReport>(`/${id}/messages`, 'POST', message);
+export const deleteReport = (id: number) => reportRequest<unknown>(`/${id}`, 'DELETE');
+export const reportShotUrl = (id: string) => `/api/reports/shots/${encodeURIComponent(id)}${requestAccount ? `?account=${encodeURIComponent(requestAccount)}` : ''}`;

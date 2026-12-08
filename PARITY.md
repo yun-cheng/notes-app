@@ -292,6 +292,7 @@ _Last checked 2026-12-03._
 | Several accounts signed in at once, switched from the account's picture; Add another account | ✅ | ✅ | ✅ | C |
 | Backup: Download backup, Restore from backup, Export as Markdown; Import Markdown files or a zip | ✅ | ✅ | ✅ | C |
 | AI apps: the connector address to add in Claude and other AI apps; default AI access for open vaults and per-vault overrides including unlocked non-encrypted private vaults (filterable when > 6); the apps connected, each to disconnect | ✅ (C) | ✅ (C) | ✅ (T) | T/C |
+| Help and feedback (2026-12-08): a feedback button at the edge of every screen (drags, can be turned off; `!` too) that takes a picture of the screen as it's pressed, only offered while a private space is unlocked; a problem or suggestion, with screenshots to mark up and details to read or leave out; kept to send later without a connection; what was sent, where it stands and the answers; a crashed page says so and can be reported | ❌ waiting for the web's to be final | ❌ the same | ❌ the same | T |
 | Reminders: the web's words; This device with Turn on reminders, Turn off and Send a test; Todos with a time; Todos with only a date | ✅ | ✅ | ✅ | C |
 | Storage: whether the browser has agreed to keep the notes | ➖ | ➖ | ➖ | C |
 | A new version is looked for every half hour and on coming back, and offered with Reload | ➖ the apps update as releases | ➖ | ➖ | C |

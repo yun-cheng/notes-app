@@ -1,0 +1,39 @@
+import { useEffect, useRef } from 'react';
+
+/**
+ * The report form opens over anything (a photo full screen, an open entry, a menu), each listening for keys of its own.
+ * While it's open the keys are its alone: Escape closes its top part, and typing turns no photos underneath. Listened
+ * for from the start, so it comes before whatever opened since.
+ */
+interface Open {
+  close: () => void;
+  onKey?: (e: KeyboardEvent) => void;
+}
+const open: Open[] = [];
+
+export function startReportKeys() {
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      const top = open.at(-1);
+      if (!top) return;
+      e.stopImmediatePropagation();
+      // Escape while composing (Chinese, Japanese) leaves the composing, not the form.
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault();
+        top.close();
+      } else top.onKey?.(e);
+    },
+    true,
+  );
+}
+
+export function useReportKeys(close: () => void, onKey?: (e: KeyboardEvent) => void) {
+  const latest = useRef<Open>({ close, onKey });
+  latest.current = { close, onKey };
+  useEffect(() => {
+    const entry: Open = { close: () => latest.current.close(), onKey: (e) => latest.current.onKey?.(e) };
+    open.push(entry);
+    return () => void open.splice(open.indexOf(entry), 1);
+  }, []);
+}

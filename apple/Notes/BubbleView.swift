@@ -496,6 +496,13 @@ private struct SenderHeaderView: View {
     }
 }
 
+extension View {
+    /// The bar down a quote's left side, as tall as its words: a shape beside them takes all the height there is.
+    func quoteBar() -> some View {
+        padding(.leading, 10).overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1.5).fill(Theme.accent).frame(width: 3) }
+    }
+}
+
 /// Quoted message header on a reply bubble; tapping scrolls to (or opens) the original entry.
 private struct ReplyQuoteView: View {
     @Environment(AppModel.self) private var model
@@ -508,14 +515,14 @@ private struct ReplyQuoteView: View {
         Button {
             model.jump(to: reply.id)
         } label: {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 1.5).fill(Theme.accent).frame(width: 2.5)
+            HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 1) {
                     if let who, !who.isEmpty {
                         Text(who).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
                     }
                     Text(snippet).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
                 }
+                .quoteBar()
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 6)

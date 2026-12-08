@@ -68,7 +68,6 @@ struct JournalBox: View {
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
             if let target = model.replyingTo {
                 HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.accent).frame(width: 3)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Replying to \(target.author?.name ?? "entry")")
                             .font(.system(size: 11, weight: .semibold))
@@ -79,6 +78,7 @@ struct JournalBox: View {
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
                     }
+                    .quoteBar()
                     Spacer(minLength: 0)
                     Button { model.replyingTo = nil } label: {
                         Image(systemName: "xmark")

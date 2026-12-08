@@ -45,7 +45,10 @@ final class Attachments {
     }
 
     private var loading: [String: Task<Data?, Never>] = [:]
-    private var uploading = false
+    private var uploading: Task<Void, Never>?
+    private var again = false
+    /// Those the server wouldn't take, and when to try each again. A new start of the app tries them all.
+    private var refused: [String: (seconds: Double, until: Date)] = [:]
     private let folder: URL = {
         let f = AppBuild.folder.appending(path: "attachments", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
@@ -547,28 +550,54 @@ final class Attachments {
         Task { await upload(model: model) }
     }
 
-    /// Sends what's waiting, one at a time, until the server has them all or can't take more now.
+    /// Sends what's waiting, as the web app's `upload`. Asked while it's sending, it goes over the list once more after,
+    /// for what was added meanwhile; every caller waits for the end.
     func upload(model: AppModel) async {
-        guard !uploading else { return }
-        uploading = true
-        defer { uploading = false }
+        again = true
+        let task = uploading ?? Task {
+            while again {
+                again = false
+                await uploadOnce(model)
+            }
+            uploading = nil
+        }
+        uploading = task
+        await task.value
+    }
+
+    /// One at a time, oldest first. One the server refuses or fails on stays, original and all, to be tried again, and
+    /// the rest go on; what would stop the rest too (offline, signed out, no Google Drive) ends it.
+    private func uploadOnce(_ model: AppModel) async {
         for item in pending where item.account == nil || item.account == model.accountId {
+            if let wait = refused[item.id], wait.until > .now { continue }
             let url = file(item.id)
             guard let data = await Task.detached(operation: { try? Data(contentsOf: url) }).value else {
                 pending.removeAll { $0.id == item.id }
                 continue
             }
-            let result = try? await model.api.upload(
-                item.id, data: data, mime: item.sealed ? "application/octet-stream" : item.mime, vaultId: item.vaultId, sealed: item.sealed,
-                fileName: item.fileName, width: item.width, height: item.height, duration: item.duration)
+            let result: ServerAPI.UploadResult
+            do {
+                result = try await model.api.upload(
+                    item.id, data: data, mime: item.sealed ? "application/octet-stream" : item.mime, vaultId: item.vaultId, sealed: item.sealed,
+                    fileName: item.fileName, width: item.width, height: item.height, duration: item.duration)
+            } catch APIError.status {
+                result = .rejected
+            } catch {
+                return
+            }
             switch result {
-            case .ok, .rejected:
+            case .ok:
+                refused[item.id] = nil
                 pending.removeAll { $0.id == item.id }
                 if item.dropAfterUpload == true { try? FileManager.default.removeItem(at: url) }
+            case .rejected:
+                // Its space may not be on the server yet. Half a minute, then twice as long each time, up to an hour: a
+                // photo that can't go up isn't sent every minute over a phone's connection.
+                let seconds = min((refused[item.id]?.seconds ?? 15) * 2, 3600)
+                refused[item.id] = (seconds, .now + seconds)
             case .needsDrive, .notConfigured:
                 // Kept here until Google Drive is connected; shown from this device meanwhile.
                 return
-            case nil: return
             }
         }
     }

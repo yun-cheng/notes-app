@@ -71,7 +71,13 @@ object Attachments {
     private lateinit var folder: File
     private lateinit var cache: File
     private val loading = mutableMapOf<String, CompletableDeferred<ByteArray?>>()
-    private var uploading = false
+    private var uploading: kotlinx.coroutines.Job? = null
+    private var again = false
+
+    private class Refused(val wait: Long, val until: Long)
+
+    /** Those the server wouldn't take, and when to try each again. A new start of the app tries them all. */
+    private val refused = mutableMapOf<String, Refused>()
 
     fun init(context: Context) {
         folder = File(context.filesDir, "attachments").apply { mkdirs() }
@@ -599,30 +605,57 @@ object Attachments {
         model.scope.launch { upload(model) }
     }
 
-    /** Sends what's waiting, one at a time, until the server has them all or can't take more now. */
+    /**
+     * Sends what's waiting, as the web app's `upload`. Asked while it's sending, it goes over the list once more after,
+     * for what was added meanwhile; every caller waits for the end.
+     */
     suspend fun upload(model: AppModel) {
-        if (uploading || model.account == null) return
-        uploading = true
-        try {
-            for (item in pending) {
-                if (item.account != null && item.account != model.accountId) continue
-                val f = file(item.id)
-                if (!f.exists()) { pending = pending.filter { it.id != item.id }; continue }
-                val data = withContext(Dispatchers.IO) { f.readBytes() }
-                val result = runCatching {
-                    model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
-                }.getOrNull()
-                when (result) {
-                    ServerApi.UploadResult.Ok, ServerApi.UploadResult.Rejected -> {
-                        pending = pending.filter { it.id != item.id }
-                        if (item.dropAfterUpload) f.delete()
-                    }
-                    // Kept here until Google Drive is connected; shown from this device meanwhile.
-                    else -> return
-                }
+        again = true
+        // Started only once it's noted, as it may run to its end at once.
+        val job = uploading?.takeIf { !it.isCompleted } ?: model.scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            while (again) {
+                again = false
+                uploadOnce(model)
             }
-        } finally {
-            uploading = false
+            uploading = null
+        }.also { uploading = it }
+        job.join()
+    }
+
+    /**
+     * One at a time, oldest first. One the server refuses or fails on stays, original and all, to be tried again, and the
+     * rest go on; what would stop the rest too (offline, signed out, no Google Drive) ends it.
+     */
+    private suspend fun uploadOnce(model: AppModel) {
+        for (item in pending) {
+            if (model.account == null) return
+            if (item.account != null && item.account != model.accountId) continue
+            if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) continue
+            val f = file(item.id)
+            if (!f.exists()) { pending = pending.filter { it.id != item.id }; continue }
+            val result = try {
+                val data = withContext(Dispatchers.IO) { f.readBytes() }
+                model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
+            } catch (_: dev.notesapp.core.ApiError.Status) {
+                ServerApi.UploadResult.Rejected
+            } catch (_: Exception) {
+                return
+            }
+            when (result) {
+                ServerApi.UploadResult.Ok -> {
+                    refused.remove(item.id)
+                    pending = pending.filter { it.id != item.id }
+                    if (item.dropAfterUpload) f.delete()
+                }
+                // Its space may not be on the server yet. Half a minute, then twice as long each time, up to an hour: a
+                // photo that can't go up isn't sent every minute over a phone's connection.
+                ServerApi.UploadResult.Rejected -> {
+                    val wait = minOf((refused[item.id]?.wait ?: 15_000) * 2, 3_600_000)
+                    refused[item.id] = Refused(wait, System.currentTimeMillis() + wait)
+                }
+                // Kept here until Google Drive is connected; shown from this device meanwhile.
+                ServerApi.UploadResult.NeedsDrive, ServerApi.UploadResult.NotConfigured -> return
+            }
         }
     }
 

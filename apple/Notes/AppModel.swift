@@ -1725,7 +1725,8 @@ extension AppModel {
     /// Once a minute while the app is open, with photos and files still waiting to go up.
     func syncPeriodically() async {
         while !Task.isCancelled {
-            await Attachments.shared.upload(model: self)
+            // Not waited for: a long upload doesn't hold up syncing.
+            Task { await Attachments.shared.upload(model: self) }
             await Drafts.shared.sync()
             await AttachmentKeeper.shared.sweep(model: self)
             await syncPhotoPlaces()

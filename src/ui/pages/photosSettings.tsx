@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { count } from '../../domain/plural';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { usePhotoState } from '../../state/CardsContext';
+import { useCards, usePhotoState } from '../../state/CardsContext';
 import { fileSize, type PhotoProblem } from '../../photos/service';
 import { disconnectDrive, fetchDriveStorage, startDriveConnect, type DriveStorage, type DriveStorageStatus } from '../../sync/http';
 import { Section } from '../components';
@@ -108,7 +108,8 @@ export function PhotosSection() {
   const toast = useToast();
   const navigate = useNavigate();
   const { search, pathname } = useLocation();
-  const { pending, problem } = usePhotoState();
+  const { pending, problem, noDrive } = usePhotoState();
+  const { vaults } = useCards();
   const [drive, setDrive] = useState<DriveStorageStatus | null>(null);
   const [offline, setOffline] = useState(false);
 
@@ -143,7 +144,9 @@ export function PhotosSection() {
   };
 
   const waiting = pending ? `${count(pending, 'photo or file is', 'photos and files are')} waiting to upload` : '';
-  const why = problem ? WHY[problem] : '.';
+  // Waiting only in spaces others own, whose Google Drive isn't this account's to connect.
+  const othersDrive = problem === 'needs_drive' && !noDrive.some((id) => (vaults.find((v) => v.id === id)?.role ?? 'owner') === 'owner');
+  const why = othersDrive ? " until the space's owner connects Google Drive." : problem ? WHY[problem] : '.';
 
   return (
     <Section title="Photos and files">

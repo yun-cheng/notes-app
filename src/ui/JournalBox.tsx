@@ -24,7 +24,6 @@ import { MediaSendSheet, type StagedMediaSendItem } from './MediaSendSheet';
 import { PlacePicker } from './PlacePicker';
 import { usePlaceName } from './placeNames';
 import { useCards, useToday } from '../state/CardsContext';
-import { useNavigate } from 'react-router';
 import { linkTitle } from '../domain/cardIndex';
 import { clipboardProps, titleResolver } from './editor/clipboardStyle';
 import { ClipboardChoices } from './editor/clipboardChoices';
@@ -38,6 +37,7 @@ import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuIte
 import { Icon } from './Icon';
 import { LockPanel } from './LockPanel';
 import { useToast } from './Toast';
+import { useKeptHere } from './useKeptHere';
 import { useUndo } from './useUndo';
 import { BOX_PASTE, type ForwardedPaste } from './useEntryShortcuts';
 import { journalDefaults, useSaveEntries } from './useSaveEntry';
@@ -103,7 +103,7 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
 export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFilter; replyTo?: NoteCard | TodoCard | null; onClearReply?: () => void }) {
   const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
   const today = useToday();
-  const navigate = useNavigate();
+  const keptHere = useKeptHere();
   useKeyboardLift();
   const toast = useToast();
   const { said } = useUndo();
@@ -322,15 +322,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         if (result.action) {
           said(missingPlace > 0 && isAndroidBrowser() ? `${label} · ${ANDROID_LOCATION_NOTE}` : label, result.action);
         }
-        void photos.upload().then(() => {
-          const { problem } = photos.getState();
-          const these = result.saved > 1 ? 'These stay' : 'This stays';
-          if (problem === 'needs_drive') {
-            toast(`${these} on this device until Google Drive is connected.`, { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
-          } else if (problem === 'not_configured') {
-            toast(`${these} on this device for now: storage isn't set up on the server yet.`);
-          }
-        });
+        void photos.upload().then(() => keptHere(result.saved > 1 ? 'These stay' : 'This stays', vault));
       }
     } finally {
       setSaving(false);

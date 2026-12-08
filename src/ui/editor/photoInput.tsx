@@ -1,6 +1,5 @@
 import { useRef, type RefObject } from 'react';
 import { isAudio, isVideo } from '../../domain/content';
-import { useNavigate } from 'react-router';
 import type { Editor as TiptapEditor } from '@tiptap/react';
 import type { EditorView } from '@tiptap/pm/view';
 import { NodeSelection } from '@tiptap/pm/state';
@@ -19,6 +18,7 @@ import { SyncOffline } from '../../sync/engine';
 import { fetchWebPicture } from '../../sync/http';
 import { clipboardPrefs } from '../clipboardPrefs';
 import { useToast } from '../Toast';
+import { useKeptHere } from '../useKeptHere';
 
 /** A picture pasted as an address: a `data:` one is read here, a web one fetched by the server. */
 async function pictureAt(src: string): Promise<Blob> {
@@ -50,7 +50,7 @@ export function usePhotoInput(
 ) {
   const { photos, vaults } = useCards();
   const toast = useToast();
-  const navigate = useNavigate();
+  const keptHere = useKeptHere();
   const picker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const photo = (picture: () => Promise<Blob>, motionVideo?: File): Adding => async () => {
@@ -97,8 +97,8 @@ export function usePhotoInput(
     }
     if (!added) return;
     // It shows here at once either way; said when it can't go on to the server, so other devices won't have it.
+    const vault = vaultId()!;
     await photos.upload();
-    const { problem } = photos.getState();
     const what =
       files === added
         ? ['file', 'files']
@@ -110,9 +110,7 @@ export function usePhotoInput(
               ? ['attachment', 'attachments']
               : ['photo', 'photos'];
     const these = added > 1 ? `These ${what[1]} stay` : `This ${what[0]} stays`;
-    if (problem === 'needs_drive') toast(`${these} on this device until Google Drive is connected.`, { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
-    else if (problem === 'not_configured') toast(`${these} on this device for now: storage isn't set up on the server yet.`);
-    else if (missingPlace > 0 && isAndroidBrowser()) toast(ANDROID_LOCATION_NOTE);
+    if (!keptHere(these, vault) && missingPlace > 0 && isAndroidBrowser()) toast(ANDROID_LOCATION_NOTE);
   };
   /** A sound, kept as it is, with its length and how loud it is along it, to play where it is. */
   const sound = (file: File, recorded?: Recording): Adding => async () => {

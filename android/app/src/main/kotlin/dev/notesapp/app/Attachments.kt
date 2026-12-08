@@ -624,12 +624,15 @@ object Attachments {
 
     /**
      * One at a time, oldest first. One the server refuses or fails on stays, original and all, to be tried again, and the
-     * rest go on; what would stop the rest too (offline, signed out, no Google Drive) ends it.
+     * rest go on. A space whose owner hasn't connected Google Drive holds up only its own; what would stop the rest too
+     * (offline, signed out) ends it.
      */
     private suspend fun uploadOnce(model: AppModel) {
+        val noDrive = mutableSetOf<String>()
         for (item in pending) {
             if (model.account == null) return
             if (item.account != null && item.account != model.accountId) continue
+            if (item.vaultId in noDrive) continue
             if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) continue
             val f = file(item.id)
             if (!f.exists()) { pending = pending.filter { it.id != item.id }; continue }
@@ -654,7 +657,8 @@ object Attachments {
                     refused[item.id] = Refused(wait, System.currentTimeMillis() + wait)
                 }
                 // Kept here until Google Drive is connected; shown from this device meanwhile.
-                ServerApi.UploadResult.NeedsDrive, ServerApi.UploadResult.NotConfigured -> return
+                ServerApi.UploadResult.NeedsDrive -> noDrive += item.vaultId
+                ServerApi.UploadResult.NotConfigured -> return
             }
         }
     }

@@ -8,8 +8,11 @@ function fixture(answers: (UploadResult | 'offline' | 'expired')[] = [], facts: 
   const store = new MemoryPhotoStore();
   const server = new Map<string, Blob>();
   const uploads: string[] = [];
+  /** Spaces whose owner has no Drive connected. */
+  const hold = new Set<string>();
   const transport: PhotoTransport = {
     upload: async (photo: PhotoRecord, sent) => {
+      if (hold.has(photo.vaultId)) return 'needs_drive';
       if (photo.file) sent?.(0.5);
       const answer = answers.shift() ?? 'ok';
       if (answer === 'offline') throw new SyncOffline('offline');
@@ -32,7 +35,7 @@ function fixture(answers: (UploadResult | 'offline' | 'expired')[] = [], facts: 
     if (!facts) throw new Error("Can't read it");
     return facts;
   }, keys);
-  return { store, server, uploads, photos };
+  return { store, server, uploads, hold, photos };
 }
 
 const image = () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' });
@@ -309,7 +312,7 @@ describe('PhotoService', () => {
     // The still first, so the video shows on other devices before it has all gone up.
     expect(uploads).toEqual(['photo-0001-poster', 'photo-0001']);
     expect(seen).toContainEqual({ id: 'photo-0001', done: 0.5 });
-    expect(photos.getState()).toEqual({ pending: 0, problem: null, sending: null });
+    expect(photos.getState()).toEqual({ pending: 0, problem: null, noDrive: [], sending: null });
     expect(await photos.playAddress('photo-0001')).toMatch(/^blob:/);
     expect(await photos.playAddress('from-elsewhere')).toBe('/api/attachments/from-elsewhere');
   });
@@ -328,7 +331,7 @@ describe('PhotoService', () => {
     await photos.upload();
     expect(uploads).toEqual(['photo-0001']);
     expect((await store.getPhoto(id))?.uploaded).toBe(1);
-    expect(photos.getState()).toEqual({ pending: 0, problem: null, sending: null });
+    expect(photos.getState()).toEqual({ pending: 0, problem: null, noDrive: [], sending: null });
   });
   it('keeps photos waiting while offline or without Drive, then uploads them', async () => {
     const { photos, uploads } = fixture(['offline', 'offline', 'needs_drive']);
@@ -341,7 +344,21 @@ describe('PhotoService', () => {
     expect(uploads).toEqual([]);
     await photos.upload();
     expect(uploads).toEqual(['photo-0001']);
-    expect(photos.getState()).toEqual({ pending: 0, problem: null, sending: null });
+    expect(photos.getState()).toEqual({ pending: 0, problem: null, noDrive: [], sending: null });
+  });
+  it("holds up only a space's own photos when its owner has no Drive connected", async () => {
+    const { photos, uploads, hold } = fixture();
+    hold.add('shared');
+    await photos.add(image(), 'shared');
+    await photos.add(image(), 'shared');
+    await photos.add(image(), 'mine');
+    await photos.upload();
+    expect(uploads).toEqual(['photo-0003']);
+    expect(photos.getState()).toMatchObject({ pending: 2, problem: 'needs_drive', noDrive: ['shared'] });
+    hold.clear();
+    await photos.upload();
+    expect(uploads).toEqual(['photo-0003', 'photo-0001', 'photo-0002']);
+    expect(photos.getState()).toMatchObject({ pending: 0, problem: null, noDrive: [] });
   });
   it('says when uploads wait for signing in again, not for a connection', async () => {
     const { photos } = fixture(['expired', 'expired']);

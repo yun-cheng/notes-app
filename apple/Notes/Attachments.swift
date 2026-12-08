@@ -566,9 +566,12 @@ final class Attachments {
     }
 
     /// One at a time, oldest first. One the server refuses or fails on stays, original and all, to be tried again, and
-    /// the rest go on; what would stop the rest too (offline, signed out, no Google Drive) ends it.
+    /// the rest go on. A space whose owner hasn't connected Google Drive holds up only its own; what would stop the
+    /// rest too (offline, signed out) ends it.
     private func uploadOnce(_ model: AppModel) async {
+        var noDrive: Set<String> = []
         for item in pending where item.account == nil || item.account == model.accountId {
+            if noDrive.contains(item.vaultId) { continue }
             if let wait = refused[item.id], wait.until > .now { continue }
             let url = file(item.id)
             guard let data = await Task.detached(operation: { try? Data(contentsOf: url) }).value else {
@@ -595,8 +598,10 @@ final class Attachments {
                 // photo that can't go up isn't sent every minute over a phone's connection.
                 let seconds = min((refused[item.id]?.seconds ?? 15) * 2, 3600)
                 refused[item.id] = (seconds, .now + seconds)
-            case .needsDrive, .notConfigured:
+            case .needsDrive:
                 // Kept here until Google Drive is connected; shown from this device meanwhile.
+                noDrive.insert(item.vaultId)
+            case .notConfigured:
                 return
             }
         }

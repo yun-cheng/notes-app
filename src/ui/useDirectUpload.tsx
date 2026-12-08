@@ -1,5 +1,4 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import type { JSONNode, MediaKind } from '../domain/types';
@@ -11,6 +10,7 @@ import { isVideoFile } from '../photos/video';
 import { useCards } from '../state/CardsContext';
 import { PUSH_LIMIT } from '../sync/protocol';
 import { useToast } from './Toast';
+import { useKeptHere } from './useKeptHere';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly } from './viewOnly';
@@ -52,7 +52,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
   const viewOnly = useViewOnly();
   const toast = useToast();
   const { said } = useUndo();
-  const navigate = useNavigate();
+  const keptHere = useKeptHere();
   const picker = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
@@ -145,12 +145,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
     said(missingPlace > 0 && isAndroidBrowser() ? `${label} · ${ANDROID_LOCATION_NOTE}` : label, action);
 
     await photos.upload();
-    const { problem } = photos.getState();
-    if (problem === 'needs_drive') {
-      toast('Kept on this device until Google Drive is connected.', { action: { label: 'Settings', run: () => void navigate('/settings/data') } });
-    } else if (problem === 'not_configured') {
-      toast("Kept on this device for now: storage isn't set up on the server yet.");
-    }
+    keptHere(saved > 1 ? 'These stay' : 'This stays', vault.id);
   };
 
   const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');

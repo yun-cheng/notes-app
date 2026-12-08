@@ -21,6 +21,8 @@ export interface PhotoState {
   pending: number;
   /** Why uploading is stuck, if it is. */
   problem: PhotoProblem;
+  /** The spaces with photos waiting because their owner's Google Drive isn't connected. */
+  noDrive: string[];
   /** A big one going up in pieces now, and how far along it is, from 0 to 1. */
   sending: { id: string; done: number } | null;
 }
@@ -109,7 +111,7 @@ export function fileProblem(file: File): string | null {
  * offline. A photo from another device is fetched once and then kept here.
  */
 export class PhotoService {
-  private state: PhotoState = { pending: 0, problem: null, sending: null };
+  private state: PhotoState = { pending: 0, problem: null, noDrive: [], sending: null };
   private listeners = new Set<() => void>();
   private running: Promise<void> | null = null;
   private again = false;
@@ -568,7 +570,10 @@ export class PhotoService {
     await this.store.deletePhoto(id);
   }
 
-  /** Uploads waiting photos, oldest first. Stops at the first problem that would stop the rest too. */
+  /**
+   * Uploads waiting photos, oldest first. Stops at the first problem that would stop the rest too. A space whose owner
+   * hasn't connected Google Drive holds up only its own.
+   */
   upload(): Promise<void> {
     if (this.running) {
       this.again = true;
@@ -587,7 +592,9 @@ export class PhotoService {
     const pending = await this.store.pendingPhotos();
     let problem: PhotoProblem = null;
     let left = pending.length;
+    const noDrive = new Set<string>();
     for (const photo of pending) {
+      if (noDrive.has(photo.vaultId)) continue;
       try {
         const result = await this.transport.upload(photo, (done) => this.publish({ sending: { id: photo.id, done } }));
         if (this.state.sending) this.publish({ sending: null });
@@ -602,6 +609,10 @@ export class PhotoService {
           problem = 'error';
           continue;
         }
+        if (result === 'needs_drive') {
+          noDrive.add(photo.vaultId);
+          continue;
+        }
         problem = result;
         break;
       } catch (err) {
@@ -611,7 +622,8 @@ export class PhotoService {
         console.error('Photo upload failed', err);
       }
     }
-    this.publish({ pending: left, problem: left ? problem : null });
+    if (noDrive.size && (!problem || problem === 'error')) problem = 'needs_drive';
+    this.publish({ pending: left, problem: left ? problem : null, noDrive: [...noDrive] });
   }
 
   /** Uploads now, when the connection returns, on return to the app, and every minute while some wait. */

@@ -141,7 +141,7 @@ final class Drafts {
     }
 
     /// A journal draft as the web keeps it, a document, from what's typed in the box.
-    static func doc(_ text: String) -> JSONValue? { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Doc.fromText(text) }
+    static func doc(_ text: String) -> JSONValue? { TodoLines.isBlank(text) ? nil : TodoLines.doc(text) }
 
     /// A journal draft's words, as the box shows them.
     static func text(_ doc: JSONValue) -> String { Doc.previewLines(doc).joined(separator: "\n") }

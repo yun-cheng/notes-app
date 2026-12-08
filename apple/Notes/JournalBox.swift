@@ -3,15 +3,14 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The box at the foot of the journal, as the web app's `JournalBox`: `[]` makes a todo, `#tag` files it, `#diary`
-/// sends it to the Diary vault, and `@fri @3pm @weekly` give a todo its date, time and repeat. Return saves on a
-/// computer, Shift-Return starts a new line; on a phone Return is a new line and the arrow saves. What's typed but not
-/// saved is kept as a draft, one for each view of the journal.
+/// The box at the foot of the journal, as the web app's `JournalBox`: `[]` makes a checkbox, a todo (`TodoLines`),
+/// `#tag` files it, `#diary` sends it to the Diary vault, and `@fri @3pm @weekly` give a todo its date, time and
+/// repeat. Return saves on a computer, Shift-Return starts a new line; on a phone Return is a new line and the arrow
+/// saves. What's typed but not saved is kept as a draft, one for each view of the journal.
 struct JournalBox: View {
     @Environment(AppModel.self) private var model
     let filter: StreamFilter
     @State private var text = ""
-    @State private var todos = false
     @State private var unlock: Vault?
     /// Photos and files added to the box, saved with what's typed.
     @State private var attached: [JSONValue] = []
@@ -42,6 +41,51 @@ struct JournalBox: View {
 
     /// The web's name for this view's draft, so the box's draft follows the account to its other devices.
     private var draftKey: String { filter.with { $0.sort = .written }.journalPath }
+
+    /// What the box starts with: a checkbox where the journal shows todos, as the web's.
+    private var start: String { filter.effectiveType == .todo ? TodoLines.box : "" }
+
+    #if os(macOS)
+    /// What's typing in the box: changes made through it keep the cursor and can be undone. (A `TextSelection`'s places
+    /// are in another copy of the text, and crash when used in this one.)
+    private var editor: NSTextView? {
+        guard focused else { return nil }
+        return NSApp.windows.lazy.compactMap { $0.firstResponder as? NSTextView }.first { $0.string == text }
+    }
+    #endif
+
+    /// Where the cursor is: on a phone, or with the cursor elsewhere, taken to be at the end.
+    private var cursor: String.Index {
+        #if os(macOS)
+        if let at = editor.flatMap({ Range($0.selectedRange(), in: text) }) { return at.upperBound }
+        #endif
+        return text.endIndex
+    }
+
+    /// Whether the cursor's line is a todo.
+    private var todo: Bool { TodoLines.isTodo(text, at: cursor) }
+
+    /// Puts the text in the box in place of what's there, with the same after the cursor as there was.
+    private func put(_ new: String) {
+        #if os(macOS)
+        if let editor {
+            let old = text as NSString, changed = new as NSString
+            let tail = old.length - NSMaxRange(editor.selectedRange())
+            editor.insertText(new, replacementRange: NSRange(location: 0, length: old.length))
+            editor.setSelectedRange(NSRange(location: max(0, changed.length - tail), length: 0))
+            return
+        }
+        #endif
+        text = new
+    }
+
+    private func toggleTodo() {
+        put(TodoLines.toggled(text, at: cursor))
+        focused = true
+        #if os(iOS)
+        model.focusBox += 1
+        #endif
+    }
 
     /// A draft bound for an encrypted vault stays on this device, in memory only.
     private var encrypted: Bool { model.vault(targetVault)?.isEncrypted == true }
@@ -122,10 +166,10 @@ struct JournalBox: View {
                     Spacer()
                 }
             }
-            let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty && location == nil
+            let empty = TodoLines.isBlank(text) && attached.isEmpty && location == nil
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
-                    Toggle(isOn: $todos) { Label("Todo", systemImage: "checkmark.circle") }
+                    Toggle(isOn: Binding(get: { todo }, set: { _ in toggleTodo() })) { Label("Todo", systemImage: "checkmark.circle") }
                     Button { pickingPhotos = true } label: { Label("Photo or video", systemImage: "photo") }
                     Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
                     Button { attachLocation() } label: { Label(location == nil ? "Current location" : "Update location", systemImage: "mappin.and.ellipse") }
@@ -134,15 +178,15 @@ struct JournalBox: View {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
                         .frame(width: 32, height: 32)
-                        .background(Circle().fill(todos ? Theme.accentSoft : .clear))
-                        .foregroundStyle(todos ? Theme.accent : Theme.muted)
+                        .background(Circle().fill(todo ? Theme.accentSoft : .clear))
+                        .foregroundStyle(todo ? Theme.accent : Theme.muted)
                         .contentShape(Circle())
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(todos ? "Add · writing todos" : "Add")
+                .help(todo ? "Add · writing todos" : "Add")
                 .accessibilityLabel("Add")
                 #if os(macOS)
                 TextField("", text: $text, axis: .vertical)
@@ -154,7 +198,7 @@ struct JournalBox: View {
                     .onPasteCommand(of: [.image, .fileURL]) { _ in pasteFromClipboard() }
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
-                            text += "\n"
+                            if let editor { editor.insertText("\n", replacementRange: editor.selectedRange()) } else { text += "\n" }
                             return .handled
                         }
                         send()
@@ -207,10 +251,15 @@ struct JournalBox: View {
         .frame(maxWidth: .infinity)
         .background(Theme.bg)
         .onAppear {
-            text = Drafts.shared.get("journal", draftKey).map(Drafts.text) ?? ""
-            todos = filter.effectiveType == .todo
+            text = Drafts.shared.get("journal", draftKey).map(Drafts.text) ?? start
         }
         .onChange(of: text) { old, new in
+            #if os(macOS)
+            if let carried = TodoLines.typed(from: old, to: new) {
+                put(carried)
+                return
+            }
+            #endif
             if let found = Doc.extractInsertedImageUrl(from: old, to: new) {
                 if ignoringImageUrl == found.url {
                     ignoringImageUrl = nil
@@ -224,7 +273,9 @@ struct JournalBox: View {
             if let offer = pastedBox, offer.textSnapshot != new {
                 pastedBox = nil
             }
-            if pastedBox == nil, let inserted = Self.insertedSlice(from: old, to: new), inserted.count >= 2 {
+            // A draft put back in the box wasn't pasted.
+            if pastedBox == nil, let inserted = Self.insertedSlice(from: old, to: new), inserted.count >= 2,
+               Drafts.shared.get("journal", draftKey).map(Drafts.text) != new {
                 let clip = PastedClip(text: inserted, rich: nil)
                 let style = PasteStyle.chosen
                 let styles = clip.distinct(from: style)
@@ -239,9 +290,19 @@ struct JournalBox: View {
         #endif
         .onChange(of: Drafts.shared.arrived["journal:\(draftKey)"]) {
             // From another device: taken in while the box here is empty.
-            if text.isEmpty, let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
+            if TodoLines.isBlank(text), let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
         }
         .onChange(of: model.focusBox) { focused = true }
+        #if os(macOS)
+        // A field taking the keyboard selects all it holds, so the first key would replace the draft or the checkbox.
+        .onChange(of: focused) { _, on in
+            guard on else { return }
+            Task {
+                let all = NSRange(location: 0, length: (text as NSString).length)
+                if let editor, all.length > 0, editor.selectedRange() == all { editor.setSelectedRange(NSRange(location: all.length, length: 0)) }
+            }
+        }
+        #endif
         .onChange(of: model.replyingTo?.id) { _, id in if id != nil { focused = true } }
         // Gone from the page while recording: thrown away, as on the web.
         .onDisappear { recording.finish(keep: false) }
@@ -287,8 +348,9 @@ struct JournalBox: View {
     /// What's typed after a / that starts the last line, while the box's menu of things to add is open.
     private var slashQuery: String? {
         let last = text.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? ""
-        guard last.hasPrefix("/"), !last.contains(" ") else { return nil }
-        return String(last.dropFirst())
+        let words = last.hasPrefix(TodoLines.box) ? String(last.dropFirst(TodoLines.box.count)) : last
+        guard words.hasPrefix("/"), !words.contains(" ") else { return nil }
+        return String(words.dropFirst())
     }
 
     /// Text pasted in the journal outside a text field, taken as if pasted here.
@@ -296,12 +358,12 @@ struct JournalBox: View {
         guard let pasted else { return }
         model.pastedToBox = nil
         if let url = Doc.standaloneImageUrl(pasted) {
-            let fallback = text.isEmpty ? pasted : text + "\n" + pasted
+            let fallback = TodoLines.isBlank(text) ? text + pasted : text + "\n" + pasted
             addImageUrl(url, fallback: fallback)
             focused = true
             return
         }
-        text = text.isEmpty ? pasted : text + "\n" + pasted
+        text = TodoLines.isBlank(text) ? text + pasted : text + "\n" + pasted
         focused = true
     }
 
@@ -377,12 +439,14 @@ struct JournalBox: View {
     /// Whether picking/pasting/dropping visual media should open the Telegram-style Send Media sheet
     /// instead of inserting inline into a longer note or todo.
     private var shortCaptionForSheet: String? {
-        guard !todos, attached.isEmpty else { return nil }
+        guard attached.isEmpty else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "" }
-        if trimmed.contains("#") || trimmed.contains("@") || trimmed.hasPrefix("[]") || trimmed.hasPrefix("[ ]") { return nil }
+        if trimmed.contains("#") || trimmed.contains("@") || Self.startsTodo(trimmed) { return nil }
         return Drafts.doc(trimmed).flatMap { MediaEntry.extractShortCaption($0) }
     }
+
+    private static func startsTodo(_ words: String) -> Bool { ["☐", "☑", "[]", "[ ]"].contains { words.hasPrefix($0) } }
 
     private func stageOrAttachVisual(data: Data, name: String, mime: String, isVideo: Bool, motionVideo: (data: Data, mime: String)? = nil) async {
         if !stagedMedia.isEmpty || shortCaptionForSheet != nil {
@@ -449,7 +513,7 @@ struct JournalBox: View {
             toastPrefix: "Sent"
         )
         if !ids.isEmpty {
-            text = ""
+            text = start
             pastedBox = nil
             Drafts.shared.set("journal", draftKey, nil)
             if location == loc { location = nil }
@@ -610,12 +674,14 @@ struct JournalBox: View {
         let pasteChoice = pastedBox?.textSnapshot == typed ? pastedBox : nil
         let added = Transcriber.shared.fill(attached)
         let loc = location
-        guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !added.isEmpty || loc != nil else { return }
+        guard !TodoLines.isBlank(typed) || !added.isEmpty || loc != nil else { return }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty checkbox: what's added with it is a todo.
+        let boxAlone = TodoLines.isBlank(typed) && Self.startsTodo(words)
         // Pure media fast path: a single attached file/voice/photo/video with empty or short caption creates a pure media entry.
-        if !todos, added.count == 1,
+        if added.count == 1,
            let kind = MediaEntry.detectPureMediaKind(["type": "doc", "content": .array(added)]),
-           !words.contains("#"), !words.contains("@"), !words.hasPrefix("[]"), !words.hasPrefix("[ ]"),
+           !words.contains("#"), !words.contains("@"), !Self.startsTodo(words),
            let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
             let target = model.replyingTo
             let reply = target.map { CardReply(id: $0.id, authorName: $0.author?.name, preview: String($0.displayTitle.prefix(120))) }
@@ -629,7 +695,7 @@ struct JournalBox: View {
                     toastPrefix: "Sent"
                 )
                 if !ids.isEmpty {
-                    if text == typed { text = ""; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
+                    if text == typed { text = start; pastedBox = nil; Drafts.shared.set("journal", draftKey, nil) }
                     if location == loc { location = nil }
                     if model.replyingTo?.id == target?.id { model.replyingTo = nil }
                     let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
@@ -640,7 +706,7 @@ struct JournalBox: View {
         }
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
-        var entries = if let pasteChoice, !todos {
+        var entries = if let pasteChoice {
             EntryParser.entries(from: {
                 switch pasteChoice.style {
                 case .plain: return PastedClip.plainDoc(typed)
@@ -651,7 +717,7 @@ struct JournalBox: View {
                 }
             }(), today: model.today)
         } else {
-            EntryParser.parseEntries(words.isEmpty && todos && !added.isEmpty ? "Photo" : typed, today: model.today, allTodos: todos)
+            EntryParser.parseEntries(boxAlone && !added.isEmpty ? "[] Photo" : TodoLines.marks(typed), today: model.today)
         }
         if !added.isEmpty {
             if let last = entries.indices.last {
@@ -662,7 +728,7 @@ struct JournalBox: View {
             }
         }
         if entries.isEmpty, let loc {
-            entries = [todos
+            entries = [boxAlone
                 ? Entry(kind: .todo, diary: false, title: loc.displayName, content: Doc.empty, tags: [], due: nil)
                 : Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)]
         }
@@ -672,7 +738,7 @@ struct JournalBox: View {
         Task {
             switch await model.save(entries, opts) {
             case .saved(let ids, _):
-                if text == typed { text = ""; pastedBox = nil }
+                if text == typed { text = start; pastedBox = nil }
                 if location == loc { location = nil }
                 if model.replyingTo?.id == target?.id { model.replyingTo = nil }
                 let sent = Set(added.compactMap { $0["attrs"]?["id"]?.stringValue })
@@ -994,7 +1060,7 @@ struct SlashMenu: View {
     }
 
     static let items: [Item] = [
-        Item(id: "todo", label: "Todo", icon: "checkmark.square", hint: "[]", words: "todo task checkbox", marker: "[] "),
+        Item(id: "todo", label: "Todo", icon: "checkmark.square", hint: "[]", words: "todo task checkbox", marker: TodoLines.box),
         Item(id: "bullets", label: "Bullet list", icon: "list.bullet", hint: "-", words: "bullet list", marker: "- "),
         Item(id: "numbers", label: "Numbered list", icon: "list.number", hint: "1.", words: "numbered ordered list", marker: "1. "),
         Item(id: "quote", label: "Quote", icon: "text.quote", hint: ">", words: "quote blockquote", marker: "> "),
@@ -1075,7 +1141,7 @@ private struct IOSBoxTextView: UIViewRepresentable {
     func updateUIView(_ view: PasteAwareTextView, context: Context) {
         context.coordinator.parent = self
         if view.text != text {
-            view.text = text
+            view.setTextKeepingTail(text)
             view.invalidateIntrinsicContentSize()
         }
         if context.coordinator.lastFocusTrigger != focusTrigger {
@@ -1104,7 +1170,12 @@ private struct IOSBoxTextView: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) { parent.onFocusChange(false) }
 
         func textViewDidChange(_ textView: UITextView) {
-            let value = textView.text ?? ""
+            var value = textView.text ?? ""
+            // Checkboxes are made here, before the next key comes: not while a word is being composed (Chinese, say).
+            if textView.markedTextRange == nil, let carried = TodoLines.typed(from: parent.text, to: value) {
+                textView.setTextKeepingTail(carried)
+                value = carried
+            }
             if parent.text != value { parent.text = value }
         }
 
@@ -1136,6 +1207,15 @@ private struct IOSBoxTextView: UIViewRepresentable {
             }
             return false
         }
+    }
+}
+
+private extension UITextView {
+    /// Replaces the text, with the same after the cursor as there was.
+    func setTextKeepingTail(_ new: String) {
+        let tail = (text as NSString).length - NSMaxRange(selectedRange)
+        text = new
+        selectedRange = NSRange(location: max(0, (new as NSString).length - tail), length: 0)
     }
 }
 

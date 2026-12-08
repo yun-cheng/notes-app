@@ -141,6 +141,7 @@ _Last checked 2026-12-03._
 | `#` suggests tags, with a new one offered | ✅ | ✅ | ✅ | T |
 | `@` suggests today, tomorrow, the next six weekdays, a typed time and repeats | ✅ | ✅ | ✅ | T |
 | `/` lists what can be added | ✅ | ✅ | ✅ | T |
+| `[] `, `[ ] `, `[x] ` or `TODO ` typed at the start of a line becomes a checkbox in the box; a new line starts the next one, or ends them on an empty one; Backspace takes it away; where the journal shows todos the box starts with one | ✅ (since 2026-12-08; before, `[]` stayed as typed until saved) | ✅ (since 2026-12-08) | ❌ `[]` stays as typed until saved | T |
 | Typed `- `, `1. `, `> `, `#` become lists, quotes and headings | ✅ | ✅ | ✅ | C |
 | A draft is kept per view and follows the account to its other devices | ✅ | ✅ | ✅ | C |
 | Pasting keeps formatting; a chip offers Markdown or plain instead | ✅ (since 2026-12-03: open entry and writing box honor Paste as and offer the other distinct styles via a chip; code blocks keep text as is) (C) | ✅ (since 2026-12-03: reads pasted formatting from the editor directly without triggering iOS's Allow Paste prompt) (C) | ✅ (since 2026-12-03: HTML formatting, Markdown and plain text in open entry and writing box, with post-paste style chip) (T/C) | T/C |

@@ -92,15 +92,14 @@ struct BubbleView: View {
         .padding(.trailing, pages.count > 1 ? 24 : 12)
         .padding(.top, 7)
         .padding(.bottom, 5)
-        .background(shape.fill(background))
-        .overlay(shape.stroke(strokeColor, lineWidth: picked || highlighted ? 2 : 1))
+        .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering))
         .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
         .overlay(alignment: .topTrailing) {
             #if os(macOS)
             if hovering { CopyCorner(card: card) }
             #endif
         }
-        .contentShape(shape)
+        .contentShape(BubbleLook.shape(mine: mine))
         // Where the bubble is, so a drag that starts on it doesn't pick with a box (`BoxPick`).
         .streamPlace(card.id, part: "bubble")
         #if os(macOS)
@@ -139,27 +138,40 @@ struct BubbleView: View {
         .accessibilityAction { model.openEntry = card.id }
         .accessibilityAction(named: card.isDone ? "Mark not done" : "Mark done") { if card.type == .todo, model.canEdit(card) { model.setDone(card, !card.isDone) } }
     }
+}
 
-    private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: 16,
-            bottomLeadingRadius: mine ? 16 : 4,
-            bottomTrailingRadius: mine ? 4 : 16,
-            topTrailingRadius: 16
-        )
+/// A bubble's shape, with its tail on its sender's side, and its colors: picked, its own color, yours or another's.
+struct BubbleLook: ViewModifier {
+    let color: CardColor?
+    let mine: Bool
+    let picked: Bool
+    let highlighted: Bool
+    let hovering: Bool
+    /// Photos fill it to its edges, so they're cut to its shape.
+    var clips = false
+
+    static func shape(mine: Bool) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: mine ? 16 : 4, bottomTrailingRadius: mine ? 4 : 16, topTrailingRadius: 16)
+    }
+
+    func body(content: Content) -> some View {
+        let shape = Self.shape(mine: mine)
+        Group {
+            if clips { content.background(shape.fill(background)).clipShape(shape) } else { content.background(shape.fill(background)) }
+        }
+        .overlay(shape.stroke(stroke, lineWidth: picked || highlighted ? 2 : 1))
     }
 
     private var background: Color {
         if picked { return Theme.accentSoft }
-        if let c = card.color { return Theme.tint(c).opacity(0.16) }
-        if mine { return Theme.accent.opacity(0.10) }
-        return Theme.surface
+        if let color { return Theme.tint(color).opacity(0.16) }
+        return mine ? Theme.accent.opacity(0.10) : Theme.surface
     }
 
-    private var strokeColor: Color {
+    private var stroke: Color {
         if picked || highlighted { return Theme.accent }
-        if let c = card.color { return Theme.tint(c).opacity(0.5) }
-        if mine { return hovering ? Theme.accent.opacity(0.55) : Theme.accent.opacity(0.28) }
+        if let color { return Theme.tint(color).opacity(0.5) }
+        if mine { return Theme.accent.opacity(hovering ? 0.55 : 0.28) }
         return hovering ? Theme.muted : Theme.line
     }
 }
@@ -180,29 +192,6 @@ struct MediaBubbleView: View {
     var stopPicking: () -> Void = {}
     @State private var unfolded = false
     @State private var hovering = false
-
-    private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: 16,
-            bottomLeadingRadius: mine ? 16 : 4,
-            bottomTrailingRadius: mine ? 4 : 16,
-            topTrailingRadius: 16
-        )
-    }
-
-    private var background: Color {
-        if picked { return Theme.accentSoft }
-        if let c = card.color { return Theme.tint(c).opacity(0.16) }
-        if mine { return Theme.accent.opacity(0.10) }
-        return Theme.surface
-    }
-
-    private var strokeColor: Color {
-        if picked || highlighted { return Theme.accent }
-        if let c = card.color { return Theme.tint(c).opacity(0.5) }
-        if mine { return hovering ? Theme.accent.opacity(0.55) : Theme.accent.opacity(0.28) }
-        return hovering ? Theme.muted : Theme.line
-    }
 
     var body: some View {
         let kind = MediaEntry.mediaKind(of: card) ?? "file"
@@ -264,9 +253,7 @@ struct MediaBubbleView: View {
             .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
         }
         .frame(maxWidth: 380, alignment: .leading)
-        .background(shape.fill(background))
-        .clipShape(shape)
-        .overlay(shape.stroke(strokeColor, lineWidth: picked || highlighted ? 2 : 1))
+        .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true))
         .streamPlace(card.id, part: "bubble")
         #if os(macOS)
         .onHover { hovering = $0 }
@@ -313,15 +300,6 @@ struct MediaBatchBubbleView: View {
 
     private static let maxCollage = 6
 
-    private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: 16,
-            bottomLeadingRadius: mine ? 16 : 4,
-            bottomTrailingRadius: mine ? 4 : 16,
-            topTrailingRadius: 16
-        )
-    }
-
     private struct TileEntry: Identifiable {
         let card: Card
         let media: Doc.Media
@@ -349,19 +327,6 @@ struct MediaBatchBubbleView: View {
             let visible = Array(entries.prefix(Self.maxCollage))
             let extra = max(0, entries.count - Self.maxCollage)
             let fold = BubbleFold(long: false, unfolded: $unfolded)
-
-            let bg: Color = {
-                if allPicked { return Theme.accentSoft }
-                if let c = lead.color { return Theme.tint(c).opacity(0.16) }
-                if mine { return Theme.accent.opacity(0.10) }
-                return Theme.surface
-            }()
-            let stroke: Color = {
-                if allPicked || highlighted { return Theme.accent }
-                if let c = lead.color { return Theme.tint(c).opacity(0.5) }
-                if mine { return hovering ? Theme.accent.opacity(0.55) : Theme.accent.opacity(0.28) }
-                return hovering ? Theme.muted : Theme.line
-            }()
 
             VStack(alignment: .leading, spacing: 0) {
                 let showSender = !mine && !grouped && lead.author != nil && lead.author?.id != model.accountId
@@ -399,9 +364,7 @@ struct MediaBatchBubbleView: View {
                 .padding(.horizontal, 12).padding(.top, firstCaption.isEmpty ? 4 : 6).padding(.bottom, 6)
             }
             .frame(maxWidth: 340, alignment: .leading)
-            .background(shape.fill(bg))
-            .clipShape(shape)
-            .overlay(shape.stroke(stroke, lineWidth: allPicked || highlighted ? 2 : 1))
+            .modifier(BubbleLook(color: lead.color, mine: mine, picked: allPicked, highlighted: highlighted, hovering: hovering, clips: true))
             #if os(macOS)
             .onHover { hovering = $0 }
             #endif

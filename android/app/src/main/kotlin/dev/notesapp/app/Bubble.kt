@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -122,6 +123,36 @@ import androidx.compose.foundation.layout.widthIn
 private val bubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp)
 private val mineBubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp)
 
+/** A bubble's shape, with its tail on its sender's side, and its colors: picked, its own color, yours or another's. */
+@Composable
+private fun Modifier.bubbleLook(card: Card, mine: Boolean, picked: Boolean, highlighted: Boolean): Modifier {
+    val tint = card.color?.let { Theme.tint(it) }
+    val shape = if (mine) mineBubbleShape else bubbleShape
+    val background = when {
+        picked -> Theme.accentSoft
+        tint != null -> tint.copy(alpha = 0.16f)
+        mine -> Theme.accent.copy(alpha = 0.10f)
+        else -> Theme.surface
+    }
+    val border = when {
+        picked || highlighted -> Theme.accent
+        tint != null -> tint.copy(alpha = 0.5f)
+        mine -> Theme.accent.copy(alpha = 0.28f)
+        else -> Theme.line
+    }
+    return clip(shape).background(background).border(if (picked || highlighted) 2.dp else 1.dp, border, shape)
+}
+
+/** A mouse's right button, as on the web on a computer. */
+private fun Modifier.onRightClick(key: Any, run: () -> Unit) = pointerInput(key) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent()
+            if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) run()
+        }
+    }
+}
+
 /**
  * One entry in the journal, as the web app's bubble: a note's title and text or a todo's checkbox and title, its tags
  * with a todo's dates on their right, and a bottom row of its reactions on the left and its badges, page, More or
@@ -152,36 +183,12 @@ fun BubbleView(
     val doc = pages[shown]
     val blank = remember(card.id, card.updatedAt, shown) { Doc.isBlank(doc) }
     val long = remember(card.id, card.updatedAt, shown) { Doc.previewLines(doc).size > 6 }
-    val tint = card.color?.let { Theme.tint(it) }
-    val shape = if (mine) mineBubbleShape else bubbleShape
-    val background = when {
-        picked -> Theme.accentSoft
-        tint != null -> tint.copy(alpha = 0.16f)
-        mine -> Theme.accent.copy(alpha = 0.10f)
-        else -> Theme.surface
-    }
-    val borderColor = when {
-        picked || highlighted -> Theme.accent
-        tint != null -> tint.copy(alpha = 0.5f)
-        mine -> Theme.accent.copy(alpha = 0.28f)
-        else -> Theme.line
-    }
     val paged = pages.size > 1
     Box(Modifier.widthIn(max = maxWidth)) {
         Column(
             Modifier
-                .clip(shape)
-                .background(background)
-                .border(if (picked || highlighted) 2.dp else 1.dp, borderColor, shape)
-                // A mouse's right button opens the menu, as on the web on a computer.
-                .pointerInput(card.id) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val e = awaitPointerEvent()
-                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press && e.buttons.isSecondaryPressed) menu = true
-                        }
-                    }
-                }
+                .bubbleLook(card, mine, picked, highlighted)
+                .onRightClick(card.id) { menu = true }
                 // A long press picks, as on the web on a phone; the menu's actions are in the open entry and the picking bar.
                 .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick)
                 .padding(start = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp, end = if (paged) 24.dp else 12.dp, top = 7.dp, bottom = 5.dp),
@@ -262,35 +269,12 @@ fun MediaBubbleView(
     val caption = remember(card.id, card.updatedAt) { dev.notesapp.core.MediaEntry.mediaCaption(card) }
     val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
     val files = remember(card.id, card.updatedAt) { Doc.files(card.content) }
-    val tint = card.color?.let { Theme.tint(it) }
-    val shape = if (mine) mineBubbleShape else bubbleShape
-    val background = when {
-        picked -> Theme.accentSoft
-        tint != null -> tint.copy(alpha = 0.16f)
-        mine -> Theme.accent.copy(alpha = 0.10f)
-        else -> Theme.surface
-    }
-    val borderColor = when {
-        picked || highlighted -> Theme.accent
-        tint != null -> tint.copy(alpha = 0.5f)
-        mine -> Theme.accent.copy(alpha = 0.28f)
-        else -> Theme.line
-    }
     val limit = minOf(maxWidth, 360.dp)
     Box(Modifier.widthIn(max = limit)) {
         Column(
             Modifier
-                .clip(shape)
-                .background(background)
-                .border(if (picked || highlighted) 2.dp else 1.dp, borderColor, shape)
-                .pointerInput(card.id) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val e = awaitPointerEvent()
-                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press && e.buttons.isSecondaryPressed) menu = true
-                        }
-                    }
-                },
+                .bubbleLook(card, mine, picked, highlighted)
+                .onRightClick(card.id) { menu = true },
         ) {
             val showSender = !mine && !grouped && card.author != null && card.author?.id != model.accountId
             if (showSender || card.replyTo != null) {
@@ -384,20 +368,6 @@ fun MediaBatchBubbleView(
     val extraCaptions = maxOf(0, captions.size - 1)
     val visible = entries.take(6)
     val extra = maxOf(0, entries.size - 6)
-    val tint = lead.color?.let { Theme.tint(it) }
-    val shape = if (mine) mineBubbleShape else bubbleShape
-    val background = when {
-        allPicked -> Theme.accentSoft
-        tint != null -> tint.copy(alpha = 0.16f)
-        mine -> Theme.accent.copy(alpha = 0.10f)
-        else -> Theme.surface
-    }
-    val borderColor = when {
-        allPicked || highlighted -> Theme.accent
-        tint != null -> tint.copy(alpha = 0.5f)
-        mine -> Theme.accent.copy(alpha = 0.28f)
-        else -> Theme.line
-    }
     val width = minOf(maxWidth, 340.dp)
 
     @Composable
@@ -426,17 +396,8 @@ fun MediaBatchBubbleView(
     Box(Modifier.width(width)) {
         Column(
             Modifier
-                .clip(shape)
-                .background(background)
-                .border(if (allPicked || highlighted) 2.dp else 1.dp, borderColor, shape)
-                .pointerInput(lead.id) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val e = awaitPointerEvent()
-                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press && e.buttons.isSecondaryPressed) menuCard = lead
-                        }
-                    }
-                },
+                .bubbleLook(lead, mine, allPicked, highlighted)
+                .onRightClick(lead.id) { menuCard = lead },
         ) {
             val showSender = !mine && !grouped && lead.author != null && lead.author?.id != model.accountId
             if (showSender || lead.replyTo != null) {

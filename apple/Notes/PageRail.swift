@@ -24,6 +24,15 @@ import SwiftUI
     var x: Double = 0
     /// Whether there's a rail: on a page more than half a screen longer than the screen, as the web's.
     var shown = false
+    #if os(macOS)
+    /// The scroll bar's thumb on a page that scrolls but has no rail (`PageBar`): where it is on its way down, and how
+    /// much of the page is on screen.
+    struct Bar: Equatable {
+        var at: Double
+        var part: Double
+    }
+    var bar: Bar?
+    #endif
     /// Where each item is in the content, by ID, as last drawn.
     @ObservationIgnored var rows: [String: CGRect] = [:]
     /// Until when the thumb stays put: while the page draws more above and scrolls back to where it was, it shows
@@ -35,6 +44,8 @@ import SwiftUI
     @ObservationIgnored private var geometry: Geometry?
     /// How tall the screen's view of the page is, as last measured.
     var height: CGFloat { geometry?.height ?? 0 }
+    /// How far the page scrolls.
+    var scrollable: CGFloat { max(0, geometry?.scrollable ?? 0) }
 
     /// The row the item at `index` of `ids` is in (items side by side share one), and the stretch of the page it
     /// covers: from its top to the next row's, or its own foot when that isn't known.
@@ -59,6 +70,10 @@ import SwiftUI
         geometry = g
         let show = n > 1 && g.scrollable > g.height / 2
         if show != shown { shown = show }
+        #if os(macOS)
+        let bar = show || g.scrollable < 1 ? nil : Bar(at: Double(min(1, max(0, g.offset / g.scrollable))), part: Double(g.height / (g.height + g.scrollable)))
+        if bar != self.bar { self.bar = bar }
+        #endif
         guard show else { return }
         if let heldUntil, Date() < heldUntil { return }
         let rows = rows ?? self.rows
@@ -213,32 +228,100 @@ extension View {
     func pageRail(keys: [String], ids: [String], name: @escaping (String) -> String, place: RailPlace, position: Binding<ScrollPosition>, proxy: ScrollViewProxy, keep: String) -> some View {
         modifier(KeepsPlace(key: keep, ids: ids, place: place, position: position, proxy: proxy))
         .overlay(alignment: .trailing) {
-            if place.shown {
-                RailView(keys: keys, name: name, place: place) { to, x in
-                    if let y = place.offset(for: x, ids: ids) {
-                        position.wrappedValue.scrollTo(y: y)
-                    } else if !ids.isEmpty {
-                        withAnimation(nil) { proxy.scrollTo(ids[min(ids.count - 1, Int(x))], anchor: UnitPoint(x: 0, y: to)) }
-                    }
+            PageRail(keys: keys, name: name, place: place) { to, x in
+                if let y = place.offset(for: x, ids: ids) {
+                    position.wrappedValue.scrollTo(y: y)
+                } else if !ids.isEmpty {
+                    withAnimation(nil) { proxy.scrollTo(ids[min(ids.count - 1, Int(x))], anchor: UnitPoint(x: 0, y: to)) }
                 }
-                .padding(.vertical, 8)
-                .zIndex(10)
+            } slide: { to in
+                position.wrappedValue.scrollTo(y: to * place.scrollable)
             }
+            .padding(.vertical, 8)
+            .zIndex(10)
         }
         .scrollPosition(position)
         #if os(macOS)
-        // Room for it, so nothing lies under its marks; on a phone only its handle shows, over the page, as the web's.
-        .contentMargins(.trailing, place.shown ? 28 : 0, for: .scrollContent)
+        // Room for it, so nothing lies under its marks, and kept without it: were the page wider then, a page of photos
+        // could be long enough for the rail only while it didn't show, and went back and forth without end. On a phone
+        // only its handle shows, over the page, as the web's.
+        .contentMargins(.trailing, 28, for: .scrollContent)
         #endif
         .onScrollGeometryChange(for: RailPlace.Geometry.self) { RailPlace.Geometry($0) } action: { _, g in
             place.update(g, ids: ids, count: ids.count)
         }
+        .railInsteadOfBar()
+    }
+
+    /// The rail, or `PageBar`, stands in for the system's scroll bar on a Mac. With a mouse, that bar takes room from the
+    /// page as it comes, which can change how long the page is and send the bar away again: a chat of one link did so
+    /// without end as the link's preview came, until macOS closed the app.
+    func railInsteadOfBar() -> some View {
         #if os(macOS)
-        // With a mouse the rail stands in for the scroll bar, as on the web.
-        .scrollIndicators(place.shown ? .never : .automatic)
+        scrollIndicators(.never)
+        #else
+        self
         #endif
     }
 }
+
+/// What goes down the right of a page: its rail when it's long (`RailPlace.shown`), or on a Mac a scroll bar when it
+/// scrolls without one.
+struct PageRail: View {
+    let keys: [String]
+    let name: (String) -> String
+    let place: RailPlace
+    let go: (Double, Double) -> Void
+    /// Goes part of the way down the page, 0 at its top and 1 at its foot, for the scroll bar.
+    let slide: (Double) -> Void
+
+    var body: some View {
+        if place.shown {
+            RailView(keys: keys, name: name, place: place, go: go)
+        } else {
+            #if os(macOS)
+            if let bar = place.bar { PageBar(bar: bar, go: slide) }
+            #endif
+        }
+    }
+}
+
+#if os(macOS)
+/// A scroll bar over a page's edge, taking no room from it: dragged by its thumb, or pressed to go there.
+private struct PageBar: View {
+    let bar: RailPlace.Bar
+    let go: (Double) -> Void
+    @State private var over = false
+    /// While it's dragged: where its thumb was when pressed, and where it's been dragged to, which the page follows.
+    @State private var from: Double?
+    @State private var drag: Double?
+
+    var body: some View {
+        GeometryReader { geo in
+            let length = min(geo.size.height, max(36, geo.size.height * bar.part))
+            let way = max(1, geo.size.height - length)
+            let top = (drag ?? bar.at) * way
+            Capsule().fill(Theme.muted.opacity(over || drag != nil ? 0.8 : 0.45))
+                .frame(width: 7, height: length)
+                .offset(y: top)
+                .frame(width: 14, height: geo.size.height, alignment: .top)
+                .contentShape(Rectangle())
+                .onHover { over = $0 }
+                .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                    if from == nil {
+                        let y = v.startLocation.y
+                        from = y >= top && y <= top + length ? bar.at : (y - length / 2) / way
+                    }
+                    let to = min(1, max(0, (from ?? 0) + v.translation.height / way))
+                    drag = to
+                    go(to)
+                }.onEnded { _ in from = nil; drag = nil })
+        }
+        .frame(width: 14)
+        .accessibilityHidden(true)
+    }
+}
+#endif
 
 /// A rail down the right of a long page, as a photo library has, as the web's `ScrollRail`: the years down it (or the
 /// months, or the groups), each item an equal share of it or spaced by nearness (`RailYears`), a thumb at where the

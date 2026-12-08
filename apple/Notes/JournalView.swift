@@ -329,6 +329,8 @@ struct JournalView: View {
                             if let at = boxPointer { dragBox(to: at, ids: visible.map(\.card.id)) }
                         }
                         #endif
+                        // The stream as a whole, for the scroll bar to go part of the way down it.
+                        .id(StreamPlaces.space)
                     }
                     .defaultScrollAnchor(chat ? .bottom : .top)
                     // Made again once there's something in it: a list laid out empty, before the cards are read, keeps
@@ -353,18 +355,18 @@ struct JournalView: View {
                     .onTapGesture { clickEmpty() }
                     #endif
                     .overlay(alignment: .trailing) {
-                        if railPlace.shown {
-                            RailView(keys: all.map(\.day), name: { DayBadge.label($0, sort: filter.sort, model: model) }, place: railPlace) { to, x in
-                                railGo(to, index: min(all.count - 1, Int(x)), all: all, visible: visible, proxy: proxy)
-                            }
-                            .padding(.vertical, 8)
-                            #if os(iOS)
-                            // Clear of where the button back to the newest entries comes and goes, kept always so the
-                            // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
-                            .padding(.bottom, 52)
-                            #endif
-                            .zIndex(10)
+                        PageRail(keys: all.map(\.day), name: { DayBadge.label($0, sort: filter.sort, model: model) }, place: railPlace) { to, x in
+                            railGo(to, index: min(all.count - 1, Int(x)), all: all, visible: visible, proxy: proxy)
+                        } slide: { to in
+                            withAnimation(nil) { proxy.scrollTo(StreamPlaces.space, anchor: UnitPoint(x: 0, y: to)) }
                         }
+                        .padding(.vertical, 8)
+                        #if os(iOS)
+                        // Clear of where the button back to the newest entries comes and goes, kept always so the
+                        // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
+                        .padding(.bottom, 52)
+                        #endif
+                        .zIndex(10)
                     }
                     // Where the page is: on a Mac by the entry at its reading line, as the web's; elsewhere by how far
                     // it's scrolled.
@@ -384,10 +386,7 @@ struct JournalView: View {
                         let g = RailPlace.Geometry(context.geometry)
                         KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
                     }
-                    #if os(macOS)
-                    // With a mouse the rail stands in for the scroll bar, as on the web.
-                    .scrollIndicators(railPlace.shown ? .never : .automatic)
-                    #endif
+                    .railInsteadOfBar()
                     // A round button back to the newest entries, as the web's `ScrollJump`: once the list is more than
                     // 400 points from the end it opens at (the foot in a chat, the top otherwise), just above the box.
                     .onScrollGeometryChange(for: Bool.self) { g in

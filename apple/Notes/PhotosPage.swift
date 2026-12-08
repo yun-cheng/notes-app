@@ -179,6 +179,9 @@ final class PhotoShelf {
         var stacks: Bool
         var unstacked: Set<String>
         var topPicks: [String: String]
+        /// Where photos were taken, and whether the towns are read, for trips.
+        var places: [String: KnownPhotoPlace]
+        var towns: Bool
     }
 
     struct Day {
@@ -222,13 +225,17 @@ final class PhotoShelf {
         let now = (content: contentVersion, shapes: shapes.version, width: width)
         if let was = laidFor, was == now { return laid }
         laidFor = now
-        laid = PhotoLayout.layout(content.days.map { $0.slots.map { slot in
+        laid = Self.lay(content.days, told: content.told, width)
+        return laid
+    }
+
+    static func lay(_ days: [Day], told: [String: Double], _ width: CGFloat) -> Laid {
+        PhotoLayout.layout(days.map { $0.slots.map { slot in
             let m = slot.top.media
-            if let r = shapes.ratios[m.id] ?? content.told[m.id] { return r }
+            if let r = PhotoShapes.shared.ratios[m.id] ?? told[m.id] { return r }
             if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
             return 1
         } }, PhotoLayout.options(width))
-        return laid
     }
 
     private static func isVideo(_ item: Item) -> Bool { if case .video = item.media { true } else { false } }
@@ -290,6 +297,10 @@ final class PhotoShelf {
                 dayOf: { dayOf[$0.id] ?? "" },
                 isVideo: isVideo,
                 isFavorite: { facts[$0.id]?.favorite == true }
+            ) + PhotoMemories.buildTrips(
+                items: out.all, today: key.today, shotAt: { PhotoInfo.shotAt(facts: facts[$0.id], card: $0.card) },
+                placeOf: { model.place(ofPhoto: $0.id, facts: facts[$0.id]) }, isVideo: isVideo, isFavorite: { facts[$0.id]?.favorite == true },
+                idOf: \.id, gazetteer: PlaceNames.shared.towns
             )
         }
         for d in out.days.indices {
@@ -331,8 +342,6 @@ struct PhotosPage: View {
     /// The stretch of the page near what's in view, in the scrolled content's points: only photos in it are drawn,
     /// as the web's, since thousands at once each load and decode their picture. It moves in steps of half a screen.
     @State private var near: ClosedRange<CGFloat> = 0...2000
-    /// Where the photos' canvas starts in the scrolled content, under the count line.
-    @State private var canvasTop: CGFloat = 0
     @State private var shelf = PhotoShelf()
     @State private var query = ""
     @State private var searching = false
@@ -366,7 +375,8 @@ struct PhotosPage: View {
         let shown = shelf.content(PhotoShelf.Key(
             index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
-            semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks
+            semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
+            places: model.photoPlaces, towns: PlaceNames.shared.ready != nil
         ), model: model)
         let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
@@ -418,59 +428,14 @@ struct PhotosPage: View {
                         }
                         Text(shown.count)
                             .font(.subheadline).foregroundStyle(Theme.muted)
-                        GeometryReader { geo in
-                            let laid = shelf.layout(geo.size.width)
-                            ZStack(alignment: .topLeading) {
-                                ForEach(Array(shown.days.enumerated()), id: \.element.day) { d, sday in
-                                    let head = laid.heads[d]
-                                    let boxes = laid.tiles[d]
-                                    let foot = boxes.reduce(head.y + head.h) { max($0, $1.y + $1.h) }
-                                    if canvasTop + foot >= near.lowerBound && canvasTop + head.y <= near.upperBound {
-                                        dayHead(sday).frame(width: max(head.w, 120), height: head.h, alignment: .bottomLeading).offset(x: head.x, y: head.y)
-                                        ForEach(Array(sday.slots.enumerated()), id: \.element.id) { i, slot in
-                                            let box = boxes[i]
-                                            if canvasTop + box.y + box.h >= near.lowerBound && canvasTop + box.y <= near.upperBound {
-                                                tile(slot.top, facts: shown.facts[slot.top.id], stackSlot: slot.items.count > 1 ? slot : nil)
-                                                    .frame(width: box.w, height: box.h)
-                                                    .offset(x: box.x, y: box.y)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            .preference(key: HeightKey.self, value: laid.height)
-                            // Where each photo is, for the rail: laid out here, so known without drawing it.
-                            .onGeometryChange(for: [CGFloat].self) { g in
-                                // Again when the photos are laid out anew, though the frame stays.
-                                let f = g.frame(in: .named(RailPlace.space))
-                                return [f.minX, f.minY, laid.height, CGFloat(shown.railIds.count)]
-                            } action: { place in
-                                let frame = CGPoint(x: place[0], y: place[1])
-                                canvasTop = place[1]
-                                var rows: [String: CGRect] = [:]
-                                for (d, sday) in shown.days.enumerated() where d < laid.tiles.count {
-                                    for (i, slot) in sday.slots.enumerated() where i < laid.tiles[d].count {
-                                        let b = laid.tiles[d][i]
-                                        rows[slot.id] = CGRect(x: frame.x + b.x, y: frame.y + b.y, width: b.w, height: b.h)
-                                    }
-                                }
-                                rail.rows = rows
-                            }
+                        PhotoCanvas(days: shown.days, layout: shelf.layout, rail: rail, railIds: shown.railIds, near: near, head: dayHead) { slot in
+                            tile(slot.top, facts: shown.facts[slot.top.id], stackSlot: slot.items.count > 1 ? slot : nil)
                         }
-                        .modifier(FitHeight())
                     }
                     .padding(16)
                     .coordinateSpace(.named(RailPlace.space))
                 }
-                .onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { g in
-                    let screen = max(1, g.containerSize.height)
-                    let step = max(200, screen / 2)
-                    let from = ((g.contentOffset.y - screen * 1.5) / step).rounded(.down) * step
-                    let to = ((g.contentOffset.y + screen * 2.5) / step).rounded(.up) * step
-                    return from...to
-                } action: { _, range in
-                    near = range
-                }
+                .onScrollGeometryChange(for: ClosedRange<CGFloat>.self, of: PhotoCanvasRange.of) { _, range in near = range }
                 // Each photo by the day it was taken, as the web's.
                 .pageRail(keys: shown.railKeys, ids: shown.railIds,
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) photos")
@@ -687,7 +652,7 @@ struct PhotosPage: View {
                             LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .center, endPoint: .bottom)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(mem.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                                Text(mem.subtitle).font(.caption2).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                                Text(mem.subtitle).font(.caption2).foregroundStyle(.white.opacity(0.85)).lineLimit(2).multilineTextAlignment(.leading)
                             }
                             .padding(10)
                         }
@@ -722,13 +687,7 @@ struct PhotosPage: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                if isFav {
-                    Image(systemName: "star.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.yellow)
-                        .shadow(color: .black.opacity(0.6), radius: 2)
-                        .padding(6)
-                }
+                if isFav { FavoriteMark() }
             }
             .overlay { if picked.contains(item.id) { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.accent, lineWidth: 3) } }
             .contentShape(Rectangle())
@@ -769,6 +728,79 @@ struct PhotosPage: View {
             if let url = await Attachments.shared.fileURL(item.id, name: name, model: model) { urls.append(url) }
         }
         sharing = urls
+    }
+}
+
+/// Days of photos laid out in rows that fill the width (`PhotoLayout`), for the Photos page and the Map's photos. Only
+/// those near what's in view are drawn. The scrolled content it's in is `RailPlace.space`.
+struct PhotoCanvas<Head: View, Tile: View>: View {
+    let days: [PhotoShelf.Day]
+    let layout: (CGFloat) -> PhotoShelf.Laid
+    let rail: RailPlace
+    let railIds: [String]
+    let near: ClosedRange<CGFloat>
+    @ViewBuilder let head: (PhotoShelf.Day) -> Head
+    @ViewBuilder let tile: (PhotoStackSlot<PhotosPage.Item>) -> Tile
+    /// Where it starts in the scrolled content.
+    @State private var top: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let laid = layout(geo.size.width)
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(days.enumerated()), id: \.element.day) { d, day in
+                    let place = laid.heads[d]
+                    let boxes = laid.tiles[d]
+                    let foot = boxes.reduce(place.y + place.h) { max($0, $1.y + $1.h) }
+                    if top + foot >= near.lowerBound && top + place.y <= near.upperBound {
+                        head(day).frame(width: max(place.w, 120), height: place.h, alignment: .bottomLeading).offset(x: place.x, y: place.y)
+                        ForEach(Array(day.slots.enumerated()), id: \.element.id) { i, slot in
+                            let box = boxes[i]
+                            if top + box.y + box.h >= near.lowerBound && top + box.y <= near.upperBound {
+                                tile(slot).frame(width: box.w, height: box.h).offset(x: box.x, y: box.y)
+                            }
+                        }
+                    }
+                }
+            }
+            .preference(key: HeightKey.self, value: laid.height)
+            // Where each photo is, for the rail: laid out here, so known without drawing it.
+            .onGeometryChange(for: [CGFloat].self) { g in
+                // Again when the photos are laid out anew, though the frame stays.
+                let f = g.frame(in: .named(RailPlace.space))
+                return [f.minX, f.minY, laid.height, CGFloat(railIds.count)]
+            } action: { at in
+                top = at[1]
+                var rows: [String: CGRect] = [:]
+                for (d, day) in days.enumerated() where d < laid.tiles.count {
+                    for (i, slot) in day.slots.enumerated() where i < laid.tiles[d].count {
+                        let b = laid.tiles[d][i]
+                        rows[slot.id] = CGRect(x: at[0] + b.x, y: at[1] + b.y, width: b.w, height: b.h)
+                    }
+                }
+                rail.rows = rows
+            }
+        }
+        .modifier(FitHeight())
+    }
+}
+
+/// The stretch of a scrolled page whose photos are drawn: a screen and a half either side of what's in view, moving in
+/// steps of half a screen.
+enum PhotoCanvasRange {
+    static func of(_ g: ScrollGeometry) -> ClosedRange<CGFloat> {
+        let screen = max(1, g.containerSize.height)
+        let step = max(200, screen / 2)
+        let from = ((g.contentOffset.y - screen * 1.5) / step).rounded(.down) * step
+        let to = ((g.contentOffset.y + screen * 2.5) / step).rounded(.up) * step
+        return from...to
+    }
+}
+
+/// The star on a favorite's tile.
+struct FavoriteMark: View {
+    var body: some View {
+        Image(systemName: "star.fill").font(.caption.weight(.semibold)).foregroundStyle(.yellow).shadow(color: .black.opacity(0.6), radius: 2).padding(6)
     }
 }
 

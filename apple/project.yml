@@ -20,7 +20,11 @@ targets:
   Notes:
     type: application
     supportedDestinations: [iOS, macOS]
-    sources: [Notes]
+    sources:
+      - Notes
+      # The world's towns, to name places on the device: the web's own list.
+      - path: ../public/places/cities.tsv
+        buildPhase: resources
     dependencies:
       - package: NotesKit
     settings:

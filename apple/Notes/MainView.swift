@@ -279,11 +279,11 @@ struct PageView: View {
     @Environment(\.phoneHeader) private var phoneHeader
     let page: Page
 
-    /// Whether a page shows the eye, as the web's: where something can be changed, so not Settings, Vaults, Photos,
+    /// Whether a page shows the eye, as the web's: where something can be changed, so not Settings, Vaults, the Map, Photos,
     /// Links or Files.
     static func hasEye(_ page: Page) -> Bool {
         switch page {
-        case .settings, .vaults, .spaceSettings, .photos, .links, .files: false
+        case .settings, .vaults, .spaceSettings, .map, .photos, .links, .files: false
         default: true
         }
     }
@@ -307,6 +307,7 @@ struct PageView: View {
         case .history(let filter): HistoryPage(initialFilter: filter).id(filter)
         case .calendar(let filter): CalendarPage(initialFilter: filter).id(filter)
         case .timeline(let filter): TimelinePage(initialFilter: filter).id(filter)
+        case .map(let filter): MapPage(initialFilter: filter).id(filter)
         case .photos(let filter): PhotosPage(initialFilter: filter).id(filter)
         case .links(let filter): LinksPage(initialFilter: filter).id(filter)
         case .files(let filter): FilesPage(initialFilter: filter).id(filter)

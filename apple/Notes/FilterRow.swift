@@ -3,10 +3,10 @@ import SwiftUI
 
 /// Which page hosts a `FilterRow`, controlling which chips appear and how the Tag chip scopes its tags.
 enum FilterRowMode {
-    case journal, archive, trash, history, dated, photos, links, files
+    case journal, archive, trash, history, dated, map, photos, links, files
 
     var isDated: Bool { self == .dated }
-    var isLibrary: Bool { self == .photos || self == .links || self == .files }
+    var isLibrary: Bool { self == .map || self == .photos || self == .links || self == .files }
     var offerTemplates: Bool { self != .archive && self != .trash && !isDated && !isLibrary }
 }
 
@@ -19,12 +19,14 @@ struct FilterPickItem: Identifiable {
     let headingId: String?
     let headingTitle: String?
     let topRank: Int?
+    /// Said at its right: how many there are.
+    let hint: String?
     let checked: Bool
     let onPick: () -> Void
 
     init(
         id: String, label: String, icon: String? = nil, tint: Color? = nil,
-        headingId: String? = nil, headingTitle: String? = nil, topRank: Int? = nil,
+        headingId: String? = nil, headingTitle: String? = nil, topRank: Int? = nil, hint: String? = nil,
         checked: Bool, onPick: @escaping () -> Void
     ) {
         self.id = id
@@ -34,6 +36,7 @@ struct FilterPickItem: Identifiable {
         self.headingId = headingId
         self.headingTitle = headingTitle
         self.topRank = topRank
+        self.hint = hint
         self.checked = checked
         self.onPick = onPick
     }
@@ -52,6 +55,8 @@ struct FilterRow<Lead: View, End: View>: View {
     /// Whether `lead` currently has a filter active (so `Clear all` shows and runs `onClear`).
     var leadOn = false
     var onClear: (() -> Void)? = nil
+    /// On the Map, the entries in view of it under a filter: only their tags are offered.
+    var inView: ((StreamFilter) -> Set<String>)? = nil
     @ViewBuilder var lead: () -> Lead
     @ViewBuilder var end: () -> End
 
@@ -256,13 +261,14 @@ struct FilterRow<Lead: View, End: View>: View {
         let byPhotoDay = mode == .photos
         var restFilter = model.scoped(filter)
         restFilter.tagId = nil
-        if byPhotoDay { restFilter.when = nil }
+        if byPhotoDay || mode == .map { restFilter.when = nil }
         let range = byPhotoDay ? filter.when.map { Stream.whenRange($0, today: model.today) } : nil
         let rest = Stream.matcher(restFilter, today: model.today, sharedInto: model.sharedInto)
+        let inView = inView?(model.scoped(filter).with { $0.tagId = nil })
         let source = mode == .trash ? model.index.trash : model.index.live
         var uses: [String: Int] = [:]
         for c in source {
-            guard c.isEntry, rest(c, nil) else { continue }
+            guard c.isEntry, inView?.contains(c.id) ?? true, rest(c, nil) else { continue }
             if mode != .history && mode != .trash {
                 if c.archived != filter.archived || c.template != filter.template { continue }
                 if mode == .dated && (c.type != .todo || c.due == nil) { continue }
@@ -603,6 +609,7 @@ private struct PickMenuContent: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 8)
+                if let hint = item.hint { Text(hint).font(.caption).monospacedDigit().foregroundStyle(Theme.muted) }
                 if item.checked {
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.semibold))
@@ -1157,7 +1164,7 @@ struct SortOrColumnsMenu: View {
     }
 }
 
-/// Layout switcher at the filter row's right: List, Board, Calendar, Timeline, then under What they hold: Photos, Links, Files.
+/// Layout switcher at the filter row's right: List, Board, Calendar, Timeline, Map, then under What they hold: Photos, Links, Files.
 struct LayoutMenu: View {
     @Environment(AppModel.self) private var model
     let current: SpaceLayout
@@ -1198,6 +1205,8 @@ struct LayoutMenu: View {
         case .timeline:
             let dated = StreamFilter(status: (filter.status == .today || filter.status == .upcoming) ? nil : filter.status, tagId: filter.tagId, vaultId: filter.vaultId, across: false)
             model.page = .timeline(dated)
+        case .map:
+            model.page = .map(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
         case .photos:
             model.page = .photos(StreamFilter(when: filter.when, tagId: filter.tagId, vaultId: filter.vaultId, across: false))
         case .links:

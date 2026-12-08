@@ -305,6 +305,15 @@ private struct SettingsAppearancePage: View {
                 Text("Stack similar photos groups rapid shots within 20 seconds into one Top-pick tile. Search inside photos is off unless you turn it on. Photos you add are then read by AI on the app's server (Cloudflare), for the things, scenes and text in them, so search finds them, and what you search photos for goes there too. Never for spaces that are encrypted or locked by a PIN, nor what you search for while one is open and searched too.")
             }
             Section {
+                Picker("Map style", selection: $prefs.mapLook) {
+                    ForEach(MapLook.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            } header: {
+                Text("Map")
+            } footer: {
+                Text("How maps look on this device: the Map, and where you pick a place. Places are named on this device, from GeoNames.")
+            }
+            Section {
                 Picker("Link previews", selection: $linkStyle) {
                     Text("Cards").tag("card")
                     Text("One line").tag("compact")

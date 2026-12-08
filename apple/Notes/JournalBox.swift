@@ -25,6 +25,8 @@ struct JournalBox: View {
     @State private var recording = VoiceRecording()
     @State private var ignoringImageUrl: String?
     @State private var location: CardLocation?
+    /// Picking where it's written on a map, instead of where the device is.
+    @State private var placing = false
     @State private var locating = false
     /// A recent paste in the writing box whose formatting/Markdown can be switched before saving.
     @State private var pastedBox: BoxPaste?
@@ -96,7 +98,12 @@ struct JournalBox: View {
                 HStack {
                     HStack(spacing: 4) {
                         Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
-                        Text(locating ? "Getting location…" : (location?.displayName ?? "")).font(.system(size: 12)).lineLimit(1)
+                        Button { placing = true } label: {
+                            Text(locating ? "Getting location…" : location.map { PlaceNames.shared.name($0) } ?? "").font(.system(size: 12)).lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(locating)
+                        .help("Change where it's written")
                         if location != nil && !locating {
                             Button { location = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
                                 .buttonStyle(.plain)
@@ -122,6 +129,7 @@ struct JournalBox: View {
                     Button { pickingPhotos = true } label: { Label("Photo or video", systemImage: "photo") }
                     Button { importing = true } label: { Label("Attach a file", systemImage: "paperclip") }
                     Button { attachLocation() } label: { Label(location == nil ? "Current location" : "Update location", systemImage: "mappin.and.ellipse") }
+                    Button { placing = true } label: { Label("Choose on map", systemImage: "map") }
                 } label: {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
@@ -249,6 +257,9 @@ struct JournalBox: View {
         .dropDestination(for: URL.self) { urls, _ in
             addFiles(urls)
             return !urls.isEmpty
+        }
+        .sheet(isPresented: $placing) {
+            PlacePicker(initial: location?.place) { location = $0.map { CardLocation(lat: $0.lat, lng: $0.lng) } }
         }
         .photosPicker(isPresented: $pickingPhotos, selection: $picking, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in

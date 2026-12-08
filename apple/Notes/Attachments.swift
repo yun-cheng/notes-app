@@ -764,6 +764,8 @@ struct PhotoMenu: View {
     @Environment(AppModel.self) private var model
     let id: String
     let card: Card
+    /// Whether it says where it was taken: not under its entry's own menu, which does.
+    var places = true
 
     var body: some View {
         let liveCard = model.card(card.id) ?? card
@@ -792,6 +794,7 @@ struct PhotoMenu: View {
         }
         Button("Open entry") { model.openEntry = liveCard.id }
         Button("Show in journal") { model.page = .journal(StreamFilter(vaultId: liveCard.vaultId)); model.lastSaved = liveCard.id }
+        if places, let place = model.place(ofPhoto: id, facts: facts) { LocationItems(place: place, cardId: liveCard.id, photoId: id) }
         if MediaEntry.isPureMedia(liveCard) && model.canManage(liveCard) {
             Divider()
             Button("Move to Trash", role: .destructive) { model.trash([liveCard.id]) }
@@ -1373,6 +1376,7 @@ struct PhotoInfoPanel: View {
 
     @State private var captionDraft = ""
     @State private var editingDate = false
+    @State private var placing = false
     @State private var dateDraft = ""
     @State private var timeDraft = ""
     @State private var zoneDraft = ""
@@ -1521,27 +1525,39 @@ struct PhotoInfoPanel: View {
                     }
                 }
 
-                // Location (private photo_places)
-                if let known = model.photoPlaces[media.id] {
+                // Where it was taken: this account's own record, or what its uploader shares.
+                let known = model.photoPlaces[media.id]
+                let place = model.place(ofPhoto: media.id, facts: liveFacts)
+                let canPlace = canEdit && known?.mine ?? true
+                if place != nil || canPlace {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("Location").font(.caption.weight(.semibold)).foregroundStyle(sub)
                             Spacer()
-                            if known.mine {
-                                Button("Remove") { model.removePhotoPlace(photoId: media.id) }
-                                    .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(sub)
+                            if canPlace {
+                                Button(place == nil ? "Add" : "Edit") { placing = true }
+                                    .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
                             }
                         }
-                        infoRow(icon: "mappin.and.ellipse", title: known.place.coordsLabel, detail: known.mine ? "Only visible to you unless shared in space settings" : "Shared by uploader")
-                        if let mapURL = known.place.googleMapsURL {
-                            Link(destination: mapURL) {
-                                Label("Open in Google Maps", systemImage: "map")
-                                    .font(.footnote.weight(.medium))
-                                    .frame(maxWidth: .infinity)
+                        if let place {
+                            let town = PlaceNames.shared.name(place)
+                            let who = known.map { $0.mine ? "Only visible to you unless shared in space settings" : "Shared by uploader" }
+                            infoRow(icon: "mappin.and.ellipse", title: town ?? place.coordsLabel, detail: [town == nil ? nil : place.coordsLabel, who].compactMap { $0 }.joined(separator: "\n"))
+                            HStack {
+                                Button { model.showOnMap(place, cardId: liveCard.id, photoId: media.id) } label: { Text("Show on map").frame(maxWidth: .infinity) }
+                                if let url = place.googleMapsURL {
+                                    Link(destination: url) { Text("Google Maps").frame(maxWidth: .infinity) }.help("Open in Google Maps").accessibilityLabel("Open in Google Maps")
+                                }
                             }
+                            .font(.footnote.weight(.medium))
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                        } else {
+                            infoRow(icon: "mappin.and.ellipse", title: "No location", detail: "")
                         }
+                    }
+                    .sheet(isPresented: $placing) {
+                        PlacePicker(isVideo ? "shot" : "taken", initial: place) { model.savePlace(ofPhoto: media.id, in: liveCard, $0) }
                     }
                 }
 

@@ -264,7 +264,7 @@ struct MediaBubbleView: View {
                 EntryMenu(card: card, revealHidden: {})
                 if let m = media.first {
                     Divider()
-                    PhotoMenu(id: m.id, card: card)
+                    PhotoMenu(id: m.id, card: card, places: false)
                 }
             }
         }
@@ -273,7 +273,7 @@ struct MediaBubbleView: View {
             EntryMenu(card: card, revealHidden: {})
             if let m = media.first {
                 Divider()
-                PhotoMenu(id: m.id, card: card)
+                PhotoMenu(id: m.id, card: card, places: false)
             }
         }
         #endif
@@ -455,7 +455,7 @@ struct MediaBatchBubbleView: View {
             .contextMenu {
                 EntryMenu(card: entry.card, revealHidden: {})
                 Divider()
-                PhotoMenu(id: entry.media.id, card: entry.card)
+                PhotoMenu(id: entry.media.id, card: entry.card, places: false)
             }
     }
 }
@@ -1042,7 +1042,6 @@ struct AddToStackRow: View {
 /// as the web's `bubble__tags`.
 struct BubbleTags: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openURL) private var openURL
     let card: Card
     /// In the entry's sheet, the dates show in its bar instead.
     var dates = true
@@ -1050,25 +1049,8 @@ struct BubbleTags: View {
     var body: some View {
         let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
         let dated = dates && card.type == .todo && (card.due != nil || card.start != nil)
-        let loc = card.location
-        if !tags.isEmpty || dated || loc != nil {
+        if !tags.isEmpty || dated {
             FlowLayout(spacing: 6) {
-                if let loc {
-                    Button {
-                        if let url = loc.mapsURL { openURL(url) }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "mappin.and.ellipse").font(.system(size: 10))
-                            Text(loc.displayName).lineLimit(1)
-                        }
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(Theme.sunken))
-                        .foregroundStyle(Theme.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open in Maps")
-                }
                 // As on the web, a tag on a bubble is only a label: pressing it does what pressing the bubble does.
                 ForEach(tags) { tag in TagChip(tag: tag) }
                 if dated {
@@ -1199,11 +1181,32 @@ struct BubbleMeta: View {
             if card.type != .todo || (card.due == nil && card.start == nil), card.waiting && !card.isDone { WaitingMark() }
             VaultLabel(card: card)
             if model.unsynced.contains(card.id) { SyncMark() }
+            if let loc = card.location { BubblePlace(cardId: card.id, location: loc) }
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
         }
         .font(.system(size: 11))
         .foregroundStyle(Theme.muted)
         .frame(minHeight: 20)
+    }
+}
+
+/// Where an entry was written, as a pin beside its time that opens the Map there, as the web's; its name comes as it's
+/// pointed at.
+struct BubblePlace: View {
+    @Environment(AppModel.self) private var model
+    let cardId: String
+    let location: CardLocation
+    @State private var pointed = false
+
+    var body: some View {
+        let name = pointed ? PlaceNames.shared.name(location) : location.displayName
+        Button { model.showOnMap(location.place, cardId: cardId) } label: {
+            Image(systemName: "mappin.and.ellipse").font(.system(size: 11)).padding(.horizontal, 3).padding(.vertical, 2).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { if $0 { pointed = true } }
+        .help("Written at \(name). Show on map")
+        .accessibilityLabel("Written at \(name): show on map")
     }
 }
 

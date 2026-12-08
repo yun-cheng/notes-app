@@ -141,9 +141,7 @@ struct EntrySheet: View {
                     if page == 0 { BubbleLinks(card: card) }
                     SheetTags(card: card, edit: edit)
                     if let loc = card.location {
-                        SheetLocationChip(loc: loc, canEdit: edit) {
-                            model.update(card.id) { $0.location = nil }
-                        }
+                        SheetLocationChip(card: card, loc: loc, canEdit: edit)
                     }
                     FlowLayout(spacing: 6) { Reactions(card: card, large: true) }
                     if card.isStack && page == 0 { StackList(stack: card) }
@@ -451,17 +449,7 @@ struct SheetBar: View {
             if !showTitle {
                 Button { titled = true } label: { Text("T").font(.system(size: 15, weight: .semibold)).frame(minWidth: 34, minHeight: 32) }.help("Add title")
             }
-            icon("mappin.and.ellipse", card.location == nil ? "Add current location" : "Update location", on: card.location != nil) {
-                let id = card.id
-                Task {
-                    do {
-                        let loc = try await LocationFetcher.shared.fetch()
-                        model.update(id) { $0.location = loc }
-                    } catch {
-                        model.say(error.localizedDescription)
-                    }
-                }
-            }
+            icon("mappin.and.ellipse", card.location == nil ? "Add location" : "Location", on: card.location != nil) { model.panel = .place(card.id) }
             StyleMenu(card: card)
         }
         if model.canWrite(card) && !model.viewOnly {
@@ -608,6 +596,18 @@ struct EntryPanelView: View {
     let panel: EntryPanel
 
     var body: some View {
+        // Its own bar and buttons, as it's saved or not.
+        if case .place(let id) = panel {
+            PlacePicker(initial: model.card(id)?.location?.place) { place in
+                model.update(id) { $0.location = place.map { CardLocation(lat: $0.lat, lng: $0.lng) } }
+                model.say(place == nil ? "Location removed" : "Location saved", undoable: true)
+            }
+        } else {
+            framed
+        }
+    }
+
+    private var framed: some View {
         NavigationStack {
             Group {
                 switch panel {
@@ -616,6 +616,7 @@ struct EntryPanelView: View {
                 case .vaults(let id): VaultPicker(id: id)
                 case .share(let id): SharePanel(id: id)
                 case .history(let id): EntryHistory(id: id)
+                case .place: EmptyView()
                 }
             }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -797,35 +798,38 @@ struct VaultPicker: View {
     }
 }
 
-/// Clickable location chip in an open entry, opening Apple Maps, with × to clear when editable.
+/// Where an open entry was written: pressed to change it where this account may, with a way to see it on the Map and
+/// an × to take it off.
 private struct SheetLocationChip: View {
-    @Environment(\.openURL) private var openURL
+    @Environment(AppModel.self) private var model
+    let card: Card
     let loc: CardLocation
     let canEdit: Bool
-    let remove: () -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                if let url = loc.mapsURL { openURL(url) }
-            } label: {
+        HStack(spacing: 8) {
+            Button { if canEdit { model.panel = .place(card.id) } else { show() } } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
-                    Text(loc.displayName).font(.system(size: 13)).lineLimit(1)
+                    Text(PlaceNames.shared.name(loc)).font(.system(size: 13)).lineLimit(1)
                 }
             }
-            .buttonStyle(.plain)
-            .help("Open in Maps")
+            .help(canEdit ? "Change where it was written" : "Show on map")
             if canEdit {
-                Button(action: remove) {
+                Button(action: show) { Image(systemName: "map").font(.system(size: 12)).foregroundStyle(Theme.muted) }
+                    .help("Show on map")
+                    .accessibilityLabel("Show on map")
+                Button { model.update(card.id) { $0.location = nil } } label: {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted)
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("Remove location")
             }
         }
+        .buttonStyle(.plain)
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 10).padding(.vertical, 4)
         .background(Capsule().fill(Theme.sunken))
     }
+
+    private func show() { model.showOnMap(loc.place, cardId: card.id) }
 }

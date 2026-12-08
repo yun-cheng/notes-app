@@ -119,6 +119,10 @@ final class DisplayPrefs {
     var photoSearch: Bool {
         didSet { UserDefaults.standard.set(photoSearch, forKey: "photoScan") }
     }
+    /// How maps look.
+    var mapLook: MapLook {
+        didSet { UserDefaults.standard.set(mapLook.rawValue, forKey: "mapLook") }
+    }
     /// Stack keys the user explicitly unstacked.
     var unstackedPhotoStacks: Set<String> {
         didSet { UserDefaults.standard.set(Array(unstackedPhotoStacks), forKey: "unstackedPhotoStacks") }
@@ -144,6 +148,7 @@ final class DisplayPrefs {
         photoStacks = d.object(forKey: "photoStacks") == nil ? true : d.bool(forKey: "photoStacks")
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
         photoSearch = d.bool(forKey: "photoScan")
+        mapLook = d.string(forKey: "mapLook").flatMap(MapLook.init) ?? .auto
         unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
         photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
     }

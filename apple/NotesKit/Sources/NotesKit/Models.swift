@@ -80,6 +80,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             ("list", "List"),
             ("photos", "Photos"),
             ("files", "Files"),
+            ("map", "Map"),
             ("board", "Board"),
             ("calendar", "Calendar"),
             ("timeline", "Timeline"),

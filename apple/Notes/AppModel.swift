@@ -206,6 +206,8 @@ final class AppModel {
     private(set) var visionProgress = VisionScanProgress()
     /// When a recognized label chip is tapped in Photo Details, PhotosPage consumes this to open search for that label.
     var pendingPhotosQuery: String? = nil
+    /// Where Show on map goes: the Map takes it as it opens, or while it's open.
+    var mapFocus: MapFocus?
 
     private struct PendingPhotoPlace: Codable, Hashable {
         var photoId: String
@@ -1230,7 +1232,7 @@ struct Toast: Equatable, Identifiable {
 
 /// How a space or list is laid out, matching the web's `LayoutMenu`.
 enum SpaceLayout: String, CaseIterable, Hashable {
-    case list, board, calendar, timeline, photos, links, files
+    case list, board, calendar, timeline, map, photos, links, files
 
     var label: String {
         switch self {
@@ -1238,6 +1240,7 @@ enum SpaceLayout: String, CaseIterable, Hashable {
         case .board: "Board"
         case .calendar: "Calendar"
         case .timeline: "Timeline"
+        case .map: "Map"
         case .photos: "Photos"
         case .links: "Links"
         case .files: "Files"
@@ -1250,6 +1253,7 @@ enum SpaceLayout: String, CaseIterable, Hashable {
         case .board: "rectangle.split.3x1"
         case .calendar: "calendar"
         case .timeline: "align.horizontal.left"
+        case .map: "map"
         case .photos: "photo"
         case .links: "link"
         case .files: "doc"
@@ -1271,6 +1275,7 @@ enum Page: Hashable {
     case history(StreamFilter = StreamFilter(across: true))
     case calendar(StreamFilter = StreamFilter(type: .todo, across: true))
     case timeline(StreamFilter = StreamFilter(type: .todo, across: true))
+    case map(StreamFilter = StreamFilter(across: true))
     case photos(StreamFilter = StreamFilter(across: true))
     case links(StreamFilter = StreamFilter(across: true))
     case files(StreamFilter = StreamFilter(across: true))
@@ -1299,11 +1304,12 @@ enum Page: Hashable {
             if let id = f.tagId { return "tag:\(id)" }
             if let when = f.when { return "when:\(when)" }
             return "journal"
-        case .calendar(let f), .timeline(let f), .photos(let f), .links(let f), .files(let f):
+        case .calendar(let f), .timeline(let f), .map(let f), .photos(let f), .links(let f), .files(let f):
             if let id = f.vaultId, !f.across { return "space:\(id)" }
             switch self {
             case .calendar: return "calendar"
             case .timeline: return "timeline"
+            case .map: return "map"
             case .photos: return "photos"
             case .links: return "links"
             default: return "files"
@@ -1337,6 +1343,7 @@ enum Page: Hashable {
         .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history()),
         .init(key: "calendar", title: "Calendar", icon: "calendar", page: .calendar()),
         .init(key: "timeline", title: "Timeline", icon: "align.horizontal.left", page: .timeline()),
+        .init(key: "map", title: "Map", icon: "map", page: .map()),
         .init(key: "photos", title: "Photos", icon: "photo", page: .photos()),
         .init(key: "links", title: "Links", icon: "link", page: .links()),
         .init(key: "files", title: "Files", icon: "doc", page: .files()),
@@ -1355,6 +1362,7 @@ enum Page: Hashable {
         case "board": return .journal(StreamFilter(vaultId: vault.id, board: Board.state))
         case "calendar": return .calendar(StreamFilter(type: .todo, vaultId: vault.id, across: false))
         case "timeline": return .timeline(StreamFilter(type: .todo, vaultId: vault.id, across: false))
+        case "map": return .map(StreamFilter(vaultId: vault.id, across: false))
         case "photos": return .photos(StreamFilter(vaultId: vault.id, across: false))
         case "links": return .links(StreamFilter(vaultId: vault.id, across: false))
         case "files": return .files(StreamFilter(vaultId: vault.id, across: false))

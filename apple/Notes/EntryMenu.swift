@@ -59,6 +59,7 @@ struct EntryMenu: View {
             if edit {
                 Button { model.panel = .tags(card.id) } label: { Label("Tags…", systemImage: "tag") }
                 if card.type == .todo { Button { model.panel = .due(card.id) } label: { Label("Due date…", systemImage: "calendar") } }
+                Button { model.panel = .place(card.id) } label: { Label(card.location == nil ? "Add location…" : "Location…", systemImage: "mappin.and.ellipse") }
                 Button {
                     let id = card.id
                     let to: CardType = card.type == .todo ? .note : .todo
@@ -94,6 +95,7 @@ struct EntryMenu: View {
                 Toggle(isOn: Binding(get: { card.viewOnly }, set: { on in model.update(card.id) { $0.viewOnly = on } })) { Label("View only", systemImage: "eye") }
             }
         }
+        if let at = model.place(of: card) { LocationItems(place: at.place, cardId: card.id, photoId: at.photoId) }
         Section {
             if model.canManage(card) { Button { model.panel = .vaults(card.id) } label: { Label("Spaces…", systemImage: "tray.2") } }
             let currentStack = model.index.stackOf[card.id]
@@ -195,6 +197,7 @@ enum EntryPanel: Identifiable, Hashable {
     case vaults(String)
     case share(String)
     case history(String)
+    case place(String)
 
     var id: String {
         switch self {
@@ -203,6 +206,7 @@ enum EntryPanel: Identifiable, Hashable {
         case .vaults(let i): "vaults:\(i)"
         case .share(let i): "share:\(i)"
         case .history(let i): "history:\(i)"
+        case .place(let i): "place:\(i)"
         }
     }
 }

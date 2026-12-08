@@ -8,6 +8,7 @@ import NotesKit
 final class LocationFetcher: NSObject, CLLocationManagerDelegate {
     static let shared = LocationFetcher()
     private let manager = CLLocationManager()
+    private var naming = true
     private var continuation: CheckedContinuation<CardLocation, Error>?
 
     enum FetchError: LocalizedError {
@@ -30,10 +31,12 @@ final class LocationFetcher: NSObject, CLLocationManagerDelegate {
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
     }
 
-    func fetch() async throws -> CardLocation {
+    /// `named` asks Apple what the place is called too; a map only needs where it is.
+    func fetch(named: Bool = true) async throws -> CardLocation {
         guard continuation == nil else { throw FetchError.busy }
         let status = manager.authorizationStatus
         if status == .denied || status == .restricted { throw FetchError.denied }
+        naming = named
         return try await withCheckedThrowingContinuation { cont in
             self.continuation = cont
             if status == .notDetermined {
@@ -67,7 +70,7 @@ final class LocationFetcher: NSObject, CLLocationManagerDelegate {
             continuation = nil
             let lat = (loc.coordinate.latitude * 1_000_000).rounded() / 1_000_000
             let lng = (loc.coordinate.longitude * 1_000_000).rounded() / 1_000_000
-            let label = await Self.reverseLabel(loc)
+            let label = naming ? await Self.reverseLabel(loc) : nil
             cont.resume(returning: CardLocation(lat: lat, lng: lng, label: label))
         }
     }

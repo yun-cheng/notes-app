@@ -106,6 +106,9 @@ function centroidOf(vectors: Float32Array[]): Float32Array | null {
   return out;
 }
 
+/** Faces' descriptors, each decoded once: a scan looks at all of them again for every photo. */
+const decoded = new WeakMap<DetectedFace, Float32Array | null>();
+
 /**
  * Assigns newly detected faces to existing People clusters (or creates new clusters) while recording scanned photo IDs.
  * Enforces that two distinct faces in the same photo never collapse onto the same person.
@@ -131,7 +134,8 @@ export function assignFacesToPeople(
   const personVecs = new Map<string, Float32Array[]>();
   const photoPeople = new Map<string, Set<string>>();
   for (const f of keptFaces) {
-    const v = decodeDescriptor(f.descriptor);
+    let v = decoded.get(f);
+    if (v === undefined) decoded.set(f, (v = decodeDescriptor(f.descriptor)));
     if (v) {
       const list = personVecs.get(f.personId);
       if (list) list.push(v);

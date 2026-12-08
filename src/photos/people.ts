@@ -20,6 +20,8 @@ export interface PeopleProgress {
 }
 
 const CACHE = 'photoPeople';
+/** While scanning, how often what was found is kept: each time writes all of it. */
+const SAVE_MS = 5000;
 const IDLE: PeopleProgress = { running: false, loadingModel: false, done: 0, total: 0, error: null };
 
 /** Generates a clean SVG avatar data URL for seeded demo people (since demo photos are minimal illustrations). */
@@ -150,8 +152,10 @@ export class PhotoPeopleStore {
     return run;
   }
 
-  private spaceOf(photoId: string, faces: readonly DetectedFace[]): string | undefined {
-    return this.scannedIn[photoId] ?? faces.find((f) => f.photoId === photoId)?.vaultId;
+  /** Which space each photo scanned is in, as far as is known. */
+  private spacesOf(faces: readonly DetectedFace[]): (photoId: string) => string | undefined {
+    const spaces = new Map(faces.map((f) => [f.photoId, f.vaultId]));
+    return (id) => this.scannedIn[id] ?? spaces.get(id);
   }
 
   /** Brings in what's kept of spaces opened since, and lets go of those locked. */
@@ -165,7 +169,8 @@ export class PhotoPeopleStore {
       const faces = data.faces.filter((f) => f.vaultId !== id);
       const left = new Set(faces.map((f) => f.personId));
       const gone = new Set(data.faces.filter((f) => f.vaultId === id && !left.has(f.personId)).map((f) => f.personId));
-      data = { scanned: data.scanned.filter((p) => this.spaceOf(p, data.faces) !== id), faces, people: data.people.filter((p) => !gone.has(p.id)) };
+      const spaceOf = this.spacesOf(data.faces);
+      data = { scanned: data.scanned.filter((p) => spaceOf(p) !== id), faces, people: data.people.filter((p) => !gone.has(p.id)) };
       for (const [p, v] of Object.entries(this.scannedIn)) if (v === id) delete this.scannedIn[p];
     }
     for (const [id, bundle] of Object.entries(this.bundles)) {
@@ -195,7 +200,8 @@ export class PhotoPeopleStore {
         if (!vaultId || !sealer?.isEncrypted(vaultId)) return open;
         return parts.get(vaultId) ?? parts.set(vaultId, { scanned: [], faces: [], people: [] }).get(vaultId)!;
       };
-      for (const p of data.scanned) partOf(this.spaceOf(p, data.faces)).scanned.push(p);
+      const spaceOf = this.spacesOf(data.faces);
+      for (const p of data.scanned) partOf(spaceOf(p)).scanned.push(p);
       for (const f of data.faces) partOf(f.vaultId).faces.push(f);
       for (const part of [open, ...parts.values()]) {
         const here = new Set(part.faces.map((f) => f.personId));
@@ -269,7 +275,7 @@ export class PhotoPeopleStore {
   }
 
   /**
-   * Scans unscanned photos (including in unlocked encrypted spaces!) on-device, persisting every few photos so
+   * Scans unscanned photos (including in unlocked encrypted spaces!) on-device, persisting every few seconds so
    * closing the tab resumes cleanly from where it left off.
    */
   async scanPhotos(
@@ -289,6 +295,7 @@ export class PhotoPeopleStore {
     await this.meta.set(`${CACHE}:init`, true).catch(() => undefined);
     this.setProgress({ running: true, loadingModel: true, done: 0, total: todo.length, error: null });
     let done = 0;
+    let saved = this.now();
     let error: string | null = null;
 
     try {
@@ -317,13 +324,18 @@ export class PhotoPeopleStore {
         }));
         // The space locked while it was looked at: nothing of it is kept.
         if (this.sealer?.isEncrypted(item.vaultId) && !this.sealer.isOpen(item.vaultId)) continue;
-        if (this.sealer?.isEncrypted(item.vaultId)) this.scannedIn[item.id] = item.vaultId;
+        if (this.sealer?.isEncrypted(item.vaultId)) {
+          this.scannedIn[item.id] = item.vaultId;
+          // Let go of if it locks before it's kept; one with something kept already is opened by `matchKeys`.
+          if (!this.bundles[item.vaultId]) this.opened.add(item.vaultId);
+        }
         const next = assignFacesToPeople(this.data, detected, [item.id], this.now(), () => `person-${this.newId()}`);
         this.data = next;
         done++;
         this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
-        if (done % 3 === 0 || detected.length > 0) {
+        if (this.now() - saved >= SAVE_MS) {
           await this.save();
+          saved = this.now();
         }
       }
       await this.save();

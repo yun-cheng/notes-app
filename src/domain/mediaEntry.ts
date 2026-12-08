@@ -1,4 +1,4 @@
-import { cardPages, fileAttachments, isAudio, isVideo, mediaItems, plainText, storedPages, type FileInfo, type Media } from './content';
+import { cardPages, fileAttachments, isAudio, isVideo, mediaItems, storedPages, type FileInfo, type Media } from './content';
 import type { Entry } from './entry';
 import type { StreamItem } from './stream';
 import type { Card, JSONNode, MediaKind, NoteCard, TodoCard } from './types';
@@ -106,17 +106,6 @@ export function pureMediaPayload(card: Card): PureMediaPayload | null {
     return media?.video ? { kind: 'video', media, file } : null;
   }
   return { kind, file };
-}
-
-/** A sensible label for a pure media entry when it has no caption ("Photo", "Video", "Voice message", or file name). */
-export function mediaDefaultTitle(card: Card): string | null {
-  const kind = mediaKindOf(card);
-  if (!kind) return null;
-  if (kind === 'photo') return 'Photo';
-  if (kind === 'audio') return 'Voice message';
-  const file = fileAttachments(card.content)[0];
-  if (file?.name && file.name !== 'Untitled') return file.name;
-  return kind === 'video' ? 'Video' : 'File';
 }
 
 /**
@@ -233,12 +222,6 @@ export function groupMediaBatches(items: readonly StreamItem[], firstIndex = 0):
   }
   return units;
 }
-
-/** Whether a pure media entry's body has any caption text besides its attachment. */
-export const hasMediaCaption = (card: Card) => mediaCaption(card).length > 0;
-
-/** Plain text search fallback: caption text (already indexed by `plainText`). */
-export const hasPureText = (card: Card) => plainText(card.content).length > 0;
 
 /**
  * Checks whether a composer document is empty or holds only a short plain caption (at most 2 paragraphs and

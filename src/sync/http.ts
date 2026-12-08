@@ -180,8 +180,6 @@ export interface DriveStorageStatus extends DriveStatus {
   failed?: boolean;
 }
 
-export const fetchDriveStatus = () => request<DriveStatus>('/drive');
-
 export const fetchDriveStorage = () => request<DriveStorageStatus>('/drive/storage');
 
 /** Where to send the browser to approve Drive access at Google. */

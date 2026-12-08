@@ -594,9 +594,6 @@ export function useServices(): CardsServices {
   return services;
 }
 
-/** The same lists, item by item: for a selection that makes a new list each time. */
-export const sameItems = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
-
 /**
  * A piece of the cards, picked by `select`, redrawing only when what it picks changes (by `same`, else identity). The
  * picking runs on each change to any card, so it's to be quick: a lookup, not a walk through every card.

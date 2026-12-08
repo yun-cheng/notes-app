@@ -1,4 +1,4 @@
-import { mediaItems, photoIds, type Media } from './content';
+import { mediaItems, type Media } from './content';
 import { entryDays, onEveryPage, type DayItem, type ItemDay } from './library';
 import type { Card } from './types';
 import { toDateKey } from './dates';
@@ -8,9 +8,6 @@ export type PhotoItem = DayItem<Media>;
 
 /** The photos and videos written on one day, newest entry first. */
 export type PhotoDay = ItemDay<Media>;
-
-/** An entry's photos, on its front and on its other pages, in order, each once. */
-export const cardPhotoIds = (card: Card): string[] => onEveryPage(card, (page) => photoIds(page).map((id) => ({ id }))).map((p) => p.id);
 
 /** An entry's photos and videos, on its front and on its other pages, in order, each once. */
 export const cardMedia = (card: Card): Media[] => onEveryPage(card, mediaItems);

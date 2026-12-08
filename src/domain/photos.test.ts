@@ -1,18 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { cardPhotoIds, hasMediaInRange, layoutPhotos, mediaShowing, photoDays, photoFileNames } from './photos';
-import { doc, note, p, tag, text, todo } from './testFixtures';
+import { hasMediaInRange, layoutPhotos, mediaShowing, photoDays, photoFileNames } from './photos';
+import { doc, note, p, text, todo } from './testFixtures';
 import type { JSONNode } from './types';
 
 const photo = (id: string): JSONNode => ({ type: 'photo', attrs: { id } });
 const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`).getTime();
-
-describe('cardPhotoIds', () => {
-  it('takes the photos on every page, in order, each once', () => {
-    const card = note('n', '', { content: doc(photo('a'), p(text('hi')), photo('b')), pages: [doc(photo('c'), photo('a'))] });
-    expect(cardPhotoIds(card)).toEqual(['a', 'b', 'c']);
-    expect(cardPhotoIds(tag('t', 'Tag'))).toEqual([]);
-  });
-});
 
 describe('photoDays', () => {
   it('groups photos by the day their entry was written, newest first', () => {

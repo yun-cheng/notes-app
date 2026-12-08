@@ -542,7 +542,8 @@ struct PhotosPage: View {
                     }
                 }
                 if !ready.isEmpty {
-                    await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                    let ids = await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                    if !ids.isEmpty { await Attachments.shared.tellKept(ready.map(\.node), vaultId: vid, model: model, sent: true) }
                 }
             }
         }
@@ -589,7 +590,8 @@ struct PhotosPage: View {
                     }
                 }
                 if !ready.isEmpty {
-                    await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                    let ids = await model.savePureMedia(items: ready, vaultId: vid, tags: filter.tagId.map { [$0] } ?? [])
+                    if !ids.isEmpty { await Attachments.shared.tellKept(ready.map(\.node), vaultId: vid, model: model, sent: true) }
                 }
             }
             return true

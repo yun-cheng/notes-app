@@ -849,14 +849,15 @@ fun ToastView(modifier: Modifier = Modifier) {
     val toast = model.toast
     LaunchedEffect(toast?.id) {
         if (toast == null) return@LaunchedEffect
-        delay(5000)
+        delay(if (toast.settings) 7000 else 5000)
         if (model.toast?.id == toast.id) model.toast = null
     }
     AnimatedVisibility(toast != null, modifier.padding(bottom = 96.dp), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
         val t = toast ?: return@AnimatedVisibility
-        Surface(shape = RoundedCornerShape(50), color = Theme.raised, shadowElevation = 8.dp) {
+        Surface(Modifier.padding(horizontal = 16.dp), shape = RoundedCornerShape(22.dp), color = Theme.raised, shadowElevation = 8.dp) {
             Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(t.message, color = Theme.text)
+                Text(t.message, Modifier.weight(1f, fill = false), color = Theme.text)
+                if (t.settings) Text("Settings", Modifier.clickable { model.toast = null; model.openYourData = true; model.page = Page.Settings }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
                 if (t.undo) Text("Undo", Modifier.clickable { model.toast = null; model.undo() }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
             }
         }

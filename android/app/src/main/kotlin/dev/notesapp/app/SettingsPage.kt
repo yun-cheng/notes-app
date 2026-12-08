@@ -89,6 +89,10 @@ fun SettingsPage(
     val model = LocalModel.current
     val context = LocalContext.current
     var route by remember { mutableStateOf<SettingsRoute?>(null) }
+    // The phone's Account tab may be there behind it: only the page itself goes on.
+    LaunchedEffect(model.openYourData) {
+        if (model.openYourData && !tab) { model.openYourData = false; route = SettingsRoute.Data }
+    }
     var deleting by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
@@ -721,8 +725,18 @@ private fun SettingsDataPage(back: () -> Unit) {
                         }
                     }
                 }
-                val waiting = Attachments.pending.size
-                if (waiting > 0) FormText("$waiting ${if (waiting == 1) "photo or file is" else "photos and files are"} waiting to upload.")
+                val waiting = model.uploads.waiting
+                // How the sentence ends, as the web's `WHY`.
+                val why = when (model.uploads.problem) {
+                    // Waiting only in spaces others own, their Google Drive isn't this account's to connect.
+                    UploadState.Problem.needsDrive -> if (model.uploads.noDrive.any { model.vault(it)?.isOwner ?: true }) " until Google Drive is connected." else " until the space's owner connects Google Drive."
+                    UploadState.Problem.notConfigured -> " until storage is set up on the server."
+                    UploadState.Problem.offline -> " until you are back online."
+                    UploadState.Problem.signedOut -> " until you sign in again."
+                    UploadState.Problem.failed -> ". Some uploads failed and will be retried."
+                    null -> "."
+                }
+                if (waiting > 0) FormText("$waiting ${if (waiting == 1) "photo or file is" else "photos and files are"} waiting to upload$why")
             }
         }
     }

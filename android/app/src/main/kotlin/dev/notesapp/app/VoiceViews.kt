@@ -604,6 +604,7 @@ fun VoiceRecordButton(vaultId: String, recording: VoiceRecording, start: Int = 0
                 add(node)
                 val id = node["attrs"]["id"].str
                 if (id != null && model.vault(vaultId)?.isEncrypted != true) Transcriber.start(id, samples, vaultId, model)
+                Attachments.tellKept(listOf(node), vaultId, model)
             } catch (e: Exception) {
                 model.say(e.message ?: "The recording couldn't be added.")
             }

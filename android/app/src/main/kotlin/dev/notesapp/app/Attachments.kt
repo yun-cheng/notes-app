@@ -22,6 +22,7 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.Doc
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.StoredAttachment
+import dev.notesapp.core.str
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TrashMark
 import dev.notesapp.core.arr
@@ -602,6 +603,7 @@ object Attachments {
             withContext(Dispatchers.IO) { f.writeBytes(stored) }
         }
         pending = pending + item
+        model.uploads = model.uploads.copy(waiting = waiting(model))
         model.scope.launch { upload(model) }
     }
 
@@ -629,11 +631,20 @@ object Attachments {
      */
     private suspend fun uploadOnce(model: AppModel) {
         val noDrive = mutableSetOf<String>()
+        val problem = sendAll(model, noDrive)
+        val left = waiting(model)
+        val why = if (noDrive.isNotEmpty() && (problem == null || problem == UploadState.Problem.failed)) UploadState.Problem.needsDrive else problem
+        model.uploads = UploadState(left, why.takeIf { left > 0 }, noDrive)
+    }
+
+    /** The pass itself: returns why some were left, adding the spaces without a Drive to `noDrive`. */
+    private suspend fun sendAll(model: AppModel, noDrive: MutableSet<String>): UploadState.Problem? {
+        var problem: UploadState.Problem? = null
         for (item in pending) {
-            if (model.account == null) return
+            if (model.account == null) return problem
             if (item.account != null && item.account != model.accountId) continue
             if (item.vaultId in noDrive) continue
-            if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) continue
+            if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) { problem = UploadState.Problem.failed; continue }
             val f = file(item.id)
             if (!f.exists()) { pending = pending.filter { it.id != item.id }; continue }
             val result = try {
@@ -641,25 +652,56 @@ object Attachments {
                 model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
             } catch (_: dev.notesapp.core.ApiError.Status) {
                 ServerApi.UploadResult.Rejected
+            } catch (_: dev.notesapp.core.ApiError.SignedOut) {
+                return UploadState.Problem.signedOut
             } catch (_: Exception) {
-                return
+                return UploadState.Problem.offline
             }
             when (result) {
                 ServerApi.UploadResult.Ok -> {
                     refused.remove(item.id)
                     pending = pending.filter { it.id != item.id }
+                    model.uploads = model.uploads.copy(waiting = waiting(model))
                     if (item.dropAfterUpload) f.delete()
                 }
                 // Its space may not be on the server yet. Half a minute, then twice as long each time, up to an hour: a
                 // photo that can't go up isn't sent every minute over a phone's connection.
                 ServerApi.UploadResult.Rejected -> {
+                    problem = UploadState.Problem.failed
                     val wait = minOf((refused[item.id]?.wait ?: 15_000) * 2, 3_600_000)
                     refused[item.id] = Refused(wait, System.currentTimeMillis() + wait)
                 }
                 // Kept here until Google Drive is connected; shown from this device meanwhile.
                 ServerApi.UploadResult.NeedsDrive -> noDrive += item.vaultId
-                ServerApi.UploadResult.NotConfigured -> return
+                ServerApi.UploadResult.NotConfigured -> return UploadState.Problem.notConfigured
             }
+        }
+        return problem
+    }
+
+    /** How many of this account's wait to go up. */
+    private fun waiting(model: AppModel) = pending.count { it.account == null || it.account == model.accountId }
+
+    /**
+     * Says what was just added to a space stays on this device when it can't go up, as the web's `useKeptHere`: what
+     * waits in another space doesn't count, and only the space's owner, whose Google Drive it needs, gets the way to
+     * Settings. `sent` is for photos and files that are entries already, which can still be undone from here.
+     */
+    suspend fun tellKept(nodes: List<JsonElement>, vaultId: String, model: AppModel, sent: Boolean = false) {
+        if (nodes.isEmpty()) return
+        upload(model)
+        val one = nodes.size == 1
+        val kinds = nodes.map { node ->
+            val mime = node["attrs"]["mime"].str.orEmpty()
+            if (node["type"].str != "file") "photo" else if (mime.startsWith("video/")) "video" else if (mime.startsWith("audio/")) "voice message" else "file"
+        }.distinct()
+        val what = if (sent) "" else " ${kinds.singleOrNull() ?: "attachment"}${if (one) "" else "s"}"
+        val these = if (one) "This$what stays" else "These$what stay"
+        if (vaultId in model.uploads.noDrive) {
+            val mine = model.vault(vaultId)?.isOwner ?: true
+            model.toast = Toast("$these on this device until ${if (mine) "Google Drive is connected" else "the space's owner connects Google Drive"}.", undo = sent, settings = mine)
+        } else if (model.uploads.problem == UploadState.Problem.notConfigured) {
+            model.say("$these on this device for now: storage isn't set up on the server yet.", undoable = sent)
         }
     }
 
@@ -695,15 +737,17 @@ object Attachments {
 }
 
 /** Photos, videos and files picked to add, read and kept for the vault they're going into. */
-class Pickers(val photos: () -> Unit, val files: () -> Unit, val addUri: (Uri) -> Unit)
+class Pickers(val photos: () -> Unit, val files: () -> Unit, val addUris: (List<Uri>) -> Unit)
 
 @Composable
 fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pickers {
     val model = LocalModel.current
     val context = LocalContext.current
-    fun read(uri: Uri) {
+    // In the order picked, and what can't go up said once for all of them.
+    fun read(uris: List<Uri>) {
         model.scope.launch {
-            try {
+            val added = mutableListOf<JsonElement>()
+            for (uri in uris) try {
                 val resolver = context.contentResolver
                 val mime = resolver.getType(uri) ?: "application/octet-stream"
                 val name = resolver.query(uri, null, null, null, null)?.use { c ->
@@ -721,13 +765,15 @@ fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pick
                     else -> Attachments.addFile(data, name, mime, vaultId, model)
                 }
                 add(node)
+                added += node
             } catch (e: Exception) {
                 model.say(e.message ?: "That couldn't be added.")
             }
+            Attachments.tellKept(added, vaultId, model)
         }
     }
-    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris -> uris.forEach(::read) }
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach(::read) }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris -> read(uris) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> read(uris) }
     return Pickers(
         { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         { files.launch(arrayOf("*/*")) },

@@ -703,6 +703,7 @@ struct VoiceRecordButton: View {
             if let id = node["attrs"]?["id"]?.stringValue, model.vault(vaultId)?.isEncrypted != true {
                 Transcriber.shared.start(id: id, samples: samples, vaultId: vaultId, model: model)
             }
+            await Attachments.shared.tellKept([node], vaultId: vaultId, model: model)
         } catch {
             model.say(error.localizedDescription)
         }

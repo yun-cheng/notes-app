@@ -71,6 +71,12 @@ struct SettingsPage: View {
         }
         .formStyle(.grouped)
         .navigationTitle(switcher ? "Account" : "Settings")
+        .onChange(of: model.openYourData, initial: true) { _, open in
+            // The phone's Account tab may be there behind it: only the page itself goes on.
+            guard open, !switcher else { return }
+            model.openYourData = false
+            route = .data
+        }
         .navigationDestination(item: $route) { dest in
             switch dest {
             case .account: SettingsAccountPage(openData: { route = .data })
@@ -606,6 +612,20 @@ private struct SettingsDataPage: View {
 
     private var stamp: String { DateKey.today() }
 
+    /// How the sentence about waiting photos and files ends, as the web's `WHY`.
+    private var whyWaiting: String {
+        switch model.uploads.problem {
+        case .needsDrive:
+            // Waiting only in spaces others own, their Google Drive isn't this account's to connect.
+            model.uploads.noDrive.contains { model.vault($0)?.isOwner ?? true } ? " until Google Drive is connected." : " until the space's owner connects Google Drive."
+        case .notConfigured: " until storage is set up on the server."
+        case .offline: " until you are back online."
+        case .signedOut: " until you sign in again."
+        case .failed: ". Some uploads failed and will be retried."
+        case nil: "."
+        }
+    }
+
     var body: some View {
         Form {
             Section {
@@ -641,8 +661,8 @@ private struct SettingsDataPage: View {
                         Button("Connect Google Drive") { Task { await connectDrive() } }
                     }
                 }
-                let waiting = Attachments.shared.pending.count
-                if waiting > 0 { Text("\(waiting) \(waiting == 1 ? "photo or file is" : "photos and files are") waiting to upload.").foregroundStyle(Theme.muted) }
+                let waiting = model.uploads.waiting
+                if waiting > 0 { Text("\(waiting) \(waiting == 1 ? "photo or file is" : "photos and files are") waiting to upload\(whyWaiting)").foregroundStyle(Theme.muted) }
             } header: {
                 Text("Photos and files")
             } footer: {

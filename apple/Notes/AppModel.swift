@@ -357,6 +357,9 @@ final class AppModel {
     }
     /// What a toast says, with an action to undo, for a moment.
     var toast: Toast?
+    var uploads = UploadState()
+    /// Settings is to open at Your data.
+    var openYourData = false
     /// The page shown, and the entry open over it.
     var page: Page = .journal(StreamFilter()) {
         didSet {
@@ -1233,12 +1236,25 @@ final class AppModel {
     }
 }
 
+/// Where the upload queue stands, as the web's `PhotoState`.
+struct UploadState: Equatable {
+    enum Problem { case needsDrive, notConfigured, offline, signedOut, failed }
+    /// Photos and files added here that the server doesn't have yet.
+    var waiting = 0
+    /// Why they wait, if they're stuck.
+    var problem: Problem?
+    /// The spaces with some waiting because their owner's Google Drive isn't connected.
+    var noDrive: Set<String> = []
+}
+
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     var message: String
     var undo: Bool
     /// An entry the toast offers to open, as the web's Open on a new note.
     var open: String? = nil
+    /// Offers Your data in Settings, where Google Drive is connected.
+    var settings = false
 }
 
 /// How a space or list is laid out, matching the web's `LayoutMenu`.

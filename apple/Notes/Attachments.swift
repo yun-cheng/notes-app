@@ -547,6 +547,7 @@ final class Attachments {
             try stored.write(to: url)
         }.value
         pending.append(item)
+        model.uploads.waiting = waiting(model)
         Task { await upload(model: model) }
     }
 
@@ -570,9 +571,18 @@ final class Attachments {
     /// rest too (offline, signed out) ends it.
     private func uploadOnce(_ model: AppModel) async {
         var noDrive: Set<String> = []
+        var problem: UploadState.Problem?
+        defer {
+            let left = waiting(model)
+            if !noDrive.isEmpty, problem == nil || problem == .failed { problem = .needsDrive }
+            model.uploads = UploadState(waiting: left, problem: left > 0 ? problem : nil, noDrive: noDrive)
+        }
         for item in pending where item.account == nil || item.account == model.accountId {
             if noDrive.contains(item.vaultId) { continue }
-            if let wait = refused[item.id], wait.until > .now { continue }
+            if let wait = refused[item.id], wait.until > .now {
+                problem = .failed
+                continue
+            }
             let url = file(item.id)
             guard let data = await Task.detached(operation: { try? Data(contentsOf: url) }).value else {
                 pending.removeAll { $0.id == item.id }
@@ -586,14 +596,17 @@ final class Attachments {
             } catch APIError.status {
                 result = .rejected
             } catch {
+                problem = error as? APIError == .signedOut ? .signedOut : .offline
                 return
             }
             switch result {
             case .ok:
                 refused[item.id] = nil
                 pending.removeAll { $0.id == item.id }
+                model.uploads.waiting = waiting(model)
                 if item.dropAfterUpload == true { try? FileManager.default.removeItem(at: url) }
             case .rejected:
+                problem = .failed
                 // Its space may not be on the server yet. Half a minute, then twice as long each time, up to an hour: a
                 // photo that can't go up isn't sent every minute over a phone's connection.
                 let seconds = min((refused[item.id]?.seconds ?? 15) * 2, 3600)
@@ -602,8 +615,37 @@ final class Attachments {
                 // Kept here until Google Drive is connected; shown from this device meanwhile.
                 noDrive.insert(item.vaultId)
             case .notConfigured:
+                problem = .notConfigured
                 return
             }
+        }
+    }
+
+    /// How many of this account's wait to go up.
+    private func waiting(_ model: AppModel) -> Int { pending.count { $0.account == nil || $0.account == model.accountId } }
+
+    /// Says what was just added to a space stays on this device when it can't go up, as the web's `useKeptHere`: what
+    /// waits in another space doesn't count, and only the space's owner, whose Google Drive it needs, gets the way to
+    /// Settings. `sent` is for photos and files that are entries already, which can still be undone from here.
+    func tellKept(_ nodes: [JSONValue], vaultId: String, model: AppModel, sent: Bool = false) async {
+        guard !nodes.isEmpty else { return }
+        await upload(model: model)
+        let one = nodes.count == 1
+        var these = one ? "This" : "These"
+        if !sent {
+            let kinds = Set(nodes.map { node in
+                guard node["type"]?.stringValue == "file" else { return "photo" }
+                let mime = node["attrs"]?["mime"]?.stringValue ?? ""
+                return mime.hasPrefix("video/") ? "video" : mime.hasPrefix("audio/") ? "voice message" : "file"
+            })
+            these += " \(kinds.count == 1 ? kinds.first! : "attachment")\(one ? "" : "s")"
+        }
+        these += one ? " stays" : " stay"
+        if model.uploads.noDrive.contains(vaultId) {
+            let mine = model.vault(vaultId)?.isOwner ?? true
+            model.toast = Toast(message: "\(these) on this device until \(mine ? "Google Drive is connected" : "the space's owner connects Google Drive").", undo: sent, settings: mine)
+        } else if model.uploads.problem == .notConfigured {
+            model.say("\(these) on this device for now: storage isn't set up on the server yet.", undoable: sent)
         }
     }
 }

@@ -171,7 +171,7 @@ fun JournalBox(filter: StreamFilter) {
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val cap = shortCaptionForSheet()
         if (cap == null && stagedMedia.isEmpty()) {
-            uris.forEach(pickers.addUri)
+            pickers.addUris(uris)
             return@rememberLauncherForActivityResult
         }
         model.scope.launch {
@@ -221,6 +221,9 @@ fun JournalBox(filter: StreamFilter) {
                         if (location == loc) location = null
                         if (model.replyingTo?.id == target?.id) model.replyingTo = null
                         stagedMedia = emptyList()
+                        // Not waited for: the box is free again meanwhile.
+                        val vault = targetVault
+                        model.scope.launch { Attachments.tellKept(ready.map { it.second }, vault, model, sent = true) }
                     }
                 }
             } finally {
@@ -236,7 +239,9 @@ fun JournalBox(filter: StreamFilter) {
         model.scope.launch {
             try {
                 val data = Doc.decodeDataImage(url) ?: withContext(Dispatchers.IO) { model.api.fetchPicture(url) }
-                attached.add(Attachments.addPhoto(data, targetVault, model))
+                val node = Attachments.addPhoto(data, targetVault, model)
+                attached.add(node)
+                Attachments.tellKept(listOf(node), targetVault, model)
             } catch (e: Exception) {
                 model.say(e.message ?: "That picture couldn't be brought in.")
                 if (fallback != null) {
@@ -516,10 +521,10 @@ fun JournalBox(filter: StreamFilter) {
                                     model.scope.launch {
                                         val draft = readVisualUri(context, uri, if (stagedMedia.isEmpty()) (cap ?: "") else "", copy = true)
                                         if (draft != null) stagedMedia = stagedMedia + draft
-                                        else pickers.addUri(uri)
+                                        else pickers.addUris(listOf(uri))
                                     }
                                 } else {
-                                    pickers.addUri(uri)
+                                    pickers.addUris(listOf(uri))
                                 }
                                 return@consume true
                             }

@@ -141,7 +141,25 @@ sealed class EntryPanel(open val id: String) {
     data class History(override val id: String) : EntryPanel(id)
 }
 
-data class Toast(val message: String, val undo: Boolean, val id: String = UUID.randomUUID().toString())
+data class Toast(
+    val message: String,
+    val undo: Boolean,
+    val id: String = UUID.randomUUID().toString(),
+    /** Offers Your data in Settings, where Google Drive is connected. */
+    val settings: Boolean = false,
+)
+
+/** Where the upload queue stands, as the web's `PhotoState`. */
+data class UploadState(
+    /** Photos and files added here that the server doesn't have yet. */
+    val waiting: Int = 0,
+    /** Why they wait, if they're stuck. */
+    val problem: Problem? = null,
+    /** The spaces with some waiting because their owner's Google Drive isn't connected. */
+    val noDrive: Set<String> = emptySet(),
+) {
+    enum class Problem { needsDrive, notConfigured, offline, signedOut, failed }
+}
 
 /** Everything the app's screens read: the account, its vaults and cards, and sync. As the web app's `CardsContext`. */
 /** How many of the newest entries the journal shows at launch while every card is read (`AppModel.preview`). */
@@ -439,6 +457,10 @@ class AppModel(private val context: Context, val site: String) {
     }
     var syncStatus by mutableStateOf(SyncEngine.Status()); private set
     var toast by mutableStateOf<Toast?>(null)
+    var uploads by mutableStateOf(UploadState())
+
+    /** Settings is to open at Your data. */
+    var openYourData by mutableStateOf(false)
     private var shownPage by mutableStateOf<Page>(Page.Journal())
     var page: Page
         get() = shownPage

@@ -448,32 +448,38 @@ struct JournalBox: View {
 
     private static func startsTodo(_ words: String) -> Bool { ["☐", "☑", "[]", "[ ]"].contains { words.hasPrefix($0) } }
 
-    private func stageOrAttachVisual(data: Data, name: String, mime: String, isVideo: Bool, motionVideo: (data: Data, mime: String)? = nil) async {
+    /// The photo or video's node once it's attached; nil when it was staged instead, or couldn't be added.
+    @discardableResult
+    private func stageOrAttachVisual(data: Data, name: String, mime: String, isVideo: Bool, motionVideo: (data: Data, mime: String)? = nil) async -> JSONValue? {
         if !stagedMedia.isEmpty || shortCaptionForSheet != nil {
             let cap = stagedMedia.isEmpty ? (shortCaptionForSheet ?? "") : ""
             stagedMedia.append(StagedMediaDraft.make(data: data, name: name, mime: mime, isVideo: isVideo, caption: cap, motionVideo: motionVideo))
-            return
+            return nil
         }
         do {
-            if isVideo {
-                attached.append(try await Attachments.shared.addVideo(data, name: name, mime: mime, vaultId: targetVault, model: model))
-            } else {
-                attached.append(try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model, fileName: name, motionVideo: motionVideo))
-            }
+            let node = isVideo
+                ? try await Attachments.shared.addVideo(data, name: name, mime: mime, vaultId: targetVault, model: model)
+                : try await Attachments.shared.addPhoto(data, vaultId: targetVault, model: model, fileName: name, motionVideo: motionVideo)
+            attached.append(node)
+            return node
         } catch {
             model.say(error.localizedDescription)
+            return nil
         }
     }
 
     private func handlePickedVisuals(_ items: [PhotosPickerItem]) async {
+        let vault = targetVault
+        var added: [JSONValue] = []
         for item in items {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
             let type = item.supportedContentTypes.first { $0.conforms(to: isVideo ? .movie : .image) }
             let ext = type?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")
             let mime = type?.preferredMIMEType ?? (isVideo ? "video/quicktime" : "image/jpeg")
-            await stageOrAttachVisual(data: data, name: isVideo ? "Video.\(ext)" : "Photo.\(ext)", mime: mime, isVideo: isVideo)
+            if let node = await stageOrAttachVisual(data: data, name: isVideo ? "Video.\(ext)" : "Photo.\(ext)", mime: mime, isVideo: isVideo) { added.append(node) }
         }
+        await Attachments.shared.tellKept(added, vaultId: vault, model: model)
     }
 
     private func sendStagedMedia(_ drafts: [StagedMediaDraft]) async {
@@ -519,13 +525,18 @@ struct JournalBox: View {
             if location == loc { location = nil }
             if model.replyingTo?.id == target?.id { model.replyingTo = nil }
             stagedMedia = []
+            // Not waited for: the box is free again meanwhile.
+            Task { await Attachments.shared.tellKept(ready.map(\.node), vaultId: vault, model: model, sent: true) }
         }
     }
 
     /// Attaches raw image bytes as a photo (opening Send Media sheet when the box is empty or has a short caption).
     private func addImageData(_ data: Data) {
         Task {
-            await stageOrAttachVisual(data: data, name: "Photo.jpg", mime: "image/jpeg", isVideo: false)
+            let vault = targetVault
+            if let node = await stageOrAttachVisual(data: data, name: "Photo.jpg", mime: "image/jpeg", isVideo: false) {
+                await Attachments.shared.tellKept([node], vaultId: vault, model: model)
+            }
         }
     }
 
@@ -542,7 +553,9 @@ struct JournalBox: View {
                 } else {
                     data = try await model.api.fetchPicture(url)
                 }
-                attached.append(try await Attachments.shared.addPhoto(data, vaultId: vault, model: model))
+                let node = try await Attachments.shared.addPhoto(data, vaultId: vault, model: model)
+                attached.append(node)
+                await Attachments.shared.tellKept([node], vaultId: vault, model: model)
             } catch {
                 model.say(error.localizedDescription)
                 if let fallback {
@@ -607,9 +620,16 @@ struct JournalBox: View {
         }
         Task {
             var local: [LoadedFile] = []
+            var added: [JSONValue] = []
             for url in urls {
                 if url.scheme?.hasPrefix("http") == true {
-                    do { attached.append(try await Attachments.shared.addPhoto(try await model.api.fetchPicture(url.absoluteString), vaultId: vault, model: model)) } catch { model.say(error.localizedDescription) }
+                    do {
+                        let node = try await Attachments.shared.addPhoto(try await model.api.fetchPicture(url.absoluteString), vaultId: vault, model: model)
+                        attached.append(node)
+                        added.append(node)
+                    } catch {
+                        model.say(error.localizedDescription)
+                    }
                     continue
                 }
                 let type = UTType(filenameExtension: url.pathExtension)
@@ -632,17 +652,18 @@ struct JournalBox: View {
                 let f = entry.item
                 let motion = entry.motion.map { ($0.data, $0.mime) }
                 do {
-                    if f.isVideo {
-                        await stageOrAttachVisual(data: f.data, name: f.name, mime: f.mime, isVideo: true)
-                    } else if f.isImage {
-                        await stageOrAttachVisual(data: f.data, name: f.name, mime: f.mime, isVideo: false, motionVideo: motion)
+                    if f.isVideo || f.isImage {
+                        if let node = await stageOrAttachVisual(data: f.data, name: f.name, mime: f.mime, isVideo: f.isVideo, motionVideo: f.isVideo ? nil : motion) { added.append(node) }
                     } else {
-                        attached.append(try await Attachments.shared.addFile(f.data, name: f.name, mime: f.mime, vaultId: vault, model: model))
+                        let node = try await Attachments.shared.addFile(f.data, name: f.name, mime: f.mime, vaultId: vault, model: model)
+                        attached.append(node)
+                        added.append(node)
                     }
                 } catch {
                     model.say(error.localizedDescription)
                 }
             }
+            await Attachments.shared.tellKept(added, vaultId: vault, model: model)
         }
     }
 

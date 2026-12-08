@@ -333,7 +333,8 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 }.onFailure { model.say(it.message ?: "That file couldn't be added.") }
             }
             if (ready.isNotEmpty()) {
-                model.savePureMedia(items = ready, vaultId = vid, tags = listOfNotNull(filter.tagId))
+                val ids = model.savePureMedia(items = ready, vaultId = vid, tags = listOfNotNull(filter.tagId))
+                if (ids.isNotEmpty()) Attachments.tellKept(ready.map { it.second }, vid, model, sent = true)
             }
         }
     }
@@ -490,7 +491,8 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 }.onFailure { model.say(it.message ?: "That couldn't be added.") }
             }
             if (ready.isNotEmpty()) {
-                model.savePureMedia(items = ready, vaultId = vid, tags = listOfNotNull(filter.tagId))
+                val ids = model.savePureMedia(items = ready, vaultId = vid, tags = listOfNotNull(filter.tagId))
+                if (ids.isNotEmpty()) Attachments.tellKept(ready.map { it.second }, vid, model, sent = true)
             }
         }
     }

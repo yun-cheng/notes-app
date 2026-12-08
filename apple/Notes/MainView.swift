@@ -873,7 +873,7 @@ struct ToastView: View {
     var body: some View {
         if let toast = model.toast {
             HStack(spacing: 14) {
-                Text(toast.message)
+                Text(toast.message).fixedSize(horizontal: false, vertical: true)
                 if let id = toast.open {
                     Button("Open") {
                         model.toast = nil
@@ -882,6 +882,17 @@ struct ToastView: View {
                     .fontWeight(.semibold)
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.accent)
+                }
+                if toast.settings {
+                    Button("Settings") {
+                        model.toast = nil
+                        model.openYourData = true
+                        model.page = .settings
+                    }
+                    .fontWeight(.semibold)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                    .fixedSize()
                 }
                 if toast.undo {
                     Button("Undo") {
@@ -895,11 +906,12 @@ struct ToastView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Capsule().fill(Theme.raised).shadow(color: .black.opacity(0.18), radius: 14, y: 6))
+            .background(RoundedRectangle(cornerRadius: 21).fill(Theme.raised).shadow(color: .black.opacity(0.18), radius: 14, y: 6))
+            .padding(.horizontal, 16)
             .padding(.bottom, 90)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: toast.id) {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(toast.settings ? 7 : 5))
                 if model.toast?.id == toast.id { model.toast = nil }
             }
         }

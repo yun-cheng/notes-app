@@ -13,6 +13,7 @@ import { deviceOf, recordVersions, type Device, type Written } from './versions'
 import { syncReminders } from './reminders';
 import { notifyVaultMembers } from './live';
 import { notifyNewMessages } from './chatNotify';
+import { fromReportsSpace } from './reportsSpace';
 import type { SendPush } from './webpush';
 
 interface CardRow extends Omit<CardRecord, 'deleted'> {
@@ -337,7 +338,10 @@ export function syncRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Send
     const user = c.get('user');
     const at = now();
     const results = await pushRecords(c.env.DB, user.id, records, at, null, deviceOf(c), async (written) => {
-      const work = notifyNewMessages(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Chat push failed', err));
+      const work = Promise.all([
+        notifyNewMessages(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Chat push failed', err)),
+        fromReportsSpace(c.env.DB, c.env, user, written, at, sendPush).catch((err) => console.error('Could not pass on what the owner did in the Reports space', err)),
+      ]);
       if (sendPush) {
         await work;
       } else {

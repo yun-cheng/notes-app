@@ -114,12 +114,14 @@ function runSql(statements: string[]) {
 }
 
 /**
- * Reports from Sam, which the demo account, the app's owner on the local server (`npm run dev:api`), can read over MCP: a new
+ * Reports from Sam, which the demo account, the app's owner on the local server (`npm run dev:api`), has in its Reports space: a new
  * problem with a screenshot and details, one being fixed with an answer and a note, and a suggestion done. And one of
- * the demo's own.
+ * the demo's own, sent last: the others are put in the space again with it, dated and answered as they are by then.
  */
 async function reports() {
-  runSql([`DELETE FROM reports WHERE client_id LIKE 'demo-%' AND user_id IN (${sql(DEMO.id)}, ${sql(SAM.id)})`]);
+  const ours = `SELECT id FROM reports WHERE client_id LIKE 'demo-%' AND user_id IN (${sql(DEMO.id)}, ${sql(SAM.id)})`;
+  const space = `DELETE FROM cards WHERE id LIKE 'demo-report-%' AND vault_id = ${sql(`reports-${DEMO.id}`)}`;
+  runSql([`DELETE FROM attachments WHERE id IN (SELECT id FROM report_shots WHERE report_id IN (${ours}))`, `DELETE FROM reports WHERE id IN (${ours})`, space]);
   const details = {
     facts: {
       App: { version: 'demo', installed: true, 'newer version waiting': false },
@@ -143,7 +145,6 @@ async function reports() {
     await send(SAM, 'privacy', 'bug', 'With larger text, the privacy page is hard to read on my phone: the lines go right up to the edges.\n\nI got there from Settings.', { details, shots: [shot] }, ago(95)),
     await send(SAM, 'reminder', 'bug', 'A reminder came an hour late after I flew home.', { details }, at(2, 18)),
     await send(SAM, 'stickers', 'idea', 'Could reactions have the flag emoji too?', {}, at(9, 12)),
-    await send(DEMO, 'own', 'idea', 'Let me drag a photo from the map straight into a note.', {}, at(5, 20)),
   ];
   const [, reminder, stickers] = sent;
   // As the owner's coding agent would, over MCP.
@@ -153,7 +154,8 @@ async function reports() {
     `UPDATE reports SET status = 'doing', reporter_unread = 1, owner_unread = 0 WHERE id = ${reminder.id}`,
     `UPDATE reports SET status = 'done', reporter_unread = 1, owner_unread = 0, resolved_at = ${at(8, 12)} WHERE id = ${stickers.id}`,
   ]);
-  runSql(sent.map(({ id, when }) => `UPDATE reports SET created_at = ${when}, updated_at = ${when} WHERE id = ${id}`));
+  runSql([...sent.map(({ id, when }) => `UPDATE reports SET created_at = ${when}, updated_at = ${when}, card_id = NULL WHERE id = ${id}`), space]);
+  await send(DEMO, 'own', 'idea', 'Let me drag a photo from the map straight into a note.', {}, 0);
 }
 
 /**

@@ -20,11 +20,12 @@ import {
 import type { Account } from '../src/sync/protocol';
 import { pushSender } from './chatNotify';
 import { jsonColumn, type AppEnv, type Bindings, type Database, type Statement } from './db';
+import { fillReportsSpace, showStatus, takeBack } from './reportsSpace';
 import type { PushTarget, SendPush } from './webpush';
 
 /**
  * Problems and suggestions people send from inside the app. The person sees their own, with what's said under them.
- * Everyone's are read and answered only over MCP, by the owner's coding agent (server/reportsMcp.ts): the app has no page of them.
+ * Everyone's are in a space of the owner's (server/reportsSpace.ts), and their coding agent reads them over MCP (server/reportsMcp.ts).
  */
 
 /** Reports and messages one account may send in a day. */
@@ -33,7 +34,7 @@ export const MESSAGES_A_DAY = 60;
 /** A report's screenshots go this long after it's done or closed. */
 export const SHOT_DAYS = 90;
 
-const ownerEmails = (env: Pick<Bindings, 'OWNER_EMAILS'>) =>
+export const ownerEmails = (env: Pick<Bindings, 'OWNER_EMAILS'>) =>
   (env.OWNER_EMAILS ?? '')
     .split(/[\s,]+/)
     .filter(Boolean)
@@ -100,7 +101,7 @@ export async function getReport(db: Database, id: number, viewer: string, asOwne
   };
 }
 
-type PushEnv = Parameters<typeof pushSender>[0];
+type PushEnv = Parameters<typeof pushSender>[0] & Pick<Bindings, 'OWNER_EMAILS'>;
 
 async function pushTo(db: Database, env: PushEnv, where: string, values: string[], message: { title: string; body: string; url: string; tag: string }, now: number, override?: SendPush) {
   const send = values.length ? pushSender(env, now, override) : null;
@@ -117,18 +118,12 @@ async function pushTo(db: Database, env: PushEnv, where: string, values: string[
 const snippet = (text: string) => (text.length > 140 ? `${text.slice(0, 139)}…` : text);
 const about = (id: number) => ({ url: `/feedback/${id}`, tag: `report:${id}` });
 
-/** Tells the owner, on each browser they get notifications in, unless it's the owner who wrote. */
-async function tellOwner(db: Database, env: Bindings, from: Account, id: number, title: string, body: string, now: number, send?: SendPush) {
-  if (isOwner(env, from)) return;
-  const emails = ownerEmails(env);
-  // The app has no page of everyone's reports: the notification says it, for the owner to ask their agent about.
-  await pushTo(db, env, `lower(u.email) IN (${emails.map(() => '?').join(',')})`, emails, { title, body: snippet(body), ...about(id), url: '/' }, now, send);
-}
-
 export interface OwnerChange {
   status?: ReportStatus;
   /** Said to the person who sent it. */
   reply?: string;
+  /** The entry the owner wrote it in, when it's from their Reports space. */
+  card?: string;
   /** Kept for the owner alone. */
   note?: string;
 }
@@ -137,21 +132,25 @@ export interface OwnerChange {
  * The owner's side of a report: where it stands, an answer, a note. The person is told of an answer, and of it being
  * done; the other changes wait for them to look. False when there's no such report.
  */
-export async function changeReport(db: Database, env: PushEnv, id: number, change: OwnerChange, by: { user: Account; app: string }, now: number, send?: SendPush): Promise<boolean> {
+export async function changeReport(db: Database, env: PushEnv, id: number, change: OwnerChange, by: { user: Account; app: string | null }, now: number, send?: SendPush): Promise<boolean> {
   const row = await db.prepare(`SELECT user_id, status, kind, resolved_at FROM reports WHERE id = ?`).bind(id).first<{ user_id: string; status: ReportStatus; kind: ReportKind; resolved_at: number | null }>();
   if (!row) return false;
   const status = change.status ?? row.status;
   const moved = status !== row.status;
   const tell = row.user_id !== by.user.id && (moved || !!change.reply);
-  const say = (author: ReportMessage['author'], body: string) =>
-    db.prepare(`INSERT INTO report_messages (report_id, author, app, body, created_at) VALUES (?, ?, ?, ?, ?)`).bind(id, author, by.app, body, now);
+  const say = (author: ReportMessage['author'], body: string, card: string | null = null) =>
+    db.prepare(`INSERT INTO report_messages (report_id, author, app, body, created_at, card_id) VALUES (?, ?, ?, ?, ?, ?)`).bind(id, author, by.app, body, now, card);
   await db.batch([
     db
       .prepare(`UPDATE reports SET status = ?, resolved_at = ?, updated_at = ?, reporter_unread = MAX(reporter_unread, ?), owner_unread = 0 WHERE id = ?`)
       .bind(status, isResolved(status) ? (row.resolved_at ?? now) : null, now, tell ? 1 : 0, id),
     ...(change.note ? [say('note', change.note)] : []),
-    ...(change.reply ? [say('owner', change.reply)] : []),
+    ...(change.reply ? [say('owner', change.reply, change.card)] : []),
   ]);
+  // The space is the owner's view of it: trouble there doesn't undo what's been done.
+  await (change.reply && !change.card ? fillReportsSpace(db, env, now, send) : Promise.resolve())
+    .then(() => (moved ? showStatus(db, id, now) : undefined))
+    .catch((err) => console.error('Could not update the Reports space', err));
   if (tell && (change.reply || (moved && status === 'done'))) {
     const title = moved && status === 'done' ? `Your ${REPORT_KINDS[row.kind].toLowerCase()} is done` : `An answer to your ${REPORT_KINDS[row.kind].toLowerCase()}`;
     await pushTo(db, env, 'u.id = ?', [row.user_id], { title, body: snippet(change.reply ?? ''), ...about(id) }, now, send).catch((err) => console.error('Report push failed', err));
@@ -190,7 +189,7 @@ const label = (v: unknown, fallback: string) => (typeof v === 'string' && v.trim
 export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush) {
   /** Runs after the answer is sent where the server can, so a slow push service holds nobody up. */
   const later = async (c: Context<AppEnv>, work: Promise<unknown>) => {
-    const safe = work.catch((err) => console.error('Report push failed', err));
+    const safe = work.catch((err) => console.error('Could not put a report in the Reports space', err));
     if (sendPush) return void (await safe);
     try {
       c.executionCtx.waitUntil(safe);
@@ -229,7 +228,7 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
       ...keepShots(db, shots, `(SELECT id FROM reports WHERE user_id = ? AND client_id = ?)`, 'NULL', [user.id, p.client_id]),
     ]);
     const { id } = (await sent())!;
-    await later(c, tellOwner(db, c.env, user, id, `${REPORT_KINDS[p.kind]} from ${user.name}`, body, at, sendPush));
+    await later(c, fillReportsSpace(db, c.env, at, sendPush));
     return c.json({ id }, 201);
   });
 
@@ -281,12 +280,15 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
         .bind(at, isOwner(c.env, user) ? 0 : 1, report.id),
       ...keepShots(db, shots, '?', '?', [report.id, kept.id]),
     ]);
-    await later(c, tellOwner(db, c.env, user, report.id, `${user.name} added to #${report.id}`, body, at, sendPush));
+    await later(c, fillReportsSpace(db, c.env, at, sendPush).then(() => showStatus(db, report.id, at)));
     return c.json((await getReport(db, report.id, user.id, false))!);
   });
 
   /** Gone for good, with its messages and screenshots: its sender's to take back. */
   app.delete('/reports/:id', async (c) => {
+    const own = await getReport(c.env.DB, Number(c.req.param('id')), c.get('user').id, false);
+    if (!own) return missing(c);
+    await takeBack(c.env.DB, own.id, now());
     const gone = await c.env.DB
       .prepare(`DELETE FROM reports WHERE id = ? AND user_id = ? RETURNING id`)
       .bind(Number(c.req.param('id')), c.get('user').id)

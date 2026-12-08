@@ -477,6 +477,11 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
       .bind(userId, c.req.param('id'), userId, userId, userId)
       .first<AttachmentRow & { size: number; sealed: number; added_by: string | null; place_bytes: string | null; shares_places: number | null }>();
     if (!row) return c.json({ error: 'Photo not found' }, 404);
+    // A report's screenshot, in the owner's Reports space, is kept with the report.
+    if (!row.drive_file_id) {
+      const shot = await c.env.DB.prepare(`SELECT mime, data FROM report_shots WHERE id = ?`).bind(row.id).first<{ mime: string; data: string }>();
+      if (shot) return new Response(Uint8Array.from(atob(shot.data), (ch) => ch.charCodeAt(0)), { headers: attachmentHeaders(shot.mime, 'private, max-age=31536000, immutable') });
+    }
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);
     // Someone else's photo, in a space that doesn't share where photos were taken, or to someone not in it (an entry

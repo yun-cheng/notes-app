@@ -31,7 +31,7 @@ describe('reports', () => {
     const t = await app();
     const { id, status } = await t.report(t.fay);
     expect(status).toBe(201);
-    expect(t.pushes).toEqual([{ endpoint: 'olive', message: { title: 'Problem from fay', body: 'It broke', url: '/', tag: `report:${id}` } }]);
+    expect(t.pushes).toEqual([{ endpoint: 'olive', message: { title: 'fay in Reports', body: 'It broke', url: `/journal?vault=reports-${t.olive.user.id}`, tag: `chat:reports-${t.olive.user.id}` } }]);
     const seen = await t.get<FullReport>(t.fay, `/${id}`);
     expect(seen).toMatchObject({ details, mine: true, unread: false });
     expect(await (await t.call(`/api/reports/shots/${seen.shots[0].id}`, {}, t.fay.cookie)).text()).toBe('picture');
@@ -40,7 +40,7 @@ describe('reports', () => {
     const own = await t.report(t.olive);
     expect(await getReport(t.db, own.id, t.olive.user.id, true)).toMatchObject({ unread: false });
 
-    // Not in the app, even to the owner: everyone's are read over MCP.
+    // Others' aren't on the owner's own feedback page: they're in their Reports space.
     expect((await t.send(t.olive, 'GET', `/${id}`)).status).toBe(404);
     expect((await t.send(t.olive, 'GET', `/shots/${seen.shots[0].id}`)).status).toBe(404);
     expect((await t.send(t.guy, 'GET', `/${id}`)).status).toBe(404);

@@ -164,11 +164,9 @@ data class Card(
 
     /** Who wrote the entry, for shared vaults acting as chat rooms. */
     val author: CardAuthor? get() = CardAuthor.from(payload["author"])
-    fun withAuthor(a: CardAuthor?) = with("author", a?.json ?: JsonNull)
 
     /** Entry this one replies to, rendered as a quoted header inside the bubble. */
     val replyTo: CardReply? get() = CardReply.from(payload["replyTo"])
-    fun withReplyTo(r: CardReply?) = with("replyTo", r?.json ?: JsonNull)
 
     /** Epoch ms when pinned inside its vault, shown in the pinned banner at the top of the vault. */
     val pinnedAt: Long? get() = payload["pinnedAt"].long
@@ -176,11 +174,9 @@ data class Card(
 
     /** Pure media entry kind (`"photo"`, `"video"`, `"audio"`, `"file"`), or null for regular notes/todos. */
     val media: String? get() = payload["media"].str
-    fun withMedia(kind: String?) = with("media", kind?.let(::j))
 
     /** Shared batch ID grouping pure photo/video entries sent together into one stream collage. */
     val batch: String? get() = payload["batch"].str
-    fun withBatch(id: String?) = with("batch", id?.let(::j))
 
     /** Set on a stack only: the entries grouped in it, in order. */
     val stack: List<String>? get() = payload["stack"].arr?.mapNotNull { it.str }

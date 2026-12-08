@@ -26,7 +26,6 @@ object Settings {
         } ?: emptyMap()
         voiceVolume = prefs?.getFloat("voiceVolume", 1f) ?: 1f
         voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
-        folded = prefs?.getStringSet("sidebarFolded", null)?.toSet() ?: emptySet()
         sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
         sidebarHidden = prefs?.getBoolean("sidebarHidden", false) ?: false
         chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
@@ -64,17 +63,6 @@ object Settings {
         private set
 
     fun sidebarHiddenAs(hidden: Boolean) { sidebarHidden = hidden; prefs?.edit()?.putBoolean("sidebarHidden", hidden)?.apply() }
-
-    /** Sidebar sections folded on this device, by ID, as the web keeps them. */
-    var folded by mutableStateOf(setOf<String>())
-        private set
-
-    fun isFolded(id: String) = id in folded
-
-    fun toggleFolded(id: String) {
-        folded = if (id in folded) folded - id else folded + id
-        prefs?.edit()?.putStringSet("sidebarFolded", folded)?.apply()
-    }
 
     private fun save(key: String, value: String) { prefs?.edit()?.putString(key, value)?.apply() }
 

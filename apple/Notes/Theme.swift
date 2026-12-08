@@ -220,25 +220,6 @@ final class DisplayPrefs {
     static let lockAfters: [(String, String)] = [("1", "1 minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("leave", "Leaving the app")]
 }
 
-/// A small rounded chip, as the web's `.chip--small`.
-struct Chip: View {
-    let text: String
-    var tint: Color? = nil
-    var systemImage: String? = nil
-
-    var body: some View {
-        HStack(spacing: 3) {
-            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
-            Text(text)
-        }
-        .font(.caption)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 1)
-        .background(Capsule().fill(tint.map { $0.opacity(0.22) } ?? Theme.sunken))
-        .foregroundStyle(Theme.text)
-    }
-}
-
 extension View {
     /// The web's page background behind a scrolling page.
     func pageBackground() -> some View { background(Theme.bg.ignoresSafeArea()) }

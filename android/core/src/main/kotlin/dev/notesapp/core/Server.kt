@@ -501,7 +501,6 @@ class ServerApi(
 
     // Settings
 
-    suspend fun driveStatus() = json(DriveStatus.serializer(), "/drive")
     suspend fun driveStorage() = json(DriveStorageStatus.serializer(), "/drive/storage")
 
     suspend fun listPhotoPlaces(version: String? = null): PhotoPlacesResponse =
@@ -538,15 +537,11 @@ class ServerApi(
         json(PhotoVisionEmbedResponse.serializer(), "/photo-vision/embed", "POST", jobj("text" to j(text))).embedding
     }.getOrNull()
 
-    suspend fun removePhotoVision(photoId: String) {
-        ok(send("/photo-vision/" + part(photoId), "DELETE"))
-    }
     /** The Google page that connects Drive; opened in the browser, which comes back to the app at `notesapp://drive` (`notesapp-dev://` for a dev build). */
     suspend fun driveConnectUrl(dev: Boolean = false): String =
         obj("/drive/connect", "POST", jobj("app" to if (dev) j("dev") else j(true)))["url"].str ?: throw ApiError.Status(0)
     suspend fun disconnectDrive() { ok(send("/drive", "DELETE")) }
     suspend fun aiAppsInfo() = json(AiAppsInfo.serializer(), "/ai/apps")
-    suspend fun aiApps() = aiAppsInfo().apps
     suspend fun setAiDefaultAccess(access: String) = json(AiSettingsUpdate.serializer(), "/ai/settings", "PATCH", jobj("default_access" to j(access)))
     suspend fun setAiSettingsAllowed(settings: Boolean) { ok(send("/ai/settings", "PATCH", jobj("settings" to j(settings)))) }
     suspend fun updateNotifyDefault(mode: String) { ok(send("/notify-default", "PUT", jobj("mode" to j(mode)))) }

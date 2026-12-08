@@ -1342,6 +1342,3 @@ fun emojisIn(text: String): List<String> {
     }
     return out.toList()
 }
-
-/** The first emoji in what's typed. */
-fun firstEmoji(text: String): String? = emojisIn(text).firstOrNull()

@@ -48,16 +48,12 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -574,47 +570,6 @@ private fun dayGroups(items: List<StreamItem>): List<Pair<String, List<StreamIte
         if (out.lastOrNull()?.first == item.day) out.last().second.add(item) else out.add(item.day to mutableListOf(item))
     }
     return out
-}
-
-@Composable
-private fun SortMenu(filter: StreamFilter, set: (StreamFilter) -> Unit) {
-    val model = LocalModel.current
-    var open by remember { mutableStateOf(false) }
-    val groups = model.index.tagGroups.groups
-    Box {
-        if (filter.board == null) {
-            IconButton(onClick = { open = true }) { Icon(Icons.Outlined.SwapVert, StreamLabels.sort(filter.sort, groups), tint = Theme.text) }
-            DropdownMenu(open, { open = false }) {
-                for ((sort, label) in StreamLabels.sorts) MenuCheck(label, filter.sort == sort) { set(filter.copy(sort = sort)); open = false }
-                for (g in groups.filter { it.ordered }) {
-                    val s = StreamFilter.Sort.Group(g.id)
-                    MenuCheck("By ${g.title.lowercase()}", filter.sort == s) { set(filter.copy(sort = s)); open = false }
-                }
-                // The board is picked here too, as on the web, where a phone has no room for its own button.
-                HorizontalDivider(color = Theme.line)
-                Text("Board", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                MenuCheck("Board by todo state", false) { set(filter.copy(board = "state")); open = false }
-                for (g in groups.filter { it.members.isNotEmpty() }) MenuCheck("Board by ${g.title.lowercase()}", false) { set(filter.copy(board = g.id)); open = false }
-            }
-        } else {
-            // On the board, in the sort's place: what the columns are, as the web's.
-            IconButton(onClick = { open = true }) { Icon(Icons.Outlined.ViewKanban, "Columns", tint = Theme.accent) }
-            DropdownMenu(open, { open = false }) {
-                Text("Columns", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                MenuCheck("List", false) { set(filter.copy(board = null)); open = false }
-                MenuCheck("Todo state", filter.board == "state") { set(filter.copy(board = "state")); open = false }
-                for (g in groups.filter { it.members.isNotEmpty() }) MenuCheck(g.title, filter.board == g.id) { set(filter.copy(board = g.id)); open = false }
-            }
-        }
-    }
-}
-
-/** List or board, opening a board by todo state, as the web's switch on a computer; a phone has no room for it. */
-@Composable
-private fun BoardMenu(filter: StreamFilter, set: (StreamFilter) -> Unit) {
-    IconButton(onClick = { set(filter.copy(board = if (filter.board == null) "state" else null)) }) {
-        Icon(if (filter.board == null) Icons.Outlined.ViewKanban else Icons.AutoMirrored.Outlined.List, if (filter.board == null) "Show as a board" else "Show as a list", tint = Theme.text)
-    }
 }
 
 @Composable

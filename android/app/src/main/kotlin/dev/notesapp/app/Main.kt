@@ -1,7 +1,5 @@
 package dev.notesapp.app
 
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -704,18 +702,6 @@ private fun TagRow(tag: Card, selected: Boolean, onClick: () -> Unit) {
     // Every entry it's on, archived and templates too, as the web counts.
     val count = model.index.backlinks[tag.id]?.count { it.kind == dev.notesapp.core.Backlink.Kind.tag } ?: 0
     SideRow(tag.displayTitle, Icons.Outlined.Label, selected, count, tint = tag.color?.let { Theme.tint(it) }, onClick = onClick)
-}
-
-/** A section's name; with `fold`, pressed to fold it, as the web's: folded, it keeps only the choice in use in sight. */
-@Composable
-fun SideHeader(text: String, fold: String? = null) {
-    Row(
-        Modifier.padding(start = 10.dp, top = 16.dp, bottom = 4.dp).then(if (fold != null) Modifier.clickable { Settings.toggleFolded(fold) } else Modifier),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-        if (fold != null) Icon(if (Settings.isFolded(fold)) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown, null, Modifier.size(14.dp), tint = Theme.muted)
-    }
 }
 
 @Composable

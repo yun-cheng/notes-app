@@ -89,19 +89,6 @@ import java.time.format.TextStyle as DayStyle
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** A page's column of bubbles, as the Trash and lists of entries show them. */
-@Composable
-fun BubbleColumn(cards: List<Card>, empty: String, header: @Composable () -> Unit = {}, under: @Composable (Card) -> Unit = {}) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { header() }
-            items(cards, key = { it.id }) { card -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(card, width); EntryAttachments(card); under(card) } }
-            if (cards.isEmpty()) item { Text(empty, Modifier.fillMaxWidth().padding(top = 60.dp), color = Theme.muted, textAlign = TextAlign.Center) }
-        }
-    }
-}
-
 /**
  * What's been moved to the Trash, as the web app's: its photos and files first, then entries as the journal shows them,
  * under the day each was trashed, newest first, narrowed by the journal's filters. A press picks one, and the bar for

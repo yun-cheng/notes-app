@@ -479,7 +479,6 @@ public struct AccountSummary: Codable, Sendable {
 }
 
 extension ServerAPI {
-    public func driveStatus() async throws -> DriveStatus { try await json(DriveStatus.self, "/drive") }
     public func driveStorage() async throws -> DriveStorageStatus { try await json(DriveStorageStatus.self, "/drive/storage") }
 
     public struct PhotoPlaceList: Decodable, Sendable {
@@ -540,11 +539,6 @@ extension ServerAPI {
         return (try? await json(R.self, "/photo-vision/embed", method: "POST", body: Body(text: text)))?.embedding
     }
 
-    public func removePhotoVision(_ photoId: String) async throws {
-        let (_, status) = try await send("/photo-vision/" + Self.part(photoId), method: "DELETE")
-        guard (200..<300).contains(status) else { throw APIError.status(status) }
-    }
-
     /// The Google page that connects Drive, opened in Apple's sign-in sheet, which Google's answer closes at `notesapp://drive`
     /// (`notesapp-dev://drive` for a dev build).
     public func driveConnectURL(dev: Bool = false) async throws -> URL {
@@ -571,10 +565,6 @@ extension ServerAPI {
 
     public func aiAppsInfo() async throws -> AiAppsInfo {
         try await json(AiAppsInfo.self, "/ai/apps")
-    }
-
-    public func aiApps() async throws -> [ConnectedApp] {
-        try await aiAppsInfo().apps
     }
 
     public func setAiDefaultAccess(_ access: Vault.AIAccess) async throws -> AiSettingsUpdate {

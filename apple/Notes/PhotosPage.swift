@@ -62,27 +62,6 @@ struct LibraryFilterRow<Lead: View>: View {
     }
 }
 
-/// A switch of a few choices, as the web's `segmented` row in the filter bar.
-struct Segmented<V: Hashable>: View {
-    let options: [(V, String)]
-    @Binding var value: V
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.0) { v, label in
-                Button { value = v } label: {
-                    Text(label).font(.subheadline).padding(.horizontal, 12).frame(minHeight: 30)
-                        .background(Capsule().fill(value == v ? Theme.surface : .clear))
-                        .foregroundStyle(value == v ? Theme.text : Theme.muted)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(Capsule().fill(Theme.sunken))
-    }
-}
-
 /// "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries".
 func countLine(_ what: String, entries: Int) -> String {
     "\(what), in \(entries == 1 ? "1 entry" : "\(entries) entries")"

@@ -2,12 +2,7 @@ package dev.notesapp.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -15,13 +10,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.CardColor
 
@@ -71,8 +63,6 @@ object Theme {
         CardColor.gray -> c(0x8A8F8C)
     }
 
-    fun colorName(color: CardColor) = color.name.replaceFirstChar { it.uppercase() }
-
     val titleFont = FontFamily.Serif
     val mono = FontFamily.Monospace
     /** Entry text size scaled by Settings → Appearance → Text size. */
@@ -98,18 +88,6 @@ fun NotesTheme(content: @Composable () -> Unit) {
     )
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, content = content)
-    }
-}
-
-/** A small rounded chip, as the web's `.chip--small`. */
-@Composable
-fun Chip(text: String, tint: Color? = null, icon: ImageVector? = null, modifier: Modifier = Modifier) {
-    Row(
-        modifier.background(tint?.copy(alpha = 0.22f) ?: Theme.sunken, RoundedCornerShape(50)).padding(horizontal = 7.dp, vertical = 1.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) Icon(icon, null, Modifier.size(12.dp), tint = Theme.text)
-        Text(text, fontSize = 12.sp, color = Theme.text)
     }
 }
 

@@ -375,8 +375,6 @@ struct Sidebar: View {
         onPick()
     }
 
-    /// Sections folded on this device, by ID, as the web keeps them.
-    @AppStorage("sidebarFolded") private var foldedIds = ""
     @AppStorage("sidebarTab") private var savedTab = ""
 
     /// The tab picked last, as the web's `shownTab`: Account is the phone's list of spaces' only, as a computer has the
@@ -384,24 +382,6 @@ struct Sidebar: View {
     private var activeTab: String {
         if savedTab == "vaults" || savedTab == "views" || (savedTab == "account" && home) { return savedTab }
         return model.shownVaults.count > 1 || savedTab == "account" ? "vaults" : "views"
-    }
-
-    private func folded(_ id: String) -> Bool { foldedIds.split(separator: ",").contains(Substring(id)) }
-
-    /// A section's name, pressed to fold it, as the web's: folded, it keeps only the choice in use in sight.
-    private func foldHeader(_ id: String, _ title: String) -> some View {
-        Button {
-            var ids = Set(foldedIds.split(separator: ",").map(String.init))
-            if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
-            foldedIds = ids.sorted().joined(separator: ",")
-        } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                Image(systemName: folded(id) ? "chevron.right" : "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(folded(id) ? "folded" : "open")")
     }
 
     /// One row: a name with its icon and a count or accent unread badge, tinted while it's the page shown.
@@ -808,11 +788,6 @@ struct Sidebar: View {
         .listRowBackground(selected ? Theme.accentSoft.clipShape(RoundedRectangle(cornerRadius: 8)) : nil)
     }
 
-    private func tagRow(_ tag: Card) -> some View {
-        // Every entry it's on, archived and templates too, as the web counts.
-        let count = model.index.backlinks[tag.id]?.filter { $0.kind == .tag }.count ?? 0
-        return row(tag.displayTitle, "tag", tint: tag.color.map(Theme.tint), selected: model.page.filter?.tagId == tag.id, count: count) { go(.journal(StreamFilter(tagId: tag.id))) }
-    }
 }
 
 /// The account at the foot of the sidebar: who's signed in, with Settings and signing out behind it.

@@ -1,26 +1,11 @@
 /**
  * Decoding HEIC and HEIF photos on the device, for browsers that can't (Chrome, Firefox; Safari decodes them on its
  * own). `libheif-js` and its WASM binary are loaded only the first time a HEIC is decoded, so they cost nothing for
- * everyone else.
+ * everyone else. It's done in a worker (`heic.worker.ts`), as a photo takes a second or more and would freeze the page.
  */
 
-interface HeifImage {
-  get_width(): number;
-  get_height(): number;
-  is_primary(): boolean;
-  display(target: { data: Uint8ClampedArray; width: number; height: number }, cb: (out: unknown) => void): void;
-  free(): void;
-}
-
-interface LibHeif {
-  HeifDecoder: new () => { decode(bytes: Uint8Array): HeifImage[] };
-}
-
-interface DecodedPixels {
-  width: number;
-  height: number;
-  data: Uint8ClampedArray;
-}
+import { renderHeic, type RenderedHeic } from './heicDecode';
+import type { HeicAnswer, HeicJob } from './heic.worker';
 
 const HEIC_MIME = /^image\/hei[cf](-sequence)?$/i;
 const HEIC_EXT = /\.hei[cf]$/i;
@@ -79,88 +64,53 @@ export function heicMime(file: Blob, head?: Uint8Array): 'image/heic' | 'image/h
   return null;
 }
 
-let libPromise: Promise<LibHeif> | null = null;
+/** The worker didn't start, or died: not the photo's fault. */
+class NoWorker extends Error {}
 
-async function loadLibHeif(): Promise<LibHeif> {
-  if (!libPromise) {
-    libPromise = (async () => {
-      // Loaded lazily: the WASM asset stays out of the initial bundle and is fetched only when a HEIC is decoded.
-      const [{ default: init }, { default: wasmUrl }] = await Promise.all([
-        import('libheif-js/libheif-wasm/libheif.js') as unknown as Promise<{ default: (opts?: { wasmBinary?: ArrayBuffer }) => LibHeif }>,
-        import('libheif-js/libheif-wasm/libheif.wasm?url'),
-      ]);
-      if (typeof window !== 'undefined' && typeof fetch === 'function') {
-        const res = await fetch(wasmUrl);
-        if (!res.ok) throw new Error(`Couldn’t load the HEIC decoder (${res.status}).`);
-        return init({ wasmBinary: await res.arrayBuffer() });
-      }
-      // In Node (unit tests), libheif resolves its sibling .wasm file on disk.
-      return init();
-    })().catch((err) => {
-      libPromise = null;
-      throw err;
-    });
-  }
-  return libPromise;
+/** Let go of when it's had nothing to do this long, with the memory its WASM took. */
+const IDLE_MS = 30_000;
+let worker: Worker | null = null;
+let idle: ReturnType<typeof setTimeout> | undefined;
+let jobs = 0;
+const waiting = new Map<number, { resolve: (done: RenderedHeic) => void; reject: (err: Error) => void }>();
+
+function stopWorker() {
+  worker?.terminate();
+  worker = null;
+  for (const job of waiting.values()) job.reject(new NoWorker());
+  waiting.clear();
 }
 
-/** Decodes the primary picture of a HEIC or HEIF file into RGBA pixels, freeing every WASM image handle after. */
-export async function decodeHeicPixels(bytes: Uint8Array): Promise<DecodedPixels> {
-  const lib = await loadLibHeif();
-  const decoder = new lib.HeifDecoder();
-  const images = decoder.decode(bytes);
-  if (!images.length) throw new Error('That HEIC photo couldn’t be read.');
-  try {
-    const primary = images.find((img) => img.is_primary()) ?? images[0];
-    const width = primary.get_width();
-    const height = primary.get_height();
-    if (!width || !height) throw new Error('That HEIC photo couldn’t be read.');
-    const data = new Uint8ClampedArray(width * height * 4);
-    await new Promise<void>((resolve, reject) => {
-      primary.display({ data, width, height }, (out) => {
-        if (!out) reject(new Error('That HEIC photo couldn’t be decoded.'));
-        else resolve();
-      });
-    });
-    return { width, height, data };
-  } finally {
-    for (const img of images) img.free();
+function inWorker(file: Blob, maxEdge: number | null, quality: number): Promise<RenderedHeic> {
+  clearTimeout(idle);
+  if (!worker) {
+    worker = new Worker(new URL('./heic.worker.ts', import.meta.url), { type: 'module' });
+    worker.onerror = stopWorker;
+    worker.onmessage = ({ data }: MessageEvent<HeicAnswer>) => {
+      const job = waiting.get(data.id);
+      waiting.delete(data.id);
+      if (data.done) job?.resolve(data.done);
+      else job?.reject(new Error(data.error));
+      if (!waiting.size) idle = setTimeout(stopWorker, IDLE_MS);
+    };
   }
+  const id = ++jobs;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, { resolve, reject });
+    worker!.postMessage({ id, file, maxEdge, quality } satisfies HeicJob);
+  });
 }
 
 /**
  * Decodes a HEIC or HEIF photo and writes a JPEG (shrunk to `maxEdge` on its longer side when given, else full size)
- * along with its original pixel dimensions.
+ * along with its original pixel dimensions. Here, on the page, where a worker can't.
  */
-export async function renderHeicToJpeg(
-  file: Blob,
-  maxEdge: number | null,
-  quality: number,
-): Promise<{ blob: Blob; width: number; height: number; source: { width: number; height: number } }> {
-  const { width, height, data } = await decodeHeicPixels(new Uint8Array(await file.arrayBuffer()));
-  const full = document.createElement('canvas');
-  full.width = width;
-  full.height = height;
-  const ctx = full.getContext('2d')!;
-  const frame = ctx.createImageData(width, height);
-  frame.data.set(data);
-  ctx.putImageData(frame, 0, 0);
-
-  const scale = maxEdge ? Math.min(1, maxEdge / Math.max(width, height)) : 1;
-  const w = Math.round(width * scale);
-  const h = Math.round(height * scale);
-  let out = full;
-  if (scale < 1) {
-    out = document.createElement('canvas');
-    out.width = w;
-    out.height = h;
-    out.getContext('2d')!.drawImage(full, 0, 0, w, h);
-    full.width = 0;
-    full.height = 0;
+export async function renderHeicToJpeg(file: Blob, maxEdge: number | null, quality: number): Promise<RenderedHeic> {
+  if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return renderHeic(file, maxEdge, quality);
+  try {
+    return await inWorker(file, maxEdge, quality);
+  } catch (err) {
+    if (err instanceof NoWorker) return renderHeic(file, maxEdge, quality);
+    throw err;
   }
-  const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, 'image/jpeg', quality));
-  out.width = 0;
-  out.height = 0;
-  if (!blob) throw new Error('That HEIC photo couldn’t be prepared.');
-  return { blob, width: w, height: h, source: { width, height } };
 }

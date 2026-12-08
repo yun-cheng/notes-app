@@ -308,8 +308,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-        // Keep the lazy-loaded on-device face recognition library out of the initial PWA precache.
-        globIgnores: ['**/face-api*', '**/models/**'],
+        // Keep the lazy-loaded face recognition library and HEIC decoder (its WASM isn't kept either) out of the initial PWA precache.
+        globIgnores: ['**/face-api*', '**/models/**', '**/libheif*', '**/heic.worker*'],
         navigateFallback: '/index.html',
         // The privacy page is a plain page of its own (public/privacy.html), not one of the app's.
         navigateFallbackDenylist: [/^\/api\//, /^\/privacy/],
@@ -318,6 +318,8 @@ export default defineConfig({
       },
     }),
   ],
+  // As modules, so the HEIC worker loads its decoder only when there's one to decode.
+  worker: { format: 'es' },
   // Google sign-in allows this origin, so the port is fixed.
   server: { port: 5191, strictPort: true, proxy: { '/api': 'http://localhost:8788' } },
   preview: { proxy: { '/api': 'http://localhost:8788' } },

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { decodeHeicPixels, heicMime, isHeicBytes, isHeicFile, isHeicMimeOrName } from './heic';
+import { heicMime, isHeicBytes, isHeicFile, isHeicMimeOrName } from './heic';
+import { decodeHeicPixels } from './heicDecode';
 
 const ftyp = (major: string, ...compat: string[]) => {
   const brands = [major, '\0\0\0\0', ...compat].join('');

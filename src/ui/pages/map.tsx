@@ -18,6 +18,7 @@ import { Item, type Point } from '../EntryMenu';
 import { FilterBar, LayoutMenu, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { Icon, type IconName } from '../Icon';
 import { getCurrentLocation } from '../location';
+import { MapGrip, stopHeight, type MapStop } from '../MapGrip';
 import type { MapHighlight } from '../MapView';
 import { concreteMapStyle, isDarkMapStyle, MAP_STYLE_SWATCH, resolveMapStyle } from '../mapStyles';
 import { usePageSearch } from '../PageSearch';
@@ -42,6 +43,9 @@ const SHOWN: [MapShown, string, IconName | undefined][] = [
 /** Entries rendered per scroll step below the map; scrolling or the year rail loads more. */
 const ENTRY_STEP = 50;
 
+/** Where the list was slid to (`MapGrip`), by history entry: back from an entry it's as it was, opened anew it's halfway. */
+const stops = new Map<string, MapStop>();
+
 const PINS_KEY = 'notes-app:map-pins';
 /** Whether grouped note/photo pins show over the always-on heat map, as last left on this device. */
 function pinsKept(): boolean {
@@ -57,7 +61,7 @@ function pinsKept(): boolean {
  * and across spaces from More, with a Space chip. The filter row narrows it as it does Photos, with Show (entries
  * or photos alone) and Place (visited cities by count, flying straight there). A sticky full-width map sits above
  * the page's own Photos view (when Show -> Photos is active) or Entry list view (Journal bubbles grouped by day),
- * scrolling naturally with the right-side year ScrollRail.
+ * scrolling naturally with the right-side year ScrollRail. The grip between them slides the list over the map (`MapGrip`).
  */
 export function MapPage() {
   const { index, sharedInto } = useCards();
@@ -103,6 +107,15 @@ export function MapPage() {
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
   const [go, setGo] = useState<{ key: number; to: 'fit' | { lat: number; lng: number; zoom: number } } | null>(null);
+  const [asLeft] = useState(() => stops.has(location.key));
+  const [stop, setStop] = useState<MapStop>(() => stops.get(location.key) ?? 'half');
+  useEffect(() => void stops.set(location.key, stop), [location.key, stop]);
+  const stage = useRef<HTMLDivElement>(null);
+  const goOn = (to: 'fit' | { lat: number; lng: number; zoom: number }) => {
+    // With only a strip of the map left, going somewhere on it shows more of it.
+    setStop((s) => (s === 'list' ? 'half' : s));
+    setGo({ key: Date.now(), to });
+  };
   const [you, setYou] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [pickedPlace, setPickedPlace] = useState<Town | null>(null);
@@ -129,7 +142,7 @@ export function MapPage() {
     setPickedPlace(null);
     setFocusPinned(true);
     if (sameKeep) {
-      setGo({ key: Date.now(), to: { lat: focus.lat, lng: focus.lng, zoom: focus.zoom } });
+      goOn({ lat: focus.lat, lng: focus.lng, zoom: focus.zoom });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusKey, location.key, keepKey]);
@@ -139,12 +152,12 @@ export function MapPage() {
   const goTo = (town: Town) => {
     setPickedPlace(town);
     setFocusPinned(false);
-    setGo({ key: Date.now(), to: { lat: town.lat, lng: town.lng, zoom: 11 } });
+    goOn({ lat: town.lat, lng: town.lng, zoom: 11 });
   };
   const showAllPlaces = () => {
     setPickedPlace(null);
     setFocusPinned(false);
-    setGo({ key: Date.now(), to: 'fit' });
+    goOn('fit');
   };
   const onMapView = useCallback((bounds: Bounds) => {
     setView(bounds);
@@ -157,7 +170,7 @@ export function MapPage() {
       setPickedPlace(null);
       setFocusPinned(false);
       setYou({ lat: got.lat, lng: got.lng });
-      setGo({ key: Date.now(), to: { lat: got.lat, lng: got.lng, zoom: 13 } });
+      goOn({ lat: got.lat, lng: got.lng, zoom: 13 });
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not get your current location.');
     } finally {
@@ -406,12 +419,13 @@ export function MapPage() {
     >
       <div className="map-page">
         <div className="map-stage-wrap">
-          <div className="map-view__stage" data-map-dark={mapDark ? '1' : '0'}>
+          <div ref={stage} className={`map-view__stage${stop === 'list' ? ' is-strip' : ''}`} style={{ height: stopHeight(stop) }} data-map-dark={mapDark ? '1' : '0'}>
             <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
               <MapView
                 points={points}
                 styleUrl={styleUrl}
                 keep={keepKey}
+                asLeft={asLeft}
                 thumb={thumb}
                 onView={onMapView}
                 onOpen={open}
@@ -464,6 +478,7 @@ export function MapPage() {
               </div>
             )}
           </div>
+          <MapGrip stage={stage} stop={stop} onStop={setStop} />
         </div>
 
         {found.length > 0 && (
@@ -584,7 +599,7 @@ export function MapPage() {
                     setPhotoMenu(null);
                     setPickedPlace(null);
                     setFocusPinned(false);
-                    setGo({ key: Date.now(), to: { lat: photoPlace.lat, lng: photoPlace.lng, zoom: MAP_FOCUS_ZOOM } });
+                    goOn({ lat: photoPlace.lat, lng: photoPlace.lng, zoom: MAP_FOCUS_ZOOM });
                     setRinged(highlights.byPoint.get(target.id) ?? { id: target.id, at: [{ id: target.id, lat: photoPlace.lat, lng: photoPlace.lng }] });
                   }}
                 >

@@ -19,7 +19,7 @@ maplibregl.setWorkerUrl(workerUrl);
  */
 
 /** Where each place's map was left, by `keep`, while the app stays open, so going back opens it there. */
-const left = new Map<string, { center: [number, number]; zoom: number }>();
+const left = new Map<string, { center: [number, number]; zoom: number; height: number }>();
 
 export interface MapHighlightPoint {
   id: string;
@@ -44,6 +44,8 @@ export interface MapViewProps {
   styleUrl: string;
   /** The place this map is of (a space's, or across spaces), to open where it was left. */
   keep: string;
+  /** Come back to, as it was left: with as much of it under the list as there was. */
+  asLeft?: boolean;
   /** A photo's thumbnail. */
   thumb: (photoId: string) => Promise<string | null>;
   /** The edges of what's in view, each time it settles. */
@@ -134,7 +136,7 @@ function pointsKey(points: readonly MapPoint[]): string {
  */
 const thumbCache = new Map<string, string>();
 
-export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen, onProblem, initial = null, go, you = null, ringed = null, pins = true }: MapViewProps) {
+export default function MapView({ points, styleUrl, keep, asLeft = false, thumb, onView, onOpen, onProblem, initial = null, go, you = null, ringed = null, pins = true }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const meMarker = useRef<Marker | null>(null);
@@ -147,6 +149,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
   const style = useRef(styleUrl);
   const lastPointsKey = useRef(pointsKey(points));
   const dataGen = useRef(0);
+  const settle = useRef<() => void>(() => undefined);
   const firstFit = useRef(!initial && !left.has(keep) && !points.length);
 
   // Made once; the style changes with the theme, the points with the filters.
@@ -157,6 +160,11 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     const map_kept = left.get(keep);
     const around = boundsOf(latest.current.points);
     firstFit.current = !start && !map_kept && !latest.current.points.length;
+    // The map can be taller than what shows of it, its stage, which the list slides over (`MapGrip`): see `fit` below.
+    const el = box.current;
+    const stage = el.parentElement!;
+    let tall = Math.max(1, stage.clientHeight, asLeft && map_kept ? map_kept.height : 0);
+    el.style.height = `${tall}px`;
     let map: MapLibre;
     try {
       map = new maplibregl.Map({
@@ -190,7 +198,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     const report = () => {
       const b = map.getBounds();
       const center = map.getCenter();
-      left.set(keep, { center: [center.lng, center.lat], zoom: map.getZoom() });
+      left.set(keep, { center: [center.lng, center.lat], zoom: map.getZoom(), height: tall });
       latest.current.onView([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
     };
 
@@ -205,7 +213,8 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
         const { x, y } = map.project([lng, lat]);
         spots.set(`${Math.round(x)},${Math.round(y)}`, { x, y, weight: ((f.properties.point_count as number | undefined) ?? 1) ** HEAT_POWER });
       }
-      const { clientWidth: width, clientHeight: shown } = map.getContainer();
+      const width = el.clientWidth;
+      const shown = Math.min(tall, stage.clientHeight) || tall;
       const peak = heatPeak([...spots.values()], heatRadius(map.getZoom()), (s) => s.x >= 0 && s.x <= width && s.y >= 0 && s.y <= shown);
       if (!peak || Math.abs(1 / peak / heat - 1) < 0.02) return;
       heat = 1 / peak;
@@ -218,6 +227,33 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
         scaleHeat();
       }, 120);
     };
+
+    /**
+     * Makes the map as tall as given, its top edge staying where it is. The list sliding over it leaves it as tall as
+     * it was, so nothing on it moves and the list stays the same; it's made as short as what shows once it's next
+     * touched or sent somewhere (`settle`), before it moves, so what it's centered on and lists is what's seen.
+     */
+    let quiet = false;
+    let told: ReturnType<typeof setTimeout> | undefined;
+    const fit = (height: number) => {
+      const center = map.unproject([map.project(map.getCenter()).x, height / 2]);
+      tall = height;
+      el.style.height = `${height}px`;
+      quiet = true;
+      map.resize();
+      map.jumpTo({ center });
+      quiet = false;
+      // Once it's stopped changing: the list is drawn again with it.
+      clearTimeout(told);
+      told = setTimeout(report, 150);
+    };
+    const markCovered = () => el.style.setProperty('--covered', `${Math.max(0, tall - stage.clientHeight)}px`);
+    settle.current = () => {
+      if (stage.clientHeight && stage.clientHeight !== tall) fit(stage.clientHeight);
+      markCovered();
+    };
+    const touched = () => settle.current();
+    for (const type of ['pointerdown', 'wheel', 'keydown']) el.addEventListener(type, touched, { capture: true, passive: true });
 
     let drawFrame = 0;
     const resolveThumb = (id: string, apply: (url: string) => void) => {
@@ -313,7 +349,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       scheduleMarkers();
     });
     map.on('moveend', () => {
-      report();
+      if (!quiet) report();
       scheduleMarkers();
     });
     map.on('move', scheduleHeat);
@@ -337,8 +373,16 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       map.setStyle(style.current, { diff: false });
     };
     window.addEventListener('online', online);
-    const resize = new ResizeObserver(() => map.resize());
-    resize.observe(box.current);
+    let wide = stage.clientWidth;
+    const resize = new ResizeObserver(() => {
+      if (stage.clientWidth !== wide) {
+        wide = stage.clientWidth;
+        map.resize();
+      }
+      if (stage.clientHeight > tall) fit(stage.clientHeight);
+      markCovered();
+    });
+    resize.observe(stage);
     if (latest.current.you) {
       const el = document.createElement('div');
       el.className = 'map-me';
@@ -348,6 +392,9 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     return () => {
       cancelAnimationFrame(drawFrame);
       clearTimeout(heatTimer);
+      clearTimeout(told);
+      settle.current = () => undefined;
+      for (const type of ['pointerdown', 'wheel', 'keydown']) el.removeEventListener(type, touched, { capture: true });
       window.removeEventListener('online', online);
       resize.disconnect();
       for (const { marker } of markers.current.values()) marker.remove();
@@ -399,6 +446,7 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
     const map = mapRef.current;
     if (!map || !go) return;
     firstFit.current = false;
+    settle.current();
     if (go.to === 'fit') {
       const b = boundsOf(latest.current.points);
       if (b) map.fitBounds(b, { padding: 64, maxZoom: 13 });

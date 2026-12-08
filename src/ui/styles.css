@@ -2144,8 +2144,19 @@ body:has(.viewer) .context-menu { z-index: 70; }
    pinned beneath the header while the page scrolls naturally through Photos or Journal bubbles with the year rail. */
 .page:has(> .map-page) { max-width: none; }
 .map-page { display: flex; flex-direction: column; }
-.map-stage-wrap { position: sticky; top: var(--head-height, 112px); z-index: 5; background: var(--bg); margin: -14px 0 6px; padding: 12px 0 8px; }
-.map-view__stage { position: relative; height: clamp(240px, 44dvh, 430px); min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: light-dark(#f2efe9, #303a50); }
+.map-stage-wrap { position: sticky; top: var(--head-height, 112px); z-index: 5; background: var(--bg); margin: -14px 0 0; padding: 12px 0 0; --map-list: 124px; --map-half: clamp(240px, 44dvh, 430px); }
+/* The list slid over the map, or off it, by the grip: the entries move with its edge, and the map stays (`MapGrip`). */
+.map-page:has(> .map-stage-wrap:is(.is-easing, .is-dragged)) { overflow-anchor: none; }
+.map-stage-wrap.is-easing > .map-view__stage { transition: height 0.22s ease; }
+@media (prefers-reduced-motion: reduce) { .map-stage-wrap.is-easing > .map-view__stage { transition: none; } }
+/* A strip of the map has no room for it between the zoom buttons and the credits. */
+.map-view__stage.is-strip > .map-view__locate { display: none; }
+.map-grip { display: grid; place-items: center; width: 100%; height: 20px; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
+.map-grip::before { content: ''; width: 40px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--muted) 45%, transparent); transition: background 0.12s; }
+.is-dragged > .map-grip { cursor: grabbing; }
+.map-grip:hover::before, .is-dragged > .map-grip::before { background: var(--accent); }
+@media (pointer: coarse) { .map-grip { height: 28px; } }
+.map-view__stage { position: relative; box-sizing: border-box; height: var(--map-half); min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: light-dark(#f2efe9, #303a50); }
 .map-view__stage[data-map-dark="0"], .place-picker__stage[data-map-dark="0"] { background: #f2efe9; }
 .map-view__stage[data-map-dark="1"], .place-picker__stage[data-map-dark="1"] { background: #303a50; }
 .map-view__stage > .map-view__map { position: absolute; inset: 0; }
@@ -2159,7 +2170,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .map-view__locate { position: absolute; z-index: 10; right: 10px; bottom: 44px; }
 .map-view__map .maplibregl-ctrl-top-right { z-index: 10; }
 /* Over the buttons when opened on a phone. */
-.map-view__map .maplibregl-ctrl-bottom-right { z-index: 11; }
+.map-view__map .maplibregl-ctrl-bottom-right { z-index: 11; bottom: var(--covered, 0); }
 .map-style-picker { position: relative; display: inline-flex; }
 .map-style-swatch { flex: none; width: 13px; height: 13px; border-radius: 50%; border: 1px solid light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 26%)); }
 .map-style-menu { width: 216px; z-index: 30; }
@@ -2183,8 +2194,8 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .map-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
 .map-row__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
 @media (max-width: 859px) {
-  .map-stage-wrap { margin: -14px -16px 6px; padding: 0 0 6px; }
-  .map-view__stage { height: clamp(220px, 42dvh, 340px); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+  .map-stage-wrap { margin: -14px -16px 0; padding: 0; --map-half: clamp(220px, 42dvh, 340px); }
+  .map-view__stage { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
 }
 
 /* The map's own marks: a pin for an entry, the photo itself for a photo, a cluster as a circle with its count (or

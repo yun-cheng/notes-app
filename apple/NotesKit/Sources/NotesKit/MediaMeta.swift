@@ -78,6 +78,8 @@ public struct PhotoFacts: Sendable, Hashable {
     /// An edited photo's size before its edits, to go back to.
     public var baseWidth: Int?
     public var baseHeight: Int?
+    /// Where it was taken, in a block from before places were kept apart from the entry (2026-12-05).
+    public var place: PhotoPlace?
 
     public init(
         taken: String? = nil, camera: PhotoCamera? = nil, original: PhotoOriginal? = nil,
@@ -96,7 +98,7 @@ public struct PhotoFacts: Sendable, Hashable {
     }
 
     public var isEmpty: Bool {
-        taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil
+        taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil && place == nil
     }
 }
 
@@ -159,6 +161,7 @@ extension Doc {
             )
         }
         if attrs["favorite"]?.boolValue == true { facts.favorite = true }
+        if let p = CardLocation(attrs["place"]) { facts.place = PhotoPlace(lat: p.lat, lng: p.lng) }
         if let ed = cleanText(attrs["edited"], max: 120) { facts.edited = ed }
         if let eObj = attrs["edit"] { facts.edit = PhotoEdit.parse(eObj) }
         if let m = attrs["motion"], let mid = m["id"]?.stringValue, !mid.isEmpty,
@@ -741,16 +744,18 @@ public struct PhotoEdit: Sendable, Hashable, Codable {
     }
 }
 
-/// Curated "On this day" photo memory from previous years, matching `memories.ts`.
+/// Curated photo memory, "On this day" from previous years or a trip, matching `memories.ts`.
 public struct PhotoMemory<T>: Identifiable {
     public let id: String
     public let title: String
     public let subtitle: String
     public let cover: T
     public let items: [T]
+    /// A trip away from home, rather than this day in another year.
+    public let isTrip: Bool
 
-    public init(id: String, title: String, subtitle: String, cover: T, items: [T]) {
-        self.id = id; self.title = title; self.subtitle = subtitle; self.cover = cover; self.items = items
+    public init(id: String, title: String, subtitle: String, cover: T, items: [T], isTrip: Bool = false) {
+        self.id = id; self.title = title; self.subtitle = subtitle; self.cover = cover; self.items = items; self.isTrip = isTrip
     }
 }
 
@@ -774,16 +779,80 @@ public enum PhotoMemories {
             guard let list = byYear[year], let first = list.first else { return nil }
             let ago = todayYear - year
             let title = ago == 1 ? "1 year ago" : "\(ago) years ago"
-            let cover = list.first { isFavorite($0) && !isVideo($0) } ?? list.first { !isVideo($0) } ?? first
-            let vids = list.filter(isVideo).count
-            let phs = list.count - vids
-            let countStr: String
-            if phs > 0 && vids > 0 { countStr = "\(phs == 1 ? "1 photo" : "\(phs) photos"), \(vids == 1 ? "1 video" : "\(vids) videos")" }
-            else if vids > 0 { countStr = vids == 1 ? "1 video" : "\(vids) videos" }
-            else { countStr = phs == 1 ? "1 photo" : "\(phs) photos" }
+            let cover = pickCover(list, isVideo: isVideo, isFavorite: isFavorite) ?? first
+            let countStr = summary(list, isVideo: isVideo)
             let dateStr = DateKey.date("\(year)-\(mmdd)")?.formatted(.dateTime.month(.abbreviated).day().year()) ?? "\(year)-\(mmdd)"
             return PhotoMemory(id: "on-this-day:\(year)", title: title, subtitle: "\(dateStr) · \(countStr)", cover: cover, items: list)
         }
+    }
+
+    private static func pickCover<T>(_ items: [T], isVideo: (T) -> Bool, isFavorite: (T) -> Bool) -> T? {
+        items.first { isFavorite($0) && !isVideo($0) } ?? items.first { !isVideo($0) } ?? items.first
+    }
+
+    private static func summary<T>(_ items: [T], isVideo: (T) -> Bool) -> String {
+        let videos = items.filter(isVideo).count, photos = items.count - videos
+        let said = [photos > 0 ? (photos == 1 ? "1 photo" : "\(photos) photos") : nil, videos > 0 ? (videos == 1 ? "1 video" : "\(videos) videos") : nil]
+        return said.compactMap(\.self).joined(separator: ", ")
+    }
+
+    /// Home, from the densest half-degree square (about 55 km) of places: at least 6 places, a quarter of them there.
+    public static func estimateHome(_ points: [PhotoPlace]) -> PhotoPlace? {
+        guard points.count >= 6 else { return nil }
+        let squares = Dictionary(grouping: points) { [Int(($0.lat * 2).rounded()), Int(($0.lng * 2).rounded())] }
+        guard let best = squares.values.max(by: { $0.count < $1.count }), best.count >= max(3, Int((Double(points.count) * 0.25).rounded(.up))) else { return nil }
+        let n = Double(best.count)
+        return PhotoPlace(lat: best.reduce(0) { $0 + $1.lat } / n, lng: best.reduce(0) { $0 + $1.lng } / n)
+    }
+
+    /// Trips: photos taken over 60 km from home, each within four days and 350 km of the one before, newest trip first.
+    public static func buildTrips<T>(
+        items: [T], today: String, shotAt: (T) -> (day: String, at: Int64), placeOf: (T) -> PhotoPlace?,
+        isVideo: (T) -> Bool, isFavorite: (T) -> Bool, idOf: (T) -> String, gazetteer: Gazetteer?
+    ) -> [PhotoMemory<T>] {
+        let located = items.compactMap { item in placeOf(item).map { (item: item, shot: shotAt(item), place: $0) } }
+        guard located.count >= 2, let year = Int(today.prefix(4)) else { return [] }
+        let home = estimateHome(located.map(\.place))
+        let away = located.filter { x in home.map { Gazetteer.km($0, x.place) > 60 } ?? true }.sorted { $0.shot.at < $1.shot.at }
+        var trips: [[(item: T, shot: (day: String, at: Int64), place: PhotoPlace)]] = []
+        for x in away {
+            if let prev = trips.last?.last, x.shot.at - prev.shot.at <= 4 * 86_400_000, Gazetteer.km(prev.place, x.place) <= 350 {
+                trips[trips.count - 1].append(x)
+            } else {
+                trips.append([x])
+            }
+        }
+        return trips.filter { $0.count >= 2 }.sorted { $0.last!.shot.at > $1.last!.shot.at }.map { trip in
+            let list = Array(trip.reversed().map(\.item))
+            let days = trip.map(\.shot.day)
+            return PhotoMemory(
+                id: "trip:\(days[0]):\(idOf(trip[0].item))", title: tripName(trip.map(\.place), gazetteer),
+                subtitle: "\(dayRange(days[0], days[days.count - 1], thisYear: year)) · \(summary(list, isVideo: isVideo))",
+                cover: pickCover(list, isVideo: isVideo, isFavorite: isFavorite)!, items: list, isTrip: true
+            )
+        }
+    }
+
+    private static func tripName(_ places: [PhotoPlace], _ gazetteer: Gazetteer?) -> String {
+        guard let gazetteer else { return "Trip" }
+        var counts: [(town: Town, count: Int)] = []
+        for town in places.compactMap({ gazetteer.city($0) }) {
+            if let i = counts.firstIndex(where: { $0.town.name == town.name && $0.town.country == town.country }) { counts[i].count += 1 } else { counts.append((town, 1)) }
+        }
+        let top = counts.enumerated().sorted { $0.element.count != $1.element.count ? $0.element.count > $1.element.count : $0.offset < $1.offset }.map(\.element)
+        guard let first = top.first else { return "Trip" }
+        if top.count >= 2, top[1].count >= max(2, Int((Double(first.count) * 0.4).rounded(.up))) { return "\(first.town.name) & \(top[1].town.name)" }
+        return "Trip to \(first.town.name)"
+    }
+
+    private static func dayRange(_ first: String, _ last: String, thisYear: Int) -> String {
+        guard let a = DateKey.date(first), let b = DateKey.date(last) else { return first }
+        let sameYear = first.prefix(4) == last.prefix(4)
+        let showYear = !sameYear || Int(first.prefix(4)) != thisYear
+        let short = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        let end = showYear ? b.formatted(short.year()) : b.formatted(short)
+        if first == last { return end }
+        return "\(sameYear ? a.formatted(short) : a.formatted(short.year())) – \(end)"
     }
 }
 

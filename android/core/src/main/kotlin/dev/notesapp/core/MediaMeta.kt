@@ -60,9 +60,11 @@ data class PhotoFacts(
     /** An edited photo's size before its edits, to go back to. */
     val baseWidth: Int? = null,
     val baseHeight: Int? = null,
+    /** Where it was taken, in a block from before places were kept apart from the entry (2026-12-05). */
+    val place: PhotoPlace? = null,
 ) {
     val isEmpty: Boolean
-        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null && width == null && height == null
+        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null && width == null && height == null && place == null
 }
 
 object PhotoMeta {
@@ -134,6 +136,7 @@ object PhotoMeta {
             height = positiveInt(attrs["height"]),
             baseWidth = positiveInt(attrs["baseWidth"]),
             baseHeight = positiveInt(attrs["baseHeight"]),
+            place = CardLocation.from(attrs["place"])?.let { PhotoPlace(it.lat, it.lng) },
         )
     }
 
@@ -625,13 +628,15 @@ data class PhotoEdit(
     }
 }
 
-/** Curated "On this day" photo memory from previous years, matching `memories.ts`. */
+/** Curated photo memory, "On this day" from previous years or a trip, matching `memories.ts`. */
 data class PhotoMemory<T>(
     val id: String,
     val title: String,
     val subtitle: String,
     val cover: T,
     val items: List<T>,
+    /** A trip away from home, rather than this day in another year. */
+    val isTrip: Boolean = false,
 )
 
 object PhotoMemories {
@@ -655,22 +660,81 @@ object PhotoMemories {
         }
         return byYear.keys.sortedDescending().mapNotNull { year ->
             val list = byYear[year] ?: return@mapNotNull null
-            val first = list.firstOrNull() ?: return@mapNotNull null
             val ago = todayYear - year
             val title = if (ago == 1) "1 year ago" else "$ago years ago"
-            val cover = list.firstOrNull { isFavorite(it) && !isVideo(it) } ?: list.firstOrNull { !isVideo(it) } ?: first
-            val vids = list.count(isVideo)
-            val phs = list.size - vids
-            val countStr = when {
-                phs > 0 && vids > 0 -> "${if (phs == 1) "1 photo" else "$phs photos"}, ${if (vids == 1) "1 video" else "$vids videos"}"
-                vids > 0 -> if (vids == 1) "1 video" else "$vids videos"
-                else -> if (phs == 1) "1 photo" else "$phs photos"
-            }
             val dateStr = runCatching {
                 java.time.LocalDate.parse("$year-$mmdd").format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
             }.getOrDefault("$year-$mmdd")
-            PhotoMemory("on-this-day:$year", title, "$dateStr · $countStr", cover, list)
+            PhotoMemory("on-this-day:$year", title, "$dateStr · ${summary(list, isVideo)}", pickCover(list, isVideo, isFavorite), list)
         }
+    }
+
+    private fun <T> pickCover(items: List<T>, isVideo: (T) -> Boolean, isFavorite: (T) -> Boolean): T =
+        items.firstOrNull { isFavorite(it) && !isVideo(it) } ?: items.firstOrNull { !isVideo(it) } ?: items.first()
+
+    private fun <T> summary(items: List<T>, isVideo: (T) -> Boolean): String {
+        val videos = items.count(isVideo)
+        val photos = items.size - videos
+        return listOfNotNull(
+            if (photos == 0) null else if (photos == 1) "1 photo" else "$photos photos",
+            if (videos == 0) null else if (videos == 1) "1 video" else "$videos videos",
+        ).joinToString(", ")
+    }
+
+    /** Home, from the densest half-degree square (about 55 km) of places: at least 6 places, a quarter of them there. */
+    fun estimateHome(points: List<PhotoPlace>): PhotoPlace? {
+        if (points.size < 6) return null
+        val best = points.groupBy { (it.lat * 2).roundToInt() to (it.lng * 2).roundToInt() }.values.maxBy { it.size }
+        if (best.size < maxOf(3, (points.size + 3) / 4)) return null
+        return PhotoPlace(best.sumOf { it.lat } / best.size, best.sumOf { it.lng } / best.size)
+    }
+
+    private class Located<T>(val item: T, val day: String, val at: Long, val place: PhotoPlace)
+
+    /** Trips: photos taken over 60 km from home, each within four days and 350 km of the one before, newest trip first. */
+    fun <T> buildTrips(
+        items: List<T>,
+        today: String,
+        shotAt: (T) -> Pair<String, Long>,
+        placeOf: (T) -> PhotoPlace?,
+        isVideo: (T) -> Boolean,
+        isFavorite: (T) -> Boolean,
+        idOf: (T) -> String,
+        gazetteer: Gazetteer?,
+    ): List<PhotoMemory<T>> {
+        val located = items.mapNotNull { item -> placeOf(item)?.let { p -> shotAt(item).let { (day, at) -> Located(item, day, at, p) } } }
+        if (located.size < 2 || !DateKey.isKey(today)) return emptyList()
+        val home = estimateHome(located.map { it.place })
+        val trips = mutableListOf<MutableList<Located<T>>>()
+        for (x in located.filter { home == null || Gazetteer.km(home, it.place) > 60 }.sortedBy { it.at }) {
+            val prev = trips.lastOrNull()?.last()
+            if (prev != null && x.at - prev.at <= 4 * 86_400_000L && Gazetteer.km(prev.place, x.place) <= 350) trips.last().add(x) else trips.add(mutableListOf(x))
+        }
+        return trips.filter { it.size >= 2 }.sortedByDescending { it.last().at }.map { trip ->
+            val list = trip.asReversed().map { it.item }
+            val first = trip.first()
+            PhotoMemory(
+                "trip:${first.day}:${idOf(first.item)}", tripName(trip.map { it.place }, gazetteer),
+                "${dayRange(first.day, trip.last().day, today)} · ${summary(list, isVideo)}", pickCover(list, isVideo, isFavorite), list, isTrip = true,
+            )
+        }
+    }
+
+    private fun tripName(places: List<PhotoPlace>, gazetteer: Gazetteer?): String {
+        val top = places.mapNotNull { gazetteer?.city(it) }.groupingBy { it.name to it.country }.eachCount().entries.sortedByDescending { it.value }
+        val first = top.firstOrNull() ?: return "Trip"
+        val second = top.getOrNull(1)
+        if (second != null && second.value >= maxOf(2, kotlin.math.ceil(first.value * 0.4).toInt())) return "${first.key.first} & ${second.key.first}"
+        return "Trip to ${first.key.first}"
+    }
+
+    private fun dayRange(first: String, last: String, today: String): String {
+        val a = DateKey.parse(first) ?: return first
+        val b = DateKey.parse(last) ?: return first
+        val short = DateTimeFormatter.ofPattern("MMM d")
+        val full = DateTimeFormatter.ofPattern("MMM d, yyyy")
+        val end = b.format(if (a.year != b.year || first.take(4) != today.take(4)) full else short)
+        return if (first == last) end else "${a.format(if (a.year == b.year) short else full)} – $end"
     }
 }
 

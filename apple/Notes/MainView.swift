@@ -447,7 +447,7 @@ struct Sidebar: View {
                 List {
                     if tab == "views" {
                         let primary = ["today", "history"]
-                        let layouts = ["calendar", "timeline", "photos", "links", "files"]
+                        let layouts = ["calendar", "timeline", "map", "photos", "links", "files"]
                         let rest = ["archive", "trash"]
                         Section {
                             ForEach(primary, id: \.self) { k in

@@ -91,6 +91,8 @@ Claude Code through `CLAUDE.local.md`).
   and sign with the team in `project.yml`. The Mac release is ad hoc signed (`.github/workflows/mac-release.yml`). A Debug
   build is a separate app, "Notes Dev" (`dev.notesapp.notes.dev`, scheme `notesapp-dev://`). Launch it with
   `-server http://localhost:5191` (Vite, which serves the demo's photos and files; on 8788 they go missing).
+  Accounts, databases, drafts and files are kept apart for each server (`AppBuild.kept`, `AppBuild.folder`), so that
+  can't sign out the owner's own accounts: keep anything new an account has on the device the same way.
 - **Quit Notes Dev before rebuilding the Mac app** (`pkill -f "Debug/Notes Dev.app/Contents/MacOS/Notes Dev"`), then
   open the new build: a running copy crashes when its dylib is rewritten, or keeps running old code. A rebuild doesn't
   change the files' dates; compare `dwarfdump --uuid` to tell builds apart.

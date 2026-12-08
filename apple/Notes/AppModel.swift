@@ -474,16 +474,12 @@ final class AppModel {
         Task { await start() }
     }
 
-    private static let accountKey = "account"
-    private static let accountsKey = "accounts"
-    static let folder: URL = {
-        let f = URL.applicationSupportDirectory.appending(path: "Notes", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
-        return f
-    }()
+    private static let accountKey = AppBuild.kept("account")
+    private static let accountsKey = AppBuild.kept("accounts")
+    private static let currentKey = AppBuild.kept("currentAccount")
 
     /// An account's own database on this device.
-    static func database(for id: String) -> String { folder.appending(path: "notes-\(id).sqlite").path }
+    static func database(for id: String) -> String { AppBuild.folder.appending(path: "notes-\(id).sqlite").path }
 
     private func saveAccounts() { UserDefaults.standard.set(try? JSONEncoder().encode(accounts), forKey: Self.accountsKey) }
 
@@ -497,7 +493,7 @@ final class AppModel {
                 Keychain.clear(for: "session")
             }
             // SQLite keeps recent writes in a -wal file beside the database: all three move together.
-            let old = Self.folder.appending(path: "notes.sqlite").path
+            let old = AppBuild.folder.appending(path: "notes.sqlite").path
             let new = Self.database(for: saved.id)
             if FileManager.default.fileExists(atPath: old), !FileManager.default.fileExists(atPath: new) {
                 for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: old + suffix) {
@@ -508,7 +504,7 @@ final class AppModel {
             saveAccounts()
             UserDefaults.standard.removeObject(forKey: Self.accountKey)
         }
-        let current = UserDefaults.standard.string(forKey: "currentAccount")
+        let current = UserDefaults.standard.string(forKey: Self.currentKey)
         if let account = accounts.first(where: { $0.id == current }) ?? accounts.first, let token = Keychain.token(for: account.id) {
             await open(account: account, token: token)
         } else {
@@ -543,7 +539,7 @@ final class AppModel {
         await repo.onChange { [weak self] in
             Task { @MainActor in self?.changed() }
         }
-        UserDefaults.standard.set(account.id, forKey: "currentAccount")
+        UserDefaults.standard.set(account.id, forKey: Self.currentKey)
         page = launchPage ?? .journal(StreamFilter())
         launchPage = nil
         await begin(account: account, token: token)

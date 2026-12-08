@@ -47,7 +47,7 @@ final class Attachments {
     private var loading: [String: Task<Data?, Never>] = [:]
     private var uploading = false
     private let folder: URL = {
-        let f = URL.applicationSupportDirectory.appending(path: "Notes/attachments", directoryHint: .isDirectory)
+        let f = AppBuild.folder.appending(path: "attachments", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
         return f
     }()

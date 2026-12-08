@@ -29,7 +29,7 @@ final class Drafts {
     /// Bumped when a draft comes from another device, so an empty box can take it in.
     var arrived: [String: Int] = [:]
 
-    private var storeKey: String { "drafts:\(accountId)" }
+    private var storeKey: String { AppBuild.kept("drafts:\(accountId)") }
 
     /// The drafts as last read or written, so a keystroke doesn't decode and encode them all; stored a moment after
     /// the last change.

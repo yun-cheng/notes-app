@@ -143,6 +143,7 @@ fun SettingsPage(
                 FormDivider()
                 OpenRow("Your data", Icons.Outlined.Archive, "Backup, restore, export, import, Google Drive") { route = SettingsRoute.Data }
             }
+            UpdateSection()
             FormSection {
                 OpenRow("Delete account", Icons.Outlined.Delete, danger = true) { deleting = true }
             }

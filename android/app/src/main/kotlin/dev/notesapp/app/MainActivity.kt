@@ -105,6 +105,7 @@ class MainActivity : FragmentActivity() {
         ownScreen = false
         model.newDay()
         model.setLiveActive(true)
+        model.scope.launch { Updates.look(applicationContext) }
         // Initial launch already runs refresh() + sync() in AppModel.begin(); avoid contending with it on first resume.
         if (model.loaded) model.scope.launchSync(model)
     }

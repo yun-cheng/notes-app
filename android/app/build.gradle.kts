@@ -25,6 +25,8 @@ android {
         buildConfigField("String", "SERVER", "\"${project.findProperty("server") ?: "https://notes-app.yuncheng-dev.workers.dev"}\"")
         // How long open vaults stay open with nothing done in the app: five minutes, or `-PvaultIdleSeconds=20` to try it.
         buildConfigField("long", "VAULT_IDLE_SECONDS", "${project.findProperty("vaultIdleSeconds") ?: 300}L")
+        // Where the app looks for a newer release (Updates.kt): the release build's own, below, or `-Pupdates=` to try it.
+        buildConfigField("String", "UPDATES", "\"${project.findProperty("updates") ?: ""}\"")
         manifestPlaceholders["appName"] = "Notes"
         manifestPlaceholders["appScheme"] = "notesapp"
         buildConfigField("String", "APP_SCHEME", "\"notesapp\"")
@@ -66,6 +68,7 @@ android {
             buildConfigField("String", "APP_SCHEME", "\"notesapp-dev\"")
         }
         release {
+            buildConfigField("String", "UPDATES", "\"${project.findProperty("updates") ?: "https://github.com/yun-cheng/notes-app/releases/download/app-updates/android.json"}\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -77,6 +80,7 @@ android {
         create("bench") {
             initWith(getByName("release"))
             applicationIdSuffix = ".bench"
+            buildConfigField("String", "UPDATES", "\"${project.findProperty("updates") ?: ""}\"")
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
             manifestPlaceholders["appName"] = "Notes Bench"

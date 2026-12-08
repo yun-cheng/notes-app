@@ -85,3 +85,16 @@ jobs:
             git log --format='- %s' ${last:+$last..}HEAD -- android | head -50
           } > notes.md
           gh release create "android-v$VERSION" "$apk" --title "Android $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+
+      - name: Tell the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+        run: |
+          # What an installed app reads to know of this release (Updates.kt), always at the same address.
+          apk="notes-app-$VERSION.apk"
+          jq -n --arg version "$VERSION" --argjson code "$CODE" --argjson size "$(stat -c %s "$apk")" --arg sha256 "$(sha256sum "$apk" | cut -d' ' -f1)" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/android-v$VERSION/$apk" '{version: $version, code: $code, url: $url, size: $size, sha256: $sha256}' > android.json
+          gh release view app-updates >/dev/null 2>&1 || gh release create app-updates --prerelease --latest=false --target "$GITHUB_SHA" --title "App updates" --notes "What the installed apps read to find the newest version. Nothing to download here." || true
+          gh release upload app-updates android.json --clobber

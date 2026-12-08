@@ -129,15 +129,20 @@ fun Root() {
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         when (model.phase) {
             AppModel.Phase.loading -> {}
-            AppModel.Phase.signedOut -> SignInView()
+            // Here too: a newer version may be what signing in needs.
+            AppModel.Phase.signedOut -> Column {
+                if (Updates.found != null && !Updates.put) UpdateBanner(statusBarTop())
+                Box(Modifier.weight(1f)) { SignInView() }
+            }
             AppModel.Phase.signedIn -> if (model.addingAccount) {
                 BackHandler { model.addingAccount = false }
                 SignInView()
             } else {
                 val ended = model.syncStatus.state == SyncEngine.State.signedOut
+                val update = !ended && Updates.found != null && !Updates.put
                 Column {
-                    if (ended) SessionBanner()
-                    androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides ended) {
+                    if (ended) SessionBanner() else if (update) UpdateBanner(statusBarTop())
+                    androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides (ended || update)) {
                         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
                             // A tablet or an unfolded phone shows the sidebar beside the page, as the web app does on a wide screen.
                             if (maxWidth >= 840.dp) WideFrame() else PhoneFrame()
@@ -146,10 +151,11 @@ fun Root() {
                 }
             }
         }
+        UpdateQuestion()
     }
 }
 
-/** Whether `SessionBanner` is over the page, under the status bar in its place. */
+/** Whether `SessionBanner` or `UpdateBanner` is over the page, under the status bar in its place. */
 private val LocalUnderBanner = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** Shown once the account's session has ended, as the web's `SessionBanner`. */
@@ -986,7 +992,7 @@ fun TopBar(
     }
 }
 
-/** The status bar's height over a page, unless `SessionBanner` is there. */
+/** The status bar's height over a page, unless a banner is there. */
 @Composable
 private fun pageTop(): Dp = if (LocalUnderBanner.current) 0.dp else statusBarTop()
 

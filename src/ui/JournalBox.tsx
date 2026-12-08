@@ -89,6 +89,9 @@ function tokenHighlight(today: () => string) {
   });
 }
 
+/** What an entry keeps of the one it replies to. */
+const replyOf = (card: NoteCard | TodoCard): CardReply => ({ id: card.id, ...(card.author?.name ? { authorName: card.author.name } : {}), preview: displayTitle(card).slice(0, 120) });
+
 const matches = (words: string, query: string) => words.toLowerCase().includes(query.trim().toLowerCase());
 
 /**
@@ -201,6 +204,20 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const photoInputRef = useRef(photoInput);
   photoInputRef.current = photoInput;
 
+  /** What was in the box is saved: it's empty again, and the journal shows its end. */
+  const sent = (f: StreamFilter, clearReply?: () => void) => {
+    editorRef.current?.commands.setContent(start, { emitUpdate: false });
+    setLocation(null);
+    clearReply?.();
+    drafts.set('journal', draftKey, null);
+    if (latest.current.slowSeconds > 0) {
+      const t = Date.now();
+      setNowSec(t);
+      setSlowUntil(t + latest.current.slowSeconds * 1000);
+    }
+    if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+  };
+
   const submit = async () => {
     const editor = editorRef.current;
     if (!editor || latest.current.saving) return;
@@ -220,24 +237,12 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
       ];
     }
     if (!entries.length) return;
-    const replyPayload: CardReply | undefined = target
-      ? { id: target.id, ...(target.author?.name ? { authorName: target.author.name } : {}), preview: displayTitle(target).slice(0, 120) }
-      : undefined;
     setSaving(true);
     try {
-      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: replyPayload });
+      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
-        editor.commands.setContent(start, { emitUpdate: false });
-        setLocation(null);
-        clearReply?.();
-        drafts.set('journal', draftKey, null);
-        if (latest.current.slowSeconds > 0) {
-          const t = Date.now();
-          setNowSec(t);
-          setSlowUntil(t + latest.current.slowSeconds * 1000);
-        }
-        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        sent(f, clearReply);
       }
     } catch (err) {
       console.error('Saving failed', err);
@@ -302,24 +307,12 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         setSendProgress({ done: i + 1, total: items.length });
       }
       if (!entries.length) return;
-      const replyPayload: CardReply | undefined = target
-        ? { id: target.id, ...(target.author?.name ? { authorName: target.author.name } : {}), preview: displayTitle(target).slice(0, 120) }
-        : undefined;
-      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: replyPayload });
+      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
         // Any that couldn't be added stay in the sheet, captions and all, to try again or take out.
         setStagedMedia(failed.length ? { files: [], caption: '', items: failed } : null);
-        editorRef.current?.commands.setContent(start, { emitUpdate: false });
-        setLocation(null);
-        clearReply?.();
-        drafts.set('journal', draftKey, null);
-        if (latest.current.slowSeconds > 0) {
-          const t = Date.now();
-          setNowSec(t);
-          setSlowUntil(t + latest.current.slowSeconds * 1000);
-        }
-        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        sent(f, clearReply);
         const label =
           photoCount === result.saved
             ? `Sent ${plural(result.saved, 'photo')}`

@@ -639,7 +639,7 @@ struct EntryAttachments: View {
                     .buttonStyle(.plain)
                 } else if !media.isEmpty {
                     let height: CGFloat = style == "thumbs" ? 180 : 280
-                    FlowLayout(spacing: 4) {
+                    FlowLayout(spacing: 4, fits: true) {
                         ForEach(Array(media.prefix(Self.maxPhotos).enumerated()), id: \.element.id) { i, m in
                             let more = i == Self.maxPhotos - 1 ? media.count - Self.maxPhotos : 0
                             ShapedThumb(media: m, vaultId: card.vaultId, height: height, alone: media.count == 1 && style != "thumbs", more: more)
@@ -675,6 +675,22 @@ struct EntryAttachments: View {
     }
 }
 
+/// As wide as `width`, or as there's room for, and as tall as its shape makes it then: nothing runs off a narrow screen.
+struct FitWidth: Layout {
+    let width: CGFloat
+    let ratio: CGFloat
+    var heights: ClosedRange<CGFloat> = 0 ... .infinity
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = min(proposal.width ?? width, width)
+        return CGSize(width: w, height: min(max(w / ratio, heights.lowerBound), heights.upperBound))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size)) }
+    }
+}
+
 /// A photo, or a video's still, whole at its own shape, a row's height tall (a lone one larger, up to 480 points),
 /// as the web's `.thumb`; a video marked with its length, and the last of a row with how many more there are.
 struct ShapedThumb: View {
@@ -695,7 +711,8 @@ struct ShapedThumb: View {
     var body: some View {
         let tall = alone ? min(480, 440 / max(aspect, 0.3)) : height
         let width = min(alone ? 560 : 440, max(96, tall * aspect))
-        ZStack {
+        // One too wide for that is shorter, not set in bands, as one too wide for the screen is.
+        FitWidth(width: width, ratio: max(aspect, width / tall)) { ZStack {
             Theme.sunken
             if let image {
                 Image(platform: image).resizable().scaledToFit()
@@ -706,8 +723,7 @@ struct ShapedThumb: View {
                 Color.black.opacity(0.45)
                 Text("+\(more)").font(.title3.weight(.bold)).foregroundStyle(.white)
             }
-        }
-        .frame(width: width, height: tall)
+        } }
         .overlay(alignment: .topTrailing) {
             if case .video(let file) = media, more == 0 { VideoMark(duration: file.duration) }
         }

@@ -178,6 +178,7 @@ struct BubbleLook: ViewModifier {
 
 /// A pure photo, video, voice or file entry rendered as a clean frameless media bubble in the stream.
 struct MediaBubbleView: View {
+    private static let width: CGFloat = 380
     @Environment(AppModel.self) private var model
     let card: Card
     var mine = false
@@ -218,12 +219,10 @@ struct MediaBubbleView: View {
                     if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
                     return 1.2
                 }()
-                let clamped = min(max(aspect, 0.55), 2.0)
-                let width: CGFloat = min(360, max(200, 280 * clamped))
-                let height: CGFloat = min(380, max(160, width / clamped))
-                ShapedFill(media: m, facts: facts, vaultId: card.vaultId)
-                    .frame(width: width, height: height)
-                    .clipped()
+                // The bubble's whole width, cut to a height, as the web's.
+                FitWidth(width: Self.width, ratio: aspect, heights: 160 ... (kind == "video" ? 360 : 440)) {
+                    Color.clear.overlay { ShapedFill(media: m, facts: facts, vaultId: card.vaultId) }.clipped()
+                }
                     .contentShape(Rectangle())
                     .onTapGesture {
                         if picking { onPick() }
@@ -252,7 +251,7 @@ struct MediaBubbleView: View {
             }
             .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
         }
-        .frame(maxWidth: 380, alignment: .leading)
+        .frame(maxWidth: Self.width, alignment: .leading)
         .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true))
         .streamPlace(card.id, part: "bubble")
         #if os(macOS)
@@ -339,7 +338,7 @@ struct MediaBatchBubbleView: View {
                 }
 
                 collageGrid(visible: visible, extra: extra, allMedia: allMedia, entryMap: entryMap)
-                    .frame(width: 340)
+                    .frame(maxWidth: 340)
 
                 VStack(alignment: .leading, spacing: 3) {
                     if !firstCaption.isEmpty {
@@ -1498,6 +1497,10 @@ struct MaxWidth: Layout {
 /// Lays its children out in rows, wrapping, as the web's flex-wrap.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    /// Whether each is told how wide a row is, for photos, which fit themselves to it.
+    var fits = false
+
+    private func offer(_ width: CGFloat) -> ProposedViewSize { fits ? ProposedViewSize(width: width, height: nil) : .unspecified }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let rows = arrange(width: proposal.width ?? .infinity, subviews)
@@ -1515,12 +1518,12 @@ struct FlowLayout: Layout {
             let flexible = row.items.filter { subviews[$0].priority < 0 }.count
             let extra = flexible > 0 ? (bounds.width - row.width) / CGFloat(flexible) : 0
             for i in row.items {
-                let size = subviews[i].sizeThatFits(.unspecified)
+                let size = subviews[i].sizeThatFits(offer(bounds.width))
                 if subviews[i].priority < 0 {
                     x += extra + size.width + spacing
                     continue
                 }
-                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: .unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: offer(bounds.width))
                 x += size.width + spacing
             }
             y += row.height + spacing
@@ -1536,7 +1539,7 @@ struct FlowLayout: Layout {
     private func arrange(width: CGFloat, _ subviews: Subviews) -> [Row] {
         var rows: [Row] = [Row()]
         for i in subviews.indices {
-            let size = subviews[i].sizeThatFits(.unspecified)
+            let size = subviews[i].sizeThatFits(offer(width))
             let add = (rows[rows.count - 1].items.isEmpty ? 0 : spacing) + size.width
             if rows[rows.count - 1].width + add > width && !rows[rows.count - 1].items.isEmpty {
                 rows.append(Row())

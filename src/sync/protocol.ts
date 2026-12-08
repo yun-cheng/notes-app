@@ -1,3 +1,4 @@
+import type { AiScope } from '../domain/aiScope';
 import type { ChatFolder } from '../domain/chatFolders';
 import type { NotifyMode } from '../domain/notifications';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
@@ -91,6 +92,8 @@ export interface SharedCard {
 export interface ConnectedApp {
   id: string;
   name: string;
+  /** What it reaches: the notes open to AI, or only the reports people send. */
+  scope: AiScope;
   created_at: number;
   last_used_at: number | null;
 }

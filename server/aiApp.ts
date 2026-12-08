@@ -1,8 +1,12 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
+import { askedScope, REPORTS_MCP, type AiScope } from '../src/domain/aiScope';
 import type { AiAccess } from '../src/domain/types';
 import type { AppEnv } from './db';
 import { handleMcp } from './mcp';
+import { isOwner } from './reports';
+import { handleReportsMcp } from './reportsMcp';
+import type { SendPush } from './webpush';
 import {
   checkClient,
   createCode,
@@ -14,6 +18,7 @@ import {
   registerClient,
   resolveAccessToken,
   revokeGrant,
+  type AiCaller,
 } from './oauth';
 import { getAiDefaultAccess, setAiDefaultAccess } from './vaults';
 import { accountChange, logSettings } from './settingsLog';
@@ -45,13 +50,19 @@ function authorizationServer(c: Context) {
     grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
-    scopes_supported: ['notes'],
+    scopes_supported: ['notes', 'reports'],
   };
 }
 
+const MCP_PATH: Record<AiScope, string> = { notes: '/api/mcp', reports: REPORTS_MCP };
+
+/** Where an MCP server's discovery document is: the notes' at the root, as before there were two. */
+const resourceDocument = (c: Context, scope: AiScope) => `${origin(c)}/.well-known/oauth-protected-resource${scope === 'reports' ? REPORTS_MCP : ''}`;
+
 function protectedResource(c: Context) {
   const base = origin(c);
-  return { resource: `${base}/api/mcp`, authorization_servers: [base], bearer_methods_supported: ['header'], resource_name: 'Notes', scopes_supported: ['notes'] };
+  const scope = askedScope({ resource: c.req.path });
+  return { resource: base + MCP_PATH[scope], authorization_servers: [base], bearer_methods_supported: ['header'], resource_name: scope === 'reports' ? 'Notes reports' : 'Notes', scopes_supported: [scope] };
 }
 
 /** Discovery documents, served at the site root as OAuth and MCP clients expect. */
@@ -77,10 +88,11 @@ async function readParams(c: Context): Promise<Record<string, string>> {
 }
 
 /** Routes an AI app calls without a session: registration, tokens, and MCP itself. */
-export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number) {
+export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush) {
   app.use('/oauth/register', openCors);
   app.use('/oauth/token', openCors);
   app.use('/mcp', openCors);
+  app.use('/mcp/reports', openCors);
 
   app.post('/oauth/register', async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => null);
@@ -122,21 +134,25 @@ export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     }
   });
 
-  app.all('/mcp', async (c) => {
+  const mcp = (scope: AiScope, answer: (c: Context<AppEnv>, caller: AiCaller, message: unknown) => Promise<Record<string, unknown> | null>) => async (c: Context<AppEnv>) => {
     const token = c.req.header('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
-    const caller = token ? await resolveAccessToken(c.env.DB, token, now()) : null;
+    const caller = token ? await resolveAccessToken(c.env.DB, token, scope, now()) : null;
     if (!caller) {
-      c.header('WWW-Authenticate', `Bearer resource_metadata="${origin(c)}/.well-known/oauth-protected-resource"`);
-      return c.json({ error: 'invalid_token', error_description: 'Connect this app to your notes first' }, 401);
+      c.header('WWW-Authenticate', `Bearer resource_metadata="${resourceDocument(c, scope)}"${scope === 'reports' ? ', scope="reports"' : ''}`);
+      return c.json({ error: 'invalid_token', error_description: `Connect this app to your ${scope} first` }, 401);
     }
+    // Asked each time, so someone taken off OWNER_EMAILS can't go on reading them.
+    if (scope === 'reports' && !isOwner(c.env, caller.user)) return c.json({ error: 'insufficient_scope', error_description: 'Only the owner of this app can read its reports' }, 403);
     if (c.req.method !== 'POST') {
       c.header('Allow', 'POST');
       return c.body(null, 405);
     }
     const message = await c.req.json<unknown>().catch(() => undefined);
-    const reply = await handleMcp(c.env.DB, caller, message, now);
+    const reply = await answer(c, caller, message);
     return reply === null ? c.body(null, 202) : c.json(reply);
-  });
+  };
+  app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now)));
+  app.all('/mcp/reports', mcp('reports', (c, caller, message) => handleReportsMcp({ env: c.env, caller, now, send: sendPush }, message)));
 }
 
 const CHALLENGE = /^[A-Za-z0-9_-]{43,128}$/;
@@ -165,7 +181,9 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (p.code_challenge_method !== 'S256' || !CHALLENGE.test(p.code_challenge ?? '')) {
       return back({ error: 'invalid_request', error_description: 'PKCE with S256 is required' });
     }
-    const code = await createCode(c.env.DB, { clientId: p.client_id, userId: c.get('user').id, redirectUri: p.redirect_uri, codeChallenge: p.code_challenge }, now());
+    const scope = askedScope(p);
+    if (scope === 'reports' && !isOwner(c.env, c.get('user'))) return back({ error: 'access_denied', error_description: 'Only the owner of this app can read its reports' });
+    const code = await createCode(c.env.DB, { clientId: p.client_id, userId: c.get('user').id, redirectUri: p.redirect_uri, codeChallenge: p.code_challenge, scope }, now());
     return back({ code });
   });
 

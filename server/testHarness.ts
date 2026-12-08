@@ -50,7 +50,7 @@ async function challengeFor(verifier: string) {
 }
 
 /** Runs the whole OAuth flow an AI app goes through, approving it as the signed-in user. */
-export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: string, name = 'Claude') {
+export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: string, name = 'Claude', asked: { resource?: string; scope?: string } = {}) {
   const reg = (await (await call('/api/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT] }) })).json()) as {
     client_id: string;
   };
@@ -65,6 +65,7 @@ export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: 
         code_challenge: await challengeFor(verifier),
         code_challenge_method: 'S256',
         state: 'xyz',
+        ...asked,
         approve: true,
       }),
     },

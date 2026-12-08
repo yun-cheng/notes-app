@@ -1,4 +1,5 @@
 import { DAY, MINUTE } from '../src/domain/dates';
+import type { AiScope } from '../src/domain/aiScope';
 import type { Account, ConnectedApp } from '../src/sync/protocol';
 import { base64url, hashToken, randomToken } from './auth';
 import type { Database } from './db';
@@ -70,13 +71,13 @@ export async function checkClient(db: Database, clientId: string, redirectUri: s
 
 export async function createCode(
   db: Database,
-  input: { clientId: string; userId: string; redirectUri: string; codeChallenge: string },
+  input: { clientId: string; userId: string; redirectUri: string; codeChallenge: string; scope: AiScope },
   now: number,
 ): Promise<string> {
   const code = randomToken();
   await db
-    .prepare(`INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-    .bind(await hashToken(code), input.clientId, input.userId, input.redirectUri, input.codeChallenge, now + CODE_TTL)
+    .prepare(`INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(await hashToken(code), input.clientId, input.userId, input.redirectUri, input.codeChallenge, input.scope, now + CODE_TTL)
     .run();
   return code;
 }
@@ -106,9 +107,9 @@ export async function exchangeCode(
 ): Promise<Tokens> {
   const hash = await hashToken(input.code);
   const row = await db
-    .prepare(`DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, user_id, redirect_uri, code_challenge, expires_at`)
+    .prepare(`DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, user_id, redirect_uri, code_challenge, scope, expires_at`)
     .bind(hash)
-    .first<{ client_id: string; user_id: string; redirect_uri: string; code_challenge: string; expires_at: number }>();
+    .first<{ client_id: string; user_id: string; redirect_uri: string; code_challenge: string; scope: AiScope; expires_at: number }>();
   if (!row || row.expires_at < now) throw new OAuthError('invalid_grant', 'The code is unknown, used or expired');
   if (row.client_id !== input.clientId || row.redirect_uri !== input.redirectUri) throw new OAuthError('invalid_grant', 'The code was issued to another client');
   if (!input.verifier || (await s256(input.verifier)) !== row.code_challenge) throw new OAuthError('invalid_grant', 'PKCE verification failed');
@@ -117,10 +118,10 @@ export async function exchangeCode(
   const refresh = randomToken();
   const access = await issueAccess(db, grantId, now);
   await db.batch([
-    db.prepare(`DELETE FROM oauth_grants WHERE client_id = ? AND user_id = ?`).bind(row.client_id, row.user_id),
+    db.prepare(`DELETE FROM oauth_grants WHERE client_id = ? AND user_id = ? AND scope = ?`).bind(row.client_id, row.user_id, row.scope),
     db
-      .prepare(`INSERT INTO oauth_grants (id, client_id, user_id, created_at, refresh_hash, refresh_expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .bind(grantId, row.client_id, row.user_id, now, await hashToken(refresh), now + REFRESH_TTL),
+      .prepare(`INSERT INTO oauth_grants (id, client_id, user_id, scope, created_at, refresh_hash, refresh_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(grantId, row.client_id, row.user_id, row.scope, now, await hashToken(refresh), now + REFRESH_TTL),
     access.statement,
   ]);
   return { access_token: access.token, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000, refresh_token: refresh };
@@ -154,14 +155,15 @@ export interface AiCaller {
   app: string;
 }
 
-export async function resolveAccessToken(db: Database, token: string, now: number): Promise<AiCaller | null> {
+/** Who a token is for, if it reaches `scope`: one for the reports is no token at all to the notes, and the other way round. */
+export async function resolveAccessToken(db: Database, token: string, scope: AiScope, now: number): Promise<AiCaller | null> {
   const row = await db
     .prepare(
       `SELECT u.id, u.email, u.name, g.id AS grant_id, g.last_used_at, c.name AS app
        FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN oauth_clients c ON c.id = g.client_id JOIN users u ON u.id = g.user_id
-       WHERE t.token_hash = ? AND t.expires_at > ?`,
+       WHERE t.token_hash = ? AND t.expires_at > ? AND g.scope = ?`,
     )
-    .bind(await hashToken(token), now)
+    .bind(await hashToken(token), now, scope)
     .first<Account & { grant_id: string; last_used_at: number | null; app: string }>();
   if (!row) return null;
   if (!row.last_used_at || now - row.last_used_at > MINUTE) {
@@ -173,7 +175,7 @@ export async function resolveAccessToken(db: Database, token: string, now: numbe
 export async function listGrants(db: Database, userId: string): Promise<ConnectedApp[]> {
   const { results } = await db
     .prepare(
-      `SELECT g.id, c.name, g.created_at, g.last_used_at FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
+      `SELECT g.id, c.name, g.scope, g.created_at, g.last_used_at FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
        WHERE g.user_id = ? ORDER BY g.created_at DESC`,
     )
     .bind(userId)

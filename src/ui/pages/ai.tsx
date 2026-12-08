@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { askedScope } from '../../domain/aiScope';
 import { formatMoment } from '../../domain/dates';
 import { count as plural } from '../../domain/plural';
 import type { AiAccess, Vault } from '../../domain/types';
@@ -33,7 +34,7 @@ export function ConnectPage() {
   const [busy, setBusy] = useState(false);
 
   const params: Record<string, string> = {};
-  for (const key of ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method']) {
+  for (const key of ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'resource', 'scope']) {
     const value = query.get(key);
     if (value !== null) params[key] = value;
   }
@@ -57,6 +58,7 @@ export function ConnectPage() {
     }
   };
 
+  const reports = askedScope(params) === 'reports';
   const reachable = vaults.filter(
     (v) => !v.encryption && !v.withheld && v.ai_access !== 'off' && ((v.role ?? 'owner') === 'owner' || v.lock === 'none') && !(v.hidden && locked.has(v.id)),
   );
@@ -83,22 +85,26 @@ export function ConnectPage() {
           <>
             <h1>Connect {client.name}?</h1>
             <p className="prose-note">
-              {client.name} ({client.redirect_host}) wants to use the notes of {account.name}.
+              {client.name} ({client.redirect_host}) wants to {reports ? `read the reports people send about this app, as ${account.name}` : `use the notes of ${account.name}`}.
             </p>
 
             <h2>What it can reach</h2>
-            {reachable.length ? (
+            {reports ? (
+              <ReportsReach name={client.name} />
+            ) : reachable.length ? (
               <p className="prose-note">
                 Currently open to AI: {vaultSummary(reachable)}.
               </p>
             ) : (
               <p className="connect__warn">No space is open to AI yet, so {client.name} will see nothing until you turn it on.</p>
             )}
-            <p className="prose-note">
-              You can set a default for all open spaces or change individual spaces any time in{' '}
-              <Link to="/settings/privacy">Settings, Privacy and security</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
-              change it makes is kept in history, marked as made by {client.name}, and can be undone.
-            </p>
+            {!reports && (
+              <p className="prose-note">
+                You can set a default for all open spaces or change individual spaces any time in{' '}
+                <Link to="/settings/privacy">Settings, Privacy and security</Link>. Private spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
+                change it makes is kept in history, marked as made by {client.name}, and can be undone.
+              </p>
+            )}
 
             <div className="button-row">
               <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void answer(true)}>
@@ -115,9 +121,19 @@ export function ConnectPage() {
   );
 }
 
+/** What a connection to the reports reaches, which is no notes at all. */
+function ReportsReach({ name }: { name: string }) {
+  return (
+    <p className="prose-note">
+      Only the problems and suggestions people send from the app, with their screenshots. {name} can change where each stands and answer the person in your name. It can't
+      reach any notes. This works only for the account that runs the app.
+    </p>
+  );
+}
+
 function lastUsed(app: ConnectedApp): string {
-  if (!app.last_used_at) return 'Not used yet';
-  return `Last used ${formatMoment(app.last_used_at)}`;
+  const what = app.scope === 'reports' ? 'Reports only, no notes. ' : '';
+  return what + (app.last_used_at ? `Last used ${formatMoment(app.last_used_at)}` : 'Not used yet');
 }
 
 /** Settings: how to connect an AI app, default & per-vault AI access, and the apps already connected. */

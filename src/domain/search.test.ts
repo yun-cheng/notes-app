@@ -68,5 +68,7 @@ describe('search inside photos (vision index)', () => {
     expect(byScene[0].snippet).toMatch(/^In photo: /);
     expect(search.search('伏見').map((h) => h.card.id)).toEqual(['p1']);
     expect(search.search('beach')).toEqual([]);
+    // Photos looks at each photo itself, so only at what its entry says.
+    expect(search.search('torii', { photos: false })).toEqual([]);
   });
 });

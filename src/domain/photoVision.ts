@@ -114,6 +114,8 @@ export function visionSearchText(v: Pick<PhotoVision, 'summary' | 'labels' | 'oc
   return [v.summary, v.labels.join(' '), v.ocr].filter(Boolean).join(' ');
 }
 
+const words = new WeakMap<object, string[]>();
+
 /**
  * Whether every query term matches a token prefix (or exact CJK character) in this photo's vision index.
  * Used for per-photo filtering on the Photos page so a multi-photo note shows only the photo(s) that matched.
@@ -122,7 +124,9 @@ export function visionMatches(v: Pick<PhotoVision, 'summary' | 'labels' | 'ocr'>
   if (!v) return false;
   const qTokens = tokenize(query.toLowerCase());
   if (!qTokens.length) return false;
-  const hay = tokenize(visionSearchText(v).toLowerCase());
+  // Each photo's words, split once: every photo is looked at with every letter typed.
+  let hay = words.get(v);
+  if (!hay) words.set(v, (hay = tokenize(visionSearchText(v).toLowerCase())));
   if (!hay.length) return false;
   return qTokens.every((q) => hay.some((t) => t.startsWith(q)));
 }

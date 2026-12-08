@@ -32,7 +32,8 @@ export interface SearchHit {
 }
 
 export interface CardSearch {
-  search(query: string): SearchHit[];
+  /** The cards with all its words; with `photos` false, not those that only have them in what AI read in a photo. */
+  search(query: string, opts?: { photos?: boolean }): SearchHit[];
 }
 
 const built = new WeakMap<CardIndex, { vision: ReadonlyMap<string, PhotoVision> | undefined; search: CardSearch }>();
@@ -83,9 +84,9 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
   );
 
   return {
-    search(query) {
+    search(query, { photos = true } = {}) {
       if (!query.trim()) return [];
-      return engine.search(query).flatMap((r) => {
+      return engine.search(query, photos ? {} : { fields: ['title', 'text', 'tags'] }).flatMap((r) => {
         const card = index.byId.get(String(r.id));
         if (!card) return [];
         const body = texts.get(card.id) ?? '';

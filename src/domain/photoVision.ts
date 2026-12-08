@@ -1,3 +1,4 @@
+import { fromBase64, toBase64 } from './base64';
 import { tokenize } from './search';
 
 /**
@@ -155,28 +156,16 @@ export function quantizeEmbedding(floats: readonly number[]): string | null {
     if (a > maxAbs) maxAbs = a;
   }
   const scale = maxAbs > 0 ? 127 / maxAbs : 127;
-  const bytes = new Uint8Array(floats.length);
-  for (let i = 0; i < floats.length; i++) {
-    const q = Math.max(-127, Math.min(127, Math.round(floats[i] * inv * scale)));
-    bytes[i] = q & 0xff;
-  }
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
+  const out = Int8Array.from(floats, (v) => Math.max(-127, Math.min(127, Math.round(v * inv * scale))));
+  return toBase64(new Uint8Array(out.buffer));
 }
 
 /** Decodes a base64 Int8-quantized embedding back into an `Int8Array`, or null if malformed. */
 export function decodeEmbedding(b64: string | null | undefined): Int8Array | null {
   if (!b64) return null;
   try {
-    const bin = atob(b64);
-    if (!bin.length) return null;
-    const out = new Int8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      const u = bin.charCodeAt(i);
-      out[i] = u > 127 ? u - 256 : u;
-    }
-    return out;
+    const bytes = fromBase64(b64);
+    return bytes.length ? new Int8Array(bytes.buffer) : null;
   } catch {
     return null;
   }

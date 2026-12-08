@@ -1,3 +1,4 @@
+import { toBase64 } from '../src/domain/base64';
 import type { Hono } from 'hono';
 import type { ServerTranscript } from '../src/sync/protocol';
 import { utcDay } from './translate';
@@ -36,12 +37,6 @@ export function isPieceWav(bytes: Uint8Array): boolean {
     view.getUint32(24, true) === 16_000 &&
     view.getUint16(34, true) === 16
   );
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
 }
 
 /**

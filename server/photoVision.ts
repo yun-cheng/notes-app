@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { toBase64 } from '../src/domain/base64';
 import { cleanLabels, parseVisionResponse, quantizeEmbedding, visionSearchText } from '../src/domain/photoVision';
 import { writableVault } from './access';
 import type { AppEnv, Database } from './db';
@@ -65,12 +66,6 @@ export function imageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'imag
     return 'image/webp';
   }
   return null;
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
 }
 
 function toVisionRow(r: RawVisionRow): VisionRow {

@@ -1,3 +1,4 @@
+import { fromBase64, toBase64 } from './base64';
 import { tokenize } from './search';
 
 /**
@@ -60,21 +61,15 @@ export const FACE_DISTANCE_THRESHOLD = 0.54;
 /** Encodes a Float32 face descriptor as compact base64 (~684 chars for 128 floats). */
 export function encodeDescriptor(vec: Float32Array | readonly number[]): string {
   const f32 = vec instanceof Float32Array ? vec : Float32Array.from(vec);
-  const bytes = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
+  return toBase64(new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength));
 }
 
 /** Decodes a base64 Float32 face descriptor back into a Float32Array, or null if invalid. */
 export function decodeDescriptor(b64: string | null | undefined): Float32Array | null {
   if (!b64) return null;
   try {
-    const bin = atob(b64);
-    if (!bin.length || bin.length % 4 !== 0) return null;
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new Float32Array(bytes.buffer);
+    const bytes = fromBase64(b64);
+    return bytes.length && bytes.length % 4 === 0 ? new Float32Array(bytes.buffer) : null;
   } catch {
     return null;
   }

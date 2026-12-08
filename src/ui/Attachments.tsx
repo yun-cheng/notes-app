@@ -314,26 +314,23 @@ export function PhotoViewer({
   useEffect(() => {
     setEditing(false);
     setLiveUrl(null);
-    if (!motion || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setPlayingLive(false);
-      return;
-    }
+    setPlayingLive(!!motion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }, [currentId, motion?.id]);
+
+  // Where its clip plays from, asked for once it's to play.
+  useEffect(() => {
+    if (!playingLive || liveUrl || !motion) return;
     let active = true;
-    setPlayingLive(true);
-    void photos.playAddress(motion.id).then(
-      (addr) => {
-        if (!active) return;
-        if (addr) setLiveUrl(addr);
-        else setPlayingLive(false);
-      },
-      () => {
-        if (active) setPlayingLive(false);
-      },
-    );
+    const play = (address: string | null) => {
+      if (!active) return;
+      if (address) setLiveUrl(address);
+      else setPlayingLive(false);
+    };
+    void photos.playAddress(motion.id).then(play, () => play(null));
     return () => {
       active = false;
     };
-  }, [currentId, motion?.id, photos]);
+  }, [playingLive, liveUrl, currentId, motion?.id, photos]);
 
   // Ensure Live Photo autoplay succeeds even if browser autoplay policy blocks unmuted playback (e.g. via arrow keys).
   useEffect(() => {
@@ -357,21 +354,7 @@ export function PhotoViewer({
   }, [editing, zoom.zoom.scale]);
 
   const toggleLive = () => {
-    if (!motion) return;
-    if (playingLive) {
-      setPlayingLive(false);
-      return;
-    }
-    setPlayingLive(true);
-    if (!liveUrl) {
-      void photos.playAddress(motion.id).then(
-        (addr) => {
-          if (addr) setLiveUrl(addr);
-          else setPlayingLive(false);
-        },
-        () => setPlayingLive(false),
-      );
-    }
+    if (motion) setPlayingLive((on) => !on);
   };
 
   const toggleFavorite = () => {

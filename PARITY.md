@@ -49,6 +49,7 @@ _Last checked 2026-12-03._
 | Vault names in the bottom row, a lock on a private one; "Shared with you" | ✅ | ✅ | ✅ | T |
 | A clock on an entry not on the server yet; a warning once syncing has failed | ✅ | ✅ | ✅ | C |
 | An eye on an entry set to view only | ✅ | ✅ | ✅ | T |
+| The time at the bubble’s right edge, however short its row | ✅ (since 2026-12-08; before, right after the row’s other marks) | ✅ (since 2026-12-08) | ✅ | T (Mac, iPhone), C (Android) |
 | Tags on the left, a todo's dates on the right, red once overdue, ↻ for a repeat | ✅ | ✅ | ✅ | T |
 | A waiting todo: dashed box and a Waiting mark | ✅ | ✅ | ✅ | C |
 | Ticking a todo's box finishes it (a repeating one moves on) | ✅ | ✅ | ✅ | C |

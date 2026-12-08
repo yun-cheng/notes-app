@@ -41,7 +41,7 @@ struct BubbleView: View {
         let widthFraction: CGFloat = 0.85
         #endif
         MaxWidth(fraction: widthFraction, limit: 560) {
-        VStack(alignment: .leading, spacing: 2) {
+        BubbleColumn(spacing: 2) {
             if !mine && !grouped, let author = card.author, author.id != model.accountId {
                 SenderHeaderView(author: author)
             }
@@ -1119,7 +1119,7 @@ struct BubbleMeta: View {
     let fold: BubbleFold
 
     var body: some View {
-        FlowLayout(spacing: 6) {
+        FlowLayout(spacing: 6, fills: true) {
             if card.isStack {
                 let count = model.index.stackEntries(card).count
                 let expanded = model.openStacks.contains(card.id)
@@ -1494,11 +1494,41 @@ struct MaxWidth: Layout {
     }
 }
 
+/// A bubble's parts, one under another, as wide as the widest. The last, its bottom row, fills that width, so the time is
+/// at the bubble's right edge however short the row is (`FlowLayout.fills`); asked how wide it is with no width
+/// offered, it says what it needs.
+struct BubbleColumn: Layout {
+    var spacing: CGFloat
+
+    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        let most = proposal.width ?? .infinity
+        let offer = ProposedViewSize(width: proposal.width, height: nil)
+        return min(most, subviews.indices.map { subviews[$0].sizeThatFits($0 == subviews.count - 1 ? .unspecified : offer).width }.max() ?? 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = width(proposal, subviews)
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let offer = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        for view in subviews {
+            view.place(at: CGPoint(x: bounds.minX, y: y), proposal: offer)
+            y += view.sizeThatFits(offer).height + spacing
+        }
+    }
+}
+
 /// Lays its children out in rows, wrapping, as the web's flex-wrap.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
     /// Whether each is told how wide a row is, for photos, which fit themselves to it.
     var fits = false
+    /// Whether it takes all the width it's offered, what follows its Spacer at the right edge on every row.
+    var fills = false
 
     private func offer(_ width: CGFloat) -> ProposedViewSize { fits ? ProposedViewSize(width: width, height: nil) : .unspecified }
 
@@ -1507,13 +1537,16 @@ struct FlowLayout: Layout {
         let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
         // As wide as what's in it, so a bubble fits its words, as the web's.
         let width = rows.map(\.width).max() ?? 0
-        return CGSize(width: min(proposal.width ?? width, width), height: height)
+        let offered = proposal.width ?? width
+        return CGSize(width: fills && offered.isFinite ? offered : min(offered, width), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
+        let spacer = subviews.firstIndex { $0.priority < 0 }
         for row in arrange(width: bounds.width, subviews) {
-            var x = bounds.minX
+            let pushed = fills && spacer.map { (row.items.first ?? 0) > $0 } == true
+            var x = pushed ? max(bounds.minX, bounds.maxX - row.width) : bounds.minX
             // A Spacer pushes what follows it to the right edge.
             let flexible = row.items.filter { subviews[$0].priority < 0 }.count
             let extra = flexible > 0 ? (bounds.width - row.width) / CGFloat(flexible) : 0

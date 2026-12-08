@@ -470,9 +470,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             val ready = mutableListOf<Triple<String, kotlinx.serialization.json.JsonElement, String>>()
             for (draft in paired) {
                 runCatching {
-                    val node = if (draft.isVideo) Attachments.addVideo(draft.data, draft.name, draft.mime, vid, model)
-                    else Attachments.addPhoto(draft.data, vid, model, fileName = draft.name, motionVideo = draft.motionVideo)
-                    ready.add(Triple(if (draft.isVideo) "video" else "photo", node, ""))
+                    ready.add(Triple(if (draft.isVideo) "video" else "photo", addStaged(context, draft, vid, model), ""))
                 }.onFailure { model.say(it.message ?: "That couldn't be added.") }
             }
             if (ready.isNotEmpty()) {

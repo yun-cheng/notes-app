@@ -1101,16 +1101,20 @@ fun fileIcon(mime: String?): androidx.compose.ui.graphics.vector.ImageVector {
     }
 }
 
-/** One staged photo or video waiting in the Telegram/WhatsApp-style Send Media sheet before upload. */
+/**
+ * One staged photo or video waiting in the Telegram/WhatsApp-style Send Media sheet before upload. Only where it is and a
+ * small picture of it are held: it's read as it's added (`addStaged`), as a hundred at once don't fit in memory.
+ */
 data class StagedMediaDraft(
     val id: String = java.util.UUID.randomUUID().toString(),
-    val data: ByteArray,
+    val uri: android.net.Uri,
+    val size: Long,
     val name: String,
     val mime: String,
     val isVideo: Boolean,
     val preview: android.graphics.Bitmap? = null,
     val caption: String = "",
-    val motionVideo: Pair<ByteArray, String>? = null,
+    val motionVideo: Pair<android.net.Uri, String>? = null,
 )
 
 /** Pairs Apple Live Photo still + `.MOV`/`.MP4` drafts sharing a lowercase basename. */
@@ -1120,9 +1124,9 @@ fun pairStagedDrafts(drafts: List<StagedMediaDraft>): List<StagedMediaDraft> =
         nameOf = { it.name },
         isImage = { !it.isVideo },
         isVideo = { it.isVideo },
-        sizeOf = { it.data.size },
+        sizeOf = { it.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() },
     ).map { (item, motion) ->
-        if (motion != null) item.copy(motionVideo = motion.data to motion.mime) else item
+        if (motion != null) item.copy(motionVideo = motion.uri to motion.mime) else item
     }
 
 suspend fun decodePreviewBitmap(data: ByteArray): android.graphics.Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -1136,20 +1140,55 @@ suspend fun decodePreviewBitmap(data: ByteArray): android.graphics.Bitmap? = kot
     }.getOrNull()
 }
 
-suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri, caption: String = ""): StagedMediaDraft? {
+/** A picture at `uri`, no longer than `edge` on either side, read without holding the file. */
+suspend fun decodeUriBitmap(context: android.content.Context, uri: android.net.Uri, edge: Int): android.graphics.Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        fun decode(opts: android.graphics.BitmapFactory.Options) = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decode(opts)
+        var sample = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / sample > edge) sample *= 2
+        decode(android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
+}
+
+/** Adds a staged photo or video to a space, reading it now; one too big is refused before it's read. */
+suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft, vaultId: String, model: AppModel): kotlinx.serialization.json.JsonElement {
+    suspend fun read(uri: android.net.Uri) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+    if (draft.isVideo && draft.size > Attachments.MAX_VIDEO_BYTES) {
+        error("${draft.name} is ${Attachments.size(draft.size)}. Videos can be up to ${Attachments.size(Attachments.MAX_VIDEO_BYTES.toLong())}.")
+    }
+    val data = read(draft.uri) ?: error("${draft.name} couldn't be read.")
+    if (draft.isVideo) return Attachments.addVideo(data, draft.name, draft.mime, vaultId, model)
+    val motion = draft.motionVideo?.let { (uri, mime) -> (read(uri) ?: error("${draft.name} couldn't be read.")) to mime }
+    return Attachments.addPhoto(data, vaultId, model, fileName = draft.name, motionVideo = motion)
+}
+
+/**
+ * The photo or video at `uri`, to stage; null for anything else. One picked stays readable while the app runs. With
+ * `copy`, for one pasted or from the keyboard, which may not, it's kept in the app's cache, for a day at most.
+ */
+suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri, caption: String = "", copy: Boolean = false): StagedMediaDraft? {
     val resolver = context.contentResolver
     val mime = resolver.getType(uri) ?: return null
     val isVideo = mime.startsWith("video/")
     val isImage = mime.startsWith("image/") && mime != "image/svg+xml"
     if (!isVideo && !isImage) return null
-    val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) c.getString(0) else null
-    } ?: if (isVideo) "Video.mp4" else "Photo.jpg"
-    val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        resolver.openInputStream(uri)?.use { it.readBytes() }
-    } ?: return null
-    val preview = if (isVideo) null else decodePreviewBitmap(data)
-    return StagedMediaDraft(data = data, name = name, mime = mime, isVideo = isVideo, preview = preview, caption = caption)
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        fun <T> column(name: String, get: (android.database.Cursor) -> T): T? = runCatching {
+            resolver.query(uri, arrayOf(name), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) get(c) else null }
+        }.getOrNull()
+        val name = column(android.provider.OpenableColumns.DISPLAY_NAME) { it.getString(0) } ?: if (isVideo) "Video.mp4" else "Photo.jpg"
+        val kept = if (!copy) null else runCatching {
+            val folder = java.io.File(context.cacheDir, "staged").apply { mkdirs() }
+            folder.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 86_400_000) it.delete() }
+            java.io.File(folder, java.util.UUID.randomUUID().toString()).also { f -> resolver.openInputStream(uri)!!.use { from -> f.outputStream().use { from.copyTo(it) } } }
+        }.getOrNull() ?: return@withContext null
+        val at = kept?.let { android.net.Uri.fromFile(it) } ?: uri
+        val size = kept?.length() ?: column(android.provider.OpenableColumns.SIZE) { it.getLong(0) }
+            ?: runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull()?.takeIf { it >= 0 } ?: return@withContext null
+        StagedMediaDraft(uri = at, size = size, name = name, mime = mime, isVideo = isVideo, preview = if (isVideo) null else decodeUriBitmap(context, at, 320), caption = caption)
+    }
 }
 
 /**
@@ -1225,10 +1264,15 @@ fun MediaSendSheet(
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Outlined.Movie, null, Modifier.size(44.dp), tint = Theme.muted)
                                 Text(current.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text, maxLines = 1)
-                                Text(dev.notesapp.core.PhotoInfo.fileSize(current.data.size.toLong()), fontSize = 12.sp, color = Theme.muted)
+                                Text(dev.notesapp.core.PhotoInfo.fileSize(current.size), fontSize = 12.sp, color = Theme.muted)
                             }
                         } else if (current.preview != null) {
-                            Image(current.preview.asImageBitmap(), null, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
+                            // The small one until it's read at the size it shows here.
+                            val large by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, current.id) {
+                                value = null
+                                value = decodeUriBitmap(context, current.uri, 1200)
+                            }
+                            Image((large ?: current.preview).asImageBitmap(), null, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
                         } else {
                             Icon(Icons.Outlined.Photo, null, Modifier.size(40.dp), tint = Theme.muted)
                         }

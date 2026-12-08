@@ -199,9 +199,7 @@ fun JournalBox(filter: StreamFilter) {
                 val ready = mutableListOf<Triple<String, JsonElement, String>>()
                 drafts.forEachIndexed { i, d ->
                     runCatching {
-                        val node = if (d.isVideo) Attachments.addVideo(d.data, d.name, d.mime, targetVault, model)
-                        else Attachments.addPhoto(d.data, targetVault, model, fileName = d.name, motionVideo = d.motionVideo)
-                        ready.add(Triple(if (d.isVideo) "video" else "photo", node, d.caption))
+                        ready.add(Triple(if (d.isVideo) "video" else "photo", addStaged(context, d, targetVault, model), d.caption))
                     }.onFailure { model.say(it.message ?: "That couldn't be added.") }
                     sendProgress = (i + 1) to drafts.size
                 }
@@ -507,7 +505,7 @@ fun JournalBox(filter: StreamFilter) {
                                 val cap = shortCaptionForSheet()
                                 if (cap != null || stagedMedia.isNotEmpty()) {
                                     model.scope.launch {
-                                        val draft = readVisualUri(context, uri, if (stagedMedia.isEmpty()) (cap ?: "") else "")
+                                        val draft = readVisualUri(context, uri, if (stagedMedia.isEmpty()) (cap ?: "") else "", copy = true)
                                         if (draft != null) stagedMedia = stagedMedia + draft
                                         else pickers.addUri(uri)
                                     }

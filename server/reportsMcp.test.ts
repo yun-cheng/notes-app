@@ -59,6 +59,14 @@ describe('the reports’ MCP server', () => {
     expect((await t.rpc(again.access_token, '/api/mcp/reports', 'tools/list')).status).toBe(200);
   });
 
+  it('gets nothing from an approval of something else, as an old approval page gives', async () => {
+    const t = await app();
+    const old = await connectAi(t.call, t.olive.cookie, 'A', { resource: RESOURCE }, {});
+    expect(old).toMatchObject({ error: 'invalid_target' });
+    expect(old.access_token).toBeUndefined();
+    expect(((await (await t.call('/api/ai/apps', {}, t.olive.cookie)).json()) as { apps: unknown[] }).apps).toEqual([]);
+  });
+
   it('is the owner’s alone, and no longer theirs once they aren’t', async () => {
     const t = await app();
     const ask = { client_id: '', redirect_uri: REDIRECT, code_challenge: 'c'.repeat(43), code_challenge_method: 'S256', approve: true, resource: RESOURCE };

@@ -122,7 +122,7 @@ export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: 
     try {
       if (p.grant_type === 'authorization_code') {
         if (!p.code || !p.client_id || !p.redirect_uri) throw new OAuthError('invalid_request', 'code, client_id and redirect_uri are required');
-        return c.json(await exchangeCode(c.env.DB, { code: p.code, clientId: p.client_id, redirectUri: p.redirect_uri, verifier: p.code_verifier ?? '' }, now()));
+        return c.json(await exchangeCode(c.env.DB, { code: p.code, clientId: p.client_id, redirectUri: p.redirect_uri, verifier: p.code_verifier ?? '', resource: p.resource }, now()));
       }
       if (p.grant_type === 'refresh_token') {
         if (!p.refresh_token || !p.client_id) throw new OAuthError('invalid_request', 'refresh_token and client_id are required');

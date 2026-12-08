@@ -303,7 +303,8 @@ export default defineConfig(({ command }) => ({
         globIgnores: ['**/face-api*', '**/models/**', '**/libheif*', '**/heic.worker*'],
         navigateFallback: '/index.html',
         // The privacy page is a plain page of its own (public/privacy.html), not one of the app's.
-        navigateFallbackDenylist: [/^\/api\//, /^\/privacy/],
+        // Approving an AI app is always the newest page, never the copy kept here: what's approved has to be what's asked.
+        navigateFallbackDenylist: [/^\/api\//, /^\/privacy/, /^\/oauth\//],
         // Shows due-date reminders pushed by the server (public/push-sw.js).
         importScripts: ['push-sw.js'],
       },

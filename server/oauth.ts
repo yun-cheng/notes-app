@@ -1,5 +1,5 @@
 import { DAY, MINUTE } from '../src/domain/dates';
-import type { AiScope } from '../src/domain/aiScope';
+import { askedScope, type AiScope } from '../src/domain/aiScope';
 import type { Account, ConnectedApp } from '../src/sync/protocol';
 import { base64url, hashToken, randomToken } from './auth';
 import type { Database } from './db';
@@ -21,7 +21,7 @@ export interface OAuthClient {
 
 export class OAuthError extends Error {
   constructor(
-    readonly code: 'invalid_request' | 'invalid_client' | 'invalid_grant' | 'unsupported_grant_type' | 'invalid_redirect_uri' | 'invalid_client_metadata',
+    readonly code: 'invalid_request' | 'invalid_client' | 'invalid_grant' | 'invalid_target' | 'unsupported_grant_type' | 'invalid_redirect_uri' | 'invalid_client_metadata',
     message: string,
   ) {
     super(message);
@@ -99,10 +99,14 @@ async function issueAccess(db: Database, grantId: string, now: number): Promise<
 
 const s256 = async (verifier: string) => base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
 
-/** Trades a one-time code for tokens. Each code works once; approving an app again replaces its earlier grant. */
+/**
+ * Trades a one-time code for tokens. Each code works once; approving an app again replaces its earlier grant. One
+ * approved for the notes isn't given to an app naming the reports (`resource`), or the other way round: an old copy of
+ * the approval page, which a browser keeps, knew only the notes and approved those.
+ */
 export async function exchangeCode(
   db: Database,
-  input: { code: string; clientId: string; redirectUri: string; verifier: string },
+  input: { code: string; clientId: string; redirectUri: string; verifier: string; resource?: string },
   now: number,
 ): Promise<Tokens> {
   const hash = await hashToken(input.code);
@@ -113,6 +117,7 @@ export async function exchangeCode(
   if (!row || row.expires_at < now) throw new OAuthError('invalid_grant', 'The code is unknown, used or expired');
   if (row.client_id !== input.clientId || row.redirect_uri !== input.redirectUri) throw new OAuthError('invalid_grant', 'The code was issued to another client');
   if (!input.verifier || (await s256(input.verifier)) !== row.code_challenge) throw new OAuthError('invalid_grant', 'PKCE verification failed');
+  if (input.resource && askedScope(input) !== row.scope) throw new OAuthError('invalid_target', `This was approved for the ${row.scope} only. Reload the app in the browser, then connect again`);
 
   const grantId = crypto.randomUUID();
   const refresh = randomToken();

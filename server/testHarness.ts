@@ -50,7 +50,7 @@ async function challengeFor(verifier: string) {
 }
 
 /** Runs the whole OAuth flow an AI app goes through, approving it as the signed-in user. */
-export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: string, name = 'Claude', asked: { resource?: string; scope?: string } = {}) {
+export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: string, name = 'Claude', asked: { resource?: string; scope?: string } = {}, approved = asked) {
   const reg = (await (await call('/api/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT] }) })).json()) as {
     client_id: string;
   };
@@ -65,7 +65,7 @@ export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: 
         code_challenge: await challengeFor(verifier),
         code_challenge_method: 'S256',
         state: 'xyz',
-        ...asked,
+        ...approved,
         approve: true,
       }),
     },
@@ -73,10 +73,10 @@ export async function connectAi(call: ReturnType<typeof setup>['call'], cookie: 
   );
   const { redirect } = (await approval.json()) as { redirect: string };
   const code = new URL(redirect).searchParams.get('code')!;
-  const form = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: reg.client_id, redirect_uri: REDIRECT, code_verifier: verifier });
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: reg.client_id, redirect_uri: REDIRECT, code_verifier: verifier, ...asked });
   const tokens = (await (
     await call('/api/oauth/token', { method: 'POST', body: form.toString(), headers: { 'content-type': 'application/x-www-form-urlencoded' } })
-  ).json()) as { access_token: string; refresh_token: string };
+  ).json()) as { access_token: string; refresh_token: string; error?: string };
   return { clientId: reg.client_id, verifier, redirect, ...tokens };
 }
 

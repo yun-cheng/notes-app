@@ -18,7 +18,8 @@ let navigateTo: NavigateFunction | null = null;
 /** Where to go, in the page's own entry's place, once back from the marked one. */
 let thenReplace: { to: string; state: unknown } | null = null;
 
-const marked = (location: Pick<Location, 'state'>) => !!(location.state as Record<string, unknown> | null)?.[MARK];
+/** Whether a step in the history is only something opened over the page, not a step to anywhere. */
+export const marked = (location: Pick<Location, 'state'>) => !!(location.state as Record<string, unknown> | null)?.[MARK];
 const markedNow = () => !!(window.history.state as { usr?: Record<string, unknown> } | null)?.usr?.[MARK];
 const here = () => window.location.pathname + window.location.search + window.location.hash;
 const usr = () => ((window.history.state as { usr?: Record<string, unknown> } | null)?.usr ?? {}) as Record<string, unknown>;

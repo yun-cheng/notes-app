@@ -9,6 +9,7 @@ import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { Attachments, factsIn, PhotoViewer, videosIn } from '../Attachments';
+import { marked } from '../backStack';
 import { EntryBubble } from '../bubbles';
 import { Page } from '../components';
 import { useCopyPhoto } from '../copyPhoto';
@@ -108,6 +109,7 @@ export function MapPage() {
   const [focusPinned, setFocusPinned] = useState(!!focus);
   const didMountFocus = useRef(false);
   const prevKeepKey = useRef(keepKey);
+  const wentFor = useRef(location.key);
   useEffect(() => {
     const sameKeep = prevKeepKey.current === keepKey;
     prevKeepKey.current = keepKey;
@@ -119,6 +121,11 @@ export function MapPage() {
       setFocusPinned(false);
       return;
     }
+    // Gone to once for each Show on map, which has a history entry of its own, even for the same place again. A menu
+    // opening over the map is a step too (marked), and one closing, or a filter picked in it, comes back by this entry:
+    // those leave the map where it was moved to.
+    if (marked(location) || wentFor.current === location.key) return;
+    wentFor.current = location.key;
     setPickedPlace(null);
     setFocusPinned(true);
     if (sameKeep) {

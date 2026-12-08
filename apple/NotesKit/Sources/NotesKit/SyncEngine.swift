@@ -96,6 +96,7 @@ public final class SyncEngine {
         } catch APIError.signedOut {
             next = .signedOut
         } catch {
+            Trail.shared.note("error", "Sync: \(Trail.plainError(error))")
             next = .error
         }
         pending = (try? await repo.pendingCount()) ?? 0

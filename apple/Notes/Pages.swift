@@ -508,6 +508,10 @@ struct CommandPalette: View {
             Command(id: "Undo", icon: "arrow.uturn.backward") { model.undo() },
             Command(id: "Redo", icon: "arrow.uturn.forward") { model.redo() },
             Command(id: "Lock private spaces", icon: "lock") { model.lockAll() },
+            // Once the palette is gone from the picture.
+            Command(id: "Report a problem", icon: "exclamationmark.bubble") { Task { try? await Task.sleep(for: .milliseconds(500)); Feedback.shared.here(model) } },
+            Command(id: "Suggest something", icon: "star") { Feedback.shared.ask(.init(kind: .idea), model: model) },
+            Command(id: "Help and feedback", icon: "questionmark.circle") { Feedback.shared.openPage = true; model.page = .settings },
         ]
     }
 

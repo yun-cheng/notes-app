@@ -14,6 +14,8 @@ struct NotesApp: App {
     @State private var model = AppModel(site: AppBuild.site)
     @Environment(\.scenePhase) private var scenePhase
 
+    init() { Crashes.watch() }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -38,6 +40,7 @@ struct NotesApp: App {
                 model.setLiveActive(true)
                 Task { await model.sync?.sync() }
                 VaultActivity.watch(model)
+                Task { await Feedback.shared.look(model) }
             }
             // Gone to the background, every private vault locks, as the web's do when the page is hidden.
             if phase == .background {
@@ -82,6 +85,7 @@ struct NotesApp: App {
                 Button("Cut") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }.keyboardShortcut("x")
                 Button("Copy") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }.keyboardShortcut("c")
                 Button("Paste") {
+                    if Feedback.shared.pastePicture() { return }
                     if case .journal = model.page, model.openEntry == nil, JournalBox.clipboardHasPictureOrFile() {
                         model.pastePictureToBox += 1
                     } else if (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true {
@@ -94,6 +98,9 @@ struct NotesApp: App {
                 }
                 .keyboardShortcut("v")
                 Button("Select All") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }.keyboardShortcut("a")
+            }
+            CommandGroup(replacing: .help) {
+                Button("Send Feedback…") { Feedback.shared.here(model) }.disabled(model.phase != .signedIn)
             }
             CommandGroup(after: .textEditing) {
                 Button("Search…") { model.showPalette = true }.keyboardShortcut("k")

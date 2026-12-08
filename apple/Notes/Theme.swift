@@ -123,6 +123,18 @@ final class DisplayPrefs {
     var mapLook: MapLook {
         didSet { UserDefaults.standard.set(mapLook.rawValue, forKey: "mapLook") }
     }
+    /// Where the feedback button sits: at which edge, how far down (0 to 1), or not at all.
+    private(set) var feedbackLeft: Bool
+    private(set) var feedbackY: Double
+    var feedbackOff: Bool {
+        didSet { UserDefaults.standard.set(feedbackOff, forKey: "feedbackOff") }
+    }
+    func feedbackAt(left: Bool, y: Double) {
+        feedbackLeft = left
+        feedbackY = min(0.94, max(0.08, y))
+        UserDefaults.standard.set(left, forKey: "feedbackLeft")
+        UserDefaults.standard.set(feedbackY, forKey: "feedbackY")
+    }
     /// Stack keys the user explicitly unstacked.
     var unstackedPhotoStacks: Set<String> {
         didSet { UserDefaults.standard.set(Array(unstackedPhotoStacks), forKey: "unstackedPhotoStacks") }
@@ -149,6 +161,15 @@ final class DisplayPrefs {
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
         photoSearch = d.bool(forKey: "photoScan")
         mapLook = d.string(forKey: "mapLook").flatMap(MapLook.init) ?? .auto
+        // Clear of the date rail: below it on a wide screen, at the other edge on a phone, as the web's.
+        #if os(macOS)
+        let wide = true
+        #else
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        #endif
+        feedbackLeft = d.object(forKey: "feedbackLeft") as? Bool ?? !wide
+        feedbackY = d.object(forKey: "feedbackY") as? Double ?? (wide ? 0.94 : 0.62)
+        feedbackOff = d.bool(forKey: "feedbackOff")
         unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
         photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
     }

@@ -66,9 +66,11 @@ public struct ServerAPI: SyncAPI {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
+            if (error as? URLError)?.code != .cancelled { Trail.shared.note("request", "\(method) \(Trail.plainRequest(path)) didn’t get through") }
             throw APIError.offline
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200..<300).contains(status) { Trail.shared.note("request", "\(method) \(Trail.plainRequest(path)) answered \(status)") }
         if status == 401 { throw APIError.signedOut }
         return (data, status)
     }

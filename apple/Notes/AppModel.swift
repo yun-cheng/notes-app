@@ -671,6 +671,7 @@ final class AppModel {
                 Drafts.shared.forget()
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
+                Feedback.shared.forget(account: leaving.id)
                 // SQLite's write-ahead log and its index go with it.
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }
@@ -989,7 +990,11 @@ final class AppModel {
 
     func perform(_ work: @escaping @Sendable (Repository) async throws -> Void) {
         Task {
-            do { try await work(repo) } catch { print("Change failed: \(error)") }
+            do { try await work(repo) } catch is CancellationError {} catch {
+                print("Change failed: \(error)")
+                Trail.shared.note("error", "A change failed: \(Trail.plainError(error))")
+                toast = Toast(message: "Something couldn't be saved. Try again, and download a backup if it keeps happening.", undo: false, action: .init(name: "Report") { Feedback.shared.here(self) })
+            }
         }
     }
 
@@ -1248,6 +1253,12 @@ struct UploadState: Equatable {
 }
 
 struct Toast: Equatable, Identifiable {
+    /// Something else it offers: its name, and what it does.
+    struct Action {
+        let name: String
+        let run: @MainActor () -> Void
+    }
+
     let id = UUID()
     var message: String
     var undo: Bool
@@ -1255,6 +1266,9 @@ struct Toast: Equatable, Identifiable {
     var open: String? = nil
     /// Offers Your data in Settings, where Google Drive is connected.
     var settings = false
+    var action: Action?
+
+    static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }
 
 /// How a space or list is laid out, matching the web's `LayoutMenu`.

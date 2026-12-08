@@ -53,6 +53,8 @@ struct OpenRow: View {
     var quiet = false
     /// The arrow on the right; a row with buttons of its own there (a folder's arrows up and down) has none.
     var arrow = true
+    /// Something new there.
+    var new = false
     let open: () -> Void
 
     var body: some View {
@@ -64,6 +66,7 @@ struct OpenRow: View {
                     if let detail { Text(detail).font(.caption).foregroundStyle(Theme.muted) }
                 }
                 Spacer()
+                if new { NewDot() }
                 if arrow { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6)) }
             }
             .contentShape(Rectangle())

@@ -14,7 +14,7 @@ struct SettingsPage: View {
     @State private var exporting: ExportFile?
 
     enum Route: Hashable, Identifiable {
-        case account, vaults, tags, notifications, appearance, writing, privacy, data
+        case account, vaults, tags, notifications, appearance, writing, privacy, data, feedback
         var id: Self { self }
     }
 
@@ -58,6 +58,9 @@ struct SettingsPage: View {
                 OpenRow(title: "Privacy and security", icon: "lock", detail: "When private spaces lock, hidden spaces, AI apps") { route = .privacy }
                 OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
             }
+            Section {
+                OpenRow(title: "Help and feedback", icon: "exclamationmark.bubble", detail: "Report a problem, suggest something, see the answers", new: Feedback.shared.unread > 0) { route = .feedback }
+            }
             #if os(macOS)
             Section("App version") {
                 LabeledContent("Notes \(AppBuild.version)") {
@@ -84,6 +87,11 @@ struct SettingsPage: View {
             model.openYourData = false
             route = .data
         }
+        .onChange(of: Feedback.shared.openPage, initial: true) { _, open in
+            guard open, !switcher else { return }
+            Feedback.shared.openPage = false
+            route = .feedback
+        }
         .navigationDestination(item: $route) { dest in
             switch dest {
             case .account: SettingsAccountPage(openData: { route = .data })
@@ -94,6 +102,7 @@ struct SettingsPage: View {
             case .writing: SettingsWritingPage()
             case .privacy: SettingsPrivacyPage()
             case .data: SettingsDataPage()
+            case .feedback: FeedbackPage()
             }
         }
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in

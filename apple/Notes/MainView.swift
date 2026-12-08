@@ -46,6 +46,7 @@ struct MainView: View {
         .quickLookPreview($model.preview)
         #endif
         .overlay(alignment: .bottom) { ToastView() }
+        .modifier(FeedbackHost())
         .tint(Theme.accent)
     }
 }
@@ -592,7 +593,7 @@ struct Sidebar: View {
             sidebarTabButton("vaults", "Spaces", "square.stack.3d.up", selected: tab == "vaults", badge: totalUnread, dot: tab != "vaults" && totalUnread == 0 && model.page.filter?.vaultId != nil)
             sidebarTabButton("views", "More", "ellipsis.circle", selected: tab == "views", badge: 0, dot: false)
             // The phone's list of spaces' third tab, the account and its settings, with the account's photo for its icon.
-            if home { sidebarTabButton("account", "Account", "person.crop.circle", selected: tab == "account", badge: 0, dot: false) }
+            if home { sidebarTabButton("account", "Account", "person.crop.circle", selected: tab == "account", badge: 0, dot: Feedback.shared.unread > 0) }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -811,6 +812,8 @@ struct AccountBadge: View {
                     model.page = .settings
                     onPick()
                 }
+                // Once the menu is gone from the picture.
+                Button("Send feedback") { Task { try? await Task.sleep(for: .milliseconds(350)); Feedback.shared.here(model) } }
                 if !model.openVaults.isEmpty { Button("Lock private spaces", action: model.lockAll) }
                 Divider()
                 Button("Sign out", role: .destructive, action: model.signOut)
@@ -825,6 +828,7 @@ struct AccountBadge: View {
                         Text(account.email).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    if Feedback.shared.unread > 0 { NewDot() }
                 }
                 .padding(10)
                 .contentShape(Rectangle())
@@ -894,6 +898,16 @@ struct ToastView: View {
                     .foregroundStyle(Theme.accent)
                     .fixedSize()
                 }
+                if let action = toast.action {
+                    Button(action.name) {
+                        model.toast = nil
+                        action.run()
+                    }
+                    .fontWeight(.semibold)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                    .fixedSize()
+                }
                 if toast.undo {
                     Button("Undo") {
                         model.toast = nil
@@ -911,7 +925,7 @@ struct ToastView: View {
             .padding(.bottom, 90)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: toast.id) {
-                try? await Task.sleep(for: .seconds(toast.settings ? 7 : 5))
+                try? await Task.sleep(for: .seconds(toast.settings || toast.action != nil ? 7 : 5))
                 if model.toast?.id == toast.id { model.toast = nil }
             }
         }

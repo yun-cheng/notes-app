@@ -424,16 +424,16 @@ export function MapPage() {
                   className={`map-view__tool${showPins ? ' is-on' : ''}`}
                   aria-pressed={showPins}
                   onClick={togglePins}
-                  title={showPins ? 'Hide grouped notes and photos on the map' : 'Show grouped notes and photos on the map'}
+                  title={showPins ? 'Hide pins' : 'Show pins'}
+                  aria-label="Pins"
                 >
-                  <Icon name="location" size={15} />
-                  Pins
+                  <Icon name="location" size={18} />
                 </button>
               )}
             </div>
             <button
               type="button"
-              className="map-view__locate"
+              className="map-view__tool map-view__locate"
               disabled={locating}
               onClick={() => void locateHere()}
               title="Move to current location"
@@ -604,9 +604,6 @@ export function MapPage() {
 /** Floating Map theme picker at bottom-left of the map, synced with Settings → Appearance → Map. */
 function MapStyleMenu({ value, appDark }: { value: MapStylePref; appDark: boolean }) {
   const popover = usePopover<HTMLSpanElement>();
-  const resolved = concreteMapStyle(value, appDark);
-  const [land, water] = MAP_STYLE_SWATCH[resolved];
-  const label = value === 'auto' ? MAP_STYLES[resolved] : MAP_STYLES[value];
 
   return (
     <span ref={popover.root} className="map-style-picker">
@@ -616,12 +613,10 @@ function MapStyleMenu({ value, appDark }: { value: MapStylePref; appDark: boolea
         aria-haspopup="menu"
         aria-expanded={!!popover.open}
         aria-label={`Map theme: ${MAP_STYLES[value]}`}
-        title="Choose map theme"
+        title={`Map theme: ${MAP_STYLES[value]}`}
         onClick={popover.toggle}
       >
-        <span className="map-style-swatch" style={{ background: `linear-gradient(135deg, ${land} 52%, ${water} 52%)` }} aria-hidden="true" />
-        <span className="map-style-picker__label">{label}</span>
-        <Icon name="down" size={14} />
+        <Icon name="stack" size={18} />
       </button>
       {popover.open && (
         <div className="style-menu map-style-menu" role="menu" aria-label="Map theme" style={popover.fixedStyle(216)}>
@@ -643,7 +638,6 @@ function MapStyleMenu({ value, appDark }: { value: MapStylePref; appDark: boolea
                 >
                   <span className="map-style-swatch" style={{ background: `linear-gradient(135deg, ${l} 52%, ${w} 52%)` }} aria-hidden="true" />
                   <span>{MAP_STYLES[key]}</span>
-                  {key === 'auto' && <span className="style-menu__hint">{MAP_STYLES[concrete]}</span>}
                 </button>
               );
             })}

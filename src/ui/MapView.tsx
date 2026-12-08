@@ -153,8 +153,8 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
             : around
               ? { bounds: around, fitBoundsOptions: { padding: 64, maxZoom: 13 } }
               : { center: [10, 30], zoom: 1 }),
-        // GeoNames names the places listed beside it (`placeNames`).
-        attributionControl: { compact: true, customAttribution: 'Place names <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>' },
+        // GeoNames, which names the places listed beside it (`placeNames`), is credited in Settings, Appearance, Map.
+        attributionControl: { compact: true },
         dragRotate: false,
         pitchWithRotate: false,
         touchPitch: false,
@@ -165,6 +165,9 @@ export default function MapView({ points, styleUrl, keep, thumb, onView, onOpen,
       return;
     }
     map.touchZoomRotate.disableRotation();
+    // On a phone the credits start behind their ⓘ, which OpenStreetMap allows on a small screen: written out, they'd run under
+    // the buttons. MapLibre opens them only when it's the one to make them compact.
+    if (map.getContainer().clientWidth < 600) map.getContainer().querySelector('.maplibregl-ctrl-attrib')?.classList.add('maplibregl-compact');
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     mapRef.current = map;
 

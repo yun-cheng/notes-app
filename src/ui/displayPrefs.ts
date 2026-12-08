@@ -47,7 +47,7 @@ export const ADD_PLACES: Record<AddPlace, string> = { off: 'Off', on: 'On' };
 export const PHOTO_STACKS: Record<PhotoStacksPref, string> = { on: 'On', off: 'Off' };
 export const PHOTO_SEARCH: Record<PhotoSearchPref, string> = { on: 'On', off: 'Off' };
 export const MAP_STYLES: Record<MapStylePref, string> = {
-  auto: 'Match app',
+  auto: 'Auto (light or dark)',
   bright: 'Bright',
   liberty: 'Classic',
   positron: 'Minimal',

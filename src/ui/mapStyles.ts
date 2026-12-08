@@ -2,7 +2,7 @@ import type { MapStylePref } from './displayPrefs';
 
 /**
  * OpenFreeMap vector tile styles, all free with no key or account (drawn from OpenStreetMap).
- * `auto` ("Match app") uses Bright in light mode and Fiord ("Night blue") in dark mode — OpenFreeMap's `dark` style
+ * `auto` ("Auto (light or dark)") uses Bright in light mode and Fiord ("Night blue") in dark mode — OpenFreeMap's `dark` style
  * has very low contrast between land, water and road labels, whereas Fiord keeps slate-blue land, deep navy water and
  * bright haloed labels readable at every zoom.
  */

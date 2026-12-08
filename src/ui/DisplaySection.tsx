@@ -69,7 +69,11 @@ export function LookSection() {
           </select>
         </div>
         <p className="prose-note">
-          Match app uses Bright in light mode and high-contrast Night blue in dark mode. You can also switch map themes directly on the Map.
+          Auto uses Bright while the app is light and Night blue while it’s dark. You can also change it on the Map. Places are named on this device, from{' '}
+          <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">
+            GeoNames
+          </a>
+          .
         </p>
       </Section>
       <Section title="Calendar">

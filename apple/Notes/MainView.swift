@@ -22,7 +22,7 @@ struct MainView: View {
         let panelHere = Self.panelHere(model) ? model.panel : nil
         Group {
             #if os(iOS)
-            if sizeClass == .compact && !Self.forcedWide { PhoneFrame() } else { WideFrame().environment(\.horizontalSizeClass, .regular) }
+            if sizeClass == .compact && !Self.forcedWide { PhoneFrame().sessionBanner() } else { WideFrame().environment(\.horizontalSizeClass, .regular) }
             #else
             WideFrame()
             #endif
@@ -86,7 +86,7 @@ struct WideFrame: View {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
         } detail: {
-            NavigationStack { PageView(page: model.page) }
+            NavigationStack { PageView(page: model.page) }.sessionBanner()
         }
     }
 }
@@ -903,6 +903,41 @@ struct ToastView: View {
                 if model.toast?.id == toast.id { model.toast = nil }
             }
         }
+    }
+}
+
+/// Shown once the account's session has ended, as the web's `SessionBanner`.
+struct SessionBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.sync?.state == .signedOut {
+            HStack(spacing: 10) {
+                Text("Your session ended. Your notes are safe here, but they won't sync until you sign in again.")
+                    .font(.callout).foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Sign in again") { model.addingAccount = true }.buttonStyle(.bordered).fixedSize()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Theme.accentSoft)
+            .background(Theme.bg)
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
+extension View {
+    /// `SessionBanner` over it: on an iPhone or iPad a title bar doesn't move down for an inset, so it's above that.
+    func sessionBanner() -> some View {
+        #if os(macOS)
+        safeAreaInset(edge: .top, spacing: 0) { SessionBanner() }
+        #else
+        VStack(spacing: 0) {
+            SessionBanner()
+            self
+        }
+        #endif
     }
 }
 

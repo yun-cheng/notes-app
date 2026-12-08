@@ -49,7 +49,11 @@ public final class SyncEngine {
 
     /// Runs a sync. If one is already running, another follows it.
     public func sync() async {
-        if state == .signedOut { return }
+        if state == .signedOut {
+            // What's written meanwhile waits for the next sign-in, and is counted.
+            pending = (try? await repo.pendingCount()) ?? pending
+            return
+        }
         if let running {
             again = true
             return await running.value

@@ -353,6 +353,13 @@ class Repository(
 
     suspend fun pendingCount() = pushable().size + pendingVaultOps().size
 
+    /**
+     * Whether anything here isn't on the server yet, what can't be sent now (a locked vault's) too. A blank card that
+     * never reached the server is nothing to lose.
+     */
+    suspend fun hasUnsent(): Boolean = pendingVaultOps().isNotEmpty() ||
+        locked { store.listDirty().any { it.seq != 0L || VaultCrypto.isEncrypted(it.payload) || !decode(it).isBlank } }
+
     /** Pending offline vault creates/updates queued for `SyncEngine` to replay before pushing cards. */
     suspend fun pendingVaultOps(): List<PendingVaultOp> = locked {
         meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()

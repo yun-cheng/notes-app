@@ -61,6 +61,7 @@ struct SignInView: View {
             if let problem {
                 Text(problem).foregroundStyle(.red).multilineTextAlignment(.center)
             }
+            if model.addingAccount { Button("Cancel", role: .cancel) { model.addingAccount = false }.buttonStyle(.borderless).keyboardShortcut(.cancelAction) }
             Spacer()
         }
         .padding()

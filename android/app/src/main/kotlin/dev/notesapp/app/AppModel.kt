@@ -626,8 +626,8 @@ class AppModel(private val context: Context, val site: String) {
             syncPhotoPlaces()
             syncPhotoVision()
         }
-        if (engine.status.value.state == SyncEngine.State.signedOut) signOut()
-        else if (liveActive) liveClient.start()
+        // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
+        if (engine.status.value.state != SyncEngine.State.signedOut && liveActive) liveClient.start()
     }
 
     /**
@@ -648,17 +648,25 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /**
-     * Signs this account out of this device: its database, token and drafts go. Another account signed in here is
+     * Signs this account out of this device: its database, token and drafts go, unless changes or photos aren't on the
+     * server yet, as on the web: those stay, to sync at its next sign-in here. Another account signed in here is
      * opened instead, if there is one.
      */
-    fun signOut() {
+    fun signOut() = leave(keepingUnsent = true)
+
+    /** Signs out of an account just deleted: all of it goes. */
+    fun forgetAccount() = leave(keepingUnsent = false)
+
+    private fun leave(keepingUnsent: Boolean) {
         val leaving = account ?: return
-        Drafts.forget()
         val token = tokens.token(leaving.id)
         tokens.clear(leaving.id)
         tokenVersion++
         saveAccounts(accounts.filter { it.id != leaving.id })
         val old = repo
+        // A refresh still reading the old one would show its cards again.
+        repo = Repository(MemoryStore())
+        refreshes++
         val engine = sync
         // Its photos and files on this device: what its cards hold, read before they go.
         val held = cards.flatMap { c -> (listOf(c.content) + c.morePages).flatMap { p -> Doc.photoIds(p) + Doc.files(p).flatMap { f -> listOfNotNull(f.id, f.poster) } } }.toSet()
@@ -695,13 +703,18 @@ class AppModel(private val context: Context, val site: String) {
             // A sync still running, or one about to start, would open the database again after it's deleted.
             engine?.stop()
             old.onChange = null
+            val keep = keepingUnsent && (runCatching { old.hasUnsent() }.getOrDefault(true) || Attachments.pending.any { it.account == leaving.id })
             if (token != null) ServerApi(site, token).signOut()
-            runCatching { old.clear() }
-            Attachments.forget(leaving.id, held)
+            if (keep) {
+                old.keyring.forgetAll()
+            } else {
+                Drafts.forget()
+                runCatching { old.clear() }
+                Attachments.forget(leaving.id, held)
+            }
             store?.close()
             store = null
-            context.deleteDatabase("notes-${leaving.id}.sqlite")
-            repo = Repository(MemoryStore())
+            if (!keep) context.deleteDatabase("notes-${leaving.id}.sqlite")
             val next = accounts.firstOrNull()
             val t = next?.let { tokens.token(it.id) }
             if (next != null && t != null) open(next, t) else phase = Phase.signedOut

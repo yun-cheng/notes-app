@@ -165,7 +165,7 @@ private struct SettingsAccountPage: View {
                     }
                 }
                 HStack {
-                    if let sync = model.sync { Button("Sync now") { Task { await sync.sync() } }.disabled(sync.state == .syncing) }
+                    if let sync = model.sync { Button("Sync now") { Task { await sync.sync() } }.disabled(sync.state == .syncing || sync.state == .signedOut) }
                     Button("Sign out", action: model.signOut)
                 }
                 .buttonStyle(.bordered)
@@ -785,7 +785,7 @@ struct DeleteAccountSheet: View {
                             do {
                                 try await model.api.deleteAccount(email: email)
                                 dismiss()
-                                model.signOut()
+                                model.forgetAccount()
                             } catch {
                                 failed = error.localizedDescription
                             }

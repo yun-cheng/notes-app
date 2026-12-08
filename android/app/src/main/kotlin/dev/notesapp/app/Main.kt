@@ -130,11 +130,38 @@ fun Root() {
         when (model.phase) {
             AppModel.Phase.loading -> {}
             AppModel.Phase.signedOut -> SignInView()
-            AppModel.Phase.signedIn -> if (model.addingAccount) SignInView() else androidx.compose.foundation.layout.BoxWithConstraints {
-                // A tablet or an unfolded phone shows the sidebar beside the page, as the web app does on a wide screen.
-                if (maxWidth >= 840.dp) WideFrame() else PhoneFrame()
+            AppModel.Phase.signedIn -> if (model.addingAccount) {
+                BackHandler { model.addingAccount = false }
+                SignInView()
+            } else {
+                val ended = model.syncStatus.state == SyncEngine.State.signedOut
+                Column {
+                    if (ended) SessionBanner()
+                    androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides ended) {
+                        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
+                            // A tablet or an unfolded phone shows the sidebar beside the page, as the web app does on a wide screen.
+                            if (maxWidth >= 840.dp) WideFrame() else PhoneFrame()
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/** Whether `SessionBanner` is over the page, under the status bar in its place. */
+private val LocalUnderBanner = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** Shown once the account's session has ended, as the web's `SessionBanner`. */
+@Composable
+private fun SessionBanner() {
+    val model = LocalModel.current
+    Row(
+        Modifier.fillMaxWidth().background(Theme.accentSoft).padding(top = statusBarTop()).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Your session ended. Your notes are safe here, but they won't sync until you sign in again.", Modifier.weight(1f), fontSize = 14.sp, color = Theme.text)
+        OutlinedButton(onClick = { model.addingAccount = true }) { Text("Sign in again") }
     }
 }
 
@@ -226,7 +253,7 @@ fun WideFrame() {
     val model = LocalModel.current
     Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
         if (!Settings.sidebarHidden) {
-            Box(Modifier.width(280.dp).fillMaxSize().padding(top = statusBarTop())) { Sidebar(onPick = {}) }
+            Box(Modifier.width(280.dp).fillMaxSize().padding(top = pageTop())) { Sidebar(onPick = {}) }
             androidx.compose.material3.VerticalDivider(color = Theme.line)
         }
         Box(Modifier.weight(1f)) {
@@ -234,7 +261,7 @@ fun WideFrame() {
             if (Settings.sidebarHidden) {
                 IconButton(
                     onClick = { Settings.sidebarHiddenAs(false) },
-                    modifier = Modifier.align(Alignment.TopStart).padding(top = statusBarTop() + 4.dp, start = 4.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
                 ) {
                     Icon(Icons.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
                 }
@@ -911,7 +938,7 @@ fun TopBar(
 ) {
     val model = LocalModel.current
     Row(
-        Modifier.fillMaxWidth().background(Theme.bg).padding(top = statusBarTop()).padding(start = 4.dp, end = 8.dp).height(52.dp),
+        Modifier.fillMaxWidth().background(Theme.bg).padding(top = pageTop()).padding(start = 4.dp, end = 8.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // On a phone every page but the list of spaces has its way back to it.
@@ -957,6 +984,10 @@ fun TopBar(
         }
     }
 }
+
+/** The status bar's height over a page, unless `SessionBanner` is there. */
+@Composable
+private fun pageTop(): Dp = if (LocalUnderBanner.current) 0.dp else statusBarTop()
 
 @Composable
 fun statusBarTop(): Dp = with(androidx.compose.ui.platform.LocalDensity.current) {

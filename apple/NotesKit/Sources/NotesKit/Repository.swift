@@ -435,6 +435,12 @@ public actor Repository {
 
     public func pendingCount() throws -> Int { try pushable().count + pendingVaultOps().count }
 
+    /// Whether anything here isn't on the server yet, what can't be sent now (a locked vault's) too. A blank card that
+    /// never reached the server is nothing to lose.
+    public func hasUnsent() throws -> Bool {
+        try !pendingVaultOps().isEmpty || store.listDirty().contains { $0.seq != 0 || VaultCrypto.isEncrypted($0.payload) || !decode($0).isBlank }
+    }
+
     /// Pending offline vault creates/updates queued for `SyncEngine` to replay before pushing cards.
     public func pendingVaultOps() throws -> [PendingVaultOp] {
         try store.getMeta(VaultOps.pendingKey, as: [PendingVaultOp].self) ?? []

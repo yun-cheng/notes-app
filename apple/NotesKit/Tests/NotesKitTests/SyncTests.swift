@@ -9,12 +9,14 @@ actor FakeServer: SyncAPI {
     var seq: Int64 = 0
     var vaultList: [Vault] = [personal]
     var reachable = true
+    var sessionEnded = false
     var goneIds: [String] = []
     /// How many cards a pull gives at most, and how many pulls there have been.
     var pageSize = Int.max
     var pulls = 0
 
     func setReachable(_ value: Bool) { reachable = value }
+    func endSession() { sessionEnded = true }
 
     func put(_ record: CardRecord) {
         seq += 1
@@ -25,6 +27,7 @@ actor FakeServer: SyncAPI {
 
     func push(_ batch: [CardRecord]) async throws -> [PushResult] {
         guard reachable else { throw APIError.offline }
+        if sessionEnded { throw APIError.signedOut }
         return batch.map { local in
             if let current = records[local.id], current.seq != local.seq {
                 if local.updated_at > current.updated_at {
@@ -48,6 +51,7 @@ actor FakeServer: SyncAPI {
 
     func vaults() async throws -> [Vault] {
         guard reachable else { throw APIError.offline }
+        if sessionEnded { throw APIError.signedOut }
         return vaultList
     }
 
@@ -148,6 +152,37 @@ actor FakeServer: SyncAPI {
         await server.setReachable(true)
         await sync.sync()
         #expect(sync.state == .idle && sync.pending == 0)
+    }
+
+    @Test func anEndedSessionKeepsChangesForTheNextSignIn() async throws {
+        let server = FakeServer()
+        let repo = try await makeRepo()
+        let sync = SyncEngine(repo: repo, api: server)
+        _ = try await repo.createNote(title: "Sent")
+        await sync.sync()
+        #expect(try await !repo.hasUnsent())
+        await server.endSession()
+        _ = try await repo.createNote(title: "First")
+        await sync.sync()
+        #expect(sync.state == .signedOut && sync.pending == 1)
+        // More written meanwhile is counted.
+        _ = try await repo.createNote(title: "Second")
+        await sync.sync()
+        #expect(sync.state == .signedOut && sync.pending == 2)
+        #expect(try await repo.hasUnsent())
+        // Signed in again: a new engine on the same database sends them.
+        let back = FakeServer()
+        let again = SyncEngine(repo: repo, api: back)
+        await again.sync()
+        #expect(again.state == .idle && again.pending == 0)
+        #expect(await back.records.count == 2)
+        #expect(try await !repo.hasUnsent())
+    }
+
+    @Test func aBlankCardNeverSentIsNothingToLose() async throws {
+        let repo = try await makeRepo()
+        _ = try await repo.createNote(title: "")
+        #expect(try await !repo.hasUnsent())
     }
 
     @Test func aCardMovedOutOfReachLeavesTheDevice() async throws {

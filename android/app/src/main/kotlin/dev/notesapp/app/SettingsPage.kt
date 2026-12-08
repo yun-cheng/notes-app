@@ -217,7 +217,7 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                         fontSize = 14.sp, color = Theme.text,
                     )
                 }
-                model.sync?.let { sync -> FormButton("Sync now", enabled = model.syncStatus.state != SyncEngine.State.syncing) { model.scope.launch { sync.sync() } } }
+                model.sync?.let { sync -> FormButton("Sync now", enabled = model.syncStatus.state != SyncEngine.State.syncing && model.syncStatus.state != SyncEngine.State.signedOut) { model.scope.launch { sync.sync() } } }
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
             FormSection("Google Drive storage") {
@@ -781,7 +781,7 @@ fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
                 failed?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = Theme.alert) }
                 FormButton("Delete my account", enabled = email.trim().equals(model.account?.email ?: "-", ignoreCase = true), color = Theme.alert) {
                     model.scope.launch {
-                        try { model.api.deleteAccount(email.trim()); dismiss(); model.signOut() } catch (e: Exception) { failed = e.message }
+                        try { model.api.deleteAccount(email.trim()); dismiss(); model.forgetAccount() } catch (e: Exception) { failed = e.message }
                     }
                 }
             }

@@ -587,11 +587,8 @@ final class AppModel {
             await self.syncPhotoPlaces()
             await self.syncPhotoVision()
         }
-        if engine.state == .signedOut {
-            signOut()
-        } else if liveActive {
-            await liveClient.start()
-        }
+        // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
+        if engine.state != .signedOut, liveActive { await liveClient.start() }
     }
 
     /// Signed in, on its own or as another account: it goes first in the list, and is opened.
@@ -606,16 +603,24 @@ final class AppModel {
         await open(account: info.user, token: token)
     }
 
-    /// Signs this account out of this device: its database, token and drafts go. Another account signed in here is
+    /// Signs this account out of this device: its database, token and drafts go, unless changes or photos aren't on the
+    /// server yet, as on the web: those stay, to sync at its next sign-in here. Another account signed in here is
     /// opened instead, if there is one.
-    func signOut() {
+    func signOut() { leave(keepingUnsent: true) }
+
+    /// Signs out of an account just deleted: all of it goes.
+    func forgetAccount() { leave(keepingUnsent: false) }
+
+    private func leave(keepingUnsent: Bool) {
         guard let leaving = account else { return }
-        Drafts.shared.forget()
         let token = Keychain.token(for: leaving.id)
         Keychain.clear(for: leaving.id)
         accounts.removeAll { $0.id == leaving.id }
         saveAccounts()
         let old = repo
+        // A refresh still reading the old one would show its cards again.
+        repo = try! Repository(path: ":memory:")
+        refreshes += 1
         // Its photos and files on this device: what its cards hold, read before they go.
         let held = Set(cards.flatMap { c in ([c.content] + c.morePages).flatMap { p in Doc.photoIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) } } })
         let oldLive = live
@@ -651,11 +656,21 @@ final class AppModel {
         Reminders.reschedule(index)
         Attachments.shared.forgetThumbnails()
         Task {
+            var keep = false
+            if keepingUnsent {
+                let unsent = (try? await old.hasUnsent()) ?? true
+                keep = unsent || Attachments.shared.pending.contains { $0.account == leaving.id }
+            }
             if let token { await ServerAPI(site: site, token: token).signOut() }
-            try? await old.clear()
-            Attachments.shared.forget(account: leaving.id, ids: held)
-            // SQLite's write-ahead log and its index go with it.
-            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
+            if keep {
+                old.keyring.forgetAll()
+            } else {
+                Drafts.shared.forget()
+                try? await old.clear()
+                Attachments.shared.forget(account: leaving.id, ids: held)
+                // SQLite's write-ahead log and its index go with it.
+                for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
+            }
             if let next = accounts.first, let t = Keychain.token(for: next.id) { await open(account: next, token: t) } else { phase = .signedOut }
         }
     }

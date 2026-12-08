@@ -36,6 +36,37 @@ class RepositoryTest {
         assertTrue(done.isDone && done.completedAt != null && done.due == "2026-11-12")
     }
 
+    @Test fun anEndedSessionKeepsChangesForTheNextSignIn() = runBlocking {
+        class Server(var ended: Boolean) : SyncApi {
+            val got = mutableListOf<CardRecord>()
+            override suspend fun push(records: List<CardRecord>): List<PushResult> {
+                if (ended) throw ApiError.SignedOut()
+                got += records
+                return records.map { PushResult.Ok(it.id, got.size.toLong()) }
+            }
+            override suspend fun pull(since: Long) = PullResponse(emptyList(), emptyList(), since, false)
+            override suspend fun vaults() = if (ended) throw ApiError.SignedOut() else listOf(personal)
+            override suspend fun shared() = SharedResponse(emptyList())
+        }
+        val repo = makeRepo()
+        repo.createNote(title = "")
+        assertFalse(repo.hasUnsent(), "a blank card never sent is nothing to lose")
+        val sync = SyncEngine(repo, Server(ended = true))
+        repo.createNote(title = "First")
+        sync.sync()
+        assertEquals(SyncEngine.State.signedOut to 1, sync.status.value.let { it.state to it.pending })
+        // More written meanwhile is counted.
+        repo.createNote(title = "Second")
+        sync.sync()
+        assertEquals(SyncEngine.State.signedOut to 2, sync.status.value.let { it.state to it.pending })
+        assertTrue(repo.hasUnsent())
+        // Signed in again: a new engine on the same database sends them.
+        val server = Server(ended = false)
+        SyncEngine(repo, server).sync()
+        assertEquals(2, server.got.size)
+        assertFalse(repo.hasUnsent())
+    }
+
     @Test fun everyCardReadAgainShowsWhatChanged() = runBlocking {
         val repo = makeRepo()
         val a = repo.createNote(title = "A")

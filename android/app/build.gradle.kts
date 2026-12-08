@@ -28,6 +28,9 @@ android {
         buildConfigField("String", "APP_SCHEME", "\"notesapp\"")
     }
 
+    // The world's towns, to name places on the device: the web's own list.
+    sourceSets["main"].assets.srcDir("../../public/places")
+
     buildFeatures {
         compose = true
         buildConfig = true

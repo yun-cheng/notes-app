@@ -22,6 +22,7 @@ class NotesApplication : Application() {
         super.onCreate()
         Drafts.init(this)
         Settings.init(this)
+        PlaceNames.init(this)
         Attachments.init(this)
         LinkPreviews.init(this)
         model = AppModel(this, BuildConfig.SERVER)

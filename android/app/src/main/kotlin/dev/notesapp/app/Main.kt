@@ -152,6 +152,7 @@ fun Root() {
             }
         }
         UpdateQuestion()
+        if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) FeedbackHost()
     }
 }
 
@@ -397,7 +398,7 @@ fun Sidebar(
             // The phone's list of spaces' third tab, the account and its settings, with the account's photo for its icon.
             if (home) SidebarTabButton(
                 "Account", Icons.Outlined.AccountCircle, activeTab == "account",
-                badge = 0, dot = false,
+                badge = 0, dot = Feedback.unread > 0,
                 modifier = Modifier.weight(1f),
                 avatar = model.account,
             ) { Settings.sidebarTabAs("account") }
@@ -783,6 +784,7 @@ fun AccountBadge(onPick: () -> Unit) {
                 }
                 Text(account.email, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
             }
+            if (Feedback.unread > 0) NewDot()
             SyncBadge()
         }
         DropdownMenu(open, { open = false }) {
@@ -795,6 +797,7 @@ fun AccountBadge(onPick: () -> Unit) {
             DropdownMenuItem(text = { Text("Add another account") }, onClick = { open = false; model.addingAccount = true; onPick() })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Settings") }, onClick = { open = false; model.page = Page.Settings; onPick() })
+            DropdownMenuItem(text = { Text("Send feedback") }, onClick = { open = false; onPick(); model.scope.launch { delay(350); Feedback.here(model) } })
             if (model.openVaults.isNotEmpty()) DropdownMenuItem(text = { Text("Lock private spaces") }, onClick = { open = false; model.lockAll() })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Sign out", color = Theme.alert) }, onClick = { open = false; model.signOut() })
@@ -868,6 +871,7 @@ fun ToastView(modifier: Modifier = Modifier) {
             Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(t.message, Modifier.weight(1f, fill = false), color = Theme.text)
                 if (t.settings) Text("Settings", Modifier.clickable { model.toast = null; model.openYourData = true; model.page = Page.Settings }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
+                t.action?.let { (name, run) -> Text(name, Modifier.clickable { model.toast = null; run() }, color = Theme.accent, fontWeight = FontWeight.SemiBold) }
                 if (t.undo) Text("Undo", Modifier.clickable { model.toast = null; model.undo() }, color = Theme.accent, fontWeight = FontWeight.SemiBold)
             }
         }

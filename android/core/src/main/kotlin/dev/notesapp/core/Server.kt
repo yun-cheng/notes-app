@@ -195,8 +195,10 @@ class ServerApi(
         val response = try {
             withContext(Dispatchers.IO) { transport.send(request) }
         } catch (_: IOException) {
+            Trail.note("request", "$method ${Trail.plainRequest(path)} didn’t get through")
             throw ApiError.Offline()
         }
+        if (response.status !in 200..299) Trail.note("request", "$method ${Trail.plainRequest(path)} answered ${response.status}")
         if (response.status == 401) throw ApiError.SignedOut()
         return response
     }
@@ -550,6 +552,19 @@ class ServerApi(
     suspend fun disconnectAiApp(id: String) { ok(send("/ai/apps/" + part(id), "DELETE")) }
     /** The address AI apps connect to. */
     val mcpUrl get() = site.trimEnd('/') + "/api/mcp"
+
+    // Problems and suggestions
+
+    suspend fun sendReport(report: NewReport) { ok(send("/reports", "POST", withContext(Dispatchers.Default) { json.encodeToJsonElement(NewReport.serializer(), report) })) }
+    /** How many of this account's reports have something new: an answer, or a change in where it stands. */
+    suspend fun reportsUnread(): Int = obj("/reports/summary")["unread"].long?.toInt() ?: 0
+    suspend fun reports() = list(Report.serializer(), "reports", "/reports")
+    suspend fun report(id: Long) = json(Report.serializer(), "/reports/$id")
+    suspend fun answerReport(id: Long, body: String, shots: List<NewShot>) =
+        json(Report.serializer(), "/reports/$id/messages", "POST", jobj("body" to j(body), "shots" to json.encodeToJsonElement(ListSerializer(NewShot.serializer()), shots)))
+    suspend fun deleteReport(id: Long) { ok(send("/reports/$id", "DELETE", jobj())) }
+    suspend fun reportShot(id: String): ByteArray = ok(send("/reports/shots/" + part(id))).body
+
     suspend fun accountSummary() = json(AccountSummary.serializer(), "/account/summary")
 
     /** Deletes this account and everything it owns. Throws a sentence saying what went wrong. */

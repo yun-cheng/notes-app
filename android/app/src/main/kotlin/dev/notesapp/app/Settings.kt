@@ -31,6 +31,11 @@ object Settings {
         chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
         mapLook = prefs?.getString("mapLook", null) ?: "auto"
         mapPins = prefs?.getBoolean("mapPins", true) ?: true
+        // Clear of the date rail: below it on a wide screen, at the other edge on a phone, as the web's.
+        val wide = context.resources.configuration.screenWidthDp >= 840
+        feedbackLeft = prefs?.getBoolean("feedbackLeft", !wide) ?: !wide
+        feedbackY = prefs?.getFloat("feedbackY", if (wide) 0.94f else 0.62f) ?: 0.62f
+        feedbackOff = prefs?.getBoolean("feedbackOff", false) ?: false
         photoStacks = prefs?.getBoolean("photoStacks", true) ?: true
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
         photoSearch = prefs?.getBoolean("photoScan", false) ?: false
@@ -65,6 +70,21 @@ object Settings {
         private set
 
     fun sidebarHiddenAs(hidden: Boolean) { sidebarHidden = hidden; prefs?.edit()?.putBoolean("sidebarHidden", hidden)?.apply() }
+
+    /** Where the feedback button sits: at which edge, how far down (0 to 1), or not at all. */
+    var feedbackLeft by mutableStateOf(true)
+        private set
+    var feedbackY by mutableStateOf(0.62f)
+        private set
+    var feedbackOff by mutableStateOf(false)
+        private set
+
+    fun feedbackAt(left: Boolean, y: Float) {
+        feedbackLeft = left
+        feedbackY = y.coerceIn(0.08f, 0.94f)
+        prefs?.edit()?.putBoolean("feedbackLeft", left)?.putFloat("feedbackY", feedbackY)?.apply()
+    }
+    fun feedbackOffAs(off: Boolean) { feedbackOff = off; prefs?.edit()?.putBoolean("feedbackOff", off)?.apply() }
 
     private fun save(key: String, value: String) { prefs?.edit()?.putString(key, value)?.apply() }
 

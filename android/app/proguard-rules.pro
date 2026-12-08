@@ -6,3 +6,6 @@
 # Credential Manager finds its Google Play services provider by name.
 -if class androidx.credentials.CredentialManager
 -keep class androidx.credentials.playservices.** { *; }
+# Names and line numbers stay as they are, so a crash someone reports can be read: the code is public anyway.
+-dontobfuscate
+-keepattributes SourceFile, LineNumberTable

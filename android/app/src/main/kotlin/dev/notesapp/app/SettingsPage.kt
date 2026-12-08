@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Layers
@@ -74,7 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private enum class SettingsRoute { Account, Notifications, Appearance, Writing, Privacy, Data }
+private enum class SettingsRoute { Account, Notifications, Appearance, Writing, Privacy, Data, Feedback }
 
 /**
  * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
@@ -95,6 +96,9 @@ fun SettingsPage(
     // The phone's Account tab may be there behind it: only the page itself goes on.
     LaunchedEffect(model.openYourData) {
         if (model.openYourData && !tab) { model.openYourData = false; route = SettingsRoute.Data }
+    }
+    LaunchedEffect(Feedback.openPage) {
+        if (Feedback.openPage && !tab) { Feedback.openPage = false; route = SettingsRoute.Feedback }
     }
     var deleting by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
@@ -121,6 +125,7 @@ fun SettingsPage(
             SettingsRoute.Writing -> SettingsWritingPage(back = close)
             SettingsRoute.Privacy -> SettingsPrivacyPage(back = close)
             SettingsRoute.Data -> SettingsDataPage(back = close)
+            SettingsRoute.Feedback -> FeedbackPage(back = close)
         }
         return
     }
@@ -145,6 +150,9 @@ fun SettingsPage(
                 OpenRow("Privacy and security", Icons.Outlined.Lock, "When private spaces lock, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
                 FormDivider()
                 OpenRow("Your data", Icons.Outlined.Archive, "Backup, restore, export, import, Google Drive") { route = SettingsRoute.Data }
+            }
+            FormSection {
+                OpenRow("Help and feedback", Icons.Outlined.Feedback, "Report a problem, suggest something, see the answers", new = Feedback.unread > 0) { route = SettingsRoute.Feedback }
             }
             UpdateSection()
             FormSection {

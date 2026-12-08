@@ -481,7 +481,7 @@ private fun FoldersPage(back: () -> Unit) {
 
 /** A row that opens a page: its icon, its name with a line under it, and the arrow on the right. */
 @Composable
-fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, danger: Boolean = false, arrow: Boolean = true, open: () -> Unit) {
+fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, danger: Boolean = false, arrow: Boolean = true, new: Boolean = false, open: () -> Unit) {
     val iconTint = when {
         danger -> Theme.alert
         accent -> Theme.accent
@@ -503,6 +503,7 @@ fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Bo
             Text(title, color = titleColor, fontSize = 16.sp, fontWeight = if (detail != null) FontWeight.SemiBold else FontWeight.Normal)
             if (detail != null) Text(detail, color = Theme.muted, fontSize = 13.sp)
         }
+        if (new) NewDot()
         if (arrow) Icon(Icons.Outlined.ChevronRight, null, tint = Theme.muted)
     }
 }

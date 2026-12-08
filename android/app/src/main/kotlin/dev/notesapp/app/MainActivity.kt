@@ -20,6 +20,7 @@ class NotesApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Feedback.watchForCrashes(this)
         Drafts.init(this)
         Settings.init(this)
         PlaceNames.init(this)
@@ -43,6 +44,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        FeedbackButton.start(this)
         handle(intent)
         setContent {
             NotesTheme {
@@ -53,6 +55,11 @@ class MainActivity : FragmentActivity() {
             val drawn = model.preview != null || model.loaded
             androidx.compose.runtime.LaunchedEffect(drawn) { if (drawn) reportFullyDrawn() }
         }
+    }
+
+    override fun onDestroy() {
+        FeedbackButton.stop(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -106,6 +113,7 @@ class MainActivity : FragmentActivity() {
         model.newDay()
         model.setLiveActive(true)
         model.scope.launch { Updates.look(applicationContext) }
+        model.scope.launch { Feedback.look(applicationContext, model) }
         // Initial launch already runs refresh() + sync() in AppModel.begin(); avoid contending with it on first resume.
         if (model.loaded) model.scope.launchSync(model)
     }

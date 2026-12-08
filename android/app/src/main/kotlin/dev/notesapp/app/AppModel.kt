@@ -147,6 +147,8 @@ data class Toast(
     val id: String = UUID.randomUUID().toString(),
     /** Offers Your data in Settings, where Google Drive is connected. */
     val settings: Boolean = false,
+    /** Something else it offers: its name, and what it does. */
+    val action: Pair<String, () -> Unit>? = null,
 )
 
 /** Where the upload queue stands, as the web's `PhotoState`. */
@@ -634,7 +636,7 @@ class AppModel(private val context: Context, val site: String) {
         )
         live = liveClient
         watching?.cancel()
-        watching = scope.launch { engine.status.collectLatest { syncStatus = it; it.problem?.let { p -> android.util.Log.w("Notes", "Sync: $p") } } }
+        watching = scope.launch { engine.status.collectLatest { syncStatus = it; it.problem?.let { p -> android.util.Log.w("Notes", "Sync: $p"); dev.notesapp.core.Trail.note("error", "Sync: ${dev.notesapp.core.Trail.plainWords(p)}") } } }
         Drafts.start(this, account.id)
         phase = Phase.signedIn
         refresh()
@@ -733,6 +735,7 @@ class AppModel(private val context: Context, val site: String) {
                 Drafts.forget()
                 runCatching { old.clear() }
                 Attachments.forget(leaving.id, held)
+                Feedback.forget(context, leaving.id)
             }
             store?.close()
             store = null
@@ -1080,7 +1083,11 @@ class AppModel(private val context: Context, val site: String) {
     fun perform(work: suspend (Repository) -> Unit) {
         val r = repo
         scope.launch {
-            try { work(r) } catch (e: Exception) { android.util.Log.w("Notes", "Change failed", e) }
+            try { work(r) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                android.util.Log.w("Notes", "Change failed", e)
+                dev.notesapp.core.Trail.note("error", "A change failed: ${dev.notesapp.core.Trail.plainError(e)}")
+                toast = Toast("Something couldn't be saved. Try again, and download a backup if it keeps happening.", undo = false, action = "Report" to { Feedback.here(this@AppModel) })
+            }
         }
     }
 

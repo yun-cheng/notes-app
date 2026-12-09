@@ -70,6 +70,9 @@ const isRaw = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.i
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : undefined);
 
+/** How many of a chat's latest pins stay pinned once it's imported. */
+export const PINS_KEPT = 3;
+
 /** What a chat holds in a `result.json`, or null for one that isn't a Telegram export. */
 export function readTelegramExport(json: unknown, folder = ''): TelegramExport | null {
   if (!isRaw(json)) return null;
@@ -110,6 +113,13 @@ export function joinExports(exports: readonly TelegramExport[]): TelegramExport 
 }
 
 /** Who wrote in a chat, most messages first. */
+/**
+ * Whether a chat is one the import brings in yet: a chat with one person, or a group (2026-12-10, the owner's call to
+ * start with those). Channels, bots and Saved Messages wait.
+ */
+export const isChatOrGroup = (chat: Pick<TelegramChat, 'type'>): boolean =>
+  ['personal_chat', 'private_group', 'private_supergroup', 'public_supergroup'].includes(chat.type);
+
 export function sendersOf(chat: TelegramChat): TelegramSender[] {
   const by = new Map<string, TelegramSender>();
   for (const m of chat.messages) {
@@ -297,6 +307,17 @@ const names = (v: unknown): string => {
   return list.length <= 1 ? (list[0] ?? 'someone') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
 };
 
+/** How long a message lasts before deleting itself: "1 day", "1 week", "1 month", or in hours. */
+function ttlText(seconds: number): string {
+  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  const days = Math.round(seconds / 86_400);
+  if (days >= 365) return count(Math.round(days / 365), 'year');
+  if (days >= 28) return count(Math.round(days / 30), 'month');
+  if (days >= 7 && days % 7 === 0) return count(days / 7, 'week');
+  if (days >= 1) return count(days, 'day');
+  return count(Math.max(1, Math.round(seconds / 3600)), 'hour');
+}
+
 /** The line Telegram shows for something that happened in the chat, or null for one it's not worth a line. */
 function serviceLine(m: Raw, actor: string): string | null {
   const title = str(m.title);
@@ -331,6 +352,34 @@ function serviceLine(m: Raw, actor: string): string | null {
       return `${actor} started a video chat`;
     case 'topic_created':
       return `${actor} created the topic “${title ?? ''}”`;
+    case 'topic_edit':
+      return title ? `${actor} changed the topic name to “${title}”` : `${actor} changed the topic`;
+    case 'migrate_to_supergroup':
+    case 'migrate_from_group':
+      return 'The group was upgraded to a supergroup';
+    case 'clear_history':
+      return 'History was cleared';
+    case 'set_messages_ttl': {
+      const period = num(m.period) ?? num(m.period_seconds) ?? 0;
+      return period ? `${actor} set messages to delete automatically after ${ttlText(period)}` : `${actor} turned off deleting messages automatically`;
+    }
+    case 'invite_to_group_call':
+      return `${actor} invited ${names(m.members)} to the video chat`;
+    case 'group_call_scheduled':
+      return `${actor} scheduled a video chat`;
+    case 'set_chat_wallpaper':
+    case 'set_same_chat_wallpaper':
+      return `${actor} changed the chat wallpaper`;
+    case 'suggest_profile_photo':
+      return `${actor} suggested a new profile photo`;
+    case 'send_premium_gift':
+    case 'send_star_gift':
+    case 'gift_code_prize':
+      return `🎁 ${actor} sent a gift`;
+    case 'boost_apply':
+      return `${actor} boosted the group`;
+    case 'custom_action':
+      return str(m.information_text) ?? null;
     case 'edit_chat_theme':
       return str(m.emoticon) ? `${actor} changed the chat theme to ${str(m.emoticon)}` : `${actor} changed the chat theme`;
     case 'phone_call': {
@@ -357,10 +406,17 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
     id && id === me ? account : { id: `telegram:${id ?? 'unknown'}`, name: name ?? 'Deleted Account' };
   const out: TelegramMessage[] = [];
   const sorted = [...chat.messages].sort((a, b) => (num(a.id) ?? 0) - (num(b.id) ?? 0));
+  // Telegram gives the second each was sent in; messages in the same second (a batch forwarded, an album, quick
+  // replies) are a millisecond apart in the order they were sent, or the journal would show them in any order.
+  let second = NaN;
+  let within = 0;
   for (const m of sorted) {
     const id = num(m.id);
-    const at = (num(m.date_unixtime) ?? 0) * 1000 || Date.parse(str(m.date) ?? '');
-    if (id === undefined || !Number.isFinite(at)) continue;
+    const sent = (num(m.date_unixtime) ?? 0) * 1000 || Date.parse(str(m.date) ?? '');
+    if (id === undefined || !Number.isFinite(sent)) continue;
+    within = sent === second ? Math.min(within + 1, 999) : 0;
+    second = sent;
+    const at = sent + within;
     const folder = str(m.__folder) ?? chat.folder;
     if (m.type === 'service') {
       const actorId = str(m.actor_id);
@@ -405,12 +461,21 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
       ...(Object.keys(reactions).length ? { reactions } : {}),
     });
   }
+  // Telegram says when a message was pinned, never when it was unpinned, so only the latest few stay pinned: in a
+  // chat pinned in for years, the rest are long since unpinned there.
+  const kept = new Set<number>();
+  for (let i = out.length - 1; i >= 0; i--) {
+    const pins = out[i].pins;
+    if (pins === undefined) continue;
+    if (kept.has(pins) || kept.size >= PINS_KEPT) delete out[i].pins;
+    else kept.add(pins);
+  }
   // An album: photos and videos one after another from one sender in the same second, as Telegram sends one.
   for (let i = 0; i < out.length; i++) {
     const first = out[i];
     if (!first.media || (first.media.kind !== 'photo' && first.media.kind !== 'video')) continue;
     let j = i + 1;
-    while (j < out.length && out[j].media && (out[j].media!.kind === 'photo' || out[j].media!.kind === 'video') && out[j].author.id === first.author.id && Math.abs(out[j].at - first.at) < 1000 && !out[j].forwardedFrom === !first.forwardedFrom) j++;
+    while (j < out.length && out[j].media && (out[j].media!.kind === 'photo' || out[j].media!.kind === 'video') && out[j].author.id === first.author.id && Math.floor(out[j].at / 1000) === Math.floor(first.at / 1000) && !out[j].forwardedFrom === !first.forwardedFrom) j++;
     if (j - i > 1) for (let k = i; k < j; k++) out[k].album = first.id;
     i = j - 1;
   }

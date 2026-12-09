@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
-import { chatSummary, guessMe, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, type TelegramChat, type TelegramExport, type TelegramMessage } from '../domain/telegramImport';
+import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, type TelegramChat, type TelegramExport, type TelegramMessage } from '../domain/telegramImport';
 import type { CardReply, JSONNode, MediaKind, Vault } from '../domain/types';
 import { readZip } from '../domain/unzip';
 import { voiceName } from '../domain/voice';
@@ -43,6 +43,17 @@ const norm = (path: string) => path.replace(/\\/g, '/').replace(/^\/+/, '');
 const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 const typeLabel = (type: string) =>
   ({ personal_chat: 'Chat', bot_chat: 'Bot', saved_messages: 'Saved Messages', private_group: 'Group', private_supergroup: 'Group', public_supergroup: 'Public group', private_channel: 'Channel', public_channel: 'Public channel' })[type] ?? 'Chat';
+/** What an export holds that isn't imported yet: "2 channels, a bot and Saved Messages". */
+function laterText(chats: TelegramChat[]): string {
+  const count = (types: string[]) => chats.filter((c) => types.includes(c.type)).length;
+  const channels = count(['public_channel', 'private_channel']);
+  const bots = count(['bot_chat']);
+  const parts = [channels ? plural(channels, 'channel') : '', bots ? plural(bots, 'bot') : '', count(['saved_messages']) ? 'Saved Messages' : ''].filter(Boolean);
+  const rest = chats.length - channels - bots - count(['saved_messages']);
+  if (rest) parts.push(plural(rest, 'other chat'));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '');
+}
+
 const day = (at?: number) => (at ? new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
 
 /** What a reply shows of the message it answers: its first words, else what it holds. */
@@ -141,6 +152,10 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         }
       }
       const exported = joinExports(exports);
+      if (exported.chats.length && !exported.chats.some(isChatOrGroup)) {
+        toast(`That export has ${laterText(exported.chats)}, which can’t be imported yet: only chats with people and groups.`, { sticky: true });
+        return;
+      }
       if (!exported.chats.length) {
         const html = [...files.keys()].some((p) => /(^|\/)messages\d*\.html$/i.test(p));
         toast(
@@ -155,11 +170,12 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
       const known = exported.me ?? ((await repo.getMeta(ME_KEY)) as string | undefined);
       const guessed: Record<string, string> = {};
       for (const chat of exported.chats) {
-        const id = spaceFor(chat.id)?.chat?.telegram?.me ?? guessMe(chat, known);
+        // A whole account's export says who exported it, which holds in every chat, written in or not.
+        const id = spaceFor(chat.id)?.chat?.telegram?.me ?? exported.me ?? guessMe(chat, known);
         if (id) guessed[chat.id] = id;
       }
       setMe(guessed);
-      setPicked(new Set(exported.chats.map((c) => c.id)));
+      setPicked(new Set(exported.chats.filter(isChatOrGroup).map((c) => c.id)));
       setOpened({ exported, files });
       setStage('review');
     } catch (err) {
@@ -169,7 +185,10 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const chats = opened?.exported.chats ?? [];
+  // Chats with people and groups, the latest first, as Telegram lists them; channels, bots and Saved Messages wait.
+  const summaries = useMemo(() => new Map((opened?.exported.chats ?? []).map((c) => [c.id, chatSummary(c)])), [opened]);
+  const chats = useMemo(() => (opened?.exported.chats ?? []).filter(isChatOrGroup).sort((a, b) => (summaries.get(b.id)?.to ?? 0) - (summaries.get(a.id)?.to ?? 0)), [opened, summaries]);
+  const later = (opened?.exported.chats ?? []).filter((c) => !isChatOrGroup(c));
   const chosen = chats.filter((c) => picked.has(c.id));
   // A chat with more than one sender needs to know which is the importer, or that it's nobody.
   const unsure = chosen.filter((c) => me[c.id] === undefined && sendersOf(c).length > 1);
@@ -373,9 +392,17 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
 
         {stage === 'review' && opened && (
           <div className="photo-import__body">
+            {chats.length > 1 && (
+              <div className="telegram-import__all">
+                <span>{chosen.length === chats.length ? `All ${chats.length} chats` : `${chosen.length} of ${chats.length} chats`}</span>
+                <button type="button" className="btn btn--quiet" onClick={() => setPicked(chosen.length === chats.length ? new Set() : new Set(chats.map((c) => c.id)))}>
+                  {chosen.length === chats.length ? 'Select none' : 'Select all'}
+                </button>
+              </div>
+            )}
             <ul className="telegram-import__chats">
               {chats.map((chat) => {
-                const sum = chatSummary(chat);
+                const sum = summaries.get(chat.id) ?? chatSummary(chat);
                 const senders = sendersOf(chat);
                 const before = spaceFor(chat.id);
                 const on = picked.has(chat.id);
@@ -417,6 +444,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
                 );
               })}
             </ul>
+            {later.length > 0 && <p className="prose-note">Not imported yet: {laterText(later)}. Only chats with people and groups come in for now.</p>}
             <p className="prose-note">
               Your messages show on the right, as yours; everyone else’s on the left with their name. Files are uploaded to your Google Drive in the background.{' '}
               {chosen.reduce((n, c) => n + c.messages.length, 0) <= LOG_LIMIT ? 'You can undo the whole import in one step. ' : ''}Stopped partway, import again to go on from there.

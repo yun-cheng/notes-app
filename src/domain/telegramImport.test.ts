@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatSummary, guessMe, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, textBlocks } from './telegramImport';
+import { chatSummary, guessMe, isChatOrGroup, joinExports, PINS_KEPT, readTelegramExport, sendersOf, telegramCardId, telegramMessages, textBlocks } from './telegramImport';
 
 const me = { id: 'acct-1', name: 'Ann' };
 const at = (s: number) => ({ date: '2024-01-01T10:00:00', date_unixtime: String(1_704_103_200 + s) });
@@ -98,6 +98,32 @@ describe('telegramMessages', () => {
   it('says what happened in the chat, and what a pin pinned', () => {
     expect(byId.get(1)).toMatchObject({ service: true, author: me, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'You created the group “Hiking crew”' }] }] });
     expect(byId.get(7)).toMatchObject({ service: true, pins: 2 });
+    const line = (action: Record<string, unknown>) => {
+      const one = { ...group, messages: [{ id: 1, type: 'service', ...at(0), actor: 'Sam', actor_id: 'user2', ...action }] };
+      return telegramMessages(readTelegramExport(one)!.chats[0], 'user1', me)[0]?.content[0].content?.[0].text;
+    };
+    expect(line({ action: 'set_messages_ttl', period: 604_800 })).toBe('Sam set messages to delete automatically after 1 week');
+    expect(line({ action: 'set_messages_ttl', period: 0 })).toBe('Sam turned off deleting messages automatically');
+    expect(line({ action: 'migrate_from_group', title: 'Hiking crew' })).toBe('The group was upgraded to a supergroup');
+    expect(line({ action: 'no_such_action' })).toBeUndefined();
+  });
+
+  it('keeps messages sent in the same second in the order they were sent', () => {
+    expect(byId.get(4)!.at).toBe(1_704_103_230_000);
+    expect(byId.get(5)!.at).toBe(1_704_103_230_001);
+  });
+
+  it('keeps only the latest pins pinned, as Telegram never says when one was unpinned', () => {
+    const pinning = (id: number, target: number) => ({ id, type: 'service', ...at(id), actor: 'Sam', actor_id: 'user2', action: 'pin_message', message_id: target });
+    const many = { ...group, messages: [...group.messages.slice(0, 2), pinning(20, 2), pinning(21, 2), ...[22, 23, 24, 25].map((id) => pinning(id, id - 20))] };
+    const pins = telegramMessages(readTelegramExport(many)!.chats[0], 'user1', me).filter((m) => m.pins !== undefined);
+    expect(pins.map((m) => [m.id, m.pins])).toEqual([[23, 3], [24, 4], [25, 5]]);
+    expect(pins).toHaveLength(PINS_KEPT);
+  });
+
+  it('brings in chats with a person and groups, not channels, bots or Saved Messages yet', () => {
+    expect(['personal_chat', 'private_group', 'private_supergroup', 'public_supergroup'].every((type) => isChatOrGroup({ type }))).toBe(true);
+    expect(['public_channel', 'private_channel', 'bot_chat', 'saved_messages'].some((type) => isChatOrGroup({ type }))).toBe(false);
   });
 
   it('names a file the export left out, keeps a forwarded place, and an animated sticker as its emoji', () => {

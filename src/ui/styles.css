@@ -1503,11 +1503,13 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .is-shown > .bubble { animation: entry-shown 2.4s ease-out; }
 @keyframes entry-shown { 0%, 45% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
 /*
- * The circles show only while picking, at each entry's right, in room the stream keeps then (since 2026-12-09; before,
- * at its left, and on a computer pointing at an entry showed its circle too, the room kept always). Picking starts
- * from a click beside a bubble, Cmd-click, a box dragged, or Select in its menu.
+ * The circles show only while picking, at each entry's right, in room each row keeps then (since 2026-12-09; before,
+ * at its left, and on a computer pointing at an entry showed its circle too, the room kept always). The room is the
+ * row's, not the stream's, so a click beside a circle is on its entry, picking it, not outside the entries, which stops
+ * picking (since 2026-12-10). Picking starts from a click beside a bubble, Cmd-click, a box dragged, or Select in its
+ * menu.
  */
-.stream--selecting { padding-right: 32px; }
+.stream--selecting .stream__entry { padding-right: 32px; }
 /*
  * With a mouse, picking keeps each entry as wide as it was (since 2026-12-10): 85% of the column before the circles'
  * room is taken from it, so no entry wraps its words again and moves the rest down. The copy button hides while
@@ -1518,7 +1520,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
   .stream--selecting .stack__cards { width: calc(85% + 27px); }
 }
 .stream--selecting .bubble__copy { display: none; }
-.pick { position: absolute; right: -30px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
+.pick { position: absolute; right: 2px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
 .stream--selecting .pick, .pick:focus-visible { opacity: 1; }
 .stream:not(.stream--selecting) .pick:not(:focus-visible) { pointer-events: none; }
 .pick.is-on { border-color: var(--accent); background: var(--accent); }

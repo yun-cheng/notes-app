@@ -361,6 +361,10 @@ fun HistoryPage(
                 versions = if (more) versions + page.versions.filter { it.id !in known } else page.versions
                 next = page.next
                 offline = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // A sync landing mid-ask cancels it: that isn't being offline, and the next run asks again.
+                fetched = 0L
+                throw e
             } catch (_: Exception) { offline = true }
         }
         // Each is decoded, and opened if sealed, off the main thread; again when the cards change, as a vault opened

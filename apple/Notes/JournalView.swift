@@ -37,6 +37,8 @@ struct JournalView: View {
     /// Where the stream's top left is in the scroll view, and how tall the scroll view is.
     @State private var streamOrigin: CGPoint = .zero
     @State private var viewportHeight: CGFloat = 0
+    /// Whether it was at its newest entries before the window's height last changed (`holdPlace`).
+    @State private var beforeResize = BeforeResize()
     /// Clicks that end a box drag don't also pick or stop picking.
     @State private var quietUntil = Date.distantPast
     /// Well away from the end the journal opens at, where the button back to it shows.
@@ -89,6 +91,36 @@ struct JournalView: View {
 
     /// The view it shows, for the place kept when it's left (`KeptPlaces`).
     private var placeKey: String { "\(model.accountId) journal \(filter)" }
+
+    #if os(macOS)
+    /// Keeps a chat at its newest entries when the window's height changes a lot in one go, if it was there: SwiftUI
+    /// keeps the end in view, then moves the list back to about its old offset, and there sometimes draws no entries
+    /// until the window grows. Read further up, it keeps the place itself. Whether it was at the end is as kept before
+    /// the change (`KeptPlaces` keeps none there), not as the resize left it, and it goes there once the height has
+    /// stayed put a moment.
+    private func holdPlace(_ height: CGFloat, visible: [StreamItem], proxy: ScrollViewProxy) {
+        guard chat, height > 0 else { return }
+        if beforeResize.height == 0 { beforeResize.height = height }
+        if abs(height - beforeResize.height) < 1 {
+            if beforeResize.settle == nil { beforeResize.atEnd = KeptPlaces.place(placeKey) == nil }
+            return
+        }
+        let from = beforeResize.height, atEnd = beforeResize.atEnd
+        beforeResize.settle?.cancel()
+        beforeResize.settle = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            if atEnd, abs(height - from) > 120, let end = visible.last {
+                for wait in [0, 200] {
+                    try? await Task.sleep(for: .milliseconds(wait))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(nil) { proxy.scrollTo(end.card.id, anchor: .bottom) }
+                }
+            }
+            beforeResize = BeforeResize(height: height, atEnd: atEnd)
+        }
+    }
+    #endif
 
     /// Whether the stream reads like a chat, newest at the bottom.
     private var chat: Bool { filter.sort == .written || filter.sort == .edited }
@@ -379,6 +411,9 @@ struct JournalView: View {
                         #endif
                         // Once it's opened where it was, where it is now, for coming back to.
                         if settled { KeptPlaces.keep(placeKey, ids: ids, rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat) }
+                        #if os(macOS)
+                        holdPlace(g.height, visible: visible, proxy: proxy)
+                        #endif
                     }
                     // Again once it comes to rest, when the rows that came in while it scrolled have said where they are.
                     .onScrollPhaseChange { _, phase, context in
@@ -930,4 +965,11 @@ struct ScrollJump: View {
         .help(down ? "Scroll to bottom" : "Scroll to top")
         .accessibilityLabel(down ? "Scroll to bottom" : "Scroll to top")
     }
+}
+
+/// Whether the journal was at its newest entries before the window's height changed, and the wait for it to stop.
+private struct BeforeResize {
+    var height: CGFloat = 0
+    var atEnd = false
+    var settle: Task<Void, Never>?
 }

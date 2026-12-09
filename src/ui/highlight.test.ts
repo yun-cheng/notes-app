@@ -18,4 +18,8 @@ describe('code colors', () => {
     expect(highlightTree(lowlight, 'x', 'no-such-language')).toBeNull();
     expect(highlightTree(lowlight, 'x'.repeat(5000), null)).toBeNull();
   });
+  it('leaves code that looks like no language plain, rather than empty', () => {
+    expect(highlightTree(lowlight, 'preheat 180°C', null)).toBeNull();
+    expect(highlightTree(lowlight, 'const n = 1;', null)?.children.length).toBeGreaterThan(0);
+  });
 });

@@ -47,7 +47,10 @@ const GUESS_LIMIT = 4000;
 export function highlightTree(lowlight: Lowlight, code: string, language: string | null): Root | null {
   try {
     if (language) return lowlight.registered(language) ? lowlight.highlight(language, code) : null;
-    return code.length <= GUESS_LIMIT ? lowlight.highlightAuto(code) : null;
+    if (code.length > GUESS_LIMIT) return null;
+    // Text that looks like no language at all comes back with nothing in it, not as plain text: shown, it was blank.
+    const guessed = lowlight.highlightAuto(code);
+    return guessed.children.length ? guessed : null;
   } catch {
     return null;
   }

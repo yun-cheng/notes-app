@@ -38,7 +38,7 @@ _Last checked 2026-12-03._
 | A click beside a bubble picks it; pointed at, the row isn't shaded and the bubble's border changes (since 2026-12-09; before, the row was shaded) | ✅ | ➖ | ➖ | T |
 | A drag from empty space picks with a box, beside the stream too, picking as it moves; Shift or Cmd adds to what's picked | ✅ (since 2026-11-25) | ➖ | ➖ | T |
 | A click on empty space stops picking | ✅ (since 2026-11-25) | ➖ | ➖ | T |
-| Pointing at a bubble shows a copy button in its corner | ✅ | ➖ | ➖ | C |
+| Pointing at a bubble shows a copy button beside its top, outside it, so it covers no text (since 2026-12-09; before, in its top right corner over the end of its first line); one's own in a shared space have it at their left | ✅ | ➖ | ➖ | C |
 | Pointing at a bubble shows the pick circle on its left; while picking every circle shows | ✅ | ➖ | ➖ | T |
 | A smiley at the start of the bottom row adds a reaction, from six common ones, then + for search, Recent and every group | ✅ | ✅ | ✅ | T |
 | A comment button beside the smiley, on an entry others can comment on that has no open comments | ✅ | ✅ | ✅ | T |

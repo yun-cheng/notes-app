@@ -61,8 +61,8 @@ export const closeChoiceNear = () => shown?.();
 
 /**
  * The chip over the page by `anchor`, following it as the page scrolls. Beside an entry's bubble (`side: 'right'`)
- * it's level with the bubble's top, where its copy button is, so it covers none of the entry, or inside its corner
- * under that button where there's no room beside it; by a button it's under it and right-aligned with it, or above
+ * it's level with the bubble's top, past its copy button where that's on the right, so it covers neither, or inside
+ * its top right corner where there's no room beside it; by a button it's under it and right-aligned with it, or above
  * it where there's no room below. It goes after a while unless it's opened or pointed at, on a press anywhere else,
  * on Escape, or once the anchor is gone. After words (`side: 'after'`) it's just under where they end, or over it.
  * One at a time.
@@ -78,13 +78,16 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice, side
   const place = () => {
     if (!anchor.isConnected) return close();
     const r = anchor.getBoundingClientRect();
+    // The bubble's copy button stands beside it, on its right unless it's one's own in a shared space.
+    const button = side === 'right' && anchor instanceof Element ? anchor.querySelector(':scope > .bubble__copy')?.getBoundingClientRect() : undefined;
+    const beside = Math.max(r.right, button?.right ?? 0);
     const { offsetWidth: w, offsetHeight: h } = host;
     const fits = (x: number, y: number) => {
       host.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
       host.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
     };
     if (side === 'after') fits(r.right - 6, r.bottom + 4 + h <= window.innerHeight - 8 ? r.bottom + 4 : r.top - h - 4);
-    else if (side === 'right' && r.right + 8 + w <= window.innerWidth - 8) fits(r.right + 8, r.top);
+    else if (side === 'right' && beside + 8 + w <= window.innerWidth - 8) fits(beside + 8, r.top);
     else if (side === 'right') fits(r.right - w - 6, r.top + 30);
     else fits(r.right - w, r.bottom + 6 + h <= window.innerHeight - 8 ? r.bottom + 6 : r.top - h - 6);
     host.style.visibility = r.bottom < 0 || r.top > window.innerHeight ? 'hidden' : '';

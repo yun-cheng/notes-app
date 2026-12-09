@@ -1522,12 +1522,17 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .bubble { position: relative; color: var(--text); }
 .bubble:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /*
- * The copy button floats in the bubble's top right corner, over the end of its first line while it shows, so the
- * bubble keeps no empty room for it: the same space on both sides. Until 2026-11-18 every bubble kept 32px on the
- * right for it, hidden or not.
+ * The copy button shows beside the bubble, at its top, in the room the row has there, as a chat app's buttons for a
+ * message do: it covers none of the text, and the bubble keeps no room for it (since 2026-12-09; from 2026-11-18 it sat
+ * in the bubble's top right corner, over the end of its first line, and before that every bubble kept 32px for it).
+ * One's own in a shared space, at the right, have it at their left. A bubble is at most 85% of its row, so the room
+ * is always there.
  */
-.bubble__copy { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); color: var(--muted); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
+.bubble__copy { position: absolute; top: 2px; left: calc(100% + 6px); display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); color: var(--muted); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
 .bubble__copy:hover { color: var(--text); border-color: var(--muted); }
+.bubble--mine > .bubble__copy { left: auto; right: calc(100% + 6px); }
+/* A stack's cards behind it show 8px past its right edge. */
+.bubble--stack:not(.bubble--mine) > .bubble__copy { left: calc(100% + 14px); }
 /*
  * The button that adds a reaction keeps its room at the left of the bottom row, faint until hovered, so the row's
  * words never move as the mouse comes and goes, and the button never covers them (since 2026-11-21). On 2026-11-18 it

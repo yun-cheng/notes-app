@@ -7,8 +7,7 @@ import { useUndo } from './useUndo';
 type Entry = NoteCard | TodoCard;
 
 /**
- * The copy button in a bubble's top right corner, shown on hover, in room the bubble keeps for it so it covers none
- * of the text. Everything else is in the entry's menu, from a right-click on the bubble (or the menu key, or
+ * The copy button beside a bubble's top, shown on hover, in the row's room beside it, so it covers none of the text. Everything else is in the entry's menu, from a right-click on the bubble (or the menu key, or
  * Shift+F10), which starts with Edit (`useEntryMenu`). A phone has no hover; a tap opens the entry, whose sheet has
  * every action, and a todo's due date in its bubble can be tapped.
  */

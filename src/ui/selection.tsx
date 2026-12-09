@@ -146,7 +146,7 @@ export function focusStream(way: 'down' | 'up' | 'here'): boolean {
 }
 
 /** Things inside a bubble that a click or double-click works on, rather than the bubble. */
-const CONTROLS = 'a, button, input, label, [role="button"]';
+const CONTROLS = 'a, button, input, label, [role="button"], [role="slider"]';
 
 /**
  * Click, key and touch handling for a bubble. With a mouse, a click leaves the bubble alone, so its text can be
@@ -276,7 +276,7 @@ interface Drag {
 const KEEPS_PICKING = '.stream__entry, .batch, .page__head, .dialog-backdrop, .toast-slot, .link-menu, .context-menu';
 
 /** Things a drag can't start on, so clicks on them still work. */
-const INTERACTIVE = '.bubble, .attachments, .pick, a, button, input, textarea, select, label, [contenteditable="true"]';
+const INTERACTIVE = '.bubble, .pick, a, button, input, textarea, select, label, [contenteditable="true"]';
 
 /** Parts of the page a drag can't start in, though they sit in the main area. */
 const NO_BOX = '.page__head, .composer, .composer__unlock, .batch, .dialog-backdrop, .toast-slot, .link-menu, .stack__cards';

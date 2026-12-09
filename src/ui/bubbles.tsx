@@ -16,7 +16,7 @@ import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, mapFocusPath, sheetState } from './paths';
-import { Attachments, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
+import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
@@ -738,6 +738,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
   return (
     <div className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />
+      <AttachedPhotos card={note} />
       {translated}
       {title && (
         <strong className="bubble__title">
@@ -745,6 +746,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
         </strong>
       )}
       {text.view}
+      <AttachedFiles card={note} />
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} />
       <PageEdges pager={pager} />
       <BubbleCopy card={note} />
@@ -1145,6 +1147,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
     <>
       <div className={`bubble bubble--stack${mine ? ' bubble--mine' : ''}${colorClass(stack)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
         <BubbleTop card={stack} mine={mine} grouped={grouped} />
+        <AttachedPhotos card={stack} />
         {translated}
         <span className="stack__head">
           <Icon name="stack" size={15} />
@@ -1164,6 +1167,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
             {members.length > PEEK && <li className="stack__more">and {members.length - PEEK} more</li>}
           </ul>
         )}
+        <AttachedFiles card={stack} />
         <BubbleMeta
           card={stack}
           at={at}
@@ -1186,7 +1190,7 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
 }
 
 /**
- * An open stack's entries, in its order, each as in the stream, with its photos and link previews under it. They're dragged up and down to change the order (a
+ * An open stack's entries, in its order, each as in the stream, with its photos, files and link previews in its bubble. They're dragged up and down to change the order (a
  * mouse from anywhere on one, a finger from its grip), or moved with the arrow keys on the grip. While one is
  * dragged it moves among the others to where it would land, faded, and stays there when dropped: the new order shows
  * at once, before it's saved. Each change can be undone; taking one out is in its menu.
@@ -1254,7 +1258,6 @@ function StackCards({ stack, members }: { stack: NoteCard; members: Entry[] }) {
             </button>
           )}
           <EntryBubble card={card} at={card.createdAt} />
-          <Attachments card={card} />
         </div>
       ))}
       {members.length === 0 && <p className="stack__empty">Nothing in this stack yet.</p>}
@@ -1360,6 +1363,8 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
           <LinkedText text={title} />
         </span>
         {text.view}
+        <AttachedPhotos card={todo} />
+        <AttachedFiles card={todo} />
         <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} />
       </div>
       <PageEdges pager={pager} />

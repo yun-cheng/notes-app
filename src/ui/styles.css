@@ -738,7 +738,7 @@ a.change__title:hover { color: var(--accent); }
 }
 /* On narrow phones, bubbles use the full column while the scroll rail and jump button float on top. */
 @media (max-width: 639px) {
-  .bubble, .attachments { max-width: 100%; }
+  .bubble { max-width: 100%; }
   .stack__cards { width: calc(100% - 10px); }
 }
 .bubble:hover { border-color: var(--muted); }
@@ -1156,13 +1156,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 @media (min-width: 860px) { body:has(.batch) .toast-slot { bottom: 84px; } }
 .batch__close { font-size: 22px; line-height: 1; }
 
-/* Photos and links under a bubble, and the photo viewer */
-.attachments { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: min(85%, 560px); margin-top: 4px; }
-.attachments { width: fit-content; }
-.attachments__photos { display: flex; flex-wrap: wrap; gap: 4px; }
-/* Each photo whole, never cropped: a row the same height, each at its own shape, a very wide one fitted in with bands. */
-.thumb { position: relative; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--sunken); line-height: 0; cursor: pointer; }
-.thumb img { display: block; width: auto; min-width: 96px; height: 180px; max-width: min(320px, 70vw); object-fit: contain; }
+/* Photos, files and links in a bubble, and the photo viewer */
 .thumb__empty { display: grid; place-items: center; width: 180px; height: 180px; color: var(--muted); }
 .thumb__more { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 45%); color: #fff; font-weight: 700; font-size: 18px; }
 .link-card { display: flex; align-items: center; gap: 10px; max-width: 100%; padding: 7px 12px 7px 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); text-decoration: none; }
@@ -1174,10 +1168,6 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 /* A link's whole address, as the Links page shows it: in the color links have in entries, up to two lines, broken anywhere, the rest cut short. */
 .link-card__address { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin-top: 2px; color: var(--accent); font-size: 12px; line-height: 1.35; }
 .link-card:hover .link-card__address { text-decoration: underline; }
-.attachments__photos--large .thumb img { height: 280px; max-width: min(440px, 80vw); }
-.attachments__photos--large .thumb:only-child { max-width: 100%; }
-.attachments__photos--large .thumb:only-child img { height: auto; max-width: 100%; max-height: 480px; }
-.attachments__photos--large .thumb__empty { width: 280px; height: 280px; }
 .attachments__count { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .attachments__count:hover { color: var(--text); border-color: var(--muted); }
 .link-card--compact { gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; color: var(--muted); }
@@ -1283,8 +1273,6 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .video-mark svg path { fill: currentColor; }
 .viewer__thumb .video-mark { top: 3px; right: 3px; padding: 1px 3px; }
 .thumb--video { cursor: pointer; }
-.thumb video { display: block; width: auto; min-width: 96px; height: 180px; max-width: min(320px, 70vw); object-fit: contain; }
-.attachments__photos--large .thumb video { height: 280px; max-width: min(440px, 80vw); }
 .photo-tile video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .photo-tile.is-picked video { transform: scale(0.88); border-radius: 4px; }
 .photo-tile .photo-tile__open { position: relative; }
@@ -1698,10 +1686,6 @@ button.reaction:hover { border-color: var(--muted); color: var(--text); }
 .board__card { position: relative; align-items: stretch; min-width: 0; padding: 0; }
 .board__card .bubble { max-width: none; width: 100%; min-width: 0; border-radius: 12px; cursor: pointer; }
 @media (pointer: fine) { .board__card .bubble { user-select: none; -webkit-user-select: none; } }
-.board__card .attachments { max-width: 100%; }
-/* Within a column, where a card is about 270px wide. */
-.board__card .thumb img, .board__card .attachments__photos--large .thumb img { height: 130px; max-width: 256px; }
-.board__card .attachments__photos--large .thumb:only-child img { height: auto; max-width: 256px; max-height: 340px; }
 .board__card:hover { background: none; }
 .board__grip {
   position: absolute; z-index: 2; top: 50%; left: -4px; transform: translateY(-50%); display: grid; place-items: center; width: 18px; height: 30px;
@@ -2003,7 +1987,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 }
 .bubble--mine:not(.tint):hover { border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); }
 @media (max-width: 639px) {
-  .stream--chat .bubble, .stream--chat .attachments { max-width: 88%; }
+  .stream--chat .bubble { max-width: 88%; }
 }
 .bubble__top { display: flex; flex-direction: column; gap: 4px; margin-bottom: 2px; min-width: 0; }
 .bubble__sender { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--accent); line-height: 1.2; }
@@ -2452,6 +2436,54 @@ body:has(.viewer) .context-menu { z-index: 70; }
   grid-template-columns: repeat(3, 1fr);
   grid-template-rows: 145px 145px;
 }
+
+/*
+ * An entry's photos, files and links are inside its bubble, as one message (since 2026-12-09; before, each under the
+ * bubble in a box of its own). Its photos come first, edge to edge across the top of a bubble as wide as a photo
+ * entry's (wider in the Large style), as an album when there are several; its text follows as their caption, then
+ * its voice messages, files and link previews, then its tags and time. A todo keeps its box at the left, its photos
+ * under its words.
+ */
+/*
+ * At least a photo's width (420px, 560px Large), wider when its words are, as any bubble (since 2026-12-10; before,
+ * always 420px, so a long note with a photo stayed narrow). The photos take no width of their own (width 0), only the
+ * bubble's (min-width), so a big photo doesn't stretch it.
+ */
+.bubble:has(> .attached-photos), .bubble:has(> .bubble__body > .attached-photos) { min-width: min(100%, 420px); }
+.bubble:has(> .attached-photos--large), .bubble:has(> .bubble__body > .attached-photos--large) { min-width: min(100%, 560px); }
+.board__card .bubble:has(.attached-photos) { width: 100%; }
+/* Within a column, where a card is about 270px wide, photos take less height. */
+.board__card .attached-photos > .media-bubble__frame img { max-height: 200px; }
+.board__card .attached-photos.media-collage { height: 170px; }
+.board__card .attached-photos:is(.media-collage--5, .media-collage--6) { grid-template-rows: 1fr 1fr; }
+.attached-photos { overflow: hidden; }
+.bubble > .attached-photos { width: 0; min-width: calc(100% + 24px); margin: 2px -12px 4px; }
+/* A bubble with pages has room at its sides for their edges: its photos still reach its own. */
+.bubble.has-pages > .attached-photos { min-width: calc(100% + 48px); margin-inline: -24px; }
+.bubble > .attached-photos:first-child { margin-top: -7px; border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.bubble > .attached-photos:last-child { margin-bottom: 0; }
+.bubble__body > .attached-photos { width: 0; min-width: 100%; margin: 4px 0 2px; border-radius: 10px; overflow: hidden; }
+.attached-photos--large.media-collage--2 { height: 280px; }
+.attached-photos--large.media-collage--4 { height: 380px; }
+/* One photo is whole: in a bubble wider than it is at its height, with bands at its sides. */
+.attached-photos > .media-bubble__frame img, .attached-photos > .media-bubble__frame .thumb__empty { width: 100%; height: auto; max-height: 440px; object-fit: contain; }
+.attached-photos--large > .media-bubble__frame img { max-height: 560px; }
+.attached-photos .thumb__empty { display: grid; place-items: center; width: 100%; height: 100%; min-height: 160px; color: var(--muted); }
+.bubble .attachments__count { align-self: flex-start; margin: 2px 0; }
+.attached-files { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; margin: 4px 0 2px; }
+.attached-files > .attachments__more { padding-left: 2px; }
+/* Flat inside the bubble: no boxes within the box. */
+.attached-files :is(.file-chip, .voice, .link-card--compact) { border-color: transparent; background: color-mix(in srgb, var(--text) 5%, transparent); }
+.attached-files .file-chip { max-width: 100%; }
+.attached-files .file-chip:hover, .attached-files .link-card--compact:hover { border-color: transparent; background: color-mix(in srgb, var(--text) 9%, transparent); }
+.attached-files .voice { width: 360px; max-width: 100%; }
+/* A link's preview with a bar at its left in the space's color, as Telegram's. */
+.attached-files .link-card:not(.link-card--compact) {
+  max-width: 100%; border: 0; border-left: 3px solid var(--accent); border-radius: 4px 10px 10px 4px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.attached-files .link-card:not(.link-card--compact):hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.attached-files .link-card__icon { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 
 /* Direct upload drop zone on a writable space's Photos or Files page (since 2026-12-06). */
 .upload-zone { position: relative; min-height: 240px; border-radius: 12px; transition: background 0.15s, outline-color 0.15s; }

@@ -8,7 +8,7 @@ import type { NoteCard, TodoCard } from '../../domain/types';
 import { inBounds, mapPoints, type Bounds, type MapPoint, type MapShown } from '../../domain/mapPoints';
 import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
-import { Attachments, factsIn, PhotoViewer, videosIn } from '../Attachments';
+import { factsIn, PhotoViewer, videosIn } from '../Attachments';
 import { marked } from '../backStack';
 import { EntryBubble } from '../bubbles';
 import { Page } from '../components';
@@ -540,7 +540,6 @@ export function MapPage() {
                     >
                       <div className="stream__entry" data-entry-id={item.card.id} {...{ [RAIL_AT]: item.index }}>
                         <EntryBubble card={item.card} at={item.at} />
-                        <Attachments card={item.card} />
                       </div>
                     </div>
                   ))}

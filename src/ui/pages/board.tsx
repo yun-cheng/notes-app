@@ -20,7 +20,6 @@ import { effectiveType, type StreamFilter, type StreamItem } from '../../domain/
 import type { TagGroup } from '../../domain/tagGroups';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
-import { Attachments } from '../Attachments';
 import { colorClass } from '../EntryStyle';
 import { Icon } from '../Icon';
 import { cardPath, journalPath, sheetState } from '../paths';
@@ -332,7 +331,7 @@ function BoardCard({ card, at, moving, onPointerDown, onMoveKey }: { card: Entry
       onPointerDown={movable ? (e) => onPointerDown(e, card.id) : undefined}
       onClick={(e) => {
         // A click on a card opens it, as in the list a tap does; links, buttons and picking keep their own clicks.
-        if (e.defaultPrevented || !(e.target instanceof Element) || e.target.closest('a, button, input, label, .attachments')) return;
+        if (e.defaultPrevented || !(e.target instanceof Element) || e.target.closest('a, button, input, label, .attached-photos, .attached-files')) return;
         if (selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey || String(window.getSelection() ?? '')) return;
         if ((e.nativeEvent as PointerEvent).pointerType && (e.nativeEvent as PointerEvent).pointerType !== 'mouse') return;
         void navigate(cardPath(card), { state: sheetState(location, card, {}) });
@@ -351,7 +350,6 @@ function BoardCard({ card, at, moving, onPointerDown, onMoveKey }: { card: Entry
         </button>
       )}
       <EntryBubble card={card} at={at} />
-      <Attachments card={card} />
     </div>
   );
 }
@@ -386,7 +384,7 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
   const start = (e: ReactPointerEvent<HTMLElement>, id: string) => {
     if (e.button !== 0 || !(e.target instanceof Element)) return;
     const grip = e.target.closest(parts.grip);
-    if (!grip && e.target.closest('a, button, input, select, textarea, label, [contenteditable="true"], .attachments')) return;
+    if (!grip && e.target.closest('a, button, input, select, textarea, label, [contenteditable="true"], .attached-photos, .attached-files')) return;
     if (e.pointerType !== 'mouse' && !grip) return;
     const card = e.currentTarget;
     const x0 = e.clientX;

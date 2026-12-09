@@ -25,7 +25,6 @@ import { LockedVault } from '../LockedVault';
 import { SetOwnPin } from './vaults';
 import { cardPath, entryPath, journalPath, lastSpaceKey, rememberSpace, sheetState, spacePath } from '../paths';
 import { JournalBox } from '../JournalBox';
-import { Attachments } from '../Attachments';
 import { BatchBar } from '../BatchBar';
 import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelectionState } from '../selection';
 import { entries } from '../entryActions';
@@ -593,7 +592,6 @@ export function Stream({
                   <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
                     {selection && <PickCircle id={item.card.id} />}
                     <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
-                    <Attachments card={item.card} />
                   </div>
                 </div>
               );

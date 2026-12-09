@@ -28,6 +28,7 @@ import { useCopyPhoto } from './copyPhoto';
 import { useInView } from './useInView';
 import { HoverPlay, VideoMark, VideoPlayer, VideoStill } from './video';
 import { VoiceMessage } from './voice';
+import { useSelection } from './selection';
 import { withTranscript } from '../domain/voice';
 
 /** The videos among photos and videos, by ID, for the viewer to play. */
@@ -54,66 +55,76 @@ export function mediaCount(items: readonly Media[]): string {
   return photos && videos ? `${say(photos, 'photo')} and ${say(videos, 'video')}` : videos ? say(videos, 'video') : say(photos, 'photo');
 }
 
-const MAX_PHOTOS = 4;
+const MAX_PHOTOS = 6;
 const MAX_LINKS = 3;
 
-/**
- * An entry's photos, videos, files and web links, shown under its bubble: photos and videos large, as thumbnails or
- * as a count (a right-click on a photo copies it; a video is marked with its length, and plays full screen); voice
- * messages playing where they are, with their transcripts; files as chips that open them; links as cards, as one line each or not at all (they stay links in the text). The entry's
- * own style, from its style menu, wins over the device's setting.
- */
-/** Drawn again only when its entry changes or what it reads of the cards does (`useCardsSelect`), as `EntryBubble`. */
-export const Attachments = memo(function Attachments({ card }: { card: Card }) {
-  const { repo } = useServices();
-  const device = useDisplayPrefs();
-  const prefs = previewFor(card.type === 'tag' ? undefined : card.preview, device);
-  // Links in an encrypted vault, or in a card from a vault this account can't see, aren't sent anywhere to preview.
-  const previews = useCardsSelect((v) => {
-    const vault = v.vaults.find((x) => x.id === card.vaultId);
-    return !!vault && !vault.encryption;
-  });
-  // Worked out again only when its text changes, not on every redraw (a pick, the index after another card's edit).
-  const { photos, voices, files, found } = useMemo(() => {
+/** An entry's photos and videos, its voice messages, files and web links, worked out again only when its text changes. */
+function useAttached(card: Card) {
+  return useMemo(() => {
     const all = fileAttachments(card.content);
     return { photos: mediaItems(card.content), voices: all.filter(isAudio), files: all.filter((f) => !isVideo(f) && !isAudio(f)), found: linkUrls(card.content) };
   }, [card.content]);
-  const links = prefs.links === 'off' ? [] : found;
+}
+
+/** The entry's own style, from its style menu, or else the device's setting. */
+function usePreview(card: Card) {
+  return previewFor(card.type === 'tag' ? undefined : card.preview, useDisplayPrefs());
+}
+
+/**
+ * An entry's photos and videos, inside its bubble at the top, as Telegram and WhatsApp show a photo with a caption
+ * (since 2026-12-09; before, they sat under the bubble, which made them look like entries of their own): one as wide
+ * as the bubble at its own shape, several as an album of up to six with "+N" on the last, or as a count when the
+ * entry's style says so. A click opens the viewer, or picks the entry while picking; a right-click copies the photo,
+ * or downloads the video. A photo-only entry has its own bubble (`MediaBubble`), so this shows nothing for it.
+ */
+export const AttachedPhotos = memo(function AttachedPhotos({ card }: { card: Card }) {
+  const prefs = usePreview(card);
+  const selection = useSelection();
+  const { photos } = useAttached(card);
   const [viewing, setViewing] = useState<number | null>(null);
-  // A photo right-clicked: a menu to copy it, or a video's to download it. (The entry's own menu is the bubble's, beside these.)
+  // A photo right-clicked: a menu to copy it, or a video's to download it, in place of the entry's.
   const [photoMenu, setPhotoMenu] = useState<{ id: string; photoId: string; video?: FileInfo; facts?: PhotoFacts; at: Point } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
-  if (isPureMedia(card) || (!photos.length && !voices.length && !files.length && !links.length)) return null;
+  if (isPureMedia(card) || !photos.length) return null;
+  const shown = photos.slice(0, MAX_PHOTOS);
   const extra = photos.length - MAX_PHOTOS;
+  const one = photos.length === 1 ? photos[0] : null;
 
   return (
-    <div className="attachments">
-      {photos.length > 0 && prefs.photos === 'off' && (
+    <>
+      {prefs.photos === 'off' ? (
         <button type="button" className="attachments__count" onClick={() => setViewing(0)}>
           <Icon name={photos.every((m) => m.video) ? 'video' : 'image'} size={16} />
           {mediaCount(photos)}
         </button>
-      )}
-      {photos.length > 0 && prefs.photos !== 'off' && (
-        <div className={`attachments__photos${prefs.photos === 'large' ? ' attachments__photos--large' : ''}`}>
-          {photos.slice(0, MAX_PHOTOS).map(({ id, video, facts }, i) => (
+      ) : (
+        <div className={`attached-photos${prefs.photos === 'large' ? ' attached-photos--large' : ''}${one ? '' : ` media-collage media-collage--${shown.length}`}`}>
+          {shown.map(({ id, video, facts, ratio }, i) => (
             <button
               key={id}
               type="button"
-              className={`thumb${video ? ' thumb--video' : ''}`}
+              className={one ? `media-bubble__frame${video ? ' media-bubble__frame--video' : ''}` : `media-collage__tile${video ? ' is-video' : ''}`}
               data-photo-id={id}
               aria-label={`Open ${video ? 'video' : 'photo'} ${i + 1} of ${photos.length}`}
-              onClick={() => setViewing(i)}
+              onClick={(e) => {
+                if (selection && (selection.selecting || e.metaKey || e.ctrlKey || e.shiftKey) && card.type !== 'tag') {
+                  selection.toggle(card.id, e.shiftKey);
+                  return;
+                }
+                setViewing(i);
+              }}
               onContextMenu={(e) => {
-                // Shift keeps the browser's menu.
+                // Shift keeps the browser's menu; otherwise the photo's own, not the entry's.
                 if (e.shiftKey) return;
                 e.preventDefault();
+                e.stopPropagation();
                 setPhotoMenu({ id: displayPhotoId(id, facts), photoId: id, video, facts, at: { x: e.clientX, y: e.clientY } });
               }}
               onPointerEnter={(e) => e.pointerType === 'mouse' && facts?.motion && setHoverId(id)}
               onPointerLeave={() => setHoverId((cur) => (cur === id ? null : cur))}
             >
-              {video ? <VideoStill file={video} lazy /> : <Thumb id={displayPhotoId(id, facts)} />}
+              {video ? <VideoStill file={video} lazy /> : <Thumb id={displayPhotoId(id, facts)} ratio={one ? ratio : undefined} />}
               {!video && facts?.motion && <HoverPlay file={facts.motion} on={hoverId === id} />}
               {!video && facts?.motion && <LiveBadge />}
               {video && !(i === MAX_PHOTOS - 1 && extra > 0) && <VideoMark duration={video.duration} />}
@@ -122,21 +133,6 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
           ))}
         </div>
       )}
-      {voices.map((file) => (
-        <VoiceMessage
-          key={file.id}
-          file={file}
-          vaultId={card.vaultId}
-          onTranscript={(words) => void repo.update(card.id, { content: withTranscript(card.content, file.id, words) })}
-        />
-      ))}
-      {files.map((file) => (
-        <FileChip key={file.id} file={file} vaultId={card.vaultId} />
-      ))}
-      {links.slice(0, MAX_LINKS).map((url) => (
-        <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />
-      ))}
-      {links.length > MAX_LINKS && <span className="attachments__more">and {links.length - MAX_LINKS} more links</span>}
       {viewing !== null && (
         <PhotoViewer
           ids={photos.map((m) => m.id)}
@@ -158,14 +154,53 @@ export const Attachments = memo(function Attachments({ card }: { card: Card }) {
           onClose={() => setPhotoMenu(null)}
         />
       )}
+    </>
+  );
+});
+
+/**
+ * An entry's voice messages, files and web links, inside its bubble under its text and above its tags and time
+ * (since 2026-12-09; before, under the bubble): voice messages playing where they are, with their transcripts; files
+ * as rows that open them; links as previews with a bar at their left, as one line each, or not at all (they stay
+ * links in the text), as the entry's style says.
+ */
+export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card }) {
+  const { repo } = useServices();
+  const prefs = usePreview(card);
+  // Links in an encrypted vault, or in a card from a vault this account can't see, aren't sent anywhere to preview.
+  const previews = useCardsSelect((v) => {
+    const vault = v.vaults.find((x) => x.id === card.vaultId);
+    return !!vault && !vault.encryption;
+  });
+  const { voices, files, found } = useAttached(card);
+  const links = prefs.links === 'off' ? [] : found;
+  if (isPureMedia(card) || (!voices.length && !files.length && !links.length)) return null;
+  return (
+    <div className="attached-files">
+      {voices.map((file) => (
+        <VoiceMessage
+          key={file.id}
+          file={file}
+          vaultId={card.vaultId}
+          onTranscript={(words) => void repo.update(card.id, { content: withTranscript(card.content, file.id, words) })}
+        />
+      ))}
+      {files.map((file) => (
+        <FileChip key={file.id} file={file} vaultId={card.vaultId} />
+      ))}
+      {links.slice(0, MAX_LINKS).map((url) => (
+        <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />
+      ))}
+      {links.length > MAX_LINKS && <span className="attachments__more">and {links.length - MAX_LINKS} more links</span>}
     </div>
   );
 });
 
-function Thumb({ id }: { id: string }) {
-  // Whole under its entry, at most about 560 points wide on a sharp screen.
+function Thumb({ id, ratio }: { id: string; ratio?: number }) {
+  // As wide as its bubble, at most about 560 points on a sharp screen; alone, at its own shape within limits.
   const { url } = usePhotoUrl(id, 1200);
-  return url ? <img src={url} alt="" loading="lazy" draggable={false} /> : <span className="thumb__empty"><Icon name="image" size={18} /></span>;
+  const shape = ratio ? { aspectRatio: String(Math.max(0.55, Math.min(2.2, ratio))) } : undefined;
+  return url ? <img src={url} alt="" loading="lazy" draggable={false} style={shape} /> : <span className="thumb__empty" style={shape}><Icon name="image" size={18} /></span>;
 }
 
 /**

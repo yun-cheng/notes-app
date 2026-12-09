@@ -733,7 +733,7 @@ a.change__title:hover { color: var(--accent); }
 .stream__day--pick { border: 0; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .stream__day--pick:hover { background: var(--accent-soft); color: var(--text); }
 .bubble {
-  display: flex; flex-direction: column; gap: 2px; max-width: min(85%, 560px); padding: 7px 12px 5px;
+  display: flex; flex-direction: column; gap: 2px; max-width: 85%; padding: 7px 12px 5px;
   border-radius: 16px 16px 16px 4px; background: var(--surface); border: 1px solid var(--line); overflow-wrap: anywhere;
 }
 /* On narrow phones, bubbles use the full column while the scroll rail and jump button float on top. */
@@ -742,6 +742,10 @@ a.change__title:hover { color: var(--accent); }
   .stack__cards { width: calc(100% - 10px); }
 }
 .bubble:hover { border-color: var(--muted); }
+/*
+ * An entry is as wide as its words, up to 85% of the column, so some room is always left beside it (since
+ * 2026-12-10; before, also never past 560px, so a long one left a wide column half empty).
+ */
 .bubble__title { font-weight: 600; }
 .bubble__text { min-width: 0; font-size: calc(16px * var(--entry-scale, 1)); }
 .bubble__lines { display: block; white-space: pre-line; }
@@ -1504,6 +1508,16 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
  * from a click beside a bubble, Cmd-click, a box dragged, or Select in its menu.
  */
 .stream--selecting { padding-right: 32px; }
+/*
+ * With a mouse, picking keeps each entry as wide as it was (since 2026-12-10): 85% of the column before the circles'
+ * room is taken from it, so no entry wraps its words again and moves the rest down. The copy button hides while
+ * picking (the bar has Copy).
+ */
+@media (pointer: fine) {
+  .stream--selecting .bubble, .stream--selecting .stack__cards { max-width: calc(85% + 27px); }
+  .stream--selecting .stack__cards { width: calc(85% + 27px); }
+}
+.stream--selecting .bubble__copy { display: none; }
 .pick { position: absolute; right: -30px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
 .stream--selecting .pick, .pick:focus-visible { opacity: 1; }
 .stream:not(.stream--selecting) .pick:not(:focus-visible) { pointer-events: none; }
@@ -1802,7 +1816,7 @@ span.bubble__template { color: var(--muted); cursor: default; }
 .stack__peek li::before { content: "▤ "; opacity: 0.6; }
 .stack__peek .stack__more::before { content: none; }
 .stack__more { font-size: 13px; }
-.stack__cards { display: flex; flex-direction: column; gap: 8px; width: min(85%, 560px); margin: 0 0 8px 10px; padding: 2px 0 2px 26px; border-left: 2px solid var(--line); }
+.stack__cards { display: flex; flex-direction: column; gap: 8px; width: 85%; margin: 0 0 8px 10px; padding: 2px 0 2px 26px; border-left: 2px solid var(--line); }
 .stack__card { position: relative; display: flex; flex-direction: column; align-items: flex-start; }
 .stack__card .bubble { max-width: 100%; }
 /* A mouse drags a card from anywhere on it, so its words aren't picked as text on the way. */

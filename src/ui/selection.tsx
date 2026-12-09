@@ -272,7 +272,8 @@ interface Drag {
 }
 
 /** Where a click doesn't end picking: the entries, the bar acting on them, and the page's own controls. */
-const KEEPS_PICKING = '.stream__entry, .batch, .page__head, .sidebar, .tabbar, .dialog-backdrop, .toast-slot, .link-menu, .context-menu';
+// The sidebar ends it too, as anywhere else outside the entries (since 2026-12-09; before, a click there kept picking).
+const KEEPS_PICKING = '.stream__entry, .batch, .page__head, .dialog-backdrop, .toast-slot, .link-menu, .context-menu';
 
 /** Things a drag can't start on, so clicks on them still work. */
 const INTERACTIVE = '.bubble, .attachments, .pick, a, button, input, textarea, select, label, [contenteditable="true"]';

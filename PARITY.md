@@ -71,6 +71,7 @@ _Last checked 2026-12-03._
 | Floating Scroll to top / bottom buttons (since 2026-12-06): Photos, Files, Links, History, Trash and Archive show floating bottom-right Scroll to top / Scroll to bottom buttons when long (offset clear of the scroll rail on desktop, jumping straight to either end of virtualized lists), and read-only spaces anchor ScrollJump above their bar | ✅ (since 2026-12-07) | ✅ (since 2026-12-07) | ✅ (since 2026-12-07) | C |
 | Files as chips with size and type; open, share and download | ✅ | ✅ | ✅ | C |
 | Link previews as cards, one line or off | ✅ | ✅ | ✅ | T |
+| A link's preview seen before shows at once, however old, and past a week is asked for again behind it (since 2026-12-09; before, a week-old one went until the server answered, and the entry grew as it came) | ❌ waiting for the web's to be final (keeps a week, then waits) | ❌ waiting | ❌ waiting | T |
 | Reactions under the entry with counts; press one to add or take off yours | ✅ | ✅ | ✅ | T |
 | Right-click on a photo: Open entry, Show in journal, Copy photo, Share via public link | ✅ | ➖ | ➖ | C |
 

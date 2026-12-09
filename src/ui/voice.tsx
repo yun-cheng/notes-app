@@ -7,6 +7,7 @@ import { decodeVoice } from '../photos/audio';
 import type { PhotoService } from '../photos/service';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { transcribePiece, type TranscribeResult } from '../sync/http';
+import { ContextMenu, Item, Shield } from './EntryMenu';
 import { writeClipboard } from './entryActions';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
@@ -186,6 +187,9 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   const [speed, setSpeed] = useState(1);
   const [broken, setBroken] = useState(false);
   const job = useSyncExternalStore(subscribe, () => jobs.get(file.id));
+  // Its own menu, from a right-click on it: what's done with its transcript now and then. Under the transcript is no row of
+  // buttons (since 2026-12-09): the entry's copy button copies it, and the player's button of lines hides it.
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const can = !!onTranscript && canChangeInTheOpen(vault);
   const latest = useRef(onTranscript);
   latest.current = onTranscript;
@@ -251,6 +255,8 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   };
   const seekAt = (e: PointerEvent<HTMLElement>) => {
     e.stopPropagation();
+    // Only the main button: a right-click opens the menu, and leaves where it's playing alone.
+    if (e.button !== 0) return;
     const box = e.currentTarget.getBoundingClientRect();
     // Not laid out (a hidden page): no place to point at.
     if (box.width) seek(((e.clientX - box.left) / box.width) * total);
@@ -282,8 +288,19 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
     setNow({ root: me, name: file.name.replace(/\.[^.]+$/, ''), saying: cues[saying]?.text ?? null, playing, time, total, speed, toggle: () => play(), seek: (to) => seek(to), faster: () => faster() });
   });
 
+  const copyWords = () => void writeClipboard(words ?? '').then((ok) => toast(ok ? 'Copied the transcript.' : 'The transcript couldn’t be copied here.'));
+  const again = can && words !== null && job?.state !== 'working';
+  const openMenu = (e: MouseEvent) => {
+    if (words === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // From the menu key, which gives no point, under its top left corner.
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenuAt(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: r.left + 12, y: r.top + 12 });
+  };
+
   return (
-    <div ref={root} className="voice" data-voice-id={file.id} onClick={(e) => e.stopPropagation()}>
+    <div ref={root} className="voice" data-voice-id={file.id} onClick={(e) => e.stopPropagation()} onContextMenu={openMenu}>
       <div className="voice__player">
         <button type="button" className="voice__play" aria-label={playing ? 'Pause' : `Play ${file.name}`} title={playing ? 'Pause' : 'Play'} disabled={!address || broken} onClick={play}>
           <Icon name={playing ? 'pause' : 'play'} size={18} />
@@ -372,20 +389,8 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
                 words
               )}
             </p>
-            <span className="voice__actions">
-              {words && (
-                <button type="button" onClick={() => void writeClipboard(words).then((ok) => toast(ok ? 'Copied the transcript.' : 'The transcript couldn’t be copied here.'))}>
-                  <Icon name="copy" size={14} /> Copy
-                </button>
-              )}
-              {can && job?.state !== 'working' && (
-                <button type="button" onClick={() => void transcribe(file.id, vaultId!, photos)}>
-                  <Icon name="repeat" size={14} /> Transcribe again
-                </button>
-              )}
-              {job?.state === 'working' && <span className="voice__status">Transcribing…</span>}
-              {job?.state === 'failed' && <span className="voice__status">{job.message}</span>}
-            </span>
+            {job?.state === 'working' && <span className="voice__status">Transcribing…</span>}
+            {job?.state === 'failed' && <span className="voice__status">{job.message}</span>}
           </div>
         )
       ) : job?.state === 'working' ? (
@@ -404,6 +409,29 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
           <Icon name="notes" size={14} /> Transcribe
         </button>
       ) : null}
+      {menuAt &&
+        createPortal(
+          <Shield>
+            <ContextMenu at={menuAt} label="Voice message" onClose={() => setMenuAt(null)}>
+              <div className="style-menu__group">
+                <Item icon="transcript" onClick={() => (setMenuAt(null), setHidden(file.id, !folded))}>
+                  {folded ? 'Show transcript' : 'Hide transcript'}
+                </Item>
+                {words && (
+                  <Item icon="copy" onClick={() => (setMenuAt(null), copyWords())}>
+                    Copy transcript
+                  </Item>
+                )}
+                {again && (
+                  <Item icon="repeat" onClick={() => (setMenuAt(null), void transcribe(file.id, vaultId!, photos))}>
+                    Transcribe again
+                  </Item>
+                )}
+              </div>
+            </ContextMenu>
+          </Shield>,
+          document.body,
+        )}
     </div>
   );
 }

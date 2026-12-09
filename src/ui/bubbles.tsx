@@ -903,6 +903,8 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           </p>
         )}
         <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
+        {/* Its transcript, as a note's text, copied with the button beside it (since 2026-12-09; before, a Copy under it). */}
+        <BubbleCopy card={card} />
         {menu.view}
       </div>
     );

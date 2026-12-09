@@ -1234,9 +1234,8 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .voice__cue:hover { background: var(--sunken); }
 .voice__cue.is-saying { background: var(--accent-soft); }
 .voice__quiet { color: var(--muted); font-style: italic; }
-.voice__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.voice__actions button, .voice__transcribe, .voice__retry { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px !important; }
-.voice__actions button:hover, .voice__transcribe:hover, .voice__retry:hover { color: var(--text); }
+.voice__transcribe, .voice__retry { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px !important; }
+.voice__transcribe:hover, .voice__retry:hover { color: var(--text); }
 .voice__transcribe { align-self: flex-start; color: var(--accent); font-weight: 600; }
 .voice__retry { display: inline; color: var(--accent); text-decoration: underline; }
 .voice__status { margin: 0; color: var(--muted); font-size: 12px; }

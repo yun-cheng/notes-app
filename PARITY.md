@@ -87,7 +87,7 @@ _Last checked 2026-12-03._
 | One plays at a time, and runs on to the next in the same entry or the next one | ✅ | ✅ | ✅ | C |
 | A bar along the top of the journal while one plays: previous, play, next, what's said, time, speed, volume, close, a line to seek | ✅ | ✅ | ✅ | T |
 | Transcript: each sentence plays from there, the one being said marked; hidden or shown from the player, kept on the device | ✅ | ✅ | ✅ | T |
-| Copy and Transcribe again under the transcript | ✅ | ✅ | ✅ | T |
+| No row of buttons under the transcript: the voice message's bubble has the copy button beside it as other entries do, and a right-click on the voice message has Hide transcript, Copy transcript and Transcribe again (since 2026-12-09; before, Copy and Transcribe again were under every transcript) | ❌ (waiting for the web's to be final) | ❌ (waiting for the web's to be final) | ❌ (waiting for the web's to be final) | T (web) |
 | Recording from the box's mic: a bar over the box with a pulsing dot, the time, how loud it is now (28 bars, from the microphone a tenth of a second at a time), Discard and Done; it stops by itself after 15 minutes, and leaving the page throws it away; on a phone's browser the same bar fits above the box and the tabs | ✅ (since 2026-11-26; before, the mic turned into a stop button with the time) (C: built; not recorded with, as it would use this Mac's microphone) | ✅ (since 2026-11-26, the Mac's code) (T: refusing the microphone says so; recording not tried, as the Simulator records from the Mac's microphone) | ✅ (since 2026-11-26; before, the same stop button) (T: the bar, Done adding the recording, Discard dropping it; the levels stayed flat, as the emulator's microphone is silent) | T |
 
 ## Journal page

@@ -722,12 +722,14 @@ a.change__title:hover { color: var(--accent); }
 .page:has(> .stream) { display: flex; flex-direction: column; min-height: calc(100dvh - env(safe-area-inset-bottom)); }
 .main:has(.stream) { padding-bottom: env(safe-area-inset-bottom); }
 /* 8px between entries, twice the 4px between an entry and its photos or link previews, so those read as its own. */
-.stream { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding-bottom: 10px; }
+.stream { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding-bottom: 6px; }
 .stream__item { display: flex; flex-direction: column; align-items: flex-start; }
-.stream__group { display: flex; flex-direction: column; gap: 8px; }
+.stream__group { display: flex; flex-direction: column; }
+/* Its last row's room under it is part of the 22px before the next day's badge. */
+.stream__group + .stream__group { margin-top: -4px; }
 /* A day's badge stays pinned just under the title bar while that day's entries scroll past. */
 .stream__day {
-  position: sticky; top: calc(var(--head-height, 58px) + 6px); z-index: 4; align-self: center; margin: 14px 0 0; padding: 2px 10px;
+  position: sticky; top: calc(var(--head-height, 58px) + 6px); z-index: 4; align-self: center; margin: 14px 0 4px; padding: 2px 10px;
   border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 12px; font-weight: 600; box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
 }
 .stream__day--pick { border: 0; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -1498,7 +1500,16 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 .link-card--rich .link-card__site { color: var(--muted); font-size: 11px; font-weight: 500; margin-top: 2px; }
 
 /* Picking entries: a circle beside each one, and a box dragged over them */
-.stream__entry { position: relative; display: flex; flex-direction: column; align-items: flex-start; width: 100%; }
+/*
+ * Rows touch (since 2026-12-10; before, 8px apart, the gap belonging to no entry): each keeps half the room between
+ * entries above it and half below, and 8px at each side beyond the column, so a click anywhere in the stream is on an
+ * entry, and a picked one's shading covers it whole, a run of them one band.
+ */
+.stream__entry {
+  --row-top: 4px;
+  position: relative; display: flex; flex-direction: column; align-items: flex-start;
+  width: calc(100% + 16px); margin-inline: -8px; padding: var(--row-top) 8px 4px;
+}
 /* An entry gone to from another page (Show in journal): ringed a moment, then fading. */
 .is-shown > .bubble { animation: entry-shown 2.4s ease-out; }
 @keyframes entry-shown { 0%, 45% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
@@ -1509,7 +1520,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
  * picking (since 2026-12-10). Picking starts from a click beside a bubble, Cmd-click, a box dragged, or Select in its
  * menu.
  */
-.stream--selecting .stream__entry { padding-right: 32px; }
+.stream--selecting .stream__entry { padding-right: 40px; }
 /*
  * With a mouse, picking keeps each entry as wide as it was (since 2026-12-10): 85% of the column before the circles'
  * room is taken from it, so no entry wraps its words again and moves the rest down. The copy button hides while
@@ -1520,7 +1531,7 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
   .stream--selecting .stack__cards { width: calc(85% + 27px); }
 }
 .stream--selecting .bubble__copy { display: none; }
-.pick { position: absolute; right: 2px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
+.pick { position: absolute; right: 10px; top: calc(var(--row-top) + 8px); display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
 .stream--selecting .pick, .pick:focus-visible { opacity: 1; }
 .stream:not(.stream--selecting) .pick:not(:focus-visible) { pointer-events: none; }
 .pick.is-on { border-color: var(--accent); background: var(--accent); }
@@ -1665,12 +1676,14 @@ button.reaction:hover { border-color: var(--muted); color: var(--text); }
 .context-menu__panel { display: flex; flex-direction: column; gap: 8px; }
 .context-menu__item--danger, .context-menu__item--danger > svg { color: var(--alert); }
 /* A row beside its bubble is clickable too, to pick it. Pointed at, only the bubble's border changes (since 2026-12-09; before, the row was shaded). */
-.stream__entry { border-radius: 12px; }
 @media (pointer: fine) {
   .stream__entry:hover .bubble:not(.stack__card .bubble) { border-color: var(--muted); }
   .stream__entry:hover .bubble--mine:not(.tint):not(.stack__card .bubble) { border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); }
 }
-.stream__entry:has(.bubble.is-selected) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+/* A picked row is shaded with rounded corners; a run of picked rows is one band, rounded at its ends only. */
+.stream__entry:has(.bubble.is-selected) { border-radius: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.stream__item:has(> .stream__entry .bubble.is-selected) + .stream__item > .stream__entry:has(.bubble.is-selected) { border-top-left-radius: 0; border-top-right-radius: 0; }
+.stream__item:has(+ .stream__item > .stream__entry .bubble.is-selected) > .stream__entry:has(.bubble.is-selected) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 /* The journal as a board: a tag group's tags as columns, side by side, scrolling sideways; each column's cards scroll on their own. */
 .page:has(> .board), .page:has(> .board-setup) { max-width: none; }
 .board {
@@ -1992,7 +2005,8 @@ body:has(.viewer) .context-menu { z-index: 70; }
  * Entries written within 5 minutes of each other by the same person are grouped, as a chat app's run of messages (since
  * 2026-12-09; before, only other people's in a shared space): 3px apart rather than 8, and the corner between them small.
  */
-.stream__item--grouped { margin-top: -5px; }
+.stream__item--grouped > .stream__entry { --row-top: 1.5px; }
+.stream__item:has(+ .stream__item--grouped) > .stream__entry { padding-bottom: 1.5px; }
 .stream__item--grouped > .stream__entry .bubble:not(.stack__card .bubble) { border-top-left-radius: 6px; }
 .stream__item--grouped.stream__item--mine > .stream__entry .bubble:not(.stack__card .bubble) { border-top-left-radius: 16px; border-top-right-radius: 6px; }
 .stream__entry--mine { align-items: flex-end; }

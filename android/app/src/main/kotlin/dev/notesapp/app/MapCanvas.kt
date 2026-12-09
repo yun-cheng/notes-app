@@ -140,6 +140,8 @@ fun rememberMapView(): MapView {
 fun MapCanvas(
     clusters: MapClusters, look: MapLook, keep: String, start: Pair<PhotoPlace, Double>?, go: MapGo?, you: PhotoPlace?, mark: MapMark?, pins: Boolean,
     modifier: Modifier, onView: (MapBounds) -> Unit, onOpen: (MapCluster) -> Unit, onProblem: (Boolean) -> Unit,
+    /** How much of its foot the list under it is slid over (`MapGrip`), in pixels: what's in view is what shows. */
+    covered: Int = 0,
 ) {
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
@@ -149,7 +151,7 @@ fun MapCanvas(
     drawer.onView = onView
     drawer.onOpen = onOpen
     drawer.onProblem = onProblem
-    SideEffect { drawer.show(clusters, look, you, mark, pins, palette, go) }
+    SideEffect { drawer.cover(covered); drawer.show(clusters, look, you, mark, pins, palette, go) }
     DisposableEffect(drawer) { onDispose { drawer.close() } }
     AndroidView({ view }, modifier)
 }
@@ -217,6 +219,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             else -> { fitLater = clusters.points.isEmpty(); fit(m, animated = false) }
         }
         opened = true
+        cover(under)
         loadStyle()
         report()
     }
@@ -275,12 +278,32 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         return MapBounds(b.longitudeWest, b.latitudeSouth, if (b.longitudeEast < b.longitudeWest) b.longitudeEast + 360 else b.longitudeEast, b.latitudeNorth)
     }
 
+    /** How much of the map's foot the list is over, in pixels. */
+    private var under = 0
+    private var creditsAt: Int? = null
+
+    /** What shows of the map, above the list slid over it. */
+    private fun shownBounds(m: MapLibreMap): MapBounds {
+        val all = bounds(m)
+        if (under <= 0) return all
+        val foot = m.projection.fromScreenLocation(PointF(view.width / 2f, (view.height - under).coerceAtLeast(1).toFloat()))
+        return all.copy(south = foot.latitude.coerceIn(all.south, all.north))
+    }
+
+    /** The map's credits stay along the foot of what shows. */
+    fun cover(px: Int) {
+        under = px
+        val ui = map?.uiSettings ?: return
+        val at = creditsAt ?: ui.attributionMarginBottom.also { creditsAt = it }
+        if (ui.attributionMarginBottom != at + px) ui.setAttributionMargins(ui.attributionMarginLeft, ui.attributionMarginTop, ui.attributionMarginRight, at + px)
+    }
+
     private fun report() {
         val m = map ?: return
         if (!opened) return
         left[keep] = m.cameraPosition
         drawPins()
-        onView(bounds(m))
+        onView(shownBounds(m))
     }
 
     private fun loadStyle() {
@@ -351,7 +374,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             HeatSpot(p.x.toDouble(), p.y.toDouble(), if (zoom >= 17) c.count.toDouble() else c.count.toDouble().pow(HEAT_POWER))
         }
         val w = view.width.toDouble()
-        val h = view.height.toDouble()
+        val h = (view.height - under).coerceAtLeast(1).toDouble()
         val radius = HEAT_RADIUS.zipWithNext().firstOrNull { zoom < it.second.first }?.let { (a, b) -> a.second + (b.second - a.second) * ((zoom - a.first) / (b.first - a.first)).coerceIn(0.0, 1.0) }
             ?: HEAT_RADIUS.last().second
         val peak = Heat.peak(spots, radius * px) { it.x in 0.0..w && it.y in 0.0..h }

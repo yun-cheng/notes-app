@@ -18,6 +18,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import kotlin.math.absoluteValue
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -172,6 +186,10 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     var show by remember { mutableStateOf(MapShown.All) }
     var view by remember { mutableStateOf<MapBounds?>(null) }
     var go by remember { mutableStateOf<MapGo?>(null) }
+    // Where the list was slid to over the map (`MapGrip`), kept while the page is: back from an entry it's as it was.
+    var stop by remember { mutableStateOf(MapStop.Half) }
+    /** Moves the map somewhere, showing more of it if the list was slid over all but a strip. */
+    fun send(to: MapGo) { stop = MapStop.Half; go = to }
     var you by remember { mutableStateOf<PhotoPlace?>(null) }
     var town by remember { mutableStateOf<Town?>(null) }
     var query by remember { mutableStateOf("") }
@@ -190,7 +208,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
         focus = asked
         town = null
         viewing = null
-        if (asked !== first) go = MapGo(asked.place, MapFocus.ZOOM)
+        if (asked !== first) send(MapGo(asked.place, MapFocus.ZOOM))
     }
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.textSearchFor(q).map { it.card.id }.toSet() }
@@ -207,8 +225,8 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     }
     val count = photos?.items?.size ?: entries.size
 
-    fun goTo(to: Town) { town = to; focus = null; go = MapGo(PhotoPlace(to.lat, to.lng), 11.0) }
-    fun showAll() { town = null; focus = null; go = MapGo() }
+    fun goTo(to: Town) { town = to; focus = null; send(MapGo(PhotoPlace(to.lat, to.lng), 11.0)) }
+    fun showAll() { town = null; focus = null; send(MapGo()) }
     fun openPhoto(id: String, among: List<MapPoint>) {
         val held = MapPhotos(among, model).pairs
         if (held.any { it.first.id == id }) viewing = held to id
@@ -220,7 +238,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
         when {
             photo != null -> openPhoto(photo.id, if (c.count == 1) shown else c.points)
             c.count == 1 -> model.openEntry = c.points[0].cardId
-            else -> go = MapGo(c.place, 18.5)
+            else -> send(MapGo(c.place, 18.5))
         }
     }
 
@@ -256,8 +274,13 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
             val wide = maxWidth >= 600.dp
             val tall = if (wide) (maxHeight * 0.48f).coerceIn(240.dp, 430.dp) else (maxHeight * 0.46f).coerceIn(220.dp, 340.dp)
             Column(Modifier.fillMaxSize()) {
-                val frame = if (wide) Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp).clip(RoundedCornerShape(14.dp)).border(1.dp, Theme.line, RoundedCornerShape(14.dp)) else Modifier
-                Box(Modifier.fillMaxWidth().height(tall).then(frame)) {
+                val frame = if (wide) Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).clip(RoundedCornerShape(14.dp)).border(1.dp, Theme.line, RoundedCornerShape(14.dp)) else Modifier.clipToBounds()
+                // The map is as tall as at halfway; the list slides over all but a strip of it, the map staying where it is.
+                var sliding by remember { mutableStateOf<Dp?>(null) }
+                val settled by animateDpAsState(if (stop == MapStop.Half) tall else MapStop.STRIP, tween(220), label = "map")
+                val showing = sliding ?: settled
+                val px = LocalDensity.current
+                Box(Modifier.fillMaxWidth().height(showing).then(frame)) {
                     val keep = "${model.accountId}|${filter.vaultId ?: ""}|${filter.across}"
                     val mark = focus?.let { f ->
                         val at = points.firstOrNull { if (f.photoId != null) it.id == f.photoId else it.cardId == f.cardId && it.place == f.place }
@@ -265,12 +288,15 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                     }
                     key(keep) {
                         MapCanvas(
-                            clusters, MapLook.of(Settings.mapLook).shown(appDark()), keep, focus?.let { it.place to MapFocus.ZOOM }, go, you, mark, Settings.mapPins, Modifier.fillMaxSize(),
+                            clusters, MapLook.of(Settings.mapLook).shown(appDark()), keep, focus?.let { it.place to MapFocus.ZOOM }, go, you, mark, Settings.mapPins,
+                            Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).height(tall),
                             onView = { b -> view = b; if (town?.let { PhotoPlace(it.lat, it.lng) in b } == false) town = null },
                             onOpen = ::open, onProblem = { unloaded = it },
+                            covered = with(px) { (tall - showing).coerceAtLeast(0.dp).roundToPx() },
                         )
                     }
-                    MapTools(points.isNotEmpty()) { here -> town = null; focus = null; you = here; go = MapGo(here, 13.0) }
+                    // Current location isn't over a strip of the map: it'd be over what's to see.
+                    MapTools(points.isNotEmpty(), locate = showing > MapStop.STRIP + 40.dp) { here -> town = null; focus = null; you = here; send(MapGo(here, 13.0)) }
                     if (unloaded || offline()) MapNote("The map needs a connection to draw. What’s on it is listed all the same.", Alignment.TopCenter)
                     if (points.isEmpty() && model.loaded) MapNote(
                         when {
@@ -282,6 +308,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                     )
                 }
                 if (!wide) HorizontalDivider(color = Theme.line)
+                MapGrip(stop, tall, onSlide = { sliding = it }, onStop = { sliding = null; stop = it })
                 val scroll = rememberScrollState()
                 val list = rememberLazyListState()
                 // Moved, the map lists what's there now from its newest; come back to, it's where it was left.
@@ -387,7 +414,7 @@ private fun BoxScope.MapNote(text: String, at: Alignment) = Text(
 
 /** Along the map's foot: its theme and Pins at the left, the current location at the right, over the map's credits. */
 @Composable
-private fun BoxScope.MapTools(any: Boolean, onHere: (PhotoPlace) -> Unit) {
+private fun BoxScope.MapTools(any: Boolean, locate: Boolean, onHere: (PhotoPlace) -> Unit) {
     val here by rememberUpdatedState(onHere)
     val locator = rememberLocationRequester(named = false) { here(it.place) }
     // Icons alone, as the web's, the size of Current location, filled while what they show is on.
@@ -411,7 +438,7 @@ private fun BoxScope.MapTools(any: Boolean, onHere: (PhotoPlace) -> Unit) {
         }
         if (any) tool(Settings.mapPins, if (Settings.mapPins) "Hide pins" else "Show pins", Icons.Outlined.PushPin) { Settings.mapPinsAs(!Settings.mapPins) }
     }
-    Box(
+    if (locate) Box(
         Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 34.dp).shadow(3.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Theme.surface)
             .border(1.dp, Theme.line, RoundedCornerShape(10.dp)).clickable(enabled = !locator.locating) { locator.request() }.size(38.dp),
         contentAlignment = Alignment.Center,
@@ -448,3 +475,47 @@ private fun TownRows(towns: List<Town>, go: (Town) -> Unit) {
         }
     }
 }
+
+/** Where the list stops when slid over the map: over all but a strip of it, or halfway, as the web's (`MapGrip`). */
+enum class MapStop {
+    Strip, Half;
+
+    companion object {
+        /** How much of the map the strip leaves. */
+        val STRIP = 124.dp
+    }
+}
+
+/**
+ * The grip between the Map and the list under it, as the web's (since 2026-12-09): dragged up, the list slides over the
+ * map, as a photo library's sheet does, and the map stays where it is. Let go, it settles at the nearer of its two
+ * stops, flicked, at the one it was going to; pressed, it goes to the other.
+ */
+@Composable
+private fun MapGrip(stop: MapStop, tall: Dp, onSlide: (Dp) -> Unit, onStop: (MapStop) -> Unit) {
+    val density = LocalDensity.current
+    var at by remember { mutableStateOf<Dp?>(null) }
+    val label = if (stop == MapStop.Half) "Enlarge the list" else "Show more of the map"
+    val other = if (stop == MapStop.Half) MapStop.Strip else MapStop.Half
+    val drag = rememberDraggableState { delta ->
+        val now = ((at ?: if (stop == MapStop.Half) tall else MapStop.STRIP) + with(density) { delta.toDp() }).coerceIn(MapStop.STRIP, tall)
+        at = now
+        onSlide(now)
+    }
+    Box(
+        Modifier.fillMaxWidth().height(28.dp)
+            .draggable(drag, Orientation.Vertical, onDragStopped = { speed ->
+                val from = at ?: return@draggable
+                at = null
+                // Where a flick was going, not only where it was let go: 180 ms ahead, as the web's.
+                val to = from + with(density) { (speed * 0.18f).toDp() }
+                onStop(if ((to - tall).value.absoluteValue < (to - MapStop.STRIP).value.absoluteValue) MapStop.Half else MapStop.Strip)
+            })
+            .clickable(onClickLabel = label) { onStop(other) }
+            .semantics { contentDescription = label; role = Role.Button },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(if (at != null) Theme.accent else Theme.muted.copy(alpha = 0.45f)))
+    }
+}
+

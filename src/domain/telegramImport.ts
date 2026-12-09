@@ -1,0 +1,448 @@
+import type { CardAuthor, CardLocation, JSONNode } from './types';
+
+/**
+ * Telegram's chat export, as Telegram Desktop writes it (Export chat history, or Settings, Advanced, Export Telegram
+ * data, in JSON): its chats, who wrote in each, and each message as an entry of this app's (since 2026-12-10). The
+ * format is Telegram Desktop's `export_output_json.cpp`.
+ */
+
+type Raw = Record<string, unknown>;
+
+export interface TelegramChat {
+  /** Telegram's own ID for the chat, as a string: what a space it was imported into is matched by. */
+  id: string;
+  name: string;
+  /** `personal_chat`, `private_group`, `private_supergroup`, `public_channel`, `saved_messages`, … */
+  type: string;
+  messages: Raw[];
+  /** The folder its `result.json` was in, which its photos and files are under. */
+  folder: string;
+}
+
+export interface TelegramExport {
+  chats: TelegramChat[];
+  /** Who exported it (`user123`), when the export says: a whole account's does. */
+  me?: string;
+}
+
+export interface TelegramSender {
+  id: string;
+  name: string;
+  messages: number;
+}
+
+export type TelegramMediaKind = 'photo' | 'video' | 'voice' | 'audio' | 'file';
+
+export interface TelegramMedia {
+  kind: TelegramMediaKind;
+  /** Where it is, from the export's folder. */
+  path: string;
+  name: string;
+  mime?: string;
+  /** In seconds, for a sound or a video. */
+  duration?: number;
+}
+
+/** One message, ready to be saved as an entry. */
+export interface TelegramMessage {
+  id: number;
+  at: number;
+  author: CardAuthor;
+  /** Its words, as blocks, and for a message without words but a poll, contact or place, what it was. */
+  content: JSONNode[];
+  media?: TelegramMedia;
+  /** A photo or file the export left out (too big, or not asked for): its name, said in its place. */
+  missing?: string;
+  replyTo?: number;
+  forwardedFrom?: string;
+  editedAt?: number;
+  location?: CardLocation;
+  reactions?: Record<string, string[]>;
+  /** A line about the chat rather than a message in it ("Ann added Sam"), shown as Telegram shows those. */
+  service?: true;
+  /** The message a "pinned a message" line pinned. */
+  pins?: number;
+  /** Photos and videos sent together as an album, by the first one's ID. */
+  album?: number;
+}
+
+const isRaw = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : undefined);
+
+/** What a chat holds in a `result.json`, or null for one that isn't a Telegram export. */
+export function readTelegramExport(json: unknown, folder = ''): TelegramExport | null {
+  if (!isRaw(json)) return null;
+  const chat = (raw: unknown): TelegramChat | null => {
+    if (!isRaw(raw) || !Array.isArray(raw.messages) || raw.id === undefined) return null;
+    const type = str(raw.type) ?? 'personal_chat';
+    const name = str(raw.name) ?? (type === 'saved_messages' ? 'Saved Messages' : 'Telegram chat');
+    return { id: String(raw.id), name, type, messages: raw.messages.filter(isRaw), folder };
+  };
+  const one = chat(json);
+  if (one) return { chats: [one] };
+  const lists = [json.chats, json.left_chats].flatMap((group) => (isRaw(group) && Array.isArray(group.list) ? group.list : []));
+  if (!isRaw(json.chats) && !lists.length) return null;
+  const me = isRaw(json.personal_information) ? num(json.personal_information.user_id) : undefined;
+  return { chats: lists.map(chat).filter((c): c is TelegramChat => !!c && c.messages.length > 0), ...(me !== undefined ? { me: `user${me}` } : {}) };
+}
+
+/** Several exports read together, as one: a chat in more than one (exported twice) has the messages of both, once. */
+export function joinExports(exports: readonly TelegramExport[]): TelegramExport {
+  const chats = new Map<string, TelegramChat>();
+  for (const ex of exports)
+    for (const c of ex.chats) {
+      const had = chats.get(c.id);
+      if (!had) {
+        chats.set(c.id, c);
+        continue;
+      }
+      // Each message from the newest export it's in, which has its latest edit and reactions; files from where it was.
+      const byId = new Map<unknown, { m: Raw; folder: string }>();
+      for (const m of had.messages) byId.set(m.id, { m, folder: str(m.__folder) ?? had.folder });
+      for (const m of c.messages) byId.set(m.id, { m, folder: c.folder });
+      const messages = [...byId.values()].map(({ m, folder }) => (folder === had.folder ? m : { ...m, __folder: folder }));
+      messages.sort((a, b) => (num(a.id) ?? 0) - (num(b.id) ?? 0));
+      chats.set(c.id, { ...had, name: c.name, messages });
+    }
+  const me = exports.find((e) => e.me)?.me;
+  return { chats: [...chats.values()], ...(me ? { me } : {}) };
+}
+
+/** Who wrote in a chat, most messages first. */
+export function sendersOf(chat: TelegramChat): TelegramSender[] {
+  const by = new Map<string, TelegramSender>();
+  for (const m of chat.messages) {
+    const id = str(m.from_id) ?? str(m.actor_id);
+    if (!id) continue;
+    const s = by.get(id) ?? by.set(id, { id, name: str(m.from) ?? str(m.actor) ?? 'Deleted Account', messages: 0 }).get(id)!;
+    if (m.type === 'message') s.messages++;
+  }
+  return [...by.values()].filter((s) => s.messages > 0).sort((a, b) => b.messages - a.messages);
+}
+
+/**
+ * Which sender is the one importing: the export's own (a whole account's says), else the one chosen before, else in a
+ * chat of two the one the chat isn't named after (it's named after the other person).
+ */
+export function guessMe(chat: TelegramChat, known?: string): string | undefined {
+  const senders = sendersOf(chat);
+  if (known && senders.some((s) => s.id === known)) return known;
+  if (chat.type === 'saved_messages' && senders.length === 1) return senders[0].id;
+  if (chat.type === 'personal_chat' && senders.length === 2) return senders.find((s) => s.name !== chat.name)?.id;
+  return undefined;
+}
+
+/** A file the export left out says why, in brackets, where its path would be. */
+const left = (path: string | undefined): boolean => !!path && path.startsWith('(') && path.endsWith(')');
+
+const MIME: Record<string, string> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic',
+  mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska',
+  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', flac: 'audio/flac',
+  pdf: 'application/pdf', zip: 'application/zip', txt: 'text/plain',
+};
+const extOf = (path: string) => /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? '';
+const baseName = (path: string) => path.split('/').pop() ?? path;
+export const mimeOf = (path: string, given?: string): string => given || MIME[extOf(path)] || 'application/octet-stream';
+
+/** Its photo or file, and what kind of entry it makes. A sticker drawn as an animation is left to its emoji. */
+function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
+  const photo = str(m.photo);
+  if (photo) return left(photo) ? { missing: 'Photo' } : { media: { kind: 'photo', path: photo, name: baseName(photo), mime: mimeOf(photo) } };
+  const file = str(m.file);
+  if (!file) return {};
+  const name = str(m.file_name) ?? baseName(file);
+  if (left(file)) return m.media_type === 'sticker' ? {} : { missing: name || 'File' };
+  const mime = mimeOf(file, str(m.mime_type));
+  const duration = num(m.duration_seconds);
+  const kind: TelegramMediaKind | null = (() => {
+    switch (m.media_type) {
+      case 'voice_message':
+        return 'voice';
+      case 'audio_file':
+        return 'audio';
+      case 'video_message':
+      case 'video_file':
+      case 'animation':
+        return 'video';
+      case 'sticker':
+        return mime.startsWith('image/') ? 'photo' : mime.startsWith('video/') ? 'video' : null;
+      default:
+        return 'file';
+    }
+  })();
+  if (!kind) return {};
+  return { media: { kind, path: file, name, mime, ...(duration ? { duration } : {}) } };
+}
+
+type Mark = NonNullable<JSONNode['marks']>[number];
+
+/** A run of text's look in this app, from its kind in Telegram. Mentions, hashtags and the like stay plain. */
+function marksOf(e: Raw): Mark[] {
+  const text = str(e.text) ?? '';
+  switch (e.type) {
+    case 'bold':
+      return [{ type: 'bold' }];
+    case 'italic':
+      return [{ type: 'italic' }];
+    case 'underline':
+      return [{ type: 'underline' }];
+    case 'strikethrough':
+      return [{ type: 'strike' }];
+    case 'code':
+      return [{ type: 'code' }];
+    case 'spoiler':
+      return [{ type: 'hidden' }];
+    case 'text_link':
+      return str(e.href) ? [{ type: 'link', attrs: { href: str(e.href) } }] : [];
+    case 'link':
+      return [{ type: 'link', attrs: { href: /^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}` } }];
+    case 'email':
+      return [{ type: 'link', attrs: { href: `mailto:${text}` } }];
+    default:
+      return [];
+  }
+}
+
+const paragraph = (content: JSONNode[]): JSONNode => (content.length ? { type: 'paragraph', content } : { type: 'paragraph' });
+const lines = (text: string): JSONNode[] => text.split('\n').map((line) => paragraph(line ? [{ type: 'text', text: line }] : []));
+
+/**
+ * A message's words as this app's blocks: a paragraph for each line, Telegram's bold, italic, underline, strikethrough,
+ * code, spoilers (hidden words) and links kept, a code block and a quote as blocks of their own.
+ */
+export function textBlocks(text: unknown, entities?: unknown): JSONNode[] {
+  const parts: Raw[] = Array.isArray(entities) && entities.length
+    ? entities.filter(isRaw)
+    : typeof text === 'string'
+      ? [{ type: 'plain', text }]
+      : Array.isArray(text)
+        ? text.map((p) => (typeof p === 'string' ? { type: 'plain', text: p } : p)).filter(isRaw)
+        : [];
+  const blocks: JSONNode[] = [];
+  let line: JSONNode[] = [];
+  let open = false;
+  let afterBlock = false;
+  const endLine = () => {
+    blocks.push(paragraph(line));
+    line = [];
+    open = false;
+  };
+  for (const e of parts) {
+    let t = str(e.text) ?? '';
+    if (e.type === 'pre' || e.type === 'blockquote') {
+      // The line break before a block is the block's own start.
+      if (open && line.length) endLine();
+      line = [];
+      open = false;
+      blocks.push(e.type === 'pre' ? { type: 'codeBlock', attrs: { language: str(e.language) ?? null }, ...(t ? { content: [{ type: 'text', text: t }] } : {}) } : { type: 'blockquote', content: lines(t) });
+      afterBlock = true;
+      continue;
+    }
+    // The line break after a block is the block's own end.
+    if (afterBlock && t.startsWith('\n')) t = t.slice(1);
+    afterBlock = false;
+    const marks = marksOf(e);
+    t.split('\n').forEach((piece, i) => {
+      if (i > 0) endLine();
+      open = true;
+      if (piece) line.push({ type: 'text', text: piece, ...(marks.length ? { marks } : {}) });
+    });
+  }
+  if (open && (line.length || blocks.length)) endLine();
+  while (blocks.length && blocks.at(-1)!.type === 'paragraph' && !blocks.at(-1)!.content) blocks.pop();
+  return blocks;
+}
+
+/** What a poll, contact, place or the like was, for a message that's nothing else. */
+function extrasOf(m: Raw): { content: JSONNode[]; location?: CardLocation } {
+  const out: JSONNode[] = [];
+  let location: CardLocation | undefined;
+  if (isRaw(m.poll)) {
+    const answers = Array.isArray(m.poll.answers) ? m.poll.answers.filter(isRaw) : [];
+    const question = textBlocks(m.poll.question).flatMap((b) => b.content ?? []);
+    out.push(paragraph([{ type: 'text', text: '📊 ' }, ...question]));
+    for (const a of answers) {
+      const words = textBlocks(a.text).flatMap((b) => b.content ?? []);
+      const votes = num(a.voters) ?? 0;
+      out.push(paragraph([{ type: 'text', text: '• ' }, ...words, { type: 'text', text: ` — ${votes} ${votes === 1 ? 'vote' : 'votes'}` }]));
+    }
+    if (m.poll.closed === true) out.push(paragraph([{ type: 'text', text: 'Poll closed' }]));
+  }
+  if (isRaw(m.contact_information)) {
+    const c = m.contact_information;
+    const who = [str(c.first_name), str(c.last_name)].filter(Boolean).join(' ');
+    out.push(paragraph([{ type: 'text', text: `👤 ${[who, str(c.phone_number)].filter(Boolean).join(', ') || 'Contact'}` }]));
+  }
+  if (isRaw(m.location_information)) {
+    const lat = num(m.location_information.latitude);
+    const lng = num(m.location_information.longitude);
+    const label = [str(m.place_name), str(m.address)].filter(Boolean).join(', ');
+    if (lat !== undefined && lng !== undefined) location = { lat, lng, ...(label ? { label } : {}) };
+    out.push(paragraph([{ type: 'text', text: `📍 ${label || (num(m.live_location_period_seconds) ? 'Live location' : 'Location')}` }]));
+  }
+  if (str(m.game_title)) out.push(paragraph([{ type: 'text', text: `🎮 ${str(m.game_title)}` }]));
+  if (isRaw(m.invoice_information) && str(m.invoice_information.title)) out.push(paragraph([{ type: 'text', text: `🧾 ${str(m.invoice_information.title)}` }]));
+  if (isRaw(m.todo_list)) {
+    const title = textBlocks(m.todo_list.title).flatMap((b) => b.content ?? []);
+    out.push(paragraph([{ type: 'text', text: '☑️ ' }, ...title]));
+    for (const a of Array.isArray(m.todo_list.answers) ? m.todo_list.answers.filter(isRaw) : []) out.push(paragraph([{ type: 'text', text: '• ' }, ...textBlocks(a.text).flatMap((b) => b.content ?? [])]));
+  }
+  return { content: out, ...(location ? { location } : {}) };
+}
+
+const names = (v: unknown): string => {
+  const list = Array.isArray(v) ? v.map((n) => (typeof n === 'string' && n ? n : 'Deleted Account')) : [];
+  return list.length <= 1 ? (list[0] ?? 'someone') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+};
+
+/** The line Telegram shows for something that happened in the chat, or null for one it's not worth a line. */
+function serviceLine(m: Raw, actor: string): string | null {
+  const title = str(m.title);
+  switch (m.action) {
+    case 'create_group':
+      return `${actor} created the group${title ? ` “${title}”` : ''}`;
+    case 'create_channel':
+      return `Channel created${title ? `: “${title}”` : ''}`;
+    case 'edit_group_title':
+      return `${actor} changed the group name to “${title ?? ''}”`;
+    case 'edit_group_photo':
+      return `${actor} changed the group photo`;
+    case 'delete_group_photo':
+      return `${actor} removed the group photo`;
+    case 'invite_members':
+      return `${actor} added ${names(m.members)}`;
+    case 'remove_members': {
+      const who = names(m.members);
+      return who === actor ? `${actor} left the group` : `${actor} removed ${who}`;
+    }
+    case 'join_group_by_link':
+      return `${actor} joined the group via invite link`;
+    case 'join_group_by_request':
+      return `${actor} was accepted into the group`;
+    case 'pin_message':
+      return `${actor} pinned a message`;
+    case 'joined_telegram':
+      return `${actor} joined Telegram`;
+    case 'take_screenshot':
+      return `${actor} took a screenshot`;
+    case 'group_call':
+      return `${actor} started a video chat`;
+    case 'topic_created':
+      return `${actor} created the topic “${title ?? ''}”`;
+    case 'edit_chat_theme':
+      return str(m.emoticon) ? `${actor} changed the chat theme to ${str(m.emoticon)}` : `${actor} changed the chat theme`;
+    case 'phone_call': {
+      const seconds = num(m.duration_seconds);
+      if (m.discard_reason === 'missed') return `📞 Missed call from ${actor}`;
+      if (m.discard_reason === 'busy') return `📞 Declined call`;
+      if (!seconds) return `📞 Cancelled call from ${actor}`;
+      return `📞 Call from ${actor}, ${seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`}`;
+    }
+    case undefined:
+      return str(m.information_text) ?? null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The chat's messages as entries, oldest first: each with its time, who wrote it (`me` is the export's sender that's
+ * the one importing, written as `account`), its words, and its photo or file; replies, forwards, edits, reactions and
+ * places kept, and pins and joins as lines between them. A message with nothing in it this app can show is left out.
+ */
+export function telegramMessages(chat: TelegramChat, me: string | undefined, account: CardAuthor): TelegramMessage[] {
+  const who = (id: string | undefined, name: string | undefined): CardAuthor =>
+    id && id === me ? account : { id: `telegram:${id ?? 'unknown'}`, name: name ?? 'Deleted Account' };
+  const out: TelegramMessage[] = [];
+  const sorted = [...chat.messages].sort((a, b) => (num(a.id) ?? 0) - (num(b.id) ?? 0));
+  for (const m of sorted) {
+    const id = num(m.id);
+    const at = (num(m.date_unixtime) ?? 0) * 1000 || Date.parse(str(m.date) ?? '');
+    if (id === undefined || !Number.isFinite(at)) continue;
+    const folder = str(m.__folder) ?? chat.folder;
+    if (m.type === 'service') {
+      const actorId = str(m.actor_id);
+      const author = who(actorId, str(m.actor));
+      const line = serviceLine(m, actorId && actorId === me ? 'You' : author.name);
+      if (!line) continue;
+      const pins = m.action === 'pin_message' ? num(m.message_id) : undefined;
+      out.push({ id, at, author, content: lines(line), service: true, ...(pins !== undefined ? { pins } : {}) });
+      continue;
+    }
+    if (m.type !== 'message') continue;
+    const author = who(str(m.from_id), str(m.from) ?? (m.from === null ? 'Deleted Account' : undefined));
+    const { media, missing } = mediaOf(m);
+    const extras = extrasOf(m);
+    let content = [...textBlocks(m.text, m.text_entities), ...extras.content];
+    // A sticker left to its emoji, or one that can't be shown, is its emoji.
+    if (!media && !content.length && m.media_type === 'sticker') content = lines(str(m.sticker_emoji) ?? 'Sticker');
+    if (!media && !missing && !content.length) continue;
+    const reactions: Record<string, string[]> = {};
+    for (const r of Array.isArray(m.reactions) ? m.reactions.filter(isRaw) : []) {
+      const emoji = str(r.emoji) ?? (r.type === 'paid' ? '⭐' : undefined);
+      if (!emoji) continue;
+      const by = (Array.isArray(r.recent) ? r.recent.filter(isRaw) : []).map((p) => who(str(p.from_id), str(p.from)).id);
+      const count = Math.max(num(r.count) ?? by.length, by.length);
+      // Telegram names only the latest few: the rest are counted, by no one in particular.
+      for (let i = by.length; i < count; i++) by.push(`telegram:someone-${i}`);
+      if (by.length) reactions[emoji] = [...(reactions[emoji] ?? []), ...by];
+    }
+    const edited = num(m.edited_unixtime);
+    const forwarded = str(m.forwarded_from) ?? str(m.saved_from);
+    out.push({
+      id,
+      at,
+      author,
+      content,
+      ...(media ? { media: { ...media, path: folder ? `${folder}/${media.path}` : media.path } } : {}),
+      ...(missing ? { missing } : {}),
+      ...(num(m.reply_to_message_id) !== undefined && !str(m.reply_to_peer_id) ? { replyTo: num(m.reply_to_message_id) } : {}),
+      ...(forwarded ? { forwardedFrom: forwarded } : {}),
+      ...(edited ? { editedAt: edited * 1000 } : {}),
+      ...(extras.location ? { location: extras.location } : {}),
+      ...(Object.keys(reactions).length ? { reactions } : {}),
+    });
+  }
+  // An album: photos and videos one after another from one sender in the same second, as Telegram sends one.
+  for (let i = 0; i < out.length; i++) {
+    const first = out[i];
+    if (!first.media || (first.media.kind !== 'photo' && first.media.kind !== 'video')) continue;
+    let j = i + 1;
+    while (j < out.length && out[j].media && (out[j].media!.kind === 'photo' || out[j].media!.kind === 'video') && out[j].author.id === first.author.id && Math.abs(out[j].at - first.at) < 1000 && !out[j].forwardedFrom === !first.forwardedFrom) j++;
+    if (j - i > 1) for (let k = i; k < j; k++) out[k].album = first.id;
+    i = j - 1;
+  }
+  return out;
+}
+
+/** The first and last day a chat has messages on, and how many photos and files it brings. */
+export function chatSummary(chat: TelegramChat): { messages: number; media: number; from?: number; to?: number } {
+  let messages = 0;
+  let media = 0;
+  let from: number | undefined;
+  let to: number | undefined;
+  for (const m of chat.messages) {
+    if (m.type !== 'message') continue;
+    messages++;
+    if (mediaOf(m).media) media++;
+    const at = (num(m.date_unixtime) ?? 0) * 1000;
+    if (!at) continue;
+    from = from === undefined ? at : Math.min(from, at);
+    to = to === undefined ? at : Math.max(to, at);
+  }
+  return { messages, media, from, to };
+}
+
+/**
+ * The ID a message's entry has: the same for the same message in the same space, wherever and however often it's
+ * imported, so importing again adds only what's new, and a reply finds what it replies to.
+ */
+export async function telegramCardId(vaultId: string, chatId: string, messageId: number): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${vaultId}|telegram|${chatId}|${messageId}`)));
+  hash[6] = (hash[6] & 0x0f) | 0x80;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = [...hash.slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}

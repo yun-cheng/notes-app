@@ -12,6 +12,7 @@ import {
   type VaultActivity,
 } from '../domain/chatFolders';
 import { quickNotesId } from '../domain/access';
+import { isChatSpace } from '../domain/chatSettings';
 import { sortVaults } from '../domain/locks';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
@@ -287,7 +288,7 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
         (v): PickItem => ({
           key: v.id,
           label: v.name,
-          icon: locked.has(v.id) ? 'lock' : (v.members ?? 1) > 1 ? 'comment' : 'vault',
+          icon: locked.has(v.id) ? 'lock' : isChatSpace(v) ? 'comment' : 'vault',
           checked: filter.vaultId === v.id,
           // Picked here, it narrows the layout across spaces, which keeps its chip, rather than going into the space.
           next: { ...filter, vaultId: v.id, across: place || undefined },
@@ -1172,7 +1173,7 @@ export const FilterPanel = memo(function FilterPanel({
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;
               const layoutIcon = v.chat?.defaultLayout ? LAYOUTS.find((l) => l.id === v.chat?.defaultLayout)?.icon : undefined;
-              const icon: IconName = locked.has(v.id) ? 'lock' : layoutIcon ?? (shared ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault');
+              const icon: IconName = locked.has(v.id) ? 'lock' : layoutIcon ?? (isChatSpace(v) ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault');
               const active = filter.vaultId === v.id;
               const badge = unread.get(v.id) ?? 0;
               const muted = shared && isMutedNow(effectiveNotify(v.notify, notifyDefault), now, tz);

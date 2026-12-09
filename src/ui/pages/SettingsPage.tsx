@@ -27,6 +27,7 @@ import { AiAppsSection } from './ai';
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
+import { TelegramImport } from '../TelegramImport';
 
 /**
  * Settings, grouped: who's signed in and the others to switch to, then a row for each group, each to a page of its own.
@@ -289,6 +290,7 @@ function DataSettings() {
   const toast = useToast();
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [importingPhotos, setImportingPhotos] = useState(false);
+  const [importingTelegram, setImportingTelegram] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const { saveEntries } = useSaveEntries();
@@ -367,7 +369,7 @@ function DataSettings() {
       </Section>
       <Section title="Import">
         <p className="prose-note">
-          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favorites and Live Photos.
+          Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favorites and Live Photos. Or bring in Telegram chats, with their whole history, from Telegram Desktop's export.
         </p>
         <div className="button-row">
           <button type="button" className="btn" onClick={() => importInput.current?.click()}>
@@ -376,9 +378,13 @@ function DataSettings() {
           <button type="button" className="btn" onClick={() => setImportingPhotos(true)}>
             Import photo library
           </button>
+          <button type="button" className="btn" onClick={() => setImportingTelegram(true)}>
+            Import from Telegram
+          </button>
           <input ref={importInput} type="file" multiple accept=".md,.markdown,.mdown,.txt,.zip,text/markdown,text/plain,application/zip" hidden onChange={(e) => void importFiles(e)} />
         </div>
         {importingPhotos && <PhotoLibraryImport onClose={() => setImportingPhotos(false)} />}
+        {importingTelegram && <TelegramImport onClose={() => setImportingTelegram(false)} />}
       </Section>
       <PhotosSection />
     </>

@@ -36,6 +36,12 @@ export interface VaultChatSettings {
    * locations" does: off, each sees only their own, and the originals the others get don't say. Missing is off.
    */
   sharePlaces?: boolean;
+  /**
+   * Set on a space a Telegram chat was imported into (since 2026-12-10): the chat's Telegram ID, matched to import it
+   * again into the same space, and which of its senders the one who imported it is. It shows as a chat, even with no
+   * one else in it.
+   */
+  telegram?: { chat: string; me?: string };
 }
 
 /** How long a done todo is left before it's archived, as a space's settings offer it. */
@@ -118,8 +124,18 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     if (obj.sharePlaces) out.sharePlaces = true;
   }
 
+  if (obj.telegram !== undefined && obj.telegram !== null) {
+    const t = obj.telegram as Record<string, unknown>;
+    if (typeof t !== 'object' || typeof t.chat !== 'string' || !/^-?\d{1,20}$/.test(t.chat)) return undefined;
+    if (t.me !== undefined && (typeof t.me !== 'string' || !/^(user|chat|channel)\d{1,20}$/.test(t.me))) return undefined;
+    out.telegram = { chat: t.chat, ...(t.me ? { me: t.me as string } : {}) };
+  }
+
   return Object.keys(out).length ? out : null;
 }
+
+/** Whether a space shows as a chat: shared with others, or a Telegram chat imported into it. */
+export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram;
 
 export const isVaultAdmin = (role: VaultRole | undefined): boolean => role === undefined || role === 'owner' || role === 'admin';
 

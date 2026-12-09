@@ -1,7 +1,8 @@
 import type { ChatFolder } from '../domain/chatFolders';
-import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type MediaKind, type PreviewStyle, type Repeat, type Vault } from '../domain/types';
+import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type MediaKind, type PreviewStyle, type Repeat, type TelegramSource, type Vault } from '../domain/types';
 import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, spaceName, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
+import type { Reactions } from '../domain/reactions';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
 import { isEncryptedPayload } from '../crypto/vaultKeys';
@@ -63,10 +64,15 @@ interface EntryExtras {
   author?: CardAuthor | null;
   replyTo?: CardReply | null;
   pinnedAt?: number | null;
+  reactions?: Reactions | null;
+  telegram?: TelegramSource | null;
+  forwardedFrom?: string | null;
+  editedAt?: number | null;
+  service?: boolean;
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location, author, replyTo, pinnedAt }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, forwardedFrom, editedAt, service }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
@@ -74,6 +80,11 @@ const extras = ({ color, preview, template, location, author, replyTo, pinnedAt 
   ...(author ? { author } : {}),
   ...(replyTo ? { replyTo } : {}),
   ...(pinnedAt ? { pinnedAt } : {}),
+  ...(reactions && Object.keys(reactions).length ? { reactions } : {}),
+  ...(telegram ? { telegram } : {}),
+  ...(forwardedFrom ? { forwardedFrom } : {}),
+  ...(editedAt ? { editedAt } : {}),
+  ...(service ? { service: true } : {}),
 });
 
 export class CardRepository {
@@ -236,6 +247,12 @@ export class CardRepository {
       await this.forget((entry) => entry.after.vault_id === vaultId || entry.beforeVault === vaultId);
       return records.length;
     });
+  }
+
+  /** Whether a card with this ID is on this device and not deleted: not in the Trash, and not undone. */
+  async isKept(id: string): Promise<boolean> {
+    const record = await this.store.getCard(id);
+    return !!record && !record.deleted;
   }
 
   private async read(id: string): Promise<Card | undefined> {

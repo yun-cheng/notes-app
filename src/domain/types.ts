@@ -104,6 +104,20 @@ interface CardCommon extends CardEnvelope {
   replyTo?: CardReply | null;
   /** Epoch ms when pinned inside its vault, rendered in the pinned banner at the top of the vault. Missing on most cards. */
   pinnedAt?: number | null;
+  /** The Telegram message it was imported from (since 2026-12-10, `telegramImport.ts`). Missing on most cards. */
+  telegram?: TelegramSource | null;
+  /** Who it was forwarded from, shown over it as Telegram shows it. Missing on most cards. */
+  forwardedFrom?: string | null;
+  /** When its words were last changed after it was sent, shown as "edited". Only imported messages have it so far. */
+  editedAt?: number | null;
+  /** A line about the chat rather than a message in it ("Ann added Sam"), shown small in the middle as Telegram does. */
+  service?: boolean;
+}
+
+/** Where an imported entry came from in Telegram: the chat's ID and the message's. */
+export interface TelegramSource {
+  chat: string;
+  id: number;
 }
 
 /** The kind of a pure media entry (one photo, video, voice message or file, with optional caption). */

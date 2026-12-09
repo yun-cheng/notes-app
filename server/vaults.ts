@@ -239,7 +239,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
       .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, copy, grant, notifyJson, pinnedAt, current.id, userId),
   ];
   if (isAdmin && (newName !== undefined || newChat !== undefined)) {
-    const chat = newChat === undefined ? (current.chat ?? null) : newChat;
+    const chat = newChat === undefined ? (current.chat ?? null) : keepTelegram(newChat, current.chat);
     stmts.push(
       db
         .prepare(`UPDATE vaults SET name = ?, chat_settings = ?, only_admins_post = ? WHERE id = ?`)
@@ -291,7 +291,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   const aiAccess: AiAccess = encryption ? 'off' : pin ? (aiOverride ?? 'off') : (aiOverride ?? (await getAiDefaultAccess(db, userId)));
   // Asking members for a PIN of their own comes with the owner's; in an encrypted vault, each has one to hold their key.
   const needPin = !!pin && !encryption && (update.members_need_pin ?? current.members_need_pin ?? false);
-  const chat = update.chat === undefined ? (current.chat ?? null) : update.chat;
+  const chat = update.chat === undefined ? (current.chat ?? null) : keepTelegram(update.chat, current.chat);
   const save = db
     .prepare(
       `UPDATE vaults SET name = ?, lock = ?, ai_access = ?, ai_access_override = ?, pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, encryption = ?, members_need_pin = ?, chat_settings = ?, only_admins_post = ? WHERE id = ?`,
@@ -406,6 +406,16 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
     out.pinned_at = body.pinned_at === null ? null : Math.floor(body.pinned_at);
   }
   return out;
+}
+
+/**
+ * A space's settings as changed, still marked as the Telegram chat it was imported from: an app that doesn't know the
+ * mark (the native apps, until they have the import) sends the settings without it, and would turn the chat back into
+ * an ordinary space.
+ */
+function keepTelegram(next: VaultChatSettings | null, current: VaultChatSettings | null | undefined): VaultChatSettings | null {
+  if (!current?.telegram || next?.telegram) return next;
+  return { ...(next ?? {}), telegram: current.telegram };
 }
 
 /** Making a vault, changing it, and dropping its readable history once it is encrypted. */

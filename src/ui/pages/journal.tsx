@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
-import { canPinWithRole, canPostWithRole } from '../../domain/chatSettings';
+import { canPinWithRole, canPostWithRole, isChatSpace } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
@@ -195,7 +195,7 @@ function JournalStream() {
       document.querySelector<HTMLElement>('.composer__prose')?.focus();
     });
   }, [replyStateId, index, location.pathname, location.search, location.state, navigate]);
-  const chatRoom = !!vault && (vault.members ?? 1) > 1 && (filter.sort ?? 'written') === 'written' && !filter.board;
+  const chatRoom = !!vault && isChatSpace(vault) && (filter.sort ?? 'written') === 'written' && !filter.board;
   const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
   // Mark a shared vault read up to its newest visible entry while it is open.
   useEffect(() => {
@@ -572,10 +572,12 @@ export function Stream({
               const firstItem = unit.kind === 'batch' ? unit.items[0] : unit.item;
               const prevUnit = u > 0 ? units[u - 1] : undefined;
               const prev = prevUnit ? (prevUnit.kind === 'batch' ? prevUnit.items[prevUnit.items.length - 1] : prevUnit.item) : undefined;
-              const mine = chatRoom && firstItem.card.author?.id === accountId;
+              // A line about the chat ("Ann added Sam") sits in the middle, nobody's, and joins no run.
+              const service = !!firstItem.card.service;
+              const mine = chatRoom && !service && firstItem.card.author?.id === accountId;
               // Written within 5 minutes of the one before, by the same person (or both one's own), it joins it, as
               // a chat app groups a run of messages: closer, and with the corner between them smaller.
-              const grouped = pickable && !!prev && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
+              const grouped = pickable && !!prev && !service && !prev.card.service && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
               if (unit.kind === 'batch') {
                 return (
                   <div key={`batch:${unit.batch}:${firstItem.card.id}`} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
@@ -589,7 +591,7 @@ export function Stream({
               const item = unit.item;
               return (
                 <div key={item.card.id} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
-                  <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
+                  <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}${service ? ' stream__entry--service' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
                     {selection && <PickCircle id={item.card.id} />}
                     <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
                   </div>

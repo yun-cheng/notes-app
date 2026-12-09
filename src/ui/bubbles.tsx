@@ -130,10 +130,15 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
   const { accountId } = useServices();
   const showSender = !mine && !grouped && !!card.author && card.author.id !== accountId;
   const showReply = !!card.replyTo;
-  if (!showSender && !showReply) return null;
+  if (!showSender && !showReply && !card.forwardedFrom) return null;
   return (
     <div className="bubble__top">
       {showSender && <SenderHeader author={card.author!} />}
+      {card.forwardedFrom && (
+        <span className="bubble__forwarded">
+          Forwarded from <strong>{card.forwardedFrom}</strong>
+        </span>
+      )}
       {showReply && <ReplyQuote card={card} />}
     </div>
   );
@@ -145,6 +150,7 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
  * context, as one tick would otherwise redraw every bubble on screen.
  */
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
+  if (card.service && card.type === 'note') return <ServiceLine note={card} at={at} />;
   if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
   if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
   if (isPureMedia(card)) return <MediaBubble card={card} at={at} mine={mine} grouped={grouped} />;
@@ -200,6 +206,11 @@ function BubbleMeta({ card, at, fold, pager, lead }: { card: NoteCard | TodoCard
               named in its tooltip rather than its coordinates on the bubble (since 2026-12-05; switched from external
               Google Maps to our Map on 2026-12-07). External Google Maps lives in the entry's context menu. */}
           {card.location && <BubblePlace cardId={card.id} location={card.location} />}
+          {card.editedAt && (
+            <span className="bubble__edited" title={`Edited ${new Date(card.editedAt).toLocaleString()}`}>
+              edited
+            </span>
+          )}
           <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
         </span>
       </span>
@@ -750,6 +761,20 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} />
       <PageEdges pager={pager} />
       <BubbleCopy card={note} />
+      {menu.view}
+    </div>
+  );
+}
+
+/**
+ * A line about the chat rather than a message in it ("Ann added Sam", "You pinned a message"), small in the middle of
+ * the stream as Telegram shows one, with its time on hover. It picks and opens its menu as any entry does.
+ */
+function ServiceLine({ note, at }: { note: NoteCard; at: number }) {
+  const { menu, selected, handlers } = useBubble(note, note.title.trim());
+  return (
+    <div className={`bubble bubble--service${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} title={new Date(at).toLocaleString()} {...handlers}>
+      {displayTitle(note)}
       {menu.view}
     </div>
   );

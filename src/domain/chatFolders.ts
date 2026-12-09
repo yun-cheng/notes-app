@@ -1,4 +1,5 @@
 import { displayTitle } from './content';
+import { isChatSpace } from './chatSettings';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
 
@@ -110,9 +111,8 @@ export function computeVaultActivity(
       continue;
     }
     const text = displayTitle(last);
-    const shared = (v.members ?? 1) > 1;
     let preview = text;
-    if (shared && last.author) {
+    if (isChatSpace(v) && last.author && !(last.type === 'note' && last.service)) {
       const prefix = last.author.id === accountId ? 'You' : last.author.name;
       preview = `${prefix}: ${text}`;
     }

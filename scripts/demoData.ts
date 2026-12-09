@@ -474,7 +474,7 @@ export async function seed() {
     return id;
   };
   /** Fields only some entries have: a tint, a preview style, view only, archived, pages after the first, a stack's entries, pure media kind/batch, a template, reactions, location, author, replyTo. */
-  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'media' | 'batch' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo' | 'pinnedAt'>>;
+  type Extras = Partial<Pick<NoteCard, 'color' | 'preview' | 'viewOnly' | 'archived' | 'pages' | 'stack' | 'media' | 'batch' | 'template' | 'reactions' | 'location' | 'author' | 'replyTo' | 'pinnedAt' | 'telegram' | 'forwardedFrom' | 'editedAt' | 'service'>>;
   const tag = (id: string, title: string, pinned: boolean, description = '', color?: CardColor) =>
     add(id, personal, at(9, 9), { type: 'tag', title, pinned, tags: [], content: description ? lines(description) : doc(p()), ...(color ? { color } : {}) });
   /** A tag group: one choice (an entry takes at most one of its tags) or many, ordered to sort by or not. */
@@ -924,6 +924,34 @@ export async function seed() {
     cameraRoll.id,
     { media: 'photo' },
   );
+
+  // A Telegram group brought in from Telegram Desktop's export (since 2026-12-10): a space with only you in it that
+  // shows as a chat, the others by their Telegram names, with lines about the group, a reply, an edit, a forward,
+  // reactions (more than Telegram names), a pin, an album, a voice message and a file the export left out.
+  const hiking = vaults.find((v) => v.name === 'Hiking crew' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Hiking crew' }));
+  await call(DEMO, `/vaults/${hiking.id}`, { chat: { telegram: { chat: '4001001', me: 'user1001' } } }, 'PATCH');
+  const mia = { id: 'telegram:user1002', name: 'Mia Torres' };
+  const leo = { id: 'telegram:user1003', name: 'Leo' };
+  const tg = (id: number, when: number, content: JSONNode, author: { id: string; name: string }, extras: Extras = {}) =>
+    note(`demo-tg-${id}`, when, content, [], '', hiking.id, { author, telegram: { chat: '4001001', id }, ...extras });
+  tg(1, at(12, 9, 0), lines('You created the group “Hiking crew”'), demoAuthor, { service: true });
+  tg(2, at(12, 9, 1), lines('You added Mia Torres and Leo'), demoAuthor, { service: true });
+  tg(3, at(12, 9, 5), lines('Saturday: Pine Ridge loop? 14 km, about 5 hours.'), mia);
+  tg(4, at(12, 9, 12), lines('I’m in. Can we start early?'), leo, { replyTo: { id: 'demo-tg-3', authorName: mia.name, preview: 'Saturday: Pine Ridge loop? 14 km, about 5 hours.' } });
+  tg(5, at(12, 9, 20), doc(p('7:00 at the trailhead parking. ', text('I’ll bring the map.', ['bold']))), demoAuthor, {
+    replyTo: { id: 'demo-tg-4', authorName: leo.name, preview: 'I’m in. Can we start early?' },
+    editedAt: at(12, 9, 22),
+    reactions: { '👍': [mia.id, leo.id, 'telegram:someone-2'] },
+    pinnedAt: at(12, 10, 5),
+  });
+  tg(6, at(12, 10, 0), lines('Trail conditions: dry, light wind. Sunset 17:42.'), leo, { forwardedFrom: 'Pine Ridge Park', reactions: { '🙏': [mia.id] } });
+  tg(7, at(12, 10, 5), lines('Mia Torres pinned a message'), mia, { service: true });
+  const snowShot = photo('snow', 'Snow on the ridge');
+  const lakeShot = photo('lake', 'The lake at the top');
+  note('demo-tg-8', at(10, 15, 30), doc({ ...snowShot, attrs: { ...snowShot.attrs, id: 'demo-photo-snow--9001' } }, p('Made it to the top!')), [], '', hiking.id, { author: mia, telegram: { chat: '4001001', id: 8 }, media: 'photo', batch: 'telegram-4001001-8' });
+  note('demo-tg-9', at(10, 15, 30), doc({ ...lakeShot, attrs: { ...lakeShot.attrs, id: 'demo-photo-lake--9001' } }), [], '', hiking.id, { author: mia, telegram: { chat: '4001001', id: 9 }, media: 'photo', batch: 'telegram-4001001-8' });
+  tg(10, at(10, 16, 2), doc(voice('errands-voice', false, 'demo-file-errands-voice--9001')), demoAuthor, { media: 'audio' });
+  tg(11, at(10, 18, 40), doc(p('Here’s the route for next time.'), p('📎 pine-ridge-loop.gpx (not in the export)')), leo);
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.

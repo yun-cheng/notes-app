@@ -595,6 +595,8 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
         }
         BackHandler(searching) { searching = false; query = "" }
+        // Back ends the picking first, as Done does, before it leaves Photos.
+        BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         LibraryFilterRow(
             filter, { filter = it },
             mode = FilterRowMode.Photos,

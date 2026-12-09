@@ -97,6 +97,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.EntryParser
+import dev.notesapp.core.TodoLines
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
@@ -131,15 +132,18 @@ fun JournalBox(filter: StreamFilter) {
     val targetVault = filter.vaultId ?: model.quickNotesVault?.id ?: ""
     // A draft bound for an encrypted vault stays on this device, in memory only.
     val encrypted = model.vault(targetVault)?.isEncrypted == true
-    val textState = remember(draftKey) { TextFieldState(Drafts.get("journal", draftKey)?.let(Drafts::text) ?: "") }
+    // What the box starts with: a checkbox where the journal shows todos, as the web's.
+    val start = if (filter.effectiveType == StreamFilter.EntryType.todo) TodoLines.BOX else ""
+    val textState = remember(draftKey) { TextFieldState(Drafts.get("journal", draftKey)?.let(Drafts::text) ?: start) }
     val text = textState.text.toString()
     fun setText(next: String) {
         textState.edit { replace(0, length, next) }
     }
+    // Whether the cursor's line is a todo.
+    val todos = TodoLines.isTodo(text, textState.selection.end.coerceIn(0, text.length))
     var previousText by remember(draftKey) { mutableStateOf(text) }
     var ignoringImageUrl by remember(draftKey) { mutableStateOf<String?>(null) }
     var pastedBox by remember(draftKey) { mutableStateOf<BoxPaste?>(null) }
-    var todos by remember(filter) { mutableStateOf(filter.effectiveType == StreamFilter.EntryType.todo) }
     var unlock by remember { mutableStateOf<Vault?>(null) }
     var focused by remember { mutableStateOf(false) }
     val attached = remember { mutableStateListOf<JsonElement>() }
@@ -158,10 +162,10 @@ fun JournalBox(filter: StreamFilter) {
     val pickers = rememberAttachmentPickers(targetVault) { attached.add(it) }
 
     fun shortCaptionForSheet(): String? {
-        if (todos || attached.isNotEmpty()) return null
+        if (attached.isNotEmpty()) return null
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return ""
-        if ("#" in trimmed || "@" in trimmed || trimmed.startsWith("[]") || trimmed.startsWith("[ ]")) return null
+        if ("#" in trimmed || "@" in trimmed || TodoLines.startsTodo(trimmed)) return null
         return Drafts.doc(trimmed)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
     }
 
@@ -217,7 +221,7 @@ fun JournalBox(filter: StreamFilter) {
                         toastPrefix = "Sent",
                     )
                     if (ids.isNotEmpty()) {
-                        previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null)
+                        previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null)
                         if (location == loc) location = null
                         if (model.replyingTo?.id == target?.id) model.replyingTo = null
                         stagedMedia = emptyList()
@@ -259,15 +263,15 @@ fun JournalBox(filter: StreamFilter) {
             model.sharedText = null
             val url = Doc.standaloneImageUrl(shared)
             if (url != null) {
-                addImageUrl(url, fallback = if (text.isBlank()) shared else "$text\n$shared")
+                addImageUrl(url, fallback = if (TodoLines.isBlank(text)) text + shared else "$text\n$shared")
             } else {
-                setText(if (text.isBlank()) shared else "$text\n$shared")
+                setText(if (TodoLines.isBlank(text)) text + shared else "$text\n$shared")
             }
         }
     }
     LaunchedEffect(Drafts.arrived["journal:$draftKey"]) {
         // From another device: taken in while the box here is empty.
-        if (text.isEmpty()) Drafts.get("journal", draftKey)?.let { setText(Drafts.text(it)) }
+        if (TodoLines.isBlank(text)) Drafts.get("journal", draftKey)?.let { setText(Drafts.text(it)) }
     }
     LaunchedEffect(text) {
         if (text != previousText) {
@@ -285,7 +289,7 @@ fun JournalBox(filter: StreamFilter) {
                 }
             }
             if (pastedBox != null && pastedBox?.textSnapshot != text) pastedBox = null
-            if (pastedBox == null && previousText.isBlank() && text.length - previousText.length >= 2) {
+            if (pastedBox == null && TodoLines.isBlank(previousText) && text.length - previousText.length >= 2) {
                 val clip = PastedClip(text, null)
                 val style = PasteStyle.chosen
                 val styles = clip.distinct(style)
@@ -301,10 +305,12 @@ fun JournalBox(filter: StreamFilter) {
         val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
         val added = Transcriber.fill(attached.toList())
         val loc = location
-        if (typed.isBlank() && added.isEmpty() && loc == null) return
+        if (TodoLines.isBlank(typed) && added.isEmpty() && loc == null) return
         val wordsTrim = typed.trim()
+        // An empty checkbox: what's added with it is a todo.
+        val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
         // Pure media fast path for a single voice message / file / photo / video with empty or short caption.
-        if (!todos && added.size == 1 && !wordsTrim.contains("#") && !wordsTrim.contains("@") && !wordsTrim.startsWith("[]") && !wordsTrim.startsWith("[ ]")) {
+        if (added.size == 1 && !wordsTrim.contains("#") && !wordsTrim.contains("@") && !TodoLines.startsTodo(wordsTrim)) {
             val kind = dev.notesapp.core.MediaEntry.detectPureMediaKind(Doc.of(added))
             val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
             if (kind != null && cap != null) {
@@ -320,7 +326,7 @@ fun JournalBox(filter: StreamFilter) {
                         toastPrefix = "Sent",
                     )
                     if (ids.isNotEmpty()) {
-                        if (textState.text.toString() == typed) { previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null) }
+                        if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
                         if (location == loc) location = null
                         if (model.replyingTo?.id == target?.id) model.replyingTo = null
                         val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
@@ -332,7 +338,7 @@ fun JournalBox(filter: StreamFilter) {
         }
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
-        var entries = if (pasteChoice != null && !todos) {
+        var entries = if (pasteChoice != null) {
             val doc = when (pasteChoice.style) {
                 PasteStyle.plain -> PastedClip.plainDoc(typed)
                 PasteStyle.markdown -> dev.notesapp.core.MarkdownImport.doc(typed)
@@ -340,7 +346,7 @@ fun JournalBox(filter: StreamFilter) {
             }
             EntryParser.entries(doc, model.today)
         } else {
-            EntryParser.parseEntries(if (typed.isBlank() && todos && added.isNotEmpty()) "Photo" else typed, model.today, allTodos = todos)
+            EntryParser.parseEntries(if (boxAlone && added.isNotEmpty()) "[] Photo" else TodoLines.marks(typed), model.today)
         }
         if (added.isNotEmpty()) {
             entries = if (entries.isEmpty()) EntryParser.entries(Doc.of(added), model.today)
@@ -352,7 +358,7 @@ fun JournalBox(filter: StreamFilter) {
         }
         if (entries.isEmpty() && loc != null) {
             entries = listOf(
-                if (todos) Entry(Entry.Kind.todo, title = loc.displayName, content = Doc.empty, tags = emptyList())
+                if (boxAlone) Entry(Entry.Kind.todo, title = loc.displayName, content = Doc.empty, tags = emptyList())
                 else Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList()),
             )
         }
@@ -362,7 +368,7 @@ fun JournalBox(filter: StreamFilter) {
         model.scope.launch {
             when (val r = model.save(entries, opts)) {
                 is SaveResult.Saved -> {
-                    if (textState.text.toString() == typed) { previousText = ""; pastedBox = null; setText(""); Drafts.set("journal", draftKey, null) }
+                    if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
                     if (location == loc) location = null
                     if (model.replyingTo?.id == target?.id) model.replyingTo = null
                     val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
@@ -385,7 +391,7 @@ fun JournalBox(filter: StreamFilter) {
     Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         unlock?.let { UnlockView(it, Modifier.heightIn(max = 300.dp)) }
         // What's typed after a / that starts the last line, while the menu of things to add is open.
-        val slash = text.substringAfterLast('\n').takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
+        val slash = text.substringAfterLast('\n').removePrefix(TodoLines.BOX).takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
         // The `#` or `@` word being typed at the end, as the web's box suggests tags and due dates for it.
         val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf { slash == null && (it.startsWith("#") || it.startsWith("@")) }
         val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault) }.orEmpty()
@@ -395,7 +401,9 @@ fun JournalBox(filter: StreamFilter) {
             Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
         }
         if (slash != null) SlashMenu(slash) { item ->
-            val next = text.substringBeforeLast('\n', "").let { if (text.contains('\n')) "$it\n" else "" } + (item.marker ?: "")
+            val last = text.substringAfterLast('\n')
+            val boxed = last.startsWith(TodoLines.BOX) && item.id != "todo"
+            val next = text.substringBeforeLast('\n', "").let { if (text.contains('\n')) "$it\n" else "" } + (if (boxed) TodoLines.BOX else "") + (item.marker ?: "")
             setText(next)
             Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
             when (item.id) {
@@ -456,7 +464,7 @@ fun JournalBox(filter: StreamFilter) {
         pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
             PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
         }
-        val empty = text.isBlank() && attached.isEmpty() && location == null
+        val empty = TodoLines.isBlank(text) && attached.isEmpty() && location == null
         var plusOpen by remember { mutableStateOf(false) }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface).border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(22.dp))
@@ -481,7 +489,13 @@ fun JournalBox(filter: StreamFilter) {
                                 tint = if (todos) Theme.accent else Theme.muted,
                             )
                         },
-                        onClick = { plusOpen = false; todos = !todos },
+                        onClick = {
+                            plusOpen = false
+                            val tail = text.length - textState.selection.end
+                            val next = TodoLines.toggled(text, textState.selection.end.coerceIn(0, text.length))
+                            textState.edit { replace(0, length, next); placeCursorBeforeCharAt((next.length - tail).coerceIn(0, next.length)) }
+                            runCatching { focus.requestFocus() }
+                        },
                     )
                     DropdownMenuItem(
                         text = { Text("Photo or video") },
@@ -543,7 +557,7 @@ fun JournalBox(filter: StreamFilter) {
                                 addImageUrl(imgUrl, fallback = fallback)
                                 return@consume true
                             }
-                            if (raw != null && text.isBlank()) {
+                            if (raw != null && TodoLines.isBlank(text)) {
                                 val rich = html?.let(PastedClip::htmlToRichText)
                                 val clip = PastedClip(raw, rich)
                                 val style = PasteStyle.chosen
@@ -553,6 +567,14 @@ fun JournalBox(filter: StreamFilter) {
                             false
                         }
                     },
+                // Checkboxes are made as each key lands, before the next comes: `[] ` makes one, Return the next.
+                inputTransformation = {
+                    TodoLines.typed(originalText.toString(), toString())?.let { carried ->
+                        val tail = length - selection.end
+                        replace(0, length, carried)
+                        placeCursorBeforeCharAt((carried.length - tail).coerceIn(0, carried.length))
+                    }
+                },
                 textStyle = TextStyle(color = Theme.text, fontSize = 16.sp),
                 cursorBrush = SolidColor(Theme.accent),
                 lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
@@ -794,7 +816,7 @@ fun TypeaheadMenu(title: String, items: List<TypeaheadItem>, pick: (TypeaheadIte
 data class SlashItem(val id: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val hint: String?, val words: String, val marker: String?)
 
 val slashItems = listOf(
-    SlashItem("todo", "Todo", Icons.Outlined.CheckBox, "[]", "todo task checkbox", "[] "),
+    SlashItem("todo", "Todo", Icons.Outlined.CheckBox, "[]", "todo task checkbox", TodoLines.BOX),
     SlashItem("bullets", "Bullet list", Icons.AutoMirrored.Outlined.FormatListBulleted, "-", "bullet list", "- "),
     SlashItem("numbers", "Numbered list", Icons.Outlined.FormatListNumbered, "1.", "numbered ordered list", "1. "),
     SlashItem("quote", "Quote", Icons.Outlined.FormatQuote, ">", "quote blockquote", "> "),

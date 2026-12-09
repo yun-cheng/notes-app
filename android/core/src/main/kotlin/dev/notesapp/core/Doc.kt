@@ -240,7 +240,7 @@ object Doc {
         return parts
     }
 
-    private fun inlineWithLinks(line: String): List<JsonElement> = splitLinks(line).filter { it.first.isNotEmpty() }.map { (text, href) ->
+    internal fun inlineWithLinks(line: String): List<JsonElement> = splitLinks(line).filter { it.first.isNotEmpty() }.map { (text, href) ->
         if (href != null) jobj("type" to j("text"), "text" to j(text), "marks" to jarr(listOf(jobj("type" to j("link"), "attrs" to jobj("href" to j(href))))))
         else jobj("type" to j("text"), "text" to j(text))
     }

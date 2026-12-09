@@ -145,7 +145,7 @@ object Drafts {
     }
 
     /** A journal draft as the web keeps it, a document, from what's typed in the box. */
-    fun doc(text: String): JsonElement? = if (text.isBlank()) null else Doc.fromText(text)
+    fun doc(text: String): JsonElement? = if (dev.notesapp.core.TodoLines.isBlank(text)) null else dev.notesapp.core.TodoLines.doc(text)
 
     /** A journal draft's words, as the box shows them. */
     fun text(doc: JsonElement) = Doc.previewLines(doc).joinToString("\n")

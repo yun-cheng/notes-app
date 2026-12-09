@@ -44,7 +44,6 @@ export function offerWordStyles(words: string, now: CopyStyle, anchor: ChipAncho
         },
       })),
     },
-    'after',
   );
 }
 

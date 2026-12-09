@@ -15,8 +15,10 @@ export type ChipAnchor = Pick<Element, 'getBoundingClientRect' | 'isConnected'>;
 export const COPY_CHIP_MS = 10_000;
 
 /**
- * The chip itself: a clipboard and an arrow, which open to the styles, the one used ticked. Drawn as plain elements,
- * since it's shown in an editor's text as well as over the page. A press never takes the focus.
+ * The chip itself: a clipboard and an arrow, which open a small menu under it of the styles, one a row, the one used
+ * ticked (since 2026-12-09; before, they opened sideways in the chip itself), or over it where there's no room under. What a copy did is said by
+ * the toast ("Copied as rich text"). Drawn as plain elements, since it's shown in an editor's text as well as over the
+ * page. A press never takes the focus.
  */
 export function choiceChip(choice: ClipboardChoice, open: boolean, toggle: () => void): HTMLElement {
   const name = choice.kind === 'copy' ? 'Copy' : 'Paste';
@@ -31,7 +33,7 @@ export function choiceChip(choice: ClipboardChoice, open: boolean, toggle: () =>
   button.title = open ? `Close ${name.toLowerCase()} options` : `${choice.title} · change`;
   button.setAttribute('aria-label', `${name} options: ${choice.title[0].toLowerCase()}${choice.title.slice(1)}`);
   button.setAttribute('aria-expanded', String(open));
-  button.append(iconElement(choice.kind === 'copy' ? 'copy' : 'paste', 15), iconElement(open ? 'left' : 'right', 12));
+  button.append(iconElement(choice.kind === 'copy' ? 'copy' : 'paste', 15), iconElement(open ? 'up' : 'down', 12));
   button.addEventListener('click', toggle);
   box.append(button);
 
@@ -40,16 +42,24 @@ export function choiceChip(choice: ClipboardChoice, open: boolean, toggle: () =>
     menu.className = 'clip-choice__menu';
     menu.setAttribute('role', 'group');
     menu.setAttribute('aria-label', `${name} as`);
+    const head = document.createElement('span');
+    head.className = 'clip-choice__head';
+    head.textContent = `${name} as`;
+    menu.append(head);
     for (const option of choice.options) {
       const item = document.createElement('button');
       item.type = 'button';
-      item.textContent = option.label;
       item.setAttribute('aria-pressed', String(option.current));
-      if (option.current) item.prepend(iconElement('check', 13));
+      // The tick's room is kept on every row, so the names line up.
+      const tick = option.current ? iconElement('check', 13) : document.createElement('span');
+      tick.classList.add('clip-choice__tick');
+      item.append(tick, option.label);
       item.addEventListener('click', option.current ? toggle : option.run);
       menu.append(item);
     }
     box.append(menu);
+    // Over the chip where there's no room under it.
+    requestAnimationFrame(() => menu.getBoundingClientRect().bottom > window.innerHeight - 8 && box.classList.add('is-up'));
   }
   return box;
 }
@@ -60,14 +70,11 @@ let shown: (() => void) | null = null;
 export const closeChoiceNear = () => shown?.();
 
 /**
- * The chip over the page by `anchor`, following it as the page scrolls. Beside an entry's bubble (`side: 'right'`)
- * it's level with the bubble's top, past its copy button where that's on the right, so it covers neither, or inside
- * its top right corner where there's no room beside it; by a button it's under it and right-aligned with it, or above
- * it where there's no room below. It goes after a while unless it's opened or pointed at, on a press anywhere else,
- * on Escape, or once the anchor is gone. After words (`side: 'after'`) it's just under where they end, or over it.
- * One at a time.
+ * The chip over the page just under where words copied end (or over it where there's no room under), following them
+ * as the page scrolls. It goes after a while unless it's opened or pointed at, on a press anywhere else, on Escape, or
+ * once the words are gone. One at a time, with the menu of `offerStylesOn`.
  */
-export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice, side: 'right' | 'after' | 'below' = 'below') {
+export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice) {
   closeChoiceNear();
   let open = false;
   let hovered = false;
@@ -78,18 +85,10 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice, side
   const place = () => {
     if (!anchor.isConnected) return close();
     const r = anchor.getBoundingClientRect();
-    // The bubble's copy button stands beside it, on its right unless it's one's own in a shared space.
-    const button = side === 'right' && anchor instanceof Element ? anchor.querySelector(':scope > .bubble__copy')?.getBoundingClientRect() : undefined;
-    const beside = Math.max(r.right, button?.right ?? 0);
     const { offsetWidth: w, offsetHeight: h } = host;
-    const fits = (x: number, y: number) => {
-      host.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
-      host.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
-    };
-    if (side === 'after') fits(r.right - 6, r.bottom + 4 + h <= window.innerHeight - 8 ? r.bottom + 4 : r.top - h - 4);
-    else if (side === 'right' && beside + 8 + w <= window.innerWidth - 8) fits(beside + 8, r.top);
-    else if (side === 'right') fits(r.right - w - 6, r.top + 30);
-    else fits(r.right - w, r.bottom + 6 + h <= window.innerHeight - 8 ? r.bottom + 6 : r.top - h - 6);
+    const y = r.bottom + 4 + h <= window.innerHeight - 8 ? r.bottom + 4 : r.top - h - 4;
+    host.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+    host.style.left = `${Math.max(8, Math.min(r.right - 6, window.innerWidth - w - 8))}px`;
     host.style.visibility = r.bottom < 0 || r.top > window.innerHeight ? 'hidden' : '';
   };
   const wait = () => {
@@ -105,6 +104,7 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice, side
       open,
       () => {
         open = !open;
+        pointedOpen = false;
         draw();
         wait();
       },
@@ -119,8 +119,25 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice, side
     e.stopPropagation();
     close();
   };
-  const enter = () => ((hovered = true), wait());
-  const leave = () => ((hovered = false), wait());
+  // Pointed at with a mouse, it opens to the styles, and closes again when the mouse leaves unless it was pressed open
+  // (since 2026-12-09; before, only a press opened it).
+  let pointedOpen = false;
+  const enter = (e: PointerEvent) => {
+    hovered = true;
+    if (e.pointerType === 'mouse' && !open) {
+      open = pointedOpen = true;
+      draw();
+    }
+    wait();
+  };
+  const leave = () => {
+    hovered = false;
+    if (pointedOpen && open) {
+      open = pointedOpen = false;
+      draw();
+    }
+    wait();
+  };
 
   function close() {
     if (timer) clearTimeout(timer);
@@ -136,6 +153,123 @@ export function showChoiceNear(anchor: ChipAnchor, choice: ClipboardChoice, side
   host.addEventListener('pointerleave', leave);
   document.body.append(host);
   draw();
+  wait();
+  window.addEventListener('scroll', place, { capture: true, passive: true });
+  window.addEventListener('resize', place);
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('keydown', escape, true);
+  shown = close;
+}
+
+/**
+ * After entries are copied with a copy button (a bubble's, the picking bar's, an open entry's), that button offers
+ * the other styles itself, with no chip of its own beside it (since 2026-12-09; before, a chip with a second copy icon
+ * by the entry): it stays shown, tinted, and the mouse on it opens a small Copy as menu under it at once (or over it
+ * where there's no room under), one style a row with the one used ticked, closing once the mouse leaves both. It goes
+ * after a while unless the menu is open or pointed at, on a press anywhere else, on Escape, or once the button is gone.
+ */
+export function offerStylesOn(button: HTMLElement, choice: ClipboardChoice) {
+  closeChoiceNear();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let hiding: ReturnType<typeof setTimeout> | null = null;
+  let over = false;
+  const host = document.createElement('div');
+  host.className = 'clip-choice-float clip-choice-float--menu';
+  host.addEventListener('mousedown', (e) => e.preventDefault());
+  const menu = document.createElement('div');
+  menu.className = 'clip-choice__menu';
+  menu.setAttribute('role', 'group');
+  menu.setAttribute('aria-label', 'Copy as');
+  const head = document.createElement('span');
+  head.className = 'clip-choice__head';
+  head.textContent = 'Copy as';
+  menu.append(head);
+  for (const option of choice.options) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('aria-pressed', String(option.current));
+    const tick = option.current ? iconElement('check', 13) : document.createElement('span');
+    tick.classList.add('clip-choice__tick');
+    item.append(tick, option.label);
+    item.addEventListener('click', () => (close(), option.current || option.run()));
+    menu.append(item);
+  }
+  host.append(menu);
+  button.classList.add('is-copied');
+  button.setAttribute('aria-haspopup', 'true');
+  button.setAttribute('aria-expanded', 'false');
+  const label = button.getAttribute('aria-label');
+  button.setAttribute('aria-label', `${label ?? 'Copy'} (${choice.title[0].toLowerCase()}${choice.title.slice(1)})`);
+
+  const place = () => {
+    if (!button.isConnected) return close();
+    if (!host.isConnected) return;
+    const r = button.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: h } = host;
+    const up = r.bottom + 4 + h > window.innerHeight - 8;
+    host.classList.toggle('is-up', up);
+    host.style.top = `${Math.max(8, up ? r.top - h - 4 : r.bottom + 4)}px`;
+    host.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+  };
+  const wait = () => {
+    if (timer) clearTimeout(timer);
+    timer = over || host.isConnected ? null : setTimeout(close, COPY_CHIP_MS);
+  };
+  const show = () => {
+    if (host.isConnected) return;
+    document.body.append(host);
+    button.setAttribute('aria-expanded', 'true');
+    place();
+    wait();
+  };
+  const hide = () => {
+    host.remove();
+    button.setAttribute('aria-expanded', 'false');
+    wait();
+  };
+  // The mouse on the button or the menu opens it at once, the one just used to copy too.
+  const onEnter = (e?: PointerEvent) => {
+    if (e && e.pointerType !== 'mouse') return;
+    over = true;
+    if (hiding) clearTimeout(hiding);
+    show();
+    wait();
+  };
+  const onLeave = () => {
+    over = false;
+    // A moment to cross from the button to the menu.
+    hiding = setTimeout(hide, 200);
+  };
+  const outside = (e: Event) => !host.contains(e.target as Node) && e.target !== button && !button.contains(e.target as Node) && close();
+  const escape = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
+
+  function close() {
+    for (const t of [timer, hiding]) if (t) clearTimeout(t);
+    host.remove();
+    button.classList.remove('is-copied');
+    button.removeAttribute('aria-haspopup');
+    button.removeAttribute('aria-expanded');
+    if (label === null) button.removeAttribute('aria-label');
+    else button.setAttribute('aria-label', label);
+    button.removeEventListener('pointerenter', onEnter);
+    button.removeEventListener('pointerleave', onLeave);
+    window.removeEventListener('scroll', place, true);
+    window.removeEventListener('resize', place);
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', escape, true);
+    if (shown === close) shown = null;
+  }
+
+  button.addEventListener('pointerenter', onEnter);
+  button.addEventListener('pointerleave', onLeave);
+  host.addEventListener('pointerenter', onEnter);
+  host.addEventListener('pointerleave', onLeave);
+  if (button.matches(':hover')) onEnter();
   wait();
   window.addEventListener('scroll', place, { capture: true, passive: true });
   window.addEventListener('resize', place);

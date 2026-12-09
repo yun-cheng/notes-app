@@ -7,7 +7,7 @@ import type { Entry } from '../domain/entry';
 import type { EntryType } from '../domain/retype';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import { useServices } from '../state/CardsContext';
-import { entryOnScreen, showChoiceNear } from './clipboardChoice';
+import { entryOnScreen, offerStylesOn } from './clipboardChoice';
 import { clipboardPrefs, COPY_STYLES, COPY_WORDS, type CopyStyle } from './clipboardPrefs';
 import { useCanRestore, usePermissions } from './viewOnly';
 import { useToast } from './Toast';
@@ -100,11 +100,17 @@ export function useEntryActions() {
     void write(cards, style).then((ok) => {
       if (!ok) return toast("Couldn't copy here. Select the text instead.");
       const title = copiedAs(style);
-      const button = anchor?.isConnected ? anchor : null;
-      const near = button ?? entryOnScreen(ids);
-      const options = (Object.keys(COPY_STYLES) as CopyStyle[]).map((s) => ({ label: COPY_STYLES[s], current: s === style, run: () => copy(ids, s, button) }));
-      if (near) showChoiceNear(near, { kind: 'copy', title, options }, button ? 'below' : 'right');
-      else toast(title, { actions: options.filter((o) => !o.current) });
+      // The copy button pressed, or, copied another way (Cmd+C, a menu), the entry's own on the screen.
+      const used = anchor?.isConnected ? anchor : (entryOnScreen(ids)?.querySelector(':scope > .bubble__copy') ?? null);
+      const offer = used instanceof HTMLElement && matchMedia('(pointer: fine)').matches ? used : null;
+      const options = (Object.keys(COPY_STYLES) as CopyStyle[]).map((s) => ({ label: COPY_STYLES[s], current: s === style, run: () => copy(ids, s, offer) }));
+      // The toast says what was copied, as for plain text, and the copy button offers the other styles when pointed
+      // at (since 2026-12-09; before, a chip beside the entry, its words only in its tooltip). With no such button (on
+      // a touch screen, or a bubble with none), the toast offers them.
+      if (offer) {
+        toast(title);
+        offerStylesOn(offer, { kind: 'copy', title, options });
+      } else toast(title, { actions: options.filter((o) => !o.current) });
     });
   };
 

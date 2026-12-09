@@ -77,6 +77,7 @@ _Last checked 2026-12-03._
 | Link previews as cards, one line or off | ✅ | ✅ | ✅ | T |
 | A link's preview seen before shows at once, however old, and past a week is asked for again behind it (since 2026-12-09; before, a week-old one went until the server answered, and the entry grew as it came) | ✅ (since 2026-12-09) | ✅ (since 2026-12-09) | ✅ (since 2026-12-09) | T (web; iPhone: a ten-day-old preview showed and was asked again) |
 | Reactions under the entry with counts; press one to add or take off yours | ✅ | ✅ | ✅ | T |
+| Who reacted, named on pointing at a reaction (2026-12-10): "You, Sam and 2 others", up to three names of people who wrote in the space, the rest counted | ❌ waiting for the web's to be final | ❌ waiting | ❌ waiting | T |
 | Right-click on a photo: Open entry, Show in journal, Copy photo, Share via public link | ✅ | ➖ | ➖ | C |
 
 ## Voice messages

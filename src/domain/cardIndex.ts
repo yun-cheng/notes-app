@@ -119,6 +119,22 @@ export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string
   };
 }
 
+const namesCache = new WeakMap<CardIndex, Map<string, string>>();
+
+/**
+ * The name of each author of an entry this device has, by their ID: everyone who wrote in a shared space, or in a
+ * chat imported from Telegram. Worked out once for each index, when it's first asked for.
+ */
+export function authorNames(index: CardIndex): Map<string, string> {
+  let names = namesCache.get(index);
+  if (!names) {
+    names = new Map();
+    for (const card of index.entriesByCreated) if (card.author?.name) names.set(card.author.id, card.author.name);
+    namesCache.set(index, names);
+  }
+  return names;
+}
+
 /** Inserts `card` into an array sorted descending by `updatedAt`, checking the front first (the common case for edits). */
 function insertUpdatedDesc<T extends Card>(list: T[], card: T): void {
   if (list.length === 0 || card.updatedAt >= list[0].updatedAt) {

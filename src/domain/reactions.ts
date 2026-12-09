@@ -59,9 +59,18 @@ export function reactionCounts(reactions: Reactions | null | undefined, me: stri
     .map(([emoji, by]) => ({ emoji, count: by.length, mine: by.includes(me), by }));
 }
 
-/** Who reacted, in a few words: "You", "You and 2 others", "3 people". */
-export function reactedBy({ count, mine }: Pick<ReactionCount, 'count' | 'mine'>): string {
-  if (!mine) return count === 1 ? '1 person' : `${count} people`;
-  const others = count - 1;
-  return others === 0 ? 'You' : `You and ${plural(others, 'other')}`;
+/** How many people a reaction names before counting the rest, as Telegram's list does. */
+const NAMED = 3;
+
+/**
+ * Who reacted, in a few words: "You", "You and Sam", "Sam, Leo and 2 others", "3 people". Each is named where
+ * `nameOf` knows them (someone who wrote in the space), and the rest are counted.
+ */
+export function reactedBy({ count, mine, by = [] }: Pick<ReactionCount, 'count' | 'mine'> & { by?: string[] }, nameOf: (id: string) => string | undefined = () => undefined, me = ''): string {
+  const named = [...new Set(by.filter((id) => id !== me).map(nameOf).filter((n): n is string => !!n))].slice(0, mine ? NAMED - 1 : NAMED);
+  const shown = [...(mine ? ['You'] : []), ...named];
+  const others = count - shown.length;
+  if (!named.length && !mine) return count === 1 ? '1 person' : `${count} people`;
+  if (others <= 0) return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
+  return `${shown.join(', ')} and ${plural(others, 'other')}`;
 }

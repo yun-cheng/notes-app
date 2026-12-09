@@ -1,7 +1,8 @@
 import { useState, type KeyboardEvent } from 'react';
-import { COMMON_REACTIONS, emojisIn, reactedBy, reactionCounts, toggleReaction } from '../domain/reactions';
+import { COMMON_REACTIONS, emojisIn, reactedBy as whoReacted, reactionCounts, toggleReaction, type ReactionCount } from '../domain/reactions';
+import { authorNames } from '../domain/cardIndex';
 import type { NoteCard, TodoCard } from '../domain/types';
-import { useServices } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import { EMOJI_GROUPS, searchEmoji } from './emojiData';
 import { Icon } from './Icon';
 import { usePopover } from './usePopover';
@@ -48,7 +49,16 @@ export function useReact(card: Entry): ((emoji: string) => void) | undefined {
 export function ReactionChips({ card, react }: { card: Entry; react?: (emoji: string) => void }) {
   const { accountId } = useServices();
   const counts = reactionCounts(card.reactions, accountId);
+  // Who else reacted, named where they wrote in a space this device has (joined, so it changes only when they do).
+  const others = [...new Set(counts.flatMap((r) => r.by).filter((id) => id !== accountId))];
+  const known = useCardsSelect((v) => {
+    if (!others.length) return '';
+    const names = authorNames(v.index);
+    return others.map((id) => names.get(id) ?? '').join('\u0000');
+  });
   if (!counts.length) return null;
+  const names = new Map(known.split('\u0000').map((name, i) => [others[i], name]));
+  const reactedBy = (r: ReactionCount) => whoReacted(r, (id) => names.get(id) || undefined, accountId);
   return (
     <>
       {counts.map((r) => {

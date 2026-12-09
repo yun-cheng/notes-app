@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { displayTitle, isAudio, type FileInfo } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
-import { entryMatcher, filterParams, isFiltered, whenRange } from '../../domain/stream';
+import { entryMatcher, filterParams, isNarrowed, whenRange } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
 import { COMMON_REACTIONS } from '../../domain/reactions';
 import type { Card, NoteCard, TodoCard } from '../../domain/types';
@@ -427,7 +427,7 @@ export function LinksPage() {
     <HeldList
       title="Links"
       days={days}
-      filtered={isFiltered(filter)}
+      filtered={isNarrowed(filter)}
       noun={['link', 'links']}
       text={linkText}
       empty="No links yet. Paste or type a web address into an entry and it shows here."
@@ -489,7 +489,7 @@ export function FilesPage() {
     <HeldList
       title="Files"
       days={days}
-      filtered={isFiltered(filter) || !!kind}
+      filtered={isNarrowed(filter) || !!kind}
       noun={['file', 'files']}
       text={fileText}
       empty="No files yet. Attach one to an entry with the paperclip, /file, or by dropping it in."

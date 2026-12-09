@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router';
 import { endPatch, placeIn, type Span } from '../../domain/calendar';
 import { displayTitle } from '../../domain/content';
 import { addDays, formatDate, formatDay, formatRange, isDateKey, parseDateKey, relativeDayInSentence } from '../../domain/dates';
-import { isFiltered } from '../../domain/stream';
+import { isNarrowed } from '../../domain/stream';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Empty, Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
@@ -211,7 +211,7 @@ export function TimelinePage() {
         </div>
       </div>
       {rows.length === 0 &&
-        (isFiltered(filter) ? (
+        (isNarrowed(filter) ? (
           <Empty>
             No todos in these weeks match the filters. <Link replace to={datedPath('/timeline', {}, params)}>Show all</Link>
           </Empty>

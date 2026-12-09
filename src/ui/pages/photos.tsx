@@ -7,7 +7,7 @@ import { mediaShowing, photoDays, type Box, type MediaShown, type PhotoItem } fr
 import { photosMatchingPersonQuery } from '../../domain/photoPeople';
 import { visionMatches } from '../../domain/photoVision';
 import { buildSearch } from '../../domain/search';
-import { isFiltered } from '../../domain/stream';
+import { isNarrowed } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
 import { patchEach, patchMediaAttrs, removePhotoFromCard } from '../../domain/mediaPatch';
 import { findBurstCandidates, stackPhotoDays, type PhotoSlot } from '../../domain/photoStacks';
@@ -496,7 +496,7 @@ export function PhotosPage() {
               `No photos or videos here are in entries with “${search.words}”.`
             ) : favOnly ? (
               'No favorited photos or videos here yet. Open any photo and press the star (or F) to favorite it.'
-            ) : upload.canUpload && !isFiltered(filter) && !show ? (
+            ) : upload.canUpload && !isNarrowed(filter) && !show ? (
               <span className="upload-empty">
                 <span>No photos or videos in this space yet. Drop them here, add from your device, or import a library.</span>
                 <span className="upload-empty__actions">
@@ -511,7 +511,7 @@ export function PhotosPage() {
                 </span>
               </span>
             ) : (
-              emptyText(show, isFiltered(filter))
+              emptyText(show, isNarrowed(filter))
             )}
           </Empty>
         ) : (

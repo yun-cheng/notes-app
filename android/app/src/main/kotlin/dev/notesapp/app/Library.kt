@@ -265,7 +265,7 @@ fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     val model = LocalModel.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     val days = heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
-    HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isFiltered, { it },
+    HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
     ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true) }
 }
@@ -342,7 +342,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     val held = every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet()
     val kinds = FileKind.entries.filter { it in held || it == kind }
     val days = kind?.let { k -> every.map { d -> d.copy(items = d.items.filter { FileKind.of(it.first) == k }) }.filter { it.items.isNotEmpty() } } ?: every
-    HeldList("Files", "file" to "files", days, filter, { filter = it }, filter.isFiltered || kind != null, { it.name },
+    HeldList("Files", "file" to "files", days, filter, { filter = it }, filter.isNarrowed || kind != null, { it.name },
         "No files yet. Attach one to an entry with the paperclip, or upload directly here.",
         kind?.let { "No ${if (it == FileKind.audio || it == FileKind.video) "${it.label.lowercase()} files" else it.label.lowercase()} here. Pick All above, or take a filter off." } ?: "No files here match. Take a filter off above, or pick another.",
         openDrawer, id = { it.id }, mode = FilterRowMode.Files, leadOn = kind != null, onClear = { kind = null },
@@ -633,11 +633,11 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 Text(
                     if (q.isNotEmpty()) "No photos here have “$q” in their entries."
                     else if (favoritesOnly) "No favorited photos here yet. Star any photo from its viewer or menu."
-                    else if (filter.isFiltered || kind != "All") "No photos here match. Take a filter off above, or pick another."
+                    else if (filter.isNarrowed || kind != "All") "No photos here match. Take a filter off above, or pick another."
                     else "No photos yet. Add one to an entry with the photo button, or upload directly here.",
                     color = Theme.muted, textAlign = TextAlign.Center,
                 )
-                if (canUpload && q.isEmpty() && !favoritesOnly && !filter.isFiltered && kind == "All") {
+                if (canUpload && q.isEmpty() && !favoritesOnly && !filter.isNarrowed && kind == "All") {
                     androidx.compose.material3.Button(onClick = {
                         addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     }) { Text("Add photos or videos") }

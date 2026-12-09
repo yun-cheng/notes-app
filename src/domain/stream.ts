@@ -130,6 +130,9 @@ export function filterParams(filter: StreamFilter): URLSearchParams {
 
 export const isFiltered = (f: StreamFilter) => !!(f.type || f.status || f.when || f.tagId || f.vaultId || f.has || f.archived || f.template);
 
+/** Whether a filter that can be taken off narrows it: a space's own page is that space, not a filter on it. */
+export const isNarrowed = (f: StreamFilter) => isFiltered(f.across ? f : { ...f, vaultId: undefined });
+
 /**
  * A filter as the calendar and the timeline take it: they show todos with dates, so a todo status, a tag and a
  * vault narrow them. Null for a filter they can't show (notes, stacks, when written, what an entry holds, todos

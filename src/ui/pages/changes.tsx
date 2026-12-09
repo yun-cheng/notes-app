@@ -7,7 +7,7 @@ import {
 } from '../../domain/changes';
 import { formatClock, relativeDay, toDateKey } from '../../domain/dates';
 import { cardLines, diffExcerpt, diffLines } from '../../domain/history';
-import { isFiltered } from '../../domain/stream';
+import { isFiltered, isNarrowed } from '../../domain/stream';
 import type { Card } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import type { ChangeRow } from '../../storage/repository';
@@ -222,7 +222,7 @@ export function ChangesPage() {
       {!ready ? (
         <Empty>Loading history…</Empty>
       ) : !days.length && !older ? (
-        <Empty>{words ? `No changes here are to entries with “${words}”.` : filtered && any ? 'No changes here match. Take a filter off above, or pick another.' : 'Nothing has been changed yet.'}</Empty>
+        <Empty>{words ? `No changes here are to entries with “${words}”.` : isNarrowed(filter) && any ? 'No changes here match. Take a filter off above, or pick another.' : 'Nothing has been changed yet.'}</Empty>
       ) : (
         <div className="changes">
           {days.map(({ day, groups }) => (

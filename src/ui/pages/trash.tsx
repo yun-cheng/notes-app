@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { displayTitle } from '../../domain/content';
 import { toDateKey } from '../../domain/dates';
-import { entryMatcher, isFiltered, type StreamItem } from '../../domain/stream';
+import { entryMatcher, isFiltered, isNarrowed, type StreamItem } from '../../domain/stream';
 import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
@@ -106,7 +106,7 @@ export function TrashPage() {
             empty={
               words
                 ? `Nothing in the Trash has “${words}” in it.`
-                : isFiltered(filter)
+                : isNarrowed(filter)
                 ? 'Nothing in the Trash matches these filters.'
                 : tags.length || heldThere
                   ? 'No entries in the Trash.'

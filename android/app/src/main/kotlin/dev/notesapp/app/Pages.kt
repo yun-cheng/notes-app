@@ -162,7 +162,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 }
                 if (items.isEmpty()) item {
                     Text(
-                        if (filter.isFiltered) "Nothing in the Trash matches these filters." else if (tags.isNotEmpty() || AttachmentKeeper.trash.value.isNotEmpty()) "No entries in the Trash." else "The Trash is empty. Entries you move to the Trash wait here until you restore them.",
+                        if (filter.isNarrowed) "Nothing in the Trash matches these filters." else if (tags.isNotEmpty() || AttachmentKeeper.trash.value.isNotEmpty()) "No entries in the Trash." else "The Trash is empty. Entries you move to the Trash wait here until you restore them.",
                         Modifier.fillMaxWidth().padding(vertical = 40.dp), color = Theme.muted, textAlign = TextAlign.Center,
                     )
                 }

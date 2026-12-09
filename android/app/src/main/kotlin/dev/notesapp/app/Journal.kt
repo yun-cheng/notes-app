@@ -619,8 +619,8 @@ fun LoadingNotes(modifier: Modifier = Modifier) {
 fun EmptyJournal(filter: StreamFilter, searching: Boolean) {
     Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(if (searching) Icons.Outlined.Search else Icons.Outlined.ChatBubbleOutline, null, Modifier.size(40.dp), tint = Theme.muted)
-        Text(if (searching) "Nothing found" else if (filter.isFiltered) "Nothing here" else "Nothing yet", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text)
-        Text(if (searching) "Try other words." else if (filter.isFiltered) "No entries match this filter." else "Write a note below, or [] for a todo.", color = Theme.muted)
+        Text(if (searching) "Nothing found" else if (filter.isNarrowed) "Nothing here" else "Nothing yet", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text)
+        Text(if (searching) "Try other words." else if (filter.isNarrowed) "No entries match this filter." else "Write a note below, or [] for a todo.", color = Theme.muted)
     }
 }
 

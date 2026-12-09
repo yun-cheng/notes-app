@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
 import { parseDateKey } from './dates';
-import { CONTAINS_LABEL, datedFilter, daysWhen, entryMatcher, filterParams, filterParts, isFiltered, missingFromFilter, parseFilter, spanRange, spanSide, streamItems, whenLabel, whenRange, type Contains, type TodoStatus } from './stream';
+import { CONTAINS_LABEL, datedFilter, daysWhen, entryMatcher, filterParams, filterParts, isFiltered, isNarrowed, missingFromFilter, parseFilter, spanRange, spanSide, streamItems, whenLabel, whenRange, type Contains, type TodoStatus } from './stream';
 import { doc, note, p, tag, text, todo } from './testFixtures';
 
 const TODAY = '2026-11-12';
@@ -67,6 +67,10 @@ describe('stream', () => {
     expect(ids(streamItems(all, { template: true, vaultId: 'diary' }, TODAY))).toEqual(['tr']);
     expect(parseFilter(filterParams({ template: true }))).toMatchObject({ template: true });
     expect(isFiltered({ template: true })).toBe(true);
+    // A space's own page is that space, not a filter to take off; across spaces, its Space chip is one.
+    expect(isNarrowed({ vaultId: 'v1' })).toBe(false);
+    expect(isNarrowed({ vaultId: 'v1', tagId: 't1' })).toBe(true);
+    expect(isNarrowed({ vaultId: 'v1', across: true })).toBe(true);
     expect(datedFilter({ template: true })).toBeNull();
   });
 

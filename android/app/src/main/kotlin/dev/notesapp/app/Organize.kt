@@ -420,7 +420,7 @@ fun HistoryPage(
         androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             item { Text("What was changed, newest first: on this device, on your other devices, by AI apps and by people you share with.", Modifier.padding(vertical = 8.dp), color = Theme.muted) }
             if (offline) item { Text("Connect to the internet to see changes made elsewhere.", color = Theme.muted) }
-            if (rows.isEmpty()) item { Text(if (filter.isFiltered) "No changes here match. Take a filter off above, or pick another." else "Nothing has been changed yet.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
+            if (rows.isEmpty()) item { Text(if (filter.isNarrowed) "No changes here match. Take a filter off above, or pick another." else "Nothing has been changed yet.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
             for ((day, dayRows) in days) {
                 item(key = "day:$day") { Text(DateKey.relativeDay(day, model.today), Modifier.padding(top = 14.dp, bottom = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted) }
                 for (row in dayRows) item(key = "g:${row.group}") {

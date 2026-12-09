@@ -48,6 +48,9 @@ data class StreamFilter(
     val mixesSpaces get() = vaultId == null && tagId == null && status == null && `when` == null && !archived && !template
 
     val isFiltered get() = type != null || status != null || `when` != null || tagId != null || vaultId != null || has != null || archived || template
+
+    /** Whether a filter that can be taken off narrows it: a space's own page is that space, not a filter on it. */
+    val isNarrowed get() = (if (across) this else copy(vaultId = null)).isFiltered
     val effectiveType get() = if (status != null) EntryType.todo else type
 
     /** The web app's address for this view of the journal, which names its draft. */

@@ -271,9 +271,19 @@ interface Drag {
   before: string[];
 }
 
-/** Where a click doesn't end picking: the entries, the bar acting on them, and the page's own controls. */
+/** Where a click doesn't end picking: the entries and the gaps between them, the bar acting on them, and the page's own controls. */
 // The sidebar ends it too, as anywhere else outside the entries (since 2026-12-09; before, a click there kept picking).
-const KEEPS_PICKING = '.stream__entry, .batch, .page__head, .dialog-backdrop, .toast-slot, .link-menu, .context-menu';
+const KEEPS_PICKING = '.stream__group, .stream__entry, .batch, .page__head, .dialog-backdrop, .toast-slot, .link-menu, .context-menu';
+
+/**
+ * Whether a click on the stream itself fell between two days' entries, in the gap between them, rather than above
+ * or below them all. Gaps aren't empty space: a click in one keeps picking, as one between entries of a day does.
+ */
+function betweenDays(target: Element, y: number): boolean {
+  if (!target.matches('.stream')) return false;
+  const days = [...target.querySelectorAll(':scope > .stream__group')].map((d) => d.getBoundingClientRect());
+  return days.some((d) => d.bottom <= y) && days.some((d) => d.top >= y);
+}
 
 /** Things a drag can't start on, so clicks on them still work. */
 const INTERACTIVE = '.bubble, .pick, a, button, input, textarea, select, label, [contenteditable="true"]';
@@ -318,7 +328,7 @@ export function useBoxSelect(root: RefObject<HTMLElement | null>, selection: Sel
     const onOutside = (e: MouseEvent) => {
       const current = latest.current.selection;
       if (!current?.selecting || dragged.current) return;
-      if (e.target instanceof Element && (e.target.closest(KEEPS_PICKING) || !e.target.isConnected)) return;
+      if (e.target instanceof Element && (e.target.closest(KEEPS_PICKING) || !e.target.isConnected || betweenDays(e.target, e.clientY))) return;
       current.clear();
     };
     document.addEventListener('pointerdown', onDown);

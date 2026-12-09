@@ -655,7 +655,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 } else {
                     datesFrom = day
                 }
-            }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1)
+            }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }, above = {
             if (memories.isNotEmpty()) {
                 Row(
@@ -806,7 +806,8 @@ fun PhotoScroll(
                                 val (day, slots) = days[d]
                                 val at = heads[d]
                                 if (shown(at.y, tiles[d].maxOfOrNull { it.y + it.h - at.y } ?: at.h)) {
-                                    Row(Modifier.offset(at.x.dp, (at.y - top).dp).width(maxOf(at.w, 120f).dp).height(at.h.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+                                    // As wide as the day's photos on its row, as the web's, so it never runs into the next day's.
+                                    Row(Modifier.offset(at.x.dp, (at.y - top).dp).width(at.w.dp).height(at.h.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
                                         head(day, Modifier)
                                     }
                                     slots.forEachIndexed { i, slot ->

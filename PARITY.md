@@ -174,7 +174,7 @@ _Last checked 2026-12-03._
 | Viewer over the whole window: entry and day at the top (opens it), close, ‹ ›, "1 / 19", a strip of all of them | ✅ | ✅ | ✅ | T |
 | Arrows page, Esc closes, + − 0 zoom (keyboard) | ✅ | ➖ | ➖ | C |
 | A swipe pages (touch; web since 2026-12-07 in `PhotoViewer` and `MediaSendSheet` when fitted at 1×, with follow-finger drag) | ➖ | ✅ | ✅ | T |
-| Photos page: All/Photos/Videos, rows by day, count line | ✅ | ✅ | ✅ | T |
+| Photos page: All/Photos/Videos, rows by day, count line; a day's heading as wide as its photos on the row, shortened with … rather than running into the next day's | ✅ (heading since 2026-12-09) | ✅ (heading since 2026-12-09) | ✅ (heading since 2026-12-09) | T (heading C) |
 | Photos page: pick photos to copy, download or share | ✅ | ✅ | ✅ | C |
 | An empty Photos, Links or Files page: what’s missing and how to add it in the middle of the page, under the filters; a space with nothing in it says so and offers its Add button, rather than asking for a filter to come off (web since 2026-12-09; History, the timeline and the Trash likewise) | ✅ (since 2026-12-08) | ✅ (since 2026-12-08) (C) | ✅ (since 2026-12-09) (C) | T |
 | Photos page: tiles at each photo's shape before it loads, from the size its block keeps (added since 2026-11-26), so nothing moves as they load | ✅ | ✅ | ✅ | C |

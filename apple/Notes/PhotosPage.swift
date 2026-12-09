@@ -756,7 +756,7 @@ struct PhotoCanvas<Head: View, Tile: View>: View {
                     let boxes = laid.tiles[d]
                     let foot = boxes.reduce(place.y + place.h) { max($0, $1.y + $1.h) }
                     if top + foot >= near.lowerBound && top + place.y <= near.upperBound {
-                        head(day).frame(width: max(place.w, 120), height: place.h, alignment: .bottomLeading).offset(x: place.x, y: place.y)
+                        head(day).frame(width: place.w, height: place.h, alignment: .bottomLeading).offset(x: place.x, y: place.y)
                         ForEach(Array(day.slots.enumerated()), id: \.element.id) { i, slot in
                             let box = boxes[i]
                             if top + box.y + box.h >= near.lowerBound && top + box.y <= near.upperBound {

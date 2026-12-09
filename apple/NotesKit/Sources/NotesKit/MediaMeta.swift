@@ -892,6 +892,35 @@ public enum PhotoStacks {
         return score
     }
 
+    /// The photos taken within the window of another one, a day's at a time: the only ones worth looking at.
+    public static func burstCandidates<T>(_ items: [T], factsOf: (T) -> PhotoFacts?, isVideo: (T) -> Bool) -> [T] {
+        func takenMs(_ item: T) -> Int64? {
+            guard !isVideo(item), let t = factsOf(item)?.taken else { return nil }
+            return PhotoInfo.parseTakenMs(t)
+        }
+        var out: [T] = []
+        var run: [T] = []
+        func flush() { if run.count >= 2 { out += run }; run = [] }
+        for item in items {
+            guard let t = takenMs(item) else { flush(); continue }
+            if let prev = run.last.flatMap(takenMs), abs(t - prev) > debounceMs { flush() }
+            run.append(item)
+        }
+        flush()
+        return out
+    }
+
+    /// Whether two photos look alike by their signatures (`PhotoSignature`), keyed by the photo shown: the same photo
+    /// does; one not looked at yet doesn't, so nothing is stacked on time alone.
+    public static func looksAlike(_ a: String, _ b: String, signatures: [String: PhotoSignature?]) -> Bool {
+        if a == b { return true }
+        guard let sa = signatures[a] ?? nil, let sb = signatures[b] ?? nil else { return false }
+        return sa.isSimilar(to: sb)
+    }
+
+    /// A day's photos and videos as tiles, those taken moments apart that look alike as one stack, as the web's
+    /// `stackPhotoDays`: within `debounceMs` of the one before, and alike both it and the stack's first. A stack's
+    /// photos go oldest first.
     public static func groupDay<T>(
         items: [T],
         enabled: Bool,
@@ -900,7 +929,7 @@ public enum PhotoStacks {
         isVideo: (T) -> Bool,
         unstacked: Set<String> = [],
         topPicks: [String: String] = [:],
-        visuallySimilar: ((T, T) -> Bool)? = nil
+        visuallySimilar: (T, T) -> Bool = { _, _ in false }
     ) -> [PhotoStackSlot<T>] {
         guard enabled else {
             return items.map { PhotoStackSlot(id: idOf($0), top: $0, items: [$0], stackKey: nil) }
@@ -921,17 +950,18 @@ public enum PhotoStacks {
                 if unstacked.contains(key) {
                     for it in run { out.append(PhotoStackSlot(id: idOf(it), top: it, items: [it], stackKey: nil)) }
                 } else {
+                    let ordered = run.sorted { (takenMs($0) ?? 0) < (takenMs($1) ?? 0) }
                     let chosen: T
-                    if let manual = topPicks[key], let hit = run.first(where: { idOf($0) == manual }) {
+                    if let manual = topPicks[key], let hit = ordered.first(where: { idOf($0) == manual }) {
                         chosen = hit
                     } else {
-                        chosen = run.max { a, b in
+                        chosen = ordered.max { a, b in
                             let sa = topPickScore(factsOf(a)), sb = topPickScore(factsOf(b))
                             if sa != sb { return sa < sb }
                             return (takenMs(a) ?? 0) > (takenMs(b) ?? 0)
-                        } ?? run[0]
+                        } ?? ordered[0]
                     }
-                    out.append(PhotoStackSlot(id: idOf(chosen), top: chosen, items: run, stackKey: key))
+                    out.append(PhotoStackSlot(id: idOf(chosen), top: chosen, items: ordered, stackKey: key))
                 }
             }
             run = []
@@ -942,9 +972,8 @@ public enum PhotoStacks {
                 out.append(PhotoStackSlot(id: idOf(item), top: item, items: [item], stackKey: nil))
                 continue
             }
-            if let prev = run.last, let tPrev = takenMs(prev), abs(t - tPrev) <= debounceMs,
-               (visuallySimilar?(prev, item) ?? true),
-               (run.count <= 1 || (visuallySimilar?(run[0], item) ?? true)) {
+            if let prev = run.last, let tPrev = takenMs(prev), abs(t - tPrev) <= debounceMs, visuallySimilar(prev, item),
+               run.count <= 1 || visuallySimilar(run[0], item) {
                 run.append(item)
             } else {
                 flush()
@@ -953,6 +982,108 @@ public enum PhotoStacks {
         }
         flush()
         return out
+    }
+}
+
+/// What a photo looks like, small enough to compare thousands, as the web's `photoHash.ts`: a 64-bit horizontal and a
+/// 64-bit vertical difference hash of its 9×9 brightness, and a 4×4 grid of its colors with the exposure evened out.
+public struct PhotoSignature: Sendable, Hashable {
+    public static let maxGradBits = 30
+    public static let maxColorDiff = 38.0
+    public static let tightGradBits = 14
+
+    public var h: UInt64
+    public var v: UInt64
+    /// 16 cells of red, green and blue.
+    public var c: [UInt8]
+
+    public init(h: UInt64, v: UInt64, c: [UInt8]) { self.h = h; self.v = v; self.c = c }
+
+    /// From a picture's pixels (red, green, blue and alpha, row by row), each of its 9×9 cells averaged, as a browser's
+    /// canvas shrinks it for the web: a smoothing shrink tells a retake from the same shot differently.
+    public init(width: Int, height: Int, rgba: [UInt8]) {
+        var out = [UInt8](repeating: 255, count: 324)
+        for cy in 0..<9 {
+            for cx in 0..<9 {
+                let x0 = cx * width / 9, x1 = min(width, max(x0 + 1, (cx + 1) * width / 9))
+                let y0 = cy * height / 9, y1 = min(height, max(y0 + 1, (cy + 1) * height / 9))
+                var sum = [0, 0, 0]
+                for y in y0..<y1 {
+                    for x in x0..<x1 {
+                        let p = (y * width + x) * 4
+                        for k in 0..<3 { sum[k] += Int(rgba[p + k]) }
+                    }
+                }
+                let n = Double((x1 - x0) * (y1 - y0))
+                for k in 0..<3 { out[(cy * 9 + cx) * 4 + k] = UInt8((Double(sum[k]) / n).rounded()) }
+            }
+        }
+        self.init(rgba9x9: out)
+    }
+
+    /// From 9×9 pixels as red, green, blue and alpha (unused), 324 bytes.
+    public init(rgba9x9 data: [UInt8]) {
+        let lum: [Double] = (0..<81).map { i in
+            let r = Double(data[i * 4]), g = Double(data[i * 4 + 1]), b = Double(data[i * 4 + 2])
+            return 0.299 * r + 0.587 * g + 0.114 * b
+        }
+        let mean = lum.reduce(0, +) / 81
+        let scale = mean > 12 ? 128 / mean : 1
+        var h: UInt64 = 0, v: UInt64 = 0, bit: UInt64 = 0
+        for y in 0..<8 {
+            for x in 0..<8 {
+                let i = y * 9 + x
+                if lum[i] > lum[i + 1] { h |= 1 << bit }
+                if lum[i] > lum[i + 9] { v |= 1 << bit }
+                bit += 1
+            }
+        }
+        var c: [UInt8] = []
+        for cy in 0..<4 {
+            for cx in 0..<4 {
+                var sum = [0, 0, 0]
+                for dy in 0..<2 {
+                    for dx in 0..<2 {
+                        let p = ((cy * 2 + dy) * 9 + (cx * 2 + dx)) * 4
+                        for k in 0..<3 { sum[k] += Int(data[p + k]) }
+                    }
+                }
+                // Halves rounded up, as the web's Math.round.
+                for k in 0..<3 { c.append(UInt8(max(0, min(255, (Double(sum[k]) / 4 * scale + 0.5).rounded(.down))))) }
+            }
+        }
+        self.init(h: h, v: v, c: c)
+    }
+
+    /// How far apart two are: differing hash bits (0–128), and the mean color difference (0–255).
+    public func distance(to o: PhotoSignature) -> (grad: Int, color: Double) {
+        let grad = (h ^ o.h).nonzeroBitCount + (v ^ o.v).nonzeroBitCount
+        var sum = 0
+        for i in 0..<48 { sum += abs(Int(c[i]) - Int(o.c[i])) }
+        return (grad, Double(sum) / 48)
+    }
+
+    /// Whether two look like retakes of one shot rather than different scenes.
+    public func isSimilar(to o: PhotoSignature) -> Bool {
+        let d = distance(to: o)
+        return (d.grad <= Self.maxGradBits && d.color <= Self.maxColorDiff) || d.grad <= Self.tightGradBits
+    }
+
+    /// As the web keeps it: the hashes in hex, then the colors in hex.
+    public var encoded: String {
+        String(h, radix: 16) + ":" + String(v, radix: 16) + ":" + c.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public init?(encoded raw: String) {
+        let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[2].count == 96, let h = UInt64(parts[0], radix: 16), let v = UInt64(parts[1], radix: 16) else { return nil }
+        let hex = Array(parts[2])
+        var c: [UInt8] = []
+        for i in 0..<48 {
+            guard let b = UInt8(String(hex[i * 2...i * 2 + 1]), radix: 16) else { return nil }
+            c.append(b)
+        }
+        self.init(h: h, v: v, c: c)
     }
 }
 

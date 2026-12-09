@@ -624,7 +624,7 @@ import Testing
         #expect(mems[0].title == "1 year ago")
         #expect(mems[0].cover.id == "b")
 
-        let slots = PhotoStacks.groupDay(items: Array(items.prefix(3)), enabled: true, idOf: \.id, factsOf: \.facts, isVideo: { _ in false })
+        let slots = PhotoStacks.groupDay(items: Array(items.prefix(3)), enabled: true, idOf: \.id, factsOf: \.facts, isVideo: { _ in false }, visuallySimilar: { _, _ in true })
         #expect(slots.count == 2)
         #expect(slots[0].items.count == 2)
         #expect(slots[0].top.id == "b")

@@ -179,6 +179,8 @@ final class PhotoShelf {
         var stacks: Bool
         var unstacked: Set<String>
         var topPicks: [String: String]
+        /// What photos taken moments apart look like, by version (`PhotoLooks`).
+        var looks: Int
         /// Where photos were taken, and whether the towns are read, for trips.
         var places: [String: KnownPhotoPlace]
         var towns: Bool
@@ -236,6 +238,17 @@ final class PhotoShelf {
             if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
             return 1
         } }, PhotoLayout.options(width))
+    }
+
+    /// The photos of these days taken moments apart, by the photo shown, with their space: those worth looking at.
+    static func bursts(_ content: Content, days: [Int]) -> [String: String] {
+        var wanted: [String: String] = [:]
+        for d in days where d < content.days.count {
+            for item in PhotoStacks.burstCandidates(content.days[d].items, factsOf: { content.facts[$0.id] }, isVideo: isVideo) {
+                wanted[Doc.displayPhotoId(item.id, facts: content.facts[item.id])] = item.card.vaultId
+            }
+        }
+        return wanted
     }
 
     private static func isVideo(_ item: Item) -> Bool { if case .video = item.media { true } else { false } }
@@ -303,6 +316,8 @@ final class PhotoShelf {
                 idOf: \.id, gazetteer: PlaceNames.shared.towns
             )
         }
+        let signatures = model.looks.signatures
+        func shown(_ m: Doc.Media) -> String { Doc.displayPhotoId(m.id, facts: facts[m.id]) }
         for d in out.days.indices {
             out.days[d].slots = PhotoStacks.groupDay(
                 items: out.days[d].items,
@@ -311,7 +326,8 @@ final class PhotoShelf {
                 factsOf: { facts[$0.id] },
                 isVideo: isVideo,
                 unstacked: key.unstacked,
-                topPicks: key.topPicks
+                topPicks: key.topPicks,
+                visuallySimilar: { a, b in PhotoStacks.looksAlike(shown(a.media), shown(b.media), signatures: signatures) }
             )
             for slot in out.days[d].slots {
                 out.railKeys.append(out.days[d].day)
@@ -342,6 +358,9 @@ struct PhotosPage: View {
     /// The stretch of the page near what's in view, in the scrolled content's points: only photos in it are drawn,
     /// as the web's, since thousands at once each load and decode their picture. It moves in steps of half a screen.
     @State private var near: ClosedRange<CGFloat> = 0...2000
+    /// The days drawn, by place, whose photos taken moments apart are looked at to see whether they're one shot retaken,
+    /// as the web's, since a library holds thousands.
+    @State private var nearDays: [Int] = []
     @State private var shelf = PhotoShelf()
     @State private var query = ""
     @State private var searching = false
@@ -376,7 +395,7 @@ struct PhotosPage: View {
             index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
             semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
-            places: model.photoPlaces, towns: PlaceNames.shared.ready != nil
+            looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil
         ), model: model)
         let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
@@ -429,7 +448,7 @@ struct PhotosPage: View {
                         }
                         Text(shown.count)
                             .font(.subheadline).foregroundStyle(Theme.muted)
-                        PhotoCanvas(days: shown.days, layout: shelf.layout, rail: rail, railIds: shown.railIds, near: near, head: dayHead) { slot in
+                        PhotoCanvas(days: shown.days, layout: shelf.layout, rail: rail, railIds: shown.railIds, near: near, nearDays: { nearDays = $0 }, head: dayHead) { slot in
                             tile(slot.top, facts: shown.facts[slot.top.id], stackSlot: slot.items.count > 1 ? slot : nil)
                         }
                     }
@@ -437,6 +456,10 @@ struct PhotosPage: View {
                     .coordinateSpace(.named(RailPlace.space))
                 }
                 .onScrollGeometryChange(for: ClosedRange<CGFloat>.self, of: PhotoCanvasRange.of) { _, range in near = range }
+                .task(id: LookFor(days: DisplayPrefs.shared.photoStacks ? nearDays : [], count: all.count)) {
+                    let wanted = PhotoShelf.bursts(shown, days: DisplayPrefs.shared.photoStacks ? nearDays : [])
+                    if !wanted.isEmpty { await model.looks.look(wanted, model: model) }
+                }
                 // Each photo by the day it was taken, as the web's.
                 .pageRail(keys: shown.railKeys, ids: shown.railIds,
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) photos")
@@ -742,6 +765,8 @@ struct PhotoCanvas<Head: View, Tile: View>: View {
     let rail: RailPlace
     let railIds: [String]
     let near: ClosedRange<CGFloat>
+    /// Told which days (by place in `days`) are drawn, as they change.
+    var nearDays: (([Int]) -> Void)? = nil
     @ViewBuilder let head: (PhotoShelf.Day) -> Head
     @ViewBuilder let tile: (PhotoStackSlot<PhotosPage.Item>) -> Tile
     /// Where it starts in the scrolled content.
@@ -767,6 +792,7 @@ struct PhotoCanvas<Head: View, Tile: View>: View {
                 }
             }
             .preference(key: HeightKey.self, value: laid.height)
+            .task(id: nearDays == nil ? [] : drawn(laid)) { nearDays?(drawn(laid)) }
             // Where each photo is, for the rail: laid out here, so known without drawing it.
             .onGeometryChange(for: [CGFloat].self) { g in
                 // Again when the photos are laid out anew, though the frame stays.
@@ -786,6 +812,22 @@ struct PhotoCanvas<Head: View, Tile: View>: View {
         }
         .modifier(FitHeight())
     }
+
+    /// The days near what's in view, by place.
+    private func drawn(_ laid: PhotoShelf.Laid) -> [Int] {
+        days.indices.filter { d in
+            guard d < laid.heads.count else { return false }
+            let place = laid.heads[d]
+            let foot = laid.tiles[d].reduce(place.y + place.h) { max($0, $1.y + $1.h) }
+            return top + foot >= near.lowerBound && top + place.y <= near.upperBound
+        }
+    }
+}
+
+/// Which days' photos to look at, and for how many photos, so the looking starts again as either changes.
+private struct LookFor: Equatable {
+    let days: [Int]
+    let count: Int
 }
 
 /// The stretch of a scrolled page whose photos are drawn: a screen and a half either side of what's in view, moving in

@@ -193,6 +193,8 @@ final class AppModel {
     }
     @ObservationIgnored private var visionVersion = 0
     @ObservationIgnored private var photoVisionVectors: [String: [Int8]] = [:]
+    /// What photos taken moments apart look like, for stacking a shot retaken.
+    let looks = PhotoLooks()
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
 
@@ -530,6 +532,7 @@ final class AppModel {
         photoVision = [:]
         photoVisionVectors = [:]
         placeRecords = [:]
+        looks.forget()
         forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
@@ -650,6 +653,7 @@ final class AppModel {
         photoVision = [:]
         photoVisionVectors = [:]
         placeRecords = [:]
+        looks.forget()
         forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true

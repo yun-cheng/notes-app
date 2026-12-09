@@ -711,7 +711,7 @@ function summary(scope: Scope, card: Card): string {
 const dueText = (todo: TodoCard) =>
   todo.due ? `${todo.due}${todo.dueTime ? ` ${todo.dueTime}` : ''}${todo.repeat ? `, repeats ${repeatWord(todo.repeat)}` : ''}` : '';
 
-const body = (scope: Scope, content: JSONNode) => toMarkdown(content, titleOf(scope)) || '(empty)';
+const body = (scope: Scope, content: JSONNode) => toMarkdown(content, titleOf(scope), { quoteTranscripts: true }) || '(empty)';
 
 interface CardCommentRow {
   id: string;

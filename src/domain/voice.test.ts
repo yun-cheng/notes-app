@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fileAttachments, plainText, previewLines } from './content';
 import { toMarkdown } from './markdown';
+import { toHTML } from './html';
 import type { JSONNode } from './types';
 import { cueAt, cutPoints, joinTranscripts, LEVEL_TARGET, levelGain, loudness, nextLevel, peaksOf, voiceExtension, voiceName, wavBytes, withTranscript } from './voice';
 
@@ -34,7 +35,8 @@ describe('voice messages', () => {
     expect(plainText(body)).toBe('Pick up the tickets.');
     expect(previewLines(body, undefined, true)).toEqual(['[Voice: Voice message.webm]', '“Pick up the tickets.”']);
     expect(previewLines(body)).toEqual([]);
-    expect(toMarkdown(body, (_id, label) => label)).toContain('[Voice message.webm](attachment:v1)\n\n> Pick up the tickets.');
+    expect(toMarkdown(body, (_id, label) => label)).toContain('[Voice message.webm](attachment:v1)\n\nPick up the tickets.');
+    expect(toHTML(body, (_id, label) => label)).toBe('<p>Pick up the tickets.</p>');
   });
 
   it('join their pieces’ words, moving each piece’s cues to where it starts', () => {

@@ -87,28 +87,28 @@ export function toPlainText(doc: JSONNode, title: TitleResolver): string {
   return plainBlocks(doc.content, title).trim();
 }
 
-function renderBlock(node: JSONNode, title: TitleResolver): string {
+function renderBlock(node: JSONNode, title: TitleResolver, quote: boolean): string {
   switch (node.type) {
     case 'paragraph':
       return renderInline(node.content, title).replace(/^(#{1,6}\s|>|[-+]\s|\d+\.\s)/, '\\$1');
     case 'heading':
       return `${'#'.repeat(Number(node.attrs?.level ?? 1))} ${renderInline(node.content, title)}`;
     case 'bulletList':
-      return (node.content ?? []).map((item) => `- ${indent(renderBlocks(item.content, title), '  ')}`).join('\n');
+      return (node.content ?? []).map((item) => `- ${indent(renderBlocks(item.content, title, quote), '  ')}`).join('\n');
     case 'taskList':
       // GitHub's checklist, which AI apps write and read too.
-      return (node.content ?? []).map((item) => `- [${item.attrs?.checked === true ? 'x' : ' '}] ${indent(renderBlocks(item.content, title), '  ')}`).join('\n');
+      return (node.content ?? []).map((item) => `- [${item.attrs?.checked === true ? 'x' : ' '}] ${indent(renderBlocks(item.content, title, quote), '  ')}`).join('\n');
     case 'orderedList': {
       const start = Number(node.attrs?.start ?? 1);
       return (node.content ?? [])
         .map((item, i) => {
           const marker = `${start + i}. `;
-          return marker + indent(renderBlocks(item.content, title), ' '.repeat(marker.length));
+          return marker + indent(renderBlocks(item.content, title, quote), ' '.repeat(marker.length));
         })
         .join('\n');
     }
     case 'blockquote':
-      return renderBlocks(node.content, title).split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n');
+      return renderBlocks(node.content, title, quote).split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n');
     case 'codeBlock': {
       const lang = typeof node.attrs?.language === 'string' ? node.attrs.language : '';
       return `\`\`\`${lang}\n${(node.content ?? []).map((t) => t.text ?? '').join('')}\n\`\`\``;
@@ -117,9 +117,10 @@ function renderBlock(node: JSONNode, title: TitleResolver): string {
       return `![${String(node.attrs?.alt || 'Photo').replace(/[[\]]/g, '')}](attachment:${String(node.attrs?.id ?? '')})`;
     case 'file': {
       const link = `[${String(node.attrs?.name || 'File').replace(/[[\]]/g, '')}](attachment:${String(node.attrs?.id ?? '')})`;
-      // A voice message's words follow it, quoted.
-      const words = typeof node.attrs?.transcript === 'string' ? node.attrs.transcript.trim() : '';
-      return words ? `${link}\n\n> ${words.replace(/\n+/g, ' ')}` : link;
+      // A voice message's words follow it as a paragraph of their own: what was said, not a quote (since 2026-12-09;
+      // before, quoted). Only for an AI app editing the entry are they quoted, to tell them from the entry's own text.
+      const words = typeof node.attrs?.transcript === 'string' ? node.attrs.transcript.trim().replace(/\n+/g, ' ') : '';
+      return words ? `${link}\n\n${quote ? '> ' : ''}${words}` : link;
     }
     case 'horizontalRule':
       return '---';
@@ -128,10 +129,11 @@ function renderBlock(node: JSONNode, title: TitleResolver): string {
   }
 }
 
-function renderBlocks(nodes: JSONNode[] | undefined, title: TitleResolver): string {
-  return (nodes ?? []).map((n) => renderBlock(n, title)).join('\n\n');
+function renderBlocks(nodes: JSONNode[] | undefined, title: TitleResolver, quote: boolean): string {
+  return (nodes ?? []).map((n) => renderBlock(n, title, quote)).join('\n\n');
 }
 
-export function toMarkdown(doc: JSONNode, title: TitleResolver): string {
-  return renderBlocks(doc.content, title).trim();
+/** An entry as Markdown. `quoteTranscripts` (for the MCP server) quotes a voice message's words, to tell them apart. */
+export function toMarkdown(doc: JSONNode, title: TitleResolver, { quoteTranscripts = false } = {}): string {
+  return renderBlocks(doc.content, title, quoteTranscripts).trim();
 }

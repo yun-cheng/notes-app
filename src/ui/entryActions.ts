@@ -2,7 +2,7 @@ import { planBatch } from '../domain/batch';
 import { linkTitle } from '../domain/cardIndex';
 import { count } from '../domain/plural';
 import { displayTitle } from '../domain/content';
-import { encodeEntries, entriesClipboard, ENTRIES_TYPE, toEntries } from '../domain/clipboard';
+import { encodeEntries, entriesClipboard, ENTRIES_TYPE, isPlainText, toEntries } from '../domain/clipboard';
 import type { Entry } from '../domain/entry';
 import type { EntryType } from '../domain/retype';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
@@ -90,9 +90,16 @@ export function useEntryActions() {
   const copy = (ids: string[], style: CopyStyle = clipboardPrefs().copy, anchor?: Element | null) => {
     const cards = ids.map((id) => latest().index.byId.get(id)).filter(copyable);
     if (!cards.length) return;
+    // What was copied, in what style: "Copied as rich text", or "Copied 3 entries as Markdown" for several.
+    const copiedAs = (s: CopyStyle) => `Copied ${cards.length > 1 ? `${entries(cards.length)} ` : ''}as ${COPY_WORDS[s]}`;
+    // Plain text copies as it is: no style to choose, so no chip (since 2026-12-09).
+    if (isPlainText(cards)) {
+      void write(cards, 'plain').then((ok) => toast(ok ? copiedAs('plain') : "Couldn't copy here. Select the text instead."));
+      return;
+    }
     void write(cards, style).then((ok) => {
       if (!ok) return toast("Couldn't copy here. Select the text instead.");
-      const title = `Copied ${entries(cards.length)} as ${COPY_WORDS[style]}`;
+      const title = copiedAs(style);
       const button = anchor?.isConnected ? anchor : null;
       const near = button ?? entryOnScreen(ids);
       const options = (Object.keys(COPY_STYLES) as CopyStyle[]).map((s) => ({ label: COPY_STYLES[s], current: s === style, run: () => copy(ids, s, button) }));

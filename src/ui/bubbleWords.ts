@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { plainParagraph } from '../domain/clipboard';
 import { wordsToDoc } from '../domain/content';
 import { toHTML } from '../domain/html';
 import { toMarkdown } from '../domain/markdown';
@@ -15,13 +16,20 @@ const asShown = (_id: string, label: string) => label;
  * take only text. None of the bubble's own look (its font, colors) goes with them.
  */
 export function styledWords(words: string, style: CopyStyle): { text: string; html?: string } {
-  if (style === 'plain') return { text: words };
+  if (style === 'plain' || plainWords(words)) return { text: words };
   const doc = wordsToDoc(words);
   return style === 'markdown' ? { text: toMarkdown(doc, asShown) } : { text: words, html: toHTML(doc, asShown) };
 }
 
-/** The chip for words copied from a bubble, just under `anchor`; another style copies them again that way. */
+/** Words with no list or link in them, which every style copies alike: no style to choose (since 2026-12-09). */
+const plainWords = (words: string) => (wordsToDoc(words).content ?? []).every(plainParagraph);
+
+/**
+ * The chip for words copied from a bubble, just under `anchor`; another style copies them again that way. Plain
+ * words, the same in every style, get none.
+ */
 export function offerWordStyles(words: string, now: CopyStyle, anchor: ChipAnchor) {
+  if (plainWords(words)) return;
   showChoiceNear(
     anchor,
     {

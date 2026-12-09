@@ -65,8 +65,9 @@ function block(node: JSONNode, title: TitleResolver): string {
     case 'horizontalRule':
       return '<hr>';
     case 'file':
-      // A voice message copies as its words, quoted.
-      return typeof node.attrs?.transcript === 'string' && node.attrs.transcript ? `<blockquote>${escapeHTML(node.attrs.transcript)}</blockquote>` : '';
+      // A voice message copies as its words, as a paragraph of their own: they're what was said, not a quote (since
+      // 2026-12-09; before, in a block quote).
+      return typeof node.attrs?.transcript === 'string' && node.attrs.transcript ? `<p>${escapeHTML(node.attrs.transcript)}</p>` : '';
     case 'photo':
       return '';
     default:

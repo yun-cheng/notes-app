@@ -107,6 +107,25 @@ export function entriesClipboard(cards: Copyable[], tagName: TagName, linkTitle:
   return { text, html };
 }
 
+/** A paragraph of words alone, with no formatting, links or entries named in it. */
+export const plainParagraph = (node: JSONNode) =>
+  node.type === 'paragraph' && (node.content ?? []).every((n) => n.type === 'hardBreak' || (n.type === 'text' && !n.marks?.length));
+
+/**
+ * Whether entries are plain text: notes of words alone, with no title, formatting, lists, links or more pages, and
+ * maybe a photo, file or voice message (which copies as its words). Every style would copy them alike, so they copy
+ * as plain text with no style to choose (since 2026-12-09). Tags don't count: no style but Markdown takes them.
+ */
+export function isPlainText(cards: Copyable[]): boolean {
+  return cards.every(
+    (card) =>
+      card.type === 'note' &&
+      !card.title.trim() &&
+      !cardPages(card).length &&
+      (card.content.content ?? []).every((b) => plainParagraph(b) || b.type === 'photo' || b.type === 'file'),
+  );
+}
+
 export function encodeEntries(entries: Entry[]): string {
   return JSON.stringify({ app: 'notes', version: 1, entries });
 }

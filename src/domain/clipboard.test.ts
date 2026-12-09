@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { decodeEntries, encodeEntries, entriesClipboard, entriesText, entryText, toEntries } from './clipboard';
+import { decodeEntries, encodeEntries, entriesClipboard, entriesText, entryText, isPlainText, toEntries } from './clipboard';
 import { parseEntries } from './entry';
 import { doc, link, note, p, text, todo } from './testFixtures';
+import type { JSONNode } from './types';
 
 const names: Record<string, string> = { w: 'work', h: 'home' };
 const tagName = (id: string) => names[id];
@@ -126,5 +127,24 @@ describe('a card with more than one page', () => {
   it('pastes a back copied before there were pages as its one page', () => {
     const raw = JSON.stringify({ app: 'notes', version: 1, entries: [{ kind: 'note', title: '', content: doc(p(text('Q'))), back: doc(p(text('A'))), tags: [], due: null }] });
     expect(decodeEntries(raw)![0].pages).toEqual([doc(p(text('A')))]);
+  });
+});
+
+describe('plain text', () => {
+  const words = (...content: JSONNode[]) => note('n', '', { content: doc(...content) });
+  const voice = { type: 'file', attrs: { id: 'v1', name: 'Voice.webm', mime: 'audio/webm', transcript: 'Pick up the tickets.' } };
+
+  it('is words alone, or a photo, file or voice message, with nothing to choose a style for', () => {
+    expect(isPlainText([words(p(text('Call the bank')), p(text('Then the school')))])).toBe(true);
+    expect(isPlainText([words(voice)])).toBe(true);
+    expect(isPlainText([note('n', '', { content: doc(p(text('Milk'))), tags: ['t'] })])).toBe(true);
+  });
+
+  it('isn’t once there’s a title, formatting, a list, a link or a todo', () => {
+    expect(isPlainText([note('n', 'Groceries', { content: doc(p(text('Milk'))) })])).toBe(false);
+    expect(isPlainText([words({ type: 'paragraph', content: [text('Milk', [{ type: 'bold' }])] })])).toBe(false);
+    expect(isPlainText([words({ type: 'bulletList', content: [{ type: 'listItem', content: [p(text('Milk'))] }] })])).toBe(false);
+    expect(isPlainText([words({ type: 'paragraph', content: [link('x', 'Trip')] })])).toBe(false);
+    expect(isPlainText([todo('Call the bank', null)])).toBe(false);
   });
 });

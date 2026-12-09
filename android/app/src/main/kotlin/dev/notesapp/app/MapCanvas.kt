@@ -60,14 +60,14 @@ import kotlin.math.min
 
 /** The looks a map can have, as the web's (`mapStyles.ts`): OpenFreeMap's, drawn from OpenStreetMap, with no key. */
 enum class MapLook(val key: String, val label: String, private val style: String, val land: Color, val water: Color) {
-    Auto("auto", "Match app", "", Color.Unspecified, Color.Unspecified),
+    Auto("auto", "Auto (light or dark)", "", Color.Unspecified, Color.Unspecified),
     Bright("bright", "Bright", "bright", Color(0xFFF8F4F0), Color(0xFF9CC6DF)),
     Classic("liberty", "Classic", "liberty", Color(0xFFEDE9DF), Color(0xFF8DB4F5)),
     Minimal("positron", "Minimal", "positron", Color(0xFFEEF0EC), Color(0xFFBCC3C6)),
     NightBlue("fiord", "Night blue", "fiord", Color(0xFF4C5A7A), Color(0xFF2F3A54)),
     Midnight("dark", "Midnight", "dark", Color(0xFF1E2022), Color(0xFF0D0E10));
 
-    /** The look itself: Match app is Bright in light and Night blue in dark. */
+    /** The look itself: Auto is Bright in light and Night blue in dark. */
     fun shown(dark: Boolean) = if (this != Auto) this else if (dark) NightBlue else Bright
     val url get() = "https://tiles.openfreemap.org/styles/$style"
 

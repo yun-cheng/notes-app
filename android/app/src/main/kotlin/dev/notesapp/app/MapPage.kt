@@ -30,7 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MyLocation
@@ -390,21 +390,18 @@ private fun BoxScope.MapNote(text: String, at: Alignment) = Text(
 private fun BoxScope.MapTools(any: Boolean, onHere: (PhotoPlace) -> Unit) {
     val here by rememberUpdatedState(onHere)
     val locator = rememberLocationRequester(named = false) { here(it.place) }
+    // Icons alone, as the web's, the size of Current location, filled while what they show is on.
     @Composable
-    fun tool(on: Boolean, label: String, onClick: () -> Unit, content: @Composable () -> Unit) = Row(
-        Modifier.shadow(3.dp, CircleShape).clip(CircleShape).background(if (on) Theme.accent else Theme.surface).border(1.dp, if (on) Theme.accent else Theme.line, CircleShape)
-            .clickable(onClickLabel = label, onClick = onClick).height(34.dp).padding(horizontal = 11.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) { content() }
+    fun tool(on: Boolean, label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) = Box(
+        Modifier.shadow(3.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(if (on) Theme.accent else Theme.surface)
+            .border(1.dp, if (on) Theme.accent else Theme.line, RoundedCornerShape(10.dp)).clickable(onClickLabel = label, onClick = onClick).size(38.dp),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, Modifier.size(19.dp), tint = if (on) Theme.onAccent else Theme.text) }
     Row(Modifier.align(Alignment.BottomStart).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         var open by remember { mutableStateOf(false) }
         val look = MapLook.of(Settings.mapLook)
         Box {
-            tool(false, "Choose map theme", { open = true }) {
-                MapSwatch(look)
-                Text(look.label, fontSize = 13.sp, color = Theme.text, maxLines = 1)
-                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(15.dp), tint = Theme.text)
-            }
+            tool(false, "Map theme: ${look.label}", Icons.Outlined.Layers) { open = true }
             DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
                 for (l in MapLook.entries) DropdownMenuItem(
                     text = { Text(l.label, fontWeight = if (l == look) FontWeight.SemiBold else FontWeight.Normal, color = if (l == look) Theme.accent else Theme.text) },
@@ -412,11 +409,7 @@ private fun BoxScope.MapTools(any: Boolean, onHere: (PhotoPlace) -> Unit) {
                 )
             }
         }
-        if (any) tool(Settings.mapPins, if (Settings.mapPins) "Hide pins" else "Show pins", { Settings.mapPinsAs(!Settings.mapPins) }) {
-            val color = if (Settings.mapPins) Theme.onAccent else Theme.text
-            Icon(Icons.Outlined.PushPin, null, Modifier.size(15.dp), tint = color)
-            Text("Pins", fontSize = 13.sp, color = color)
-        }
+        if (any) tool(Settings.mapPins, if (Settings.mapPins) "Hide pins" else "Show pins", Icons.Outlined.PushPin) { Settings.mapPinsAs(!Settings.mapPins) }
     }
     Box(
         Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 34.dp).shadow(3.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Theme.surface)

@@ -389,7 +389,7 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     }
                 }
             }
-            FormSection("Map", "How maps look on this device: the Map, and where you pick a place. Places are named on this device, from GeoNames.") {
+            FormSection("Map", "How maps look on this device: the Map, and where you pick a place. Auto is Bright while the app is light and Night blue while it’s dark. You can also change it on the Map. Places are named on this device, from GeoNames.") {
                 ChoiceRow("Map style", MapLook.of(Settings.mapLook).label) { close ->
                     for (l in MapLook.entries) MenuCheck(l.label, Settings.mapLook == l.key) { Settings.mapLookAs(l.key); close() }
                 }

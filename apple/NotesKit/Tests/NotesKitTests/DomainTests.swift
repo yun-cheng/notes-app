@@ -584,6 +584,13 @@ import Testing
         #expect(PhotoInfo.formatTakenFields(date: "2024-05-03", time: "14:22", zone: "+09:00") == "2024-05-03T14:22:00+09:00")
 
         #expect(MediaEntry.isPureMedia(card))
+        // One from before entries said what they were is one too when it's an attachment alone, without a word.
+        let older = { (words: Bool) in Card(id: "c2", vaultId: "v1", updatedAt: 1, deleted: false, seq: 1, payload: [
+            "type": "note", "title": "", "tags": ["home"],
+            "content": ["type": "doc", "content": [photoNode, words ? ["type": "paragraph", "content": [["type": "text", "text": "The view"]]] : ["type": "paragraph"]]],
+        ]) }
+        #expect(MediaEntry.mediaKind(of: older(false)) == "photo")
+        #expect(MediaEntry.mediaKind(of: older(true)) == nil)
         #expect(MediaEntry.photoCaption(in: card, mediaId: "p1") == "Tokyo sunset")
         if let updatedDoc = MediaEntry.withMediaCaption(card, caption: "Shibuya dusk") {
             card.content = updatedDoc

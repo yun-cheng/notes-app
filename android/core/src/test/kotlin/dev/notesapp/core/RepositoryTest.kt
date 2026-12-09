@@ -606,6 +606,13 @@ class AttachmentSweepTest {
         assertEquals("2024-05-03T14:22:00+09:00", PhotoInfo.formatTakenFields("2024-05-03", "14:22", "+09:00"))
 
         assertTrue(MediaEntry.isPureMedia(card))
+        // One from before entries said what they were is one too when it's an attachment alone, without a word.
+        val older = { words: Boolean -> Card("c2", "v1", 1, false, 1, jobj(
+            "type" to j("note"), "title" to j(""), "tags" to jarr(listOf(j("home"))),
+            "content" to jobj("type" to j("doc"), "content" to jarr(listOf(photoNode) + if (words) listOf(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("The view")))))) else listOf(jobj("type" to j("paragraph"))))),
+        )) }
+        assertEquals("photo", MediaEntry.mediaKind(older(false)))
+        assertEquals(null, MediaEntry.mediaKind(older(true)))
         assertEquals("Tokyo sunset", MediaEntry.photoCaptionIn(card, "p1"))
         card = card.withContent(MediaEntry.withMediaCaption(card, "Shibuya dusk")!!)
         assertEquals("Shibuya dusk", MediaEntry.photoCaptionIn(card, "p1"))

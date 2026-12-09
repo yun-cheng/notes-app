@@ -83,9 +83,13 @@ describe('pure media entries', () => {
     expect(mediaCaption(captioned)).toBe('Harbour lights');
     expect(pureMediaPayload(pCard)?.kind).toBe('photo');
 
-    // A regular note without `media` is not a pure media entry.
-    const plain = note('c5', '', { content: doc(photo('p3')) });
-    expect(mediaKindOf(plain)).toBeNull();
+    // One from before entries said what they were is one too when it's an attachment alone, without a word…
+    const older = note('c5', '', { content: doc(voice('a2'), p()), tags: ['home'] });
+    expect(mediaKindOf(older)).toBe('audio');
+    expect(displayTitle(older)).toBe('Voice message');
+    expect(mediaKindOf(note('c6', '', { content: doc(photo('p3')) }))).toBe('photo');
+    // …but with words, as it was written, it stays a note.
+    expect(mediaKindOf(note('c7', '', { content: doc(photo('p4'), p(text('The view'))) }))).toBeNull();
 
     // A pure media entry given a title or extra page degrades cleanly to a regular note.
     const promoted = { ...pCard, title: 'Now a full note' };

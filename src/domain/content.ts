@@ -1,4 +1,5 @@
 import { normalizePhotoEdit, type PhotoEdit } from './photoEdit';
+import { mediaKindOf } from './mediaEntry';
 import { EMPTY_DOC, type Card, type JSONNode } from './types';
 
 export function walk(node: JSONNode, visit: (n: JSONNode) => void): void {
@@ -39,12 +40,13 @@ export function displayTitle(card: Card): string {
   const title = card.title.trim() || firstLine(card.content);
   if (title) return title;
   if (card.type === 'note' && Array.isArray(card.stack)) return 'Stack';
-  if (card.type === 'note' && card.media) {
-    if (card.media === 'photo') return 'Photo';
-    if (card.media === 'audio') return 'Voice message';
+  const media = card.type === 'note' ? card.media || mediaKindOf(card) : null;
+  if (media) {
+    if (media === 'photo') return 'Photo';
+    if (media === 'audio') return 'Voice message';
     const file = fileAttachments(card.content)[0];
     if (file?.name && file.name !== 'Untitled') return file.name;
-    return card.media === 'video' ? 'Video' : 'File';
+    return media === 'video' ? 'Video' : 'File';
   }
   return 'Untitled';
 }

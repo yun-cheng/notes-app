@@ -362,8 +362,13 @@ object MediaEntry {
     }
 
     fun mediaKind(card: Card): String? {
-        if (card.type != CardType.note || card.media !in VALID_KINDS || card.stack != null || card.template) return null
-        return detectPureMediaKind(card.content, card.title, card.morePages)
+        if (card.type != CardType.note || card.stack != null || card.template) return null
+        val kind = detectPureMediaKind(card.content, card.title, card.morePages)
+        if (card.media in VALID_KINDS) return kind
+        // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's
+        // an attachment alone, without a word: otherwise it shows as an empty bubble over its attachment.
+        val alone = (card.content["content"].arr ?: emptyList()).all { nodeMediaKind(it) != null || paragraphText(it).isEmpty() }
+        return if (alone) kind else null
     }
 
     fun isPureMedia(card: Card): Boolean = mediaKind(card) != null

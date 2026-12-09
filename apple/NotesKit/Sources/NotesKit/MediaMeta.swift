@@ -432,8 +432,13 @@ public enum MediaEntry {
     }
 
     public static func mediaKind(of card: Card) -> String? {
-        guard card.type == .note, let m = card.media, validKinds.contains(m), card.stack == nil, !card.template else { return nil }
-        return detectPureMediaKind(card.content, title: card.title, pages: card.morePages)
+        guard card.type == .note, card.stack == nil, !card.template else { return nil }
+        let kind = detectPureMediaKind(card.content, title: card.title, pages: card.morePages)
+        if let m = card.media, validKinds.contains(m) { return kind }
+        // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's
+        // an attachment alone, without a word: otherwise it shows as an empty bubble over its attachment.
+        let alone = (card.content["content"]?.arrayValue ?? []).allSatisfy { nodeMediaKind($0) != nil || paragraphText($0).isEmpty }
+        return alone ? kind : nil
     }
 
     public static func isPureMedia(_ card: Card) -> Bool { mediaKind(of: card) != nil }

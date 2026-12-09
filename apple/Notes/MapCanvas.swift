@@ -140,6 +140,8 @@ struct MapCanvas {
     let you: PhotoPlace?
     let highlight: MapHighlight?
     let pins: Bool
+    /// How much of its foot the list under it is slid over (`MapGrip`): what's in view is what shows.
+    var covered: CGFloat = 0
     let onView: (MapBounds) -> Void
     /// A pin pressed, or a cluster whose points are all at one spot.
     let onOpen: (MapCluster) -> Void
@@ -205,11 +207,12 @@ struct MapCanvas {
 
         func update() {
             guard opened, let map else { return }
+            keepCredits(map)
             if look != parent.look { look = parent.look; parent.look.apply(to: map, places: false) }
             let changed = shownVersion != parent.version
             if changed {
                 if let heat { map.removeOverlay(heat) }
-                heat = parent.clusters.points.isEmpty ? nil : HeatOverlay(parent.clusters.points.map(\.place), view: map.visibleMapRect)
+                heat = parent.clusters.points.isEmpty ? nil : HeatOverlay(parent.clusters.points.map(\.place), view: shownRect(map))
                 if let heat { map.addOverlay(heat, level: .aboveRoads) }
             }
             if changed || shownPins != parent.pins {
@@ -250,10 +253,26 @@ struct MapCanvas {
         private func report() {
             guard opened, let map else { return }
             MapCanvas.left[parent.keep] = map.visibleMapRect
-            let r = map.region
+            let r = map.region, shown = shownRect(map)
             parent.onView(MapBounds(
-                west: r.center.longitude - r.span.longitudeDelta / 2, south: r.center.latitude - r.span.latitudeDelta / 2,
+                west: r.center.longitude - r.span.longitudeDelta / 2, south: MKMapPoint(x: shown.midX, y: shown.maxY).coordinate.latitude,
                 east: r.center.longitude + r.span.longitudeDelta / 2, north: r.center.latitude + r.span.latitudeDelta / 2))
+        }
+
+        /// What shows of the map, above the list slid over it.
+        private func shownRect(_ map: MKMapView) -> MKMapRect {
+            let v = map.visibleMapRect, h = Double(map.bounds.height)
+            guard h > 0, parent.covered > 0 else { return v }
+            return MKMapRect(x: v.minX, y: v.minY, width: v.width, height: v.height * max(0.05, 1 - Double(parent.covered) / h))
+        }
+
+        /// Apple's name and its Legal link stay along the foot of what shows.
+        private func keepCredits(_ map: MKMapView) {
+            #if os(macOS)
+            if map.additionalSafeAreaInsets.bottom != parent.covered { map.additionalSafeAreaInsets.bottom = parent.covered }
+            #else
+            if map.layoutMargins.bottom != parent.covered { map.layoutMargins.bottom = parent.covered }
+            #endif
         }
 
         /// The pins for the stretch in view and a screen around it; those still there stay as they are.
@@ -299,7 +318,7 @@ struct MapCanvas {
             reheat = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(120))
                 guard !Task.isCancelled, let self, let map = self.map, let heat = self.heat else { return }
-                if heat.show(map.visibleMapRect) { (map.renderer(for: heat) as? HeatRenderer)?.setNeedsDisplay() }
+                if heat.show(self.shownRect(map)) { (map.renderer(for: heat) as? HeatRenderer)?.setNeedsDisplay() }
             }
         }
         func mapViewDidFailLoadingMap(_ mapView: MKMapView, withError error: Error) { Task { self.parent.onProblem(true) } }

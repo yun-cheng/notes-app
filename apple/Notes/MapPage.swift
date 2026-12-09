@@ -206,6 +206,9 @@ struct MapPage: View {
     @State private var position = ScrollPosition()
     @State private var near: ClosedRange<CGFloat> = 0...2000
     @State private var datesFrom: String?
+    /// Where the list was slid to over the map (`MapGrip`), kept while the page is: back from an entry it's as it was.
+    @State private var stop = MapStop.half
+    @State private var sliding: CGFloat?
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) { _filter = State(initialValue: initialFilter) }
 
@@ -233,9 +236,13 @@ struct MapPage: View {
             })
             if searching { PageSearchField(query: $query, placeholder: "Search the map", close: { searching = false; query = "" }).padding(.top, 8) }
             GeometryReader { geo in
+                let wide = geo.size.width >= 600
+                // As tall as the map is: the list slides over all but a strip of it, the map staying where it is.
+                let tall = wide ? min(430, max(240, geo.size.height * 0.48)) : min(340, max(220, geo.size.height * 0.46))
+                let showing = sliding ?? (stop == .half ? tall : MapStop.stripHeight)
                 VStack(spacing: 0) {
-                    stage(points, q, wide: geo.size.width >= 600)
-                        .frame(height: geo.size.width >= 600 ? min(430, max(240, geo.size.height * 0.48)) : min(340, max(220, geo.size.height * 0.46)))
+                    stage(points, q, wide: wide, tall: tall, showing: showing)
+                    MapGrip(stop: $stop, sliding: $sliding, tall: tall)
                     below(shown, found, any: !points.isEmpty)
                 }
             }
@@ -259,7 +266,7 @@ struct MapPage: View {
             model.mapFocus = nil
             focus = next
             pickedPlace = nil
-            go = MapGo(to: .place(next.place, zoom: MapFocus.zoom))
+            send(.place(next.place, zoom: MapFocus.zoom))
         }
         .task {
             for await path in NWPathMonitor() { offline = path.status == .unsatisfied }
@@ -295,13 +302,19 @@ struct MapPage: View {
     private func goTo(_ town: Town) {
         pickedPlace = town
         focus = nil
-        go = MapGo(to: .place(town.place, zoom: 11))
+        send(.place(town.place, zoom: 11))
     }
 
     private func showAll() {
         pickedPlace = nil
         focus = nil
-        go = MapGo(to: .fit)
+        send(.fit)
+    }
+
+    /// Moves the map somewhere, showing more of it if the list was slid over all but a strip.
+    private func send(_ to: MapGo.To) {
+        if stop == .strip { withAnimation(.easeOut(duration: 0.22)) { stop = .half } }
+        go = MapGo(to: to)
     }
 
     private func locate() {
@@ -312,7 +325,7 @@ struct MapPage: View {
                 pickedPlace = nil
                 focus = nil
                 you = here
-                go = MapGo(to: .place(here, zoom: 13))
+                send(.place(here, zoom: 13))
             } catch {
                 model.say(error.localizedDescription)
             }
@@ -336,10 +349,11 @@ struct MapPage: View {
         return MapHighlight(id: "focus", place: focus.place)
     }
 
-    private func stage(_ points: [MapPoint], _ q: String, wide: Bool) -> some View {
+    /// The map, `tall`, with as much of it showing as the list leaves (`showing`): its buttons are along what shows.
+    private func stage(_ points: [MapPoint], _ q: String, wide: Bool, tall: CGFloat, showing: CGFloat) -> some View {
         MapCanvas(
             clusters: shelf.clusters, version: shelf.version, look: DisplayPrefs.shared.mapLook, keep: keep,
-            start: focus.map { ($0.place, MapFocus.zoom) }, go: go, you: you, highlight: highlight, pins: pins,
+            start: focus.map { ($0.place, MapFocus.zoom) }, go: go, you: you, highlight: highlight, pins: pins, covered: max(0, tall - showing),
             onView: { bounds in
                 view = bounds
                 if let town = pickedPlace, !bounds.contains(town.place) { pickedPlace = nil }
@@ -347,6 +361,9 @@ struct MapPage: View {
             onOpen: open, onProblem: { unloaded = $0 }
         )
         .id(keep)
+        .frame(height: tall)
+        .frame(height: showing, alignment: .top)
+        .clipped()
         .overlay(alignment: .bottomLeading) {
             HStack(spacing: 6) {
                 MapLookMenu()
@@ -363,15 +380,8 @@ struct MapPage: View {
             .padding(.bottom, 16)
         }
         .overlay(alignment: .bottomTrailing) {
-            Button(action: locate) {
-                Group { if locating { ProgressView().controlSize(.small) } else { Image(systemName: "location") } }.mapButton()
-            }
-            .buttonStyle(.plain)
-            .disabled(locating)
-            .help("Move to current location")
-            .accessibilityLabel(locating ? "Finding current location" : "Move to current location")
-            .padding(10)
-            .padding(.bottom, 16)
+            // Not with a strip of the map: it'd be over what's to see.
+            if showing > MapStop.stripHeight + 40 { locateButton }
         }
         #if os(macOS)
         .overlay(alignment: .topTrailing) {
@@ -392,7 +402,19 @@ struct MapPage: View {
         .clipShape(RoundedRectangle(cornerRadius: wide ? 14 : 0))
         .overlay { if wide { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line) } }
         .overlay(alignment: .bottom) { if !wide { Theme.line.frame(height: 1) } }
-        .padding(wide ? EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16) : EdgeInsets())
+        .padding(wide ? EdgeInsets(top: 12, leading: 16, bottom: 0, trailing: 16) : EdgeInsets())
+    }
+
+    private var locateButton: some View {
+        Button(action: locate) {
+            Group { if locating { ProgressView().controlSize(.small) } else { Image(systemName: "location") } }.mapButton()
+        }
+        .buttonStyle(.plain)
+        .disabled(locating)
+        .help("Move to current location")
+        .accessibilityLabel(locating ? "Finding current location" : "Move to current location")
+        .padding(10)
+        .padding(.bottom, 16)
     }
 
     private func emptyText(_ q: String) -> String {
@@ -411,7 +433,7 @@ struct MapPage: View {
         if let photo = cluster.points.first(where: { $0.kind == .photo }) {
             openPhoto(photo.id, among: cluster.count == 1 ? shelf.shown.points : cluster.points)
         } else {
-            go = MapGo(to: .place(cluster.place, zoom: 18.5))
+            send(.place(cluster.place, zoom: 18.5))
         }
     }
 
@@ -559,3 +581,68 @@ extension View {
             .allowsHitTesting(false)
     }
 }
+
+/// Where the list stops when slid over the map: over all but a strip of it, or halfway, as the web's (`MapGrip`).
+enum MapStop {
+    case strip, half
+    /// How much of the map the strip leaves.
+    static let stripHeight: CGFloat = 124
+}
+
+/// The grip between the Map and the list under it, as the web's (since 2026-12-09): dragged up, the list slides over the
+/// map, as a photo library's sheet does, and the map stays where it is. Let go, it settles at the nearer of its two
+/// stops, flicked, at the one it was going to; pressed, it goes to the other.
+private struct MapGrip: View {
+    @Binding var stop: MapStop
+    /// How much of the map shows while it's dragged.
+    @Binding var sliding: CGFloat?
+    let tall: CGFloat
+    @State private var from: CGFloat?
+    @State private var over = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        let label = stop == .half ? "Enlarge the list" : "Show more of the map"
+        Capsule()
+            .fill(sliding != nil || over ? Theme.accent : Theme.muted.opacity(0.45))
+            .frame(width: 40, height: 4)
+            .frame(maxWidth: .infinity)
+            #if os(iOS)
+            .frame(height: 28)
+            #else
+            .frame(height: 20)
+            .onHover { over = $0 }
+            .pointerStyle(sliding != nil ? .grabActive : .grabIdle)
+            #endif
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let start = from ?? (stop == .half ? tall : MapStop.stripHeight)
+                        from = start
+                        sliding = min(tall, max(MapStop.stripHeight, start + drag.translation.height))
+                    }
+                    .onEnded { drag in
+                        let start = from ?? (stop == .half ? tall : MapStop.stripHeight)
+                        from = nil
+                        // Where a flick was going, not only where it was let go.
+                        let to = start + drag.predictedEndTranslation.height
+                        settle(abs(to - tall) < abs(to - MapStop.stripHeight) ? .half : .strip)
+                    }
+            )
+            .onTapGesture { settle(stop == .half ? .strip : .half) }
+            .help(label)
+            .accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { settle(stop == .half ? .strip : .half) }
+    }
+
+    private func settle(_ to: MapStop) {
+        withAnimation(still ? nil : .easeOut(duration: 0.22)) {
+            sliding = nil
+            stop = to
+        }
+    }
+}
+

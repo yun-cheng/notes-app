@@ -174,6 +174,7 @@ struct MapCanvas {
         private var shownPins: Bool?
         private var went: UUID?
         private var heat: HeatOverlay?
+        private var reheat: Task<Void, Never>?
         private var pins: [String: PinAnnotation] = [:]
         private var you: SpotAnnotation?
         private var spots: [SpotAnnotation] = []
@@ -206,10 +207,12 @@ struct MapCanvas {
             guard opened, let map else { return }
             if look != parent.look { look = parent.look; parent.look.apply(to: map, places: false) }
             let changed = shownVersion != parent.version
-            if changed || shownPins != parent.pins {
+            if changed {
                 if let heat { map.removeOverlay(heat) }
-                heat = parent.clusters.points.isEmpty ? nil : HeatOverlay(parent.clusters.points.map(\.place), pins: parent.pins)
+                heat = parent.clusters.points.isEmpty ? nil : HeatOverlay(parent.clusters.points.map(\.place), view: map.visibleMapRect)
                 if let heat { map.addOverlay(heat, level: .aboveRoads) }
+            }
+            if changed || shownPins != parent.pins {
                 shownVersion = parent.version
                 shownPins = parent.pins
                 covered = nil
@@ -292,6 +295,12 @@ struct MapCanvas {
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             // After the view's own update, as it may be one that moved the map.
             Task { self.report() }
+            reheat?.cancel()
+            reheat = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, let self, let map = self.map, let heat = self.heat else { return }
+                if heat.show(map.visibleMapRect) { (map.renderer(for: heat) as? HeatRenderer)?.setNeedsDisplay() }
+            }
         }
         func mapViewDidFailLoadingMap(_ mapView: MKMapView, withError error: Error) { Task { self.parent.onProblem(true) } }
         func mapViewDidFinishLoadingMap(_ mapView: MKMapView) { Task { self.parent.onProblem(false) } }
@@ -548,35 +557,102 @@ private struct SpotFace: View {
 
 // MARK: - Heat map
 
-/// Where most was written, as a glow: the web's heat map (MapLibre's), worked out the same way.
+/// Where most was written, as a glow: the web's heat map (MapLibre's), worked out the same way. Its red is the busiest
+/// place in view, as the web's (`Heat.peak`): worked out once the map's settled, and drawn again if it's changed, so
+/// every tile is drawn to the same scale.
 final class HeatOverlay: NSObject, MKOverlay, @unchecked Sendable {
     let coordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
     let boundingMapRect = MKMapRect.world
-    let points: [MKMapPoint]
-    let pins: Bool
+    private let points: [MKMapPoint]
+    /// The tiles are drawn on several threads at once.
+    private let lock = NSLock()
+    private var view: MKMapRect
+    /// By the scale they're drawn at: the spots, and the busiest in view.
+    private var spots: [Double: [HeatSpot]] = [:]
+    private var peaks: [Double: Double] = [:]
+    /// What the tiles drawn since the map last settled were drawn to, by scale.
+    private var drawn: [Double: Double] = [:]
 
-    init(_ places: [PhotoPlace], pins: Bool) {
+    init(_ places: [PhotoPlace], view: MKMapRect) {
         points = places.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)) }
-        self.pins = pins
+        self.view = view
+    }
+
+    /// The map's zoom (as MapLibre counts it) for a scale, in points on screen to the map's own.
+    static func zoom(_ scale: Double) -> Double { log2(scale * MKMapSize.world.width / 512) }
+    static func radius(_ scale: Double) -> Double { HeatRenderer.between(zoom(scale), [(0, 12), (5, 20), (11, 34), (16, 44)]) }
+
+    /// The points as the web's heat map has them: grouped 8 points apart, each group counting for the root of how
+    /// many it has, so a thousand at one place are a hot spot without making the rest of the map pale. In points.
+    func spots(at scale: Double) -> [HeatSpot] {
+        lock.lock(); defer { lock.unlock() }
+        return spotsLocked(scale)
+    }
+
+    private func spotsLocked(_ scale: Double) -> [HeatSpot] {
+        if let had = spots[scale] { return had }
+        struct Cell: Hashable { let x: Int; let y: Int }
+        var cells: [Cell: (x: Double, y: Double, n: Double)] = [:]
+        for p in points {
+            let x = p.x * scale, y = p.y * scale
+            let cell = Cell(x: Int((x / 8).rounded(.down)), y: Int((y / 8).rounded(.down)))
+            let was = cells[cell] ?? (0, 0, 0)
+            cells[cell] = (was.x + x, was.y + y, was.n + 1)
+        }
+        let made = cells.values.map { HeatSpot(x: $0.x / $0.n, y: $0.y / $0.n, weight: $0.n.squareRoot()) }
+        if spots.count > 6 { spots = [:]; peaks = [:] }
+        spots[scale] = made
+        return made
+    }
+
+    /// How strong the glow is drawn at a scale: the busiest place in view is red.
+    func intensity(at scale: Double) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        let peak = peakLocked(scale, view)
+        drawn[scale] = peak
+        return peak > 0 ? 1 / peak : 1
+    }
+
+    private func peakLocked(_ scale: Double, _ view: MKMapRect) -> Double {
+        if MKMapRectEqualToRect(view, self.view), let had = peaks[scale] { return had }
+        let shown = MKMapRect(x: view.minX * scale, y: view.minY * scale, width: view.width * scale, height: view.height * scale)
+        let peak = Heat.peak(spotsLocked(scale), radius: Self.radius(scale)) { shown.contains(MKMapPoint(x: $0.x, y: $0.y)) }
+        if MKMapRectEqualToRect(view, self.view) { peaks[scale] = peak }
+        return peak
+    }
+
+    /// What's in view once the map's settled. Whether any tile drawn since it last settled was drawn to a scale more
+    /// than a little off what it now is (some are drawn on the way, at other zooms), so they're all drawn again.
+    func show(_ next: MKMapRect) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if !MKMapRectEqualToRect(next, view) { view = next; peaks = [:] }
+        let off = drawn.contains { scale, was in
+            let now = peakLocked(scale, view)
+            return abs(now - was) > max(was, now) * 0.02
+        }
+        drawn = [:]
+        return off
     }
 }
 
 final class HeatRenderer: MKOverlayRenderer {
     /// A value between the stops given for each zoom.
-    private static func between(_ z: Double, _ stops: [(Double, Double)]) -> Double {
+    static func between(_ z: Double, _ stops: [(Double, Double)]) -> Double {
         guard let after = stops.firstIndex(where: { z < $0.0 }) else { return stops[stops.count - 1].1 }
         guard after > 0 else { return stops[0].1 }
         let (a, b) = (stops[after - 1], stops[after])
         return a.1 + (b.1 - a.1) * (z - a.0) / (b.0 - a.0)
     }
 
-    /// The glow's color at each of 256 strengths, pale yellow to deep red: red, green, blue and how solid.
+    /// The glow's color at each of 1024 strengths, as the web's: blue, cyan, green, yellow, orange and red, so a place
+    /// shows how many times less it has than the busiest. Red, green, blue and how solid.
     private static let ramp: [(Double, Double, Double, Double)] = {
         let stops: [(Double, [Double])] = [
-            (0, [255, 237, 160, 0]), (0.15, [254, 217, 118, 0.55]), (0.4, [253, 141, 60, 0.7]), (0.7, [240, 59, 32, 0.8]), (1, [189, 0, 38, 0.88]),
+            (0, [70, 90, 255, 0]), (0.015, [70, 90, 255, 0.7]), (0.05, [0, 180, 255, 0.75]), (0.12, [20, 205, 120, 0.8]),
+            (0.28, [255, 225, 40, 0.85]), (0.55, [255, 135, 20, 0.88]), (1, [225, 20, 35, 0.92]),
         ]
-        return (0...255).map { i in
-            let at = Double(i) / 255
+        return (0...1023).map { i in
+            let at = Double(i) / 1023
             let c = (0..<4).map { k in between(at, stops.map { ($0.0, $0.1[k]) }) }
             return (c[0], c[1], c[2], c[3])
         }
@@ -585,30 +661,31 @@ final class HeatRenderer: MKOverlayRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in ctx: CGContext) {
         guard let heat = overlay as? HeatOverlay else { return }
         let scale = Double(zoomScale) / Double(contentScaleFactor)
-        let z = log2(scale * MKMapSize.world.width / 512)
-        let radius = Self.between(z, [(0, 12), (5, 20), (11, 34), (16, 44)])
-        let strength = Self.between(z, [(0, 0.75), (11, 1.8), (16, 2.2)]) * 0.3989
-        let solid = heat.pins ? Self.between(z, [(0, 0.85), (10, 0.78), (15, 0.55)]) : 0.88
+        let z = HeatOverlay.zoom(scale)
+        let radius = HeatOverlay.radius(scale)
+        let strength = heat.intensity(at: scale) * Heat.atCenter
+        let solid = Self.between(z, [(0, 0.88), (10, 0.8), (15, 0.65)])
         let cell = 1 / scale
         let w = max(1, Int((mapRect.width / cell).rounded())), h = max(1, Int((mapRect.height / cell).rounded()))
         guard w <= 4096, h <= 4096 else { return }
-        // Past its radius a point still glows faintly.
-        let reach = Int((radius * 1.33).rounded(.up))
-        let near = mapRect.insetBy(dx: -Double(reach) * cell, dy: -Double(reach) * cell)
-        var counts: [Int: Float] = [:]
+        let reach = Int(radius.rounded(.up))
+        let left = mapRect.minX * scale, top = mapRect.minY * scale
+        var weights: [Int: Float] = [:]
         let stride = w + 2 * reach + 2
-        for p in heat.points where near.contains(p) {
-            let x = Int(((p.x - mapRect.minX) / cell).rounded(.down)) + reach, y = Int(((p.y - mapRect.minY) / cell).rounded(.down)) + reach
-            counts[y * stride + x, default: 0] += 1
+        for s in heat.spots(at: scale) {
+            let x = Int((s.x - left).rounded(.down)) + reach, y = Int((s.y - top).rounded(.down)) + reach
+            guard x >= 0, y >= 0, x < w + 2 * reach + 1, y < h + 2 * reach + 1 else { continue }
+            weights[y * stride + x, default: 0] += Float(s.weight)
         }
-        guard !counts.isEmpty else { return }
+        guard !weights.isEmpty else { return }
         let side = 2 * reach + 1
         let kernel = (0..<side * side).map { i -> Float in
             let dx = Double(i % side - reach) / radius, dy = Double(i / side - reach) / radius
-            return Float(strength * exp(-4.5 * (dx * dx + dy * dy)))
+            let far = dx * dx + dy * dy
+            return far < 1 ? Float(strength * exp(-4.5 * far)) : 0
         }
         var density = [Float](repeating: 0, count: w * h)
-        for (key, n) in counts {
+        for (key, n) in weights {
             let cx = key % stride - reach, cy = key / stride - reach
             for y in max(0, cy - reach)..<max(max(0, cy - reach), min(h, cy + reach + 1)) {
                 for x in max(0, cx - reach)..<max(max(0, cx - reach), min(w, cx + reach + 1)) {
@@ -619,7 +696,7 @@ final class HeatRenderer: MKOverlayRenderer {
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         for y in 0..<h {
             for x in 0..<w {
-                let c = Self.ramp[min(255, Int(density[y * w + x] * 255))]
+                let c = Self.ramp[min(1023, Int(density[y * w + x] * 1023))]
                 let a = c.3 * solid
                 guard a > 0 else { continue }
                 // Foot first: a picture is drawn from its foot up.

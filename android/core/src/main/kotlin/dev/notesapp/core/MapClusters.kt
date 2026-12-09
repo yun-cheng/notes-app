@@ -23,8 +23,9 @@ data class MapCluster(
 /**
  * The Map's points grouped at each zoom as the web's are (MapLibre's clusters: 56 points apart, up to zoom 17). Past
  * that only points at the very same spot stay together, however far it's zoomed in: home, written at a thousand times.
+ * The heat map's are grouped 8 points apart, up to 16 (`HEAT`).
  */
-class MapClusters(val points: List<MapPoint>) {
+class MapClusters(val points: List<MapPoint>, private val radius: Double = RADIUS, private val maxZoom: Int = MAX_ZOOM) {
     /** Each point on the web's map, 0 to 1 from its west and north edges. */
     private val xs = DoubleArray(points.size) { points[it].place.lng / 360 + 0.5 }
     private val ys = DoubleArray(points.size) {
@@ -34,7 +35,7 @@ class MapClusters(val points: List<MapPoint>) {
     private val byZoom = HashMap<Int, List<MapCluster>>()
 
     fun at(zoom: Double): List<MapCluster> {
-        val z = floor(zoom).toInt().coerceIn(0, MAX_ZOOM + 1)
+        val z = floor(zoom).toInt().coerceIn(0, maxZoom + 1)
         return synchronized(byZoom) { byZoom.getOrPut(z) { group(points.indices.toList(), z).map(::cluster) } }
     }
 
@@ -42,7 +43,7 @@ class MapClusters(val points: List<MapPoint>) {
     fun splitZoom(cluster: MapCluster, from: Double): Double? {
         val ids = cluster.points.mapTo(HashSet()) { it.id }
         val members = points.indices.filter { points[it].id in ids }
-        return ((floor(from).toInt() + 1).coerceIn(0, MAX_ZOOM + 1)..MAX_ZOOM + 1).firstOrNull { group(members, it).size > 1 }?.toDouble()
+        return ((floor(from).toInt() + 1).coerceIn(0, maxZoom + 1)..maxZoom + 1).firstOrNull { group(members, it).size > 1 }?.toDouble()
     }
 
     private fun cluster(members: List<Int>): MapCluster {
@@ -56,8 +57,8 @@ class MapClusters(val points: List<MapPoint>) {
 
     /** Each point not yet taken gathers those around it, newest first. */
     private fun group(members: List<Int>, zoom: Int): List<List<Int>> {
-        if (zoom > MAX_ZOOM) return members.groupBy { points[it].place }.values.toList()
-        val r = RADIUS / (512.0 * (1L shl zoom))
+        if (zoom > maxZoom) return members.groupBy { points[it].place }.values.toList()
+        val r = radius / (512.0 * (1L shl zoom))
         fun square(x: Long, y: Long) = x * 100_000_000L + y
         fun sx(i: Int) = floor(xs[i] / r).toLong()
         fun sy(i: Int) = floor(ys[i] / r).toLong()
@@ -76,8 +77,11 @@ class MapClusters(val points: List<MapPoint>) {
         }
     }
 
-    private companion object {
-        const val RADIUS = 56.0
-        const val MAX_ZOOM = 17
+    companion object {
+        private const val RADIUS = 56.0
+        private const val MAX_ZOOM = 17
+
+        /** The heat map's groups, as the web's clustered heat source has them. */
+        fun heat(points: List<MapPoint>) = MapClusters(points, radius = 8.0, maxZoom = 16)
     }
 }

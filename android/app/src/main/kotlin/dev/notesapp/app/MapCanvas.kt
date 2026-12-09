@@ -29,6 +29,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.notesapp.core.Heat
+import dev.notesapp.core.HeatSpot
 import dev.notesapp.core.MapBounds
 import dev.notesapp.core.MapCluster
 import dev.notesapp.core.MapClusters
@@ -50,6 +52,7 @@ import org.maplibre.android.style.layers.HeatmapLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -57,6 +60,7 @@ import org.maplibre.geojson.Point
 import kotlin.math.log2
 import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.pow
 
 /** The looks a map can have, as the web's (`mapStyles.ts`): OpenFreeMap's, drawn from OpenStreetMap, with no key. */
 enum class MapLook(val key: String, val label: String, private val style: String, val land: Color, val water: Color) {
@@ -192,8 +196,8 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         view.addOnDidFinishLoadingMapListener(loaded)
         view.getMapAsync { m ->
             map = m
-            m.addOnCameraMoveListener { drawPins() }
-            m.addOnCameraIdleListener { report() }
+            m.addOnCameraMoveListener { drawPins(); scheduleHeat() }
+            m.addOnCameraIdleListener { report(); scaleHeat() }
             m.addOnMapClickListener { at -> press(m.projection.toScreenLocation(at)) }
             // Once it has a size, so it opens at the right place rather than moving there.
             if (view.width > 0) open() else view.addOnLayoutChangeListener(object : android.view.View.OnLayoutChangeListener {
@@ -231,7 +235,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         if (!opened) return
         if (relook) loadStyle() else {
             if (changed) drawHeat()
-            if (repinned) { covered = null; style?.getLayer(HEAT)?.setProperties(heatOpacity()); drawPins() }
+            if (repinned) { covered = null; drawPins() }
             if (remark) drawMarks()
         }
         val m = map ?: return
@@ -290,16 +294,23 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             stale.clear()
             drawn = emptyMap()
             covered = null
-            for (id in listOf(HEAT, PINS, MARKS, YOU)) s.addSource(GeoJsonSource(id))
+            // The heat map's points grouped 8 apart, as the web's, each group counting for the root of how many it has.
+            s.addSource(GeoJsonSource(HEAT, GeoJsonOptions().withCluster(true).withClusterRadius(8).withClusterMaxZoom(16)))
+            for (id in listOf(PINS, MARKS, YOU)) s.addSource(GeoJsonSource(id))
+            heat = 0.0
             s.addLayer(HeatmapLayer(HEAT, HEAT).withProperties(
-                PropertyFactory.heatmapIntensity(byZoom(0 to 0.75f, 11 to 1.8f, 16 to 2.2f)),
-                PropertyFactory.heatmapRadius(byZoom(0 to 12f, 5 to 20f, 11 to 34f, 16 to 44f)),
+                PropertyFactory.heatmapWeight(Expression.pow(Expression.coalesce(Expression.get("point_count"), Expression.literal(1)), Expression.literal(HEAT_POWER))),
+                PropertyFactory.heatmapIntensity(0f),
+                PropertyFactory.heatmapRadius(byZoom(*HEAT_RADIUS.map { (z, r) -> z to r.toFloat() }.toTypedArray())),
+                // Blue, cyan, green, yellow, orange and red, so a place shows how many times less it has than the busiest.
                 PropertyFactory.heatmapColor(Expression.interpolate(
                     Expression.linear(), Expression.heatmapDensity(),
-                    Expression.stop(0f, Expression.rgba(255, 237, 160, 0)), Expression.stop(0.15f, Expression.rgba(254, 217, 118, 0.55)),
-                    Expression.stop(0.4f, Expression.rgba(253, 141, 60, 0.7)), Expression.stop(0.7f, Expression.rgba(240, 59, 32, 0.8)), Expression.stop(1f, Expression.rgba(189, 0, 38, 0.88)),
+                    Expression.stop(0f, Expression.rgba(70, 90, 255, 0)), Expression.stop(0.015f, Expression.rgba(70, 90, 255, 0.7)),
+                    Expression.stop(0.05f, Expression.rgba(0, 180, 255, 0.75)), Expression.stop(0.12f, Expression.rgba(20, 205, 120, 0.8)),
+                    Expression.stop(0.28f, Expression.rgba(255, 225, 40, 0.85)), Expression.stop(0.55f, Expression.rgba(255, 135, 20, 0.88)),
+                    Expression.stop(1f, Expression.rgba(225, 20, 35, 0.92)),
                 )),
-                heatOpacity(),
+                PropertyFactory.heatmapOpacity(byZoom(0 to 0.88f, 10 to 0.8f, 15 to 0.65f)),
             ))
             s.addLayer(symbols(PINS))
             s.addLayer(CircleLayer(PULSE, MARKS))
@@ -322,12 +333,47 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
     private fun byZoom(vararg stops: Pair<Int, Float>) =
         Expression.interpolate(Expression.linear(), Expression.zoom(), *stops.map { Expression.stop(it.first, it.second) }.toTypedArray())
 
-    /** Softer at street level under pins, as the web's. */
-    private fun heatOpacity() = if (pins) PropertyFactory.heatmapOpacity(byZoom(0 to 0.85f, 10 to 0.78f, 15 to 0.55f)) else PropertyFactory.heatmapOpacity(0.88f)
+    /** How strong the heat map is drawn: the busiest place in view is red, as the web's (`Heat.peak`). */
+    private var heat = 0.0
+    private var heatSoon = false
+    private var heatGroups: MapClusters? = null
+
+    private fun scaleHeat() {
+        val m = map ?: return
+        if (style?.getLayer(HEAT) == null) return
+        val px = view.resources.displayMetrics.density
+        val zoom = m.cameraPosition.zoom
+        // Grouped here as MapLibre groups them: asked for its own, it gives those of tiles kept from other zooms too.
+        val grouped = heatGroups ?: MapClusters.heat(clusters.points).also { heatGroups = it }
+        val spots = grouped.at(zoom).map { c ->
+            val p = m.projection.toScreenLocation(c.place.latLng())
+            // Past the zoom they're grouped to, each counts for one.
+            HeatSpot(p.x.toDouble(), p.y.toDouble(), if (zoom >= 17) c.count.toDouble() else c.count.toDouble().pow(HEAT_POWER))
+        }
+        val w = view.width.toDouble()
+        val h = view.height.toDouble()
+        val radius = HEAT_RADIUS.zipWithNext().firstOrNull { zoom < it.second.first }?.let { (a, b) -> a.second + (b.second - a.second) * ((zoom - a.first) / (b.first - a.first)).coerceIn(0.0, 1.0) }
+            ?: HEAT_RADIUS.last().second
+        val peak = Heat.peak(spots, radius * px) { it.x in 0.0..w && it.y in 0.0..h }
+        if (peak <= 0 || (heat > 0 && kotlin.math.abs(1 / peak / heat - 1) < 0.02)) return
+        heat = 1 / peak
+        style?.getLayer(HEAT)?.setProperties(PropertyFactory.heatmapIntensity(heat.toFloat()))
+    }
+
+    /** At most every 120 ms while the map moves. */
+    private fun scheduleHeat() {
+        if (heatSoon) return
+        heatSoon = true
+        view.postDelayed({ heatSoon = false; scaleHeat() }, 120)
+    }
 
     private fun source(id: String) = style?.getSourceAs<GeoJsonSource>(id)
 
-    private fun drawHeat() { source(HEAT)?.setGeoJson(FeatureCollection.fromFeatures(clusters.points.map { Feature.fromGeometry(it.place.point()) })) }
+    private fun drawHeat() {
+        heatGroups = null
+        source(HEAT)?.setGeoJson(FeatureCollection.fromFeatures(clusters.points.map { Feature.fromGeometry(it.place.point()) }))
+        scaleHeat()
+    }
 
     /** The pins for the stretch in view and half a screen around it, again only once the map is past that or zoomed. */
     private fun drawPins() {
@@ -416,6 +462,10 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         /** Where each place's map was left, while the app stays open. */
         val left = HashMap<String, CameraPosition>()
         const val HEAT = "app-heat"
+        /** How much a group of points counts for: the root of how many it has, as the web's. */
+        const val HEAT_POWER = 0.5
+        /** How far each point glows, in dp, by zoom. */
+        val HEAT_RADIUS = listOf(0 to 12.0, 5 to 20.0, 11 to 34.0, 16 to 44.0)
         const val PINS = "app-pins"
         const val PULSE = "app-pulse"
         const val MARKS = "app-marks"

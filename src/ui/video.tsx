@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { clipLength, type FileInfo } from '../domain/content';
 import { useServices } from '../state/CardsContext';
 import { UNREADABLE, usePhotoUrl } from './editor/photo';
@@ -116,6 +116,42 @@ export function HoverPlay({ file, on }: { file: { id: string }; on: boolean }) {
       aria-hidden="true"
       onPlaying={() => setPlaying(true)}
     />
+  );
+}
+
+/**
+ * A GIF, a round video message or a video sticker playing over its still, silent and looped, while it's on screen, as
+ * Telegram plays them in a chat (since 2026-12-10): fetched only once it comes into view, stopped when it leaves, and
+ * not where motion is turned down.
+ */
+export function InlineLoop({ file }: { file: { id: string } }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [seen, setSeen] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), { rootMargin: '100px' });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const { address } = useVideoAddress(seen ? file.id : '');
+  return (
+    <span ref={ref} className="inline-loop" aria-hidden="true">
+      {seen && address && (
+        <video
+          className={`hover-play${playing ? ' is-playing' : ''}`}
+          src={address}
+          muted
+          loop
+          autoPlay
+          playsInline
+          disablePictureInPicture
+          tabIndex={-1}
+          onPlaying={() => setPlaying(true)}
+        />
+      )}
+    </span>
   );
 }
 

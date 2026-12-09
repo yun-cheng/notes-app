@@ -115,6 +115,15 @@ describe('photos', () => {
     expect(isBlank(withPhoto)).toBe(false);
     expect(isBlank(note('m', ''))).toBe(true);
   });
+  it('keeps a sticker, a round video or a GIF as what it is, and names it so', () => {
+    const sticker = note('n', '', { media: 'photo', content: doc({ type: 'photo', attrs: { id: 'p-1', look: 'sticker' } }) });
+    expect(mediaItems(sticker.content)[0].look).toBe('sticker');
+    expect(displayTitle(sticker)).toBe('Sticker');
+    const round = note('r', '', { media: 'video', content: doc({ type: 'file', attrs: { id: 'f-1', name: 'a.mp4', mime: 'video/mp4', look: 'round' } }) });
+    expect(fileAttachments(round.content)[0].look).toBe('round');
+    expect(displayTitle(round)).toBe('Video message');
+    expect(mediaItems(doc({ type: 'photo', attrs: { id: 'p-2', look: 'something' } }))[0].look).toBeUndefined();
+  });
 });
 
 describe('files', () => {

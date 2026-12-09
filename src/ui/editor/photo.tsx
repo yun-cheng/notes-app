@@ -4,6 +4,7 @@ import { withEditorMenu } from './nodeMenu';
 import { useEffect, useState } from 'react';
 import { useServices } from '../../state/CardsContext';
 import { SealedUnreadable } from '../../photos/service';
+import { mediaLook } from '../../domain/content';
 
 type PhotoState = 'loading' | 'ready' | 'waiting' | 'offline' | 'unreadable';
 
@@ -107,6 +108,8 @@ export const Photo = Node.create({
       baseWidth: { default: null, parseHTML: (el) => Number(el.getAttribute('data-base-width')) || null },
       baseHeight: { default: null, parseHTML: (el) => Number(el.getAttribute('data-base-height')) || null },
       motion: { default: null, parseHTML: (el) => json(el.getAttribute('data-motion')) },
+      // A sticker's look in a chat (`MediaLook`, since 2026-12-10).
+      look: { default: null, parseHTML: (el) => mediaLook(el.getAttribute('data-look')) ?? null },
     };
   },
 
@@ -131,6 +134,7 @@ export const Photo = Node.create({
         ...(a.edited ? { 'data-edited': String(a.edited) } : {}),
         ...(a.baseWidth && a.baseHeight ? { 'data-base-width': String(a.baseWidth), 'data-base-height': String(a.baseHeight) } : {}),
         ...(a.motion ? { 'data-motion': JSON.stringify(a.motion) } : {}),
+        ...(mediaLook(a.look) ? { 'data-look': String(a.look) } : {}),
       },
     ];
   },

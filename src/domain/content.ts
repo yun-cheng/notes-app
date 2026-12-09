@@ -42,6 +42,9 @@ export function displayTitle(card: Card): string {
   if (card.type === 'note' && Array.isArray(card.stack)) return 'Stack';
   const media = card.type === 'note' ? card.media || mediaKindOf(card) : null;
   if (media) {
+    // A sticker, a round video message and a GIF go by what they are, as Telegram names them.
+    const look = media === 'photo' || media === 'video' ? mediaItems(card.content)[0]?.look : undefined;
+    if (look) return { sticker: 'Sticker', round: 'Video message', gif: 'GIF' }[look];
     if (media === 'photo') return 'Photo';
     if (media === 'audio') return 'Voice message';
     const file = fileAttachments(card.content)[0];
@@ -391,7 +394,17 @@ export interface FileInfo {
   camera?: PhotoCamera;
   /** Whether the user starred this video as a favorite (since 2026-12-06). */
   favorite?: boolean;
+  /** How a video shows in a chat, when not as any other: a round video message, or a GIF that loops. */
+  look?: MediaLook;
 }
+
+/**
+ * How a photo or video shows in a chat when it's one of the kinds Telegram has (since 2026-12-10): a round video
+ * message (`round`), a GIF that plays on its own, silent and looped (`gif`), or a sticker, on its own without a
+ * bubble (`sticker`). Kept as `look` on its node.
+ */
+export type MediaLook = 'round' | 'gif' | 'sticker';
+export const mediaLook = (v: unknown): MediaLook | undefined => (v === 'round' || v === 'gif' || v === 'sticker' ? v : undefined);
 
 /** A stretch of a transcript, and when in the sound it starts, in seconds. */
 export interface Cue {
@@ -423,6 +436,8 @@ export function fileAttachments(content: JSONNode): FileInfo[] {
       if (taken) file.taken = taken;
       if (camera) file.camera = camera;
       if (favorite) file.favorite = true;
+      const look = mediaLook(a.look);
+      if (look) file.look = look;
     }
     if (isAudio(file)) {
       file.duration = positive(a.duration);
@@ -628,6 +643,8 @@ export interface Media {
    * `width` and `height`), so it can be laid out at its shape before it loads.
    */
   ratio?: number;
+  /** A sticker's, a round video's or a GIF's look in a chat. */
+  look?: MediaLook;
 }
 
 /** A width over a height, when both are known and real. */
@@ -641,12 +658,13 @@ export function mediaItems(content: JSONNode): Media[] {
     if (n.type === 'photo' && typeof n.attrs?.id === 'string') {
       const ratio = ratioOf(n.attrs.width, n.attrs.height);
       const facts = photoFacts(n.attrs);
-      items.push({ id: n.attrs.id, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}) });
+      const look = mediaLook(n.attrs.look);
+      items.push({ id: n.attrs.id, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}), ...(look ? { look } : {}) });
     } else if (n.type === 'file') {
       const [file] = fileAttachments(n);
       const ratio = file && ratioOf(file.width, file.height);
       const facts: PhotoFacts = { ...(file?.taken ? { taken: file.taken } : {}), ...(file?.camera ? { camera: file.camera } : {}), ...(file?.favorite ? { favorite: true } : {}) };
-      if (file && isVideo(file)) items.push({ id: file.id, video: file, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}) });
+      if (file && isVideo(file)) items.push({ id: file.id, video: file, ...(ratio ? { ratio } : {}), ...(Object.keys(facts).length ? { facts } : {}), ...(file.look ? { look: file.look } : {}) });
     }
   });
   return items;

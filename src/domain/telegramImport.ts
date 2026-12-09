@@ -1,3 +1,4 @@
+import type { MediaLook } from './content';
 import type { CardAuthor, CardLocation, JSONNode } from './types';
 
 /**
@@ -41,6 +42,8 @@ export interface TelegramMedia {
   mime?: string;
   /** In seconds, for a sound or a video. */
   duration?: number;
+  /** A round video message, a GIF or a sticker, which show as Telegram shows them. */
+  look?: MediaLook;
 }
 
 /** One message, ready to be saved as an entry. */
@@ -183,7 +186,8 @@ function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
     }
   })();
   if (!kind) return {};
-  return { media: { kind, path: file, name, mime, ...(duration ? { duration } : {}) } };
+  const look: MediaLook | undefined = m.media_type === 'video_message' ? 'round' : m.media_type === 'animation' ? 'gif' : m.media_type === 'sticker' ? 'sticker' : undefined;
+  return { media: { kind, path: file, name, mime, ...(duration ? { duration } : {}), ...(look ? { look } : {}) } };
 }
 
 type Mark = NonNullable<JSONNode['marks']>[number];
@@ -473,9 +477,9 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
   // An album: photos and videos one after another from one sender in the same second, as Telegram sends one.
   for (let i = 0; i < out.length; i++) {
     const first = out[i];
-    if (!first.media || (first.media.kind !== 'photo' && first.media.kind !== 'video')) continue;
+    if (!first.media || (first.media.kind !== 'photo' && first.media.kind !== 'video') || first.media.look) continue;
     let j = i + 1;
-    while (j < out.length && out[j].media && (out[j].media!.kind === 'photo' || out[j].media!.kind === 'video') && out[j].author.id === first.author.id && Math.floor(out[j].at / 1000) === Math.floor(first.at / 1000) && !out[j].forwardedFrom === !first.forwardedFrom) j++;
+    while (j < out.length && out[j].media && (out[j].media!.kind === 'photo' || out[j].media!.kind === 'video') && !out[j].media!.look && out[j].author.id === first.author.id && Math.floor(out[j].at / 1000) === Math.floor(first.at / 1000) && !out[j].forwardedFrom === !first.forwardedFrom) j++;
     if (j - i > 1) for (let k = i; k < j; k++) out[k].album = first.id;
     i = j - 1;
   }

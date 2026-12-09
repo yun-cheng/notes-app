@@ -2404,6 +2404,26 @@ body:has(.viewer) .context-menu { z-index: 70; }
   max-height: 360px;
   object-fit: cover;
 }
+/* A GIF, a round video message or a video sticker playing over its still while on screen (`InlineLoop`). */
+.inline-loop { position: absolute; inset: 0; pointer-events: none; }
+/* A round video message (since 2026-12-10): a circle on its own, as Telegram shows one. */
+.bubble--round { width: min(100%, 240px); }
+/* No bubble around a round video or a sticker, one's own or not, save its shading while picked. */
+.bubble.bubble--round:not(.is-selected), .bubble.bubble--sticker:not(.is-selected) { background: transparent; border-color: transparent; box-shadow: none; }
+.bubble--round .media-bubble__frame { aspect-ratio: 1; border-radius: 50%; }
+.bubble--round .media-bubble__frame img,
+.bubble--round .media-bubble__frame .video-still { width: 100%; height: 100%; max-height: none; }
+.bubble--round .video-mark { top: auto; right: auto; bottom: 8%; left: 50%; transform: translateX(-50%); }
+.bubble--round .media-bubble__top:not(:empty), .bubble--round .media-bubble__foot { padding-inline: 4px; }
+/* A sticker (since 2026-12-10): on its own, without a bubble, at a sticker's size. */
+.bubble--sticker { width: min(100%, 180px); }
+.bubble--sticker .media-bubble__frame { background: transparent; }
+.bubble--sticker .media-bubble__frame img,
+.bubble--sticker .media-bubble__frame .video-still,
+.bubble--sticker .hover-play { width: 100%; height: auto; max-height: 180px; object-fit: contain; }
+/* A video sticker's still is hidden once it plays, as it would show through where the sticker is clear. */
+.bubble--sticker .media-bubble__frame:has(.hover-play.is-playing) > :is(img, .video-still) { visibility: hidden; }
+.bubble--sticker .media-bubble__top:not(:empty), .bubble--sticker .media-bubble__foot { padding-inline: 4px; }
 .media-bubble__empty {
   display: grid;
   place-items: center;

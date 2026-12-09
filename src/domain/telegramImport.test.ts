@@ -108,6 +108,17 @@ describe('telegramMessages', () => {
     expect(line({ action: 'no_such_action' })).toBeUndefined();
   });
 
+  it('keeps a round video message, a GIF and a sticker as what they are, never in an album', () => {
+    const file = (id: number, media_type: string, path: string, mime_type: string) => ({ id, type: 'message', ...at(90), from: 'Sam', from_id: 'user2', file: path, media_type, mime_type, text: '', text_entities: [] });
+    const looks = { ...group, messages: [file(1, 'video_message', 'round_video_messages/a.mp4', 'video/mp4'), file(2, 'animation', 'video_files/b.mp4', 'video/mp4'), file(3, 'sticker', 'stickers/c.webp', 'image/webp')] };
+    const out = telegramMessages(readTelegramExport(looks)!.chats[0], 'user1', me);
+    expect(out.map((m) => [m.media?.kind, m.media?.look, m.album])).toEqual([
+      ['video', 'round', undefined],
+      ['video', 'gif', undefined],
+      ['photo', 'sticker', undefined],
+    ]);
+  });
+
   it('keeps messages sent in the same second in the order they were sent', () => {
     expect(byId.get(4)!.at).toBe(1_704_103_230_000);
     expect(byId.get(5)!.at).toBe(1_704_103_230_001);

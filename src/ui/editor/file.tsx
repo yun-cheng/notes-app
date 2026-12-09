@@ -2,7 +2,7 @@ import { Node } from '@tiptap/core';
 import { useContext } from 'react';
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from '@tiptap/react';
 import { withEditorMenu } from './nodeMenu';
-import { fileAttachments, isAudio, isVideo } from '../../domain/content';
+import { fileAttachments, isAudio, isVideo, mediaLook } from '../../domain/content';
 import type { JSONNode } from '../../domain/types';
 import { FileChip, FileVault } from '../files';
 import { VideoPlayer } from '../video';
@@ -96,6 +96,8 @@ export const FileBlock = Node.create({
         },
       },
       favorite: { default: null, parseHTML: (el) => (el.getAttribute('data-favorite') === '1' ? true : null) },
+      // A round video message's or a GIF's look in a chat (`MediaLook`, since 2026-12-10).
+      look: { default: null, parseHTML: (el) => mediaLook(el.getAttribute('data-look')) ?? null },
     };
   },
 
@@ -125,6 +127,7 @@ export const FileBlock = Node.create({
         ...some('data-taken', (node.attrs.taken as string | null) ?? null),
         ...(node.attrs.camera ? { 'data-camera': JSON.stringify(node.attrs.camera) } : {}),
         ...(node.attrs.favorite === true ? { 'data-favorite': '1' } : {}),
+        ...(mediaLook(node.attrs.look) ? { 'data-look': String(node.attrs.look) } : {}),
       },
       name ?? 'File',
     ];

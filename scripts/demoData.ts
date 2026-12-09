@@ -927,7 +927,8 @@ export async function seed() {
 
   // A Telegram group brought in from Telegram Desktop's export (since 2026-12-10): a space with only you in it that
   // shows as a chat, the others by their Telegram names, with lines about the group, a reply, an edit, a forward,
-  // reactions (more than Telegram names), a pin, an album, a voice message and a file the export left out.
+  // reactions (more than Telegram names), a pin, an album, a voice message, a file the export left out, a round video
+  // message, a GIF and a sticker.
   const hiking = vaults.find((v) => v.name === 'Hiking crew' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Hiking crew' }));
   await call(DEMO, `/vaults/${hiking.id}`, { chat: { telegram: { chat: '4001001', me: 'user1001' } } }, 'PATCH');
   const mia = { id: 'telegram:user1002', name: 'Mia Torres' };
@@ -952,6 +953,11 @@ export async function seed() {
   note('demo-tg-9', at(10, 15, 30), doc({ ...lakeShot, attrs: { ...lakeShot.attrs, id: 'demo-photo-lake--9001' } }), [], '', hiking.id, { author: mia, telegram: { chat: '4001001', id: 9 }, media: 'photo', batch: 'telegram-4001001-8' });
   tg(10, at(10, 16, 2), doc(voice('errands-voice', false, 'demo-file-errands-voice--9001')), demoAuthor, { media: 'audio' });
   tg(11, at(10, 18, 40), doc(p('Here’s the route for next time.'), p('📎 pine-ridge-loop.gpx (not in the export)')), leo);
+  // A round video message, a GIF and a sticker, as Telegram shows them (`look`, since 2026-12-10).
+  const looked = (node: JSONNode, look: string, id: string): JSONNode => ({ ...node, attrs: { ...node.attrs, id, look } });
+  tg(12, at(10, 18, 45), doc(looked(video('simmer', 540, 540), 'round', 'demo-file-simmer--9001')), leo, { media: 'video' });
+  tg(13, at(10, 18, 46), doc(looked(video('lake-pan', 960, 540), 'gif', 'demo-file-lake-pan--9001')), mia, { media: 'video' });
+  tg(14, at(10, 18, 50), doc({ type: 'photo', attrs: { id: 'demo-photo-sticker-peak--9001', width: 256, height: 256, look: 'sticker' } }), demoAuthor, { media: 'photo' });
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.

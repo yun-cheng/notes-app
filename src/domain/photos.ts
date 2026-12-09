@@ -12,6 +12,9 @@ export type PhotoDay = ItemDay<Media>;
 /** An entry's photos and videos, on its front and on its other pages, in order, each once. */
 export const cardMedia = (card: Card): Media[] => onEveryPage(card, mediaItems);
 
+/** An entry's photos and videos as the Photos page lists them: without stickers, as Telegram's media list has none. */
+const libraryMedia = (card: Card): Media[] => cardMedia(card).filter((m) => m.look !== 'sticker');
+
 /**
  * When a photo was taken, to order it by: its day, and its moment. A photo that says when it was taken (`taken`,
  * since 2026-12-05) goes by that, on the day its camera's clock said, as a photo library does; any other, and every
@@ -29,7 +32,7 @@ export function shotAt(item: Pick<Media, 'facts'>, card: Pick<Card, 'createdAt'>
  * copy of a template leaves it, shows once, with the newer.
  */
 export function photoDays(cards: readonly Card[], range?: readonly [string, string]): PhotoDay[] {
-  const found = entryDays(cards, cardMedia, true).flatMap((d) => d.items);
+  const found = entryDays(cards, libraryMedia, true).flatMap((d) => d.items);
   const placed = found
     .map((item, order) => ({ item, order, ...shotAt(item, item.card) }))
     .filter((p) => !range || (p.day >= range[0] && p.day <= range[1]));
@@ -45,7 +48,7 @@ export function photoDays(cards: readonly Card[], range?: readonly [string, stri
 
 /** Whether an entry has at least one photo or video whose day taken (`shotAt`) falls in `range` (or any, without `range`). */
 export function hasMediaInRange(card: Card, range?: readonly [string, string]): boolean {
-  const items = cardMedia(card);
+  const items = libraryMedia(card);
   if (!range) return items.length > 0;
   return items.some((m) => {
     const { day } = shotAt(m, card);

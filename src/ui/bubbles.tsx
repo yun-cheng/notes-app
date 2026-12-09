@@ -22,7 +22,7 @@ import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
 import { usePhotoUrl } from './editor/photo';
 import { FileChip } from './files';
-import { HoverPlay, VideoMark, VideoStill } from './video';
+import { HoverPlay, InlineLoop, VideoMark, VideoStill } from './video';
 import { VoiceMessage } from './voice';
 import { colorClass } from './EntryStyle';
 import { useSelectable, useSelection } from './selection';
@@ -836,6 +836,9 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
   if (payload.kind === 'photo' || payload.kind === 'video') {
     const item = payload.media;
     const isVid = payload.kind === 'video';
+    // A sticker stands on its own without a bubble; a round video message is a circle; both, and a GIF, play on
+    // their own while on screen, silent and looped, as in Telegram.
+    const look = item.look;
     const onActivate = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
       if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
         selection?.toggle(card.id, e.shiftKey);
@@ -845,7 +848,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
     };
     return (
       <div
-        className={`bubble bubble--media bubble--media-visual${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+        className={`bubble bubble--media bubble--media-visual${look ? ` bubble--${look}` : ''}${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
         role="article"
         tabIndex={0}
         aria-current={selected || undefined}
@@ -874,9 +877,15 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           onPointerLeave={() => setHover(false)}
         >
           {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} ratio={item.ratio} />}
+          {isVid && look && <InlineLoop file={payload.file} />}
           {!isVid && item.facts?.motion && <HoverPlay file={item.facts.motion} on={hover} />}
           {!isVid && item.facts?.motion && <LiveBadge />}
-          {isVid && <VideoMark duration={payload.file.duration} />}
+          {isVid && look === 'gif' && (
+            <span className="video-mark" aria-hidden="true">
+              GIF
+            </span>
+          )}
+          {isVid && (!look || look === 'round') && <VideoMark duration={payload.file.duration} />}
         </button>
         <div className="media-bubble__foot">
           {caption && (

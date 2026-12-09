@@ -660,7 +660,9 @@ async function shrink(blob: Blob, edge: number): Promise<Blob> {
     const canvas = new OffscreenCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
     canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
     image.close();
-    return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+    // A PNG or WebP may be clear in places (a sticker, a logo), which a JPEG would turn black: shrunk as WebP.
+    const clear = blob.type === 'image/png' || blob.type === 'image/webp';
+    return await canvas.convertToBlob({ type: clear ? 'image/webp' : 'image/jpeg', quality: 0.85 });
   } catch {
     return blob;
   }

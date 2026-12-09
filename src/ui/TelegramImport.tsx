@@ -64,6 +64,7 @@ function previewOf(m: TelegramMessage): string {
     .join(' ')
     .trim();
   if (words) return words.slice(0, 120);
+  if (m.media?.look) return { sticker: 'Sticker', round: 'Video message', gif: 'GIF' }[m.media.look];
   return { photo: 'Photo', video: 'Video', voice: 'Voice message', audio: m.media?.name ?? 'Audio', file: m.media?.name ?? 'File' }[m.media?.kind ?? 'file'] ?? 'Message';
 }
 
@@ -204,7 +205,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
     const file = new File([raw], name, { type: m.media.mime ?? raw.type });
     if (m.media.kind === 'photo' || m.media.kind === 'video') {
       const { node } = await photos.addBlock(m.media.kind, file, vault.id);
-      return { node, media: m.media.kind };
+      return { node: m.media.look ? { ...node, attrs: { ...node.attrs, look: m.media.look } } : node, media: m.media.kind };
     }
     if (m.media.kind === 'voice' || m.media.kind === 'audio') {
       const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));

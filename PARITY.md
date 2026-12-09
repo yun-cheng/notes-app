@@ -300,7 +300,7 @@ _Last checked 2026-12-03._
 | The owner's Reports space (2026-12-08): what people report comes in as todos from them, with the screenshot; a reply answers them (✅ once sent), ticking it off makes it done, the Trash closes it. All on the server, in an ordinary shared space (tried on the web) | ✅ | ✅ | ✅ | C |
 | Reminders: the web's words; This device with Turn on reminders, Turn off and Send a test; Todos with a time; Todos with only a date | ✅ | ✅ | ✅ | C |
 | Storage: whether the browser has agreed to keep the notes | ➖ | ➖ | ➖ | C |
-| A new version is looked for every half hour and on coming back, and offered with Reload | ➖ the apps update as releases | ➖ | ➖ | C |
+| A new version is looked for every half hour and on coming back, and offered with Reload, which takes the newest one in one go (one still downloading is waited for) | ➖ the apps update as releases | ➖ | ➖ | C |
 
 ## The platform's own way
 

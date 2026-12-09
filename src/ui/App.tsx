@@ -151,12 +151,28 @@ function Layout() {
   }, [toast]);
 
   useEffect(() => {
+    let registered: ServiceWorkerRegistration | undefined;
+    // Reload takes the newest version in one go. One still downloading (a second deploy since the toast) is waited
+    // for first: taking the one before it reloaded onto that and asked again, and its start threw out the newer one's
+    // copy of the app, so the next Reload could fail to open the page at all. With nothing left waiting (another tab
+    // took it), a plain reload.
+    const reload = async () => {
+      const installing = registered?.installing;
+      if (installing)
+        await new Promise<void>((done) => {
+          const settled = () => installing.state !== 'installing' && done();
+          installing.addEventListener('statechange', settled);
+          settled();
+        });
+      if (registered?.waiting) await update(true);
+      else location.reload();
+    };
     const update = registerSW({
-      onNeedRefresh: () =>
-        toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void update(true) } }),
+      onNeedRefresh: () => toast('A new version is ready', { sticky: true, action: { label: 'Reload', run: () => void reload() } }),
       // The browser looks for a new version only when the app is opened, so an open tab or the installed app ran an
       // old one for days, fixes and all, never offering Reload. It looks every half hour, and on coming back to it.
       onRegisteredSW: (_url, registration) => {
+        registered = registration;
         if (!registration) return;
         const look = () => {
           if (document.visibilityState === 'visible' && navigator.onLine && !registration.installing) void registration.update().catch(() => undefined);

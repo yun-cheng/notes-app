@@ -301,7 +301,10 @@ export default defineConfig(({ command }) => ({
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
         // Keep the lazy-loaded face recognition library and HEIC decoder (its WASM isn't kept either) out of the initial PWA precache.
         globIgnores: ['**/face-api*', '**/models/**', '**/libheif*', '**/heic.worker*'],
-        navigateFallback: '/index.html',
+        // The app's page is kept as /, not /index.html: Cloudflare redirects /index.html to /, and a page load answered
+        // by a redirect fails (ERR_FAILED), which is what fetching it afresh did if the kept copy was ever missing.
+        manifestTransforms: [async (entries) => ({ manifest: entries.map((e) => (e.url === 'index.html' ? { ...e, url: '/' } : e)), warnings: [] })],
+        navigateFallback: '/',
         // The privacy page is a plain page of its own (public/privacy.html), not one of the app's.
         // Approving an AI app is always the newest page, never the copy kept here: what's approved has to be what's asked.
         navigateFallbackDenylist: [/^\/api\//, /^\/privacy/, /^\/oauth\//],

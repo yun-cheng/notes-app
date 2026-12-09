@@ -1,11 +1,15 @@
 import NotesKit
 import SwiftUI
 
-/// Link previews kept on the device for a week, as the web app's `useLinkPreview` (a page that gave nothing is asked
-/// again after an hour). Links in encrypted vaults are never previewed, so those addresses don't leave the device.
+/// Link previews kept on the device, as the web app's `useLinkPreview`: one kept from before shows at once, however old,
+/// as a chat app's does, and past a week (an hour, for a page that gave nothing) is asked for again behind it. A page
+/// that now gives nothing keeps the preview it gave, and is asked again in an hour. Links in encrypted vaults are never
+/// previewed, so those addresses don't leave the device.
 @MainActor
 final class LinkPreviews {
     static let shared = LinkPreviews()
+    private static let week: TimeInterval = 7 * 86400
+    private static let hour: TimeInterval = 3600
     private struct Kept: Codable {
         var preview: LinkPreview?
         var at: Date
@@ -13,17 +17,30 @@ final class LinkPreviews {
     private var kept: [String: Kept] = (try? JSONDecoder().decode([String: Kept].self, from: UserDefaults.standard.data(forKey: "linkPreviews") ?? Data())) ?? [:]
     private var asking: Set<String> = []
 
+    /// The preview kept for a link, however old, asking nothing of the server: shown at once.
+    func kept(_ url: String) -> LinkPreview? { kept[url]?.preview }
+
+    /// The link's preview: the one kept while it's fresh, else asked of the server and kept.
     func preview(_ url: String, api: ServerAPI) async -> LinkPreview? {
-        if let k = kept[url], Date().timeIntervalSince(k.at) < (k.preview == nil ? 3600 : 7 * 86400) { return k.preview }
-        guard !asking.contains(url) else { return nil }
+        let was = kept[url]
+        if let was, Date().timeIntervalSince(was.at) < (was.preview == nil ? Self.hour : Self.week) { return was.preview }
+        guard !asking.contains(url) else { return was?.preview }
         asking.insert(url)
         defer { asking.remove(url) }
-        let preview = try? await api.unfurl(url)
-        let useful = preview.flatMap { $0.title == nil && $0.description == nil && $0.image == nil ? nil : $0 }
-        kept[url] = Kept(preview: useful, at: Date())
-        if kept.count > 500 { kept = kept.filter { Date().timeIntervalSince($0.value.at) < 7 * 86400 } }
+        // Not reached: what was kept stays, to be asked again next time.
+        guard let got = try? await api.unfurl(url) else { return was?.preview }
+        let useful = got.title == nil && got.description == nil && got.image == nil ? nil : got
+        if useful == nil, let old = was?.preview {
+            // Only down for now, maybe: it keeps what it gave, asked again in an hour.
+            kept[url] = Kept(preview: old, at: Date().addingTimeInterval(Self.hour - Self.week))
+        } else {
+            kept[url] = Kept(preview: useful, at: Date())
+        }
+        if kept.count > 500 {
+            kept = Dictionary(uniqueKeysWithValues: kept.sorted { $0.value.at > $1.value.at }.prefix(400).map { ($0.key, $0.value) })
+        }
         UserDefaults.standard.set(try? JSONEncoder().encode(kept), forKey: "linkPreviews")
-        return useful
+        return kept[url]?.preview
     }
 }
 
@@ -73,7 +90,9 @@ struct LinkCard: View {
     var compact = false
     var previewing = true
     var address = false
-    @State private var preview: LinkPreview?
+    /// What the server said this time; until then, what was kept from before shows at once, however old.
+    @State private var fetched: LinkPreview?
+    private var preview: LinkPreview? { fetched ?? (previewing ? LinkPreviews.shared.kept(url) : nil) }
 
     private var path: String {
         guard let u = URL(string: url) else { return "" }
@@ -133,6 +152,9 @@ struct LinkCard: View {
             Button("Open link") { if let u = URL(string: url) { openURL(u) } }
             Button("Copy link address") { Clipboard.copy(url) }
         }
-        .task(id: url) { if previewing { preview = await LinkPreviews.shared.preview(url, api: model.api) } }
+        .task(id: url) {
+            fetched = nil
+            if previewing { fetched = await LinkPreviews.shared.preview(url, api: model.api) }
+        }
     }
 }

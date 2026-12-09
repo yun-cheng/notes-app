@@ -43,7 +43,7 @@ import { openStacks } from './useStacking';
 import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
 import { UseTemplate } from './EntrySheet';
 
-/** The circle beside an entry (or grouped media batch) that picks it: shown on hover, and always while picking. */
+/** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
 export function PickCircle({ id }: { id: string | string[] }) {
   const selection = useSelection()!;
   const ids = Array.isArray(id) ? id : [id];

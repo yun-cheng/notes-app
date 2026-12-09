@@ -1510,10 +1510,15 @@ body:has(.batch) .toast-slot { bottom: calc(env(safe-area-inset-bottom) + 76px);
 /* An entry gone to from another page (Show in journal): ringed a moment, then fading. */
 .is-shown > .bubble { animation: entry-shown 2.4s ease-out; }
 @keyframes entry-shown { 0%, 45% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
-@media (pointer: fine) { .stream { padding-left: 32px; } }
-.stream--selecting { padding-left: 32px; }
-.pick { position: absolute; left: -30px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
-.stream__entry:hover .pick, .stream--selecting .pick, .pick:focus-visible { opacity: 1; }
+/*
+ * The circles show only while picking, at each entry's right, in room the stream keeps then (since 2026-12-09; before,
+ * at its left, and on a computer pointing at an entry showed its circle too, the room kept always). Picking starts
+ * from a click beside a bubble, Cmd-click, a box dragged, or Select in its menu.
+ */
+.stream--selecting { padding-right: 32px; }
+.pick { position: absolute; right: -30px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; cursor: pointer; transition: opacity 0.12s; }
+.stream--selecting .pick, .pick:focus-visible { opacity: 1; }
+.stream:not(.stream--selecting) .pick:not(:focus-visible) { pointer-events: none; }
 .pick.is-on { border-color: var(--accent); background: var(--accent); }
 .box-select { position: fixed; z-index: 5; border: 1px solid var(--accent); border-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 

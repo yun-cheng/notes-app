@@ -40,7 +40,7 @@ _Last checked 2026-12-03._
 | A click on empty space stops picking, or anywhere in the sidebar (since 2026-12-09; before, a sidebar click kept picking) | ✅ (since 2026-11-25) | ➖ | ➖ | T |
 | Pointing at a bubble shows a copy button beside its top, outside it, so it covers no text (since 2026-12-09; before, in its top right corner over the end of its first line); one's own in a shared space have it at their left | ✅ | ➖ | ➖ | C |
 | Copying entries or words selected in a bubble offers the other copy styles in a chip, except plain text (words alone, with no title, formatting, list or link; a photo, file or voice message among them, a voice message as its words): that just copies, as plain text, with a toast for entries (since 2026-12-09; before, every copy had the chip) | ➖ (no copy styles yet) | ➖ (no copy styles yet) | ➖ (no copy styles yet) | T (web, entries) |
-| Pointing at a bubble shows the pick circle on its left; while picking every circle shows | ✅ | ➖ | ➖ | T |
+| The pick circles show only while picking, at each entry's right (since 2026-12-09; before, at its left, and pointing at a bubble showed its circle too) | ❌ (waiting for the web's to be final) | ➖ | ➖ | T (web) |
 | A smiley at the start of the bottom row adds a reaction, from six common ones, then + for search, Recent and every group | ✅ | ✅ | ✅ | T |
 | A comment button beside the smiley, on an entry others can comment on that has no open comments | ✅ | ✅ | ✅ | T |
 | Open comments show as a count that opens the entry | ✅ | ✅ | ✅ | C |

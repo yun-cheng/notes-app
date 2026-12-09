@@ -66,8 +66,10 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 /**
- * Link previews kept on the device for a week, as the web app's `useLinkPreview` (a page that gave nothing is asked
- * again after an hour). Links in encrypted vaults are never previewed, so those addresses don't leave the device.
+ * Link previews kept on the device, as the web app's `useLinkPreview`: one kept from before shows at once, however old,
+ * as a chat app's does, and past a week (an hour, for a page that gave nothing) is asked for again behind it. A page that
+ * now gives nothing keeps the preview it gave, and is asked again in an hour. Links in encrypted vaults are never
+ * previewed, so those addresses don't leave the device.
  */
 object LinkPreviews {
     @Serializable data class Kept(val preview: LinkPreview? = null, val at: Long)
@@ -93,18 +95,29 @@ object LinkPreviews {
         }
     }
 
+    private const val HOUR = 3_600_000L
+    private const val WEEK = 7 * 86_400_000L
+
+    /** The preview kept for a link, however old, asking nothing of the server: shown at once. */
+    fun kept(url: String): LinkPreview? = if (loaded) kept[url]?.preview else null
+
+    /** The link's preview: the one kept while it's fresh, else asked of the server and kept. */
     suspend fun preview(url: String, api: ServerApi): LinkPreview? {
         if (!loaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() }
+        val was = kept[url]
         val now = System.currentTimeMillis()
-        kept[url]?.let { k -> if (now - k.at < if (k.preview == null) 3_600_000L else 7 * 86_400_000L) return k.preview }
-        if (!asking.add(url)) return null
+        if (was != null && now - was.at < if (was.preview == null) HOUR else WEEK) return was.preview
+        if (!asking.add(url)) return was?.preview
         try {
-            val p = runCatching { api.unfurl(url) }.getOrNull()
-            val useful = p?.takeIf { it.title != null || it.description != null || it.image != null }
-            kept[url] = Kept(useful, now)
-            if (kept.size > 500) kept = kept.filterValues { now - it.at < 7 * 86_400_000L }.toMutableMap()
+            // Not reached: what was kept stays, to be asked again next time.
+            val got = runCatching { api.unfurl(url) }.getOrNull() ?: return was?.preview
+            val useful = got.takeIf { it.title != null || it.description != null || it.image != null }
+            val old = was?.preview
+            // Only down for now, maybe: it keeps what it gave, asked again in an hour.
+            kept[url] = if (useful == null && old != null) Kept(old, now + HOUR - WEEK) else Kept(useful, now)
+            if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
             prefs?.edit()?.putString("kept", json.encodeToString(ser, kept))?.apply()
-            return useful
+            return kept[url]?.preview
         } finally {
             asking.remove(url)
         }
@@ -122,7 +135,10 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
     val model = LocalModel.current
     val uri = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
-    val p by produceState<LinkPreview?>(null, url, preview) { value = if (preview) LinkPreviews.preview(url, model.api) else null }
+    // What was kept from before shows at once, however old, while the server is asked again past a week.
+    val p by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
+        if (preview) value = LinkPreviews.preview(url, model.api)
+    }
     var menu by remember { mutableStateOf(false) }
     val path = remember(url) { runCatching { java.net.URI(url).let { (it.path ?: "") + (it.query?.let { q -> "?$q" } ?: "") }.trimEnd('/') }.getOrDefault("") }
     Box {

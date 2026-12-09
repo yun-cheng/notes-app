@@ -574,10 +574,9 @@ export function Stream({
               const prevUnit = u > 0 ? units[u - 1] : undefined;
               const prev = prevUnit ? (prevUnit.kind === 'batch' ? prevUnit.items[prevUnit.items.length - 1] : prevUnit.item) : undefined;
               const mine = chatRoom && firstItem.card.author?.id === accountId;
-              const grouped =
-                !!firstItem.card.author &&
-                prev?.card.author?.id === firstItem.card.author.id &&
-                Math.abs(firstItem.at - prev.at) <= 5 * 60_000;
+              // Written within 5 minutes of the one before, by the same person (or both one's own), it joins it, as
+              // a chat app groups a run of messages: closer, and with the corner between them smaller.
+              const grouped = pickable && !!prev && prev.card.author?.id === firstItem.card.author?.id && Math.abs(firstItem.at - prev.at) <= GROUP_WITHIN;
               if (unit.kind === 'batch') {
                 return (
                   <div key={`batch:${unit.batch}:${firstItem.card.id}`} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
@@ -609,6 +608,9 @@ export function Stream({
     </div>
   );
 }
+
+/** How close in time entries are written to be grouped, as a chat app groups a run of messages. */
+const GROUP_WITHIN = 5 * 60_000;
 
 /** `/notes/:id` from before the journal, and old bookmarks to it. */
 export function OldNoteRedirect() {

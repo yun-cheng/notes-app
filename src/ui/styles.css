@@ -1651,9 +1651,12 @@ button.reaction:hover { border-color: var(--muted); color: var(--text); }
 .tag-groups .chip.is-on:not(.tint) { background: var(--accent-soft); }
 .context-menu__panel { display: flex; flex-direction: column; gap: 8px; }
 .context-menu__item--danger, .context-menu__item--danger > svg { color: var(--alert); }
-/* A row beside its bubble is clickable too, to pick it. */
+/* A row beside its bubble is clickable too, to pick it. Pointed at, only the bubble's border changes (since 2026-12-09; before, the row was shaded). */
 .stream__entry { border-radius: 12px; }
-@media (pointer: fine) { .stream__entry:hover { background: color-mix(in srgb, var(--sunken) 55%, transparent); } }
+@media (pointer: fine) {
+  .stream__entry:hover .bubble:not(.stack__card .bubble) { border-color: var(--muted); }
+  .stream__entry:hover .bubble--mine:not(.tint):not(.stack__card .bubble) { border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); }
+}
 .stream__entry:has(.bubble.is-selected) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 /* The journal as a board: a tag group's tags as columns, side by side, scrolling sideways; each column's cards scroll on their own. */
 .page:has(> .board), .page:has(> .board-setup) { max-width: none; }
@@ -1961,7 +1964,13 @@ body:has(.viewer) .context-menu { z-index: 70; }
 
 /* Shared vault chat room: outgoing alignment, sender attribution, quoted replies, and composer reply banner. */
 .stream__item--mine { align-items: flex-end; }
-.stream__item--grouped { margin-top: -4px; }
+/*
+ * Entries written within 5 minutes of each other by the same person are grouped, as a chat app's run of messages (since
+ * 2026-12-09; before, only other people's in a shared space): 3px apart rather than 8, and the corner between them small.
+ */
+.stream__item--grouped { margin-top: -5px; }
+.stream__item--grouped > .stream__entry .bubble:not(.stack__card .bubble) { border-top-left-radius: 6px; }
+.stream__item--grouped.stream__item--mine > .stream__entry .bubble:not(.stack__card .bubble) { border-top-left-radius: 16px; border-top-right-radius: 6px; }
 .stream__entry--mine { align-items: flex-end; }
 .bubble--mine { border-radius: 16px 16px 4px 16px; }
 .bubble--mine:not(.tint) {

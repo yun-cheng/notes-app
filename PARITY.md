@@ -35,7 +35,7 @@ _Last checked 2026-12-03._
 | Right-click opens the entry menu (mouse) | ✅ | ➖ | ✅ with a mouse | C |
 | A mouse click leaves the bubble's text to select; a right-click on selected words offers Copy, New note, Search Google, Translate | ✅ (since 2026-11-25; Copy has no chip for the other styles, as no copy on the Mac has yet; Shift with the right-click gives the Mac's own text menu, as the browser's on the web) | ➖ | ➖ | T |
 | Cmd-click picks; Shift-click picks a range, on the bubble or the circle; a double-click while picking, or with a key held, doesn't open | ✅ (since 2026-11-25; before, a Shift-click on the bubble did nothing and a double-click while picking opened it) | ➖ | ➖ | T |
-| A click beside a bubble picks it | ✅ | ➖ | ➖ | T |
+| A click beside a bubble picks it; pointed at, the row isn't shaded and the bubble's border changes (since 2026-12-09; before, the row was shaded) | ✅ | ➖ | ➖ | T |
 | A drag from empty space picks with a box, beside the stream too, picking as it moves; Shift or Cmd adds to what's picked | ✅ (since 2026-11-25) | ➖ | ➖ | T |
 | A click on empty space stops picking | ✅ (since 2026-11-25) | ➖ | ➖ | T |
 | Pointing at a bubble shows a copy button in its corner | ✅ | ➖ | ➖ | C |
@@ -50,6 +50,7 @@ _Last checked 2026-12-03._
 | A clock on an entry not on the server yet; a warning once syncing has failed | ✅ | ✅ | ✅ | C |
 | An eye on an entry set to view only | ✅ | ✅ | ✅ | T |
 | The time at the bubble’s right edge, however short its row | ✅ (since 2026-12-08; before, right after the row’s other marks) | ✅ (since 2026-12-08) | ✅ | T (Mac, iPhone), C (Android) |
+| Entries written within 5 minutes of the one before, by the same person (or both one's own), are grouped as a chat app's run of messages, in the orders by time written: 3px apart rather than 8, and the corner between them small (since 2026-12-09; before, only other people's in a shared space, 4px apart, with the name once) | ❌ (waiting for the web's to be final) | ❌ (waiting for the web's to be final) | ❌ (waiting for the web's to be final) | T (web) |
 | Tags on the left, a todo's dates on the right, red once overdue, ↻ for a repeat | ✅ | ✅ | ✅ | T |
 | A waiting todo: dashed box and a Waiting mark | ✅ | ✅ | ✅ | C |
 | Ticking a todo's box finishes it (a repeating one moves on) | ✅ | ✅ | ✅ | C |

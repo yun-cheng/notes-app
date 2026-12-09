@@ -865,6 +865,8 @@ export async function seed() {
     author: demoAuthor,
     replyTo: { id: 'demo-sam-family', authorName: SAM.name, preview: 'Picked up the dry cleaning. Back by 6.' },
   });
+  // A minute after the one before, so the two are grouped as a chat app's run of messages (since 2026-12-09).
+  note('demo-family-reply-2', ago(8), lines('Could you get milk as well?'), [], '', family.id, { author: demoAuthor });
   // Pure media entries (since 2026-12-06): a 3-photo collage batch in Family, pure voice & file in Personal,
   // and pure photo/video entries in Camera roll (which opens on Photos layout by default).
   const coastSunset = photo('coast-sunset', 'Sunset along the coast');

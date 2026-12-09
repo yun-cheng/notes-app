@@ -537,7 +537,19 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         )
     }
     val stacks = Settings.photoStacks && !favoritesOnly && kind != "Videos"
-    val stackedDays = remember(days, stacks, Settings.unstackedPhotoStacks, Settings.photoStackTopPicks) {
+    // Photos taken moments apart are looked at to see whether they're one shot retaken: those of the days near the
+    // screen, as the web's, since a library holds thousands.
+    var nearDays by remember { mutableStateOf<List<Int>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(nearDays, days, stacks) {
+        if (!stacks) return@LaunchedEffect
+        val wanted = nearDays.mapNotNull { days.getOrNull(it) }.flatMap { d ->
+            dev.notesapp.core.PhotoStacks.burstCandidates(d.items, { (m, _) -> facts[m.id] }, { it.first is Doc.Media.Video })
+        }.associate { (m, card) -> dev.notesapp.core.PhotoMeta.displayPhotoId(m.id, facts[m.id]) to card.vaultId }
+        if (wanted.isNotEmpty()) model.looks.look(wanted, model)
+    }
+    val signatures = model.looks.signatures
+    val stackedDays = remember(days, stacks, Settings.unstackedPhotoStacks, Settings.photoStackTopPicks, signatures) {
+        fun shown(m: Doc.Media) = dev.notesapp.core.PhotoMeta.displayPhotoId(m.id, facts[m.id])
         days.map { d ->
             d.day to dev.notesapp.core.PhotoStacks.groupDay(
                 items = d.items,
@@ -547,6 +559,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 isVideo = { it.first is Doc.Media.Video },
                 unstacked = Settings.unstackedPhotoStacks,
                 topPicks = Settings.photoStackTopPicks,
+                visuallySimilar = { a, b -> dev.notesapp.core.PhotoStacks.looksAlike(shown(a.first), shown(b.first), signatures) },
             )
         }
     }
@@ -647,7 +660,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
             return@Column
         }
-        PhotoScroll("${model.accountId} photos", stackedDays, Modifier.weight(1f), head = { day, modifier ->
+        PhotoScroll("${model.accountId} photos", stackedDays, Modifier.weight(1f), nearDays = { nearDays = it }, head = { day, modifier ->
             Text(DateKey.relativeDay(day, model.today), modifier.clickable {
                 if (picked.isNotEmpty()) {
                     val ids = days.first { it.day == day }.items.map { it.first.id }
@@ -747,6 +760,8 @@ fun PhotoScroll(
     modifier: Modifier,
     head: @Composable (day: String, modifier: Modifier) -> Unit,
     scroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    /** Told which days (by place in `days`) are near the screen, as they change. */
+    nearDays: ((List<Int>) -> Unit)? = null,
     above: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {},
     tile: @Composable androidx.compose.foundation.layout.BoxScope.(dev.notesapp.core.PhotoStackSlot<Pair<Doc.Media, Card>>) -> Unit,
 ) {
@@ -799,6 +814,10 @@ fun PhotoScroll(
                     val (from, to) = near
                     // Where a stretch of the laid-out photos is in the scrolled content, and whether it's near the screen.
                     fun shown(y: Float, h: Float) = boxTop + (y + h) * density >= from && boxTop + y * density <= to
+                    if (nearDays != null) {
+                        val near = days.indices.filter { d -> shown(heads[d].y, (tiles[d].maxOfOrNull { it.y + it.h } ?: (heads[d].y + heads[d].h)) - heads[d].y) }
+                        androidx.compose.runtime.LaunchedEffect(near) { nearDays(near) }
+                    }
                     for ((span, bottom) in bands) {
                         val (firstDay, endDay, top) = span
                         Box(Modifier.fillMaxWidth().height((bottom - top).dp)) {

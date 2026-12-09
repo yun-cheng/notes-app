@@ -200,7 +200,7 @@ class StackOrderTest {
         assertEquals("1 year ago", mems[0].title)
         assertEquals("b", mems[0].cover.id)
 
-        val slots = PhotoStacks.groupDay(items.take(3), enabled = true, idOf = { it.id }, factsOf = { it.facts }, isVideo = { false })
+        val slots = PhotoStacks.groupDay(items.take(3), enabled = true, idOf = { it.id }, factsOf = { it.facts }, isVideo = { false }, visuallySimilar = { _, _ -> true })
         assertEquals(2, slots.size)
         assertEquals(2, slots[0].items.size)
         assertEquals("b", slots[0].top.id)

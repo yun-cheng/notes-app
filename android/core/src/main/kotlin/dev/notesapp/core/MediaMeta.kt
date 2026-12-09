@@ -768,6 +768,39 @@ object PhotoStacks {
         return score
     }
 
+    /** The photos taken within the window of another one, a day's at a time: the only ones worth looking at. */
+    fun <T> burstCandidates(items: List<T>, factsOf: (T) -> PhotoFacts?, isVideo: (T) -> Boolean): List<T> {
+        fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
+        val out = mutableListOf<T>()
+        val run = mutableListOf<T>()
+        fun flush() { if (run.size >= 2) out.addAll(run); run.clear() }
+        for (item in items) {
+            val t = takenMs(item)
+            if (t == null) { flush(); continue }
+            val prev = run.lastOrNull()?.let(::takenMs)
+            if (prev != null && abs(t - prev) > DEBOUNCE_MS) flush()
+            run.add(item)
+        }
+        flush()
+        return out
+    }
+
+    /**
+     * Whether two photos look alike by their signatures (`PhotoSignature`), keyed by the photo shown: the same photo
+     * does; one not looked at yet doesn't, so nothing is stacked on time alone.
+     */
+    fun looksAlike(a: String, b: String, signatures: Map<String, PhotoSignature?>): Boolean {
+        if (a == b) return true
+        val sa = signatures[a] ?: return false
+        val sb = signatures[b] ?: return false
+        return sa.isSimilar(sb)
+    }
+
+    /**
+     * A day's photos and videos as tiles, those taken moments apart that look alike as one stack, as the web's
+     * `stackPhotoDays`: within `DEBOUNCE_MS` of the one before, and alike both it and the stack's first. A stack's
+     * photos go oldest first.
+     */
     fun <T> groupDay(
         items: List<T>,
         enabled: Boolean,
@@ -776,7 +809,7 @@ object PhotoStacks {
         isVideo: (T) -> Boolean,
         unstacked: Set<String> = emptySet(),
         topPicks: Map<String, String> = emptyMap(),
-        visuallySimilar: ((T, T) -> Boolean)? = null,
+        visuallySimilar: (T, T) -> Boolean = { _, _ -> false },
     ): List<PhotoStackSlot<T>> {
         if (!enabled) return items.map { PhotoStackSlot(idOf(it), it, listOf(it), null) }
         fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
@@ -792,10 +825,11 @@ object PhotoStacks {
                 if (key in unstacked) {
                     for (it in run) out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
                 } else {
-                    val chosen = topPicks[key]?.let { manual -> run.firstOrNull { idOf(it) == manual } }
-                        ?: run.maxWithOrNull(compareBy<T> { topPickScore(factsOf(it)) }.thenByDescending { takenMs(it) ?: 0L })
-                        ?: run[0]
-                    out.add(PhotoStackSlot(idOf(chosen), chosen, run.toList(), key))
+                    val ordered = run.sortedBy { takenMs(it) ?: 0L }
+                    val chosen = topPicks[key]?.let { manual -> ordered.firstOrNull { idOf(it) == manual } }
+                        ?: ordered.maxWithOrNull(compareBy<T> { topPickScore(factsOf(it)) }.thenByDescending { takenMs(it) ?: 0L })
+                        ?: ordered[0]
+                    out.add(PhotoStackSlot(idOf(chosen), chosen, ordered, key))
                 }
             }
             run.clear()
@@ -809,9 +843,8 @@ object PhotoStacks {
             }
             val prev = run.lastOrNull()
             val tPrev = prev?.let(::takenMs)
-            if (prev != null && tPrev != null && abs(t - tPrev) <= DEBOUNCE_MS &&
-                (visuallySimilar?.invoke(prev, item) ?: true) &&
-                (run.size <= 1 || (visuallySimilar?.invoke(run[0], item) ?: true))
+            if (prev != null && tPrev != null && abs(t - tPrev) <= DEBOUNCE_MS && visuallySimilar(prev, item) &&
+                (run.size <= 1 || visuallySimilar(run[0], item))
             ) {
                 run.add(item)
             } else {
@@ -821,6 +854,92 @@ object PhotoStacks {
         }
         flush()
         return out
+    }
+}
+
+/**
+ * What a photo looks like, small enough to compare thousands, as the web's `photoHash.ts`: a 64-bit horizontal and a
+ * 64-bit vertical difference hash of its 9×9 brightness, and a 4×4 grid of its colors with the exposure evened out.
+ */
+class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
+    /** How far apart two are: differing hash bits (0–128), and the mean color difference (0–255). */
+    fun distance(o: PhotoSignature): Pair<Int, Double> {
+        val grad = (h xor o.h).countOneBits() + (v xor o.v).countOneBits()
+        var sum = 0
+        for (i in 0 until 48) sum += abs((c[i].toInt() and 0xff) - (o.c[i].toInt() and 0xff))
+        return grad to sum / 48.0
+    }
+
+    /** Whether two look like retakes of one shot rather than different scenes. */
+    fun isSimilar(o: PhotoSignature): Boolean {
+        val (grad, color) = distance(o)
+        return (grad <= MAX_GRAD_BITS && color <= MAX_COLOR_DIFF) || grad <= TIGHT_GRAD_BITS
+    }
+
+    /** As the web keeps it: the hashes in hex, then the colors in hex. */
+    fun encode(): String = "${h.toString(16)}:${v.toString(16)}:" + c.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    companion object {
+        const val MAX_GRAD_BITS = 30
+        const val MAX_COLOR_DIFF = 38.0
+        const val TIGHT_GRAD_BITS = 14
+
+        fun decode(raw: String): PhotoSignature? {
+            val parts = raw.split(':')
+            if (parts.size != 3 || parts[2].length != 96) return null
+            val h = parts[0].toULongOrNull(16) ?: return null
+            val v = parts[1].toULongOrNull(16) ?: return null
+            val c = ByteArray(48) { i -> (parts[2].substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: return null).toByte() }
+            return PhotoSignature(h, v, c)
+        }
+
+        /**
+         * From a picture's pixels (0xAARRGGBB, row by row), each of its 9×9 cells averaged, as a browser's canvas
+         * shrinks it for the web: a smoothing shrink tells a retake from the same shot differently.
+         */
+        fun fromPixels(width: Int, height: Int, argb: IntArray): PhotoSignature {
+            val out = IntArray(324)
+            for (cy in 0 until 9) for (cx in 0 until 9) {
+                val x0 = cx * width / 9; val x1 = maxOf(x0 + 1, (cx + 1) * width / 9).coerceAtMost(width)
+                val y0 = cy * height / 9; val y1 = maxOf(y0 + 1, (cy + 1) * height / 9).coerceAtMost(height)
+                var r = 0L; var g = 0L; var b = 0L
+                for (y in y0 until y1) for (x in x0 until x1) {
+                    val c = argb[y * width + x]
+                    r += (c shr 16) and 0xff; g += (c shr 8) and 0xff; b += c and 0xff
+                }
+                val n = ((x1 - x0) * (y1 - y0)).toDouble()
+                val p = (cy * 9 + cx) * 4
+                out[p] = Math.round(r / n).toInt(); out[p + 1] = Math.round(g / n).toInt(); out[p + 2] = Math.round(b / n).toInt(); out[p + 3] = 255
+            }
+            return fromRgba9x9(out)
+        }
+
+        /** From 9×9 pixels as red, green, blue (and alpha, unused), 324 bytes. */
+        fun fromRgba9x9(data: IntArray): PhotoSignature {
+            val lum = DoubleArray(81) { i -> 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2] }
+            val mean = lum.average()
+            val scale = if (mean > 12) 128 / mean else 1.0
+            var h = 0uL
+            var v = 0uL
+            var bit = 0
+            for (y in 0 until 8) for (x in 0 until 8) {
+                val i = y * 9 + x
+                if (lum[i] > lum[i + 1]) h = h or (1uL shl bit)
+                if (lum[i] > lum[i + 9]) v = v or (1uL shl bit)
+                bit++
+            }
+            val c = ByteArray(48)
+            var out = 0
+            for (cy in 0 until 4) for (cx in 0 until 4) {
+                var r = 0; var g = 0; var b = 0
+                for (dy in 0 until 2) for (dx in 0 until 2) {
+                    val p = ((cy * 2 + dy) * 9 + (cx * 2 + dx)) * 4
+                    r += data[p]; g += data[p + 1]; b += data[p + 2]
+                }
+                for (sum in intArrayOf(r, g, b)) c[out++] = Math.round(sum / 4.0 * scale).toInt().coerceIn(0, 255).toByte()
+            }
+            return PhotoSignature(h, v, c)
+        }
     }
 }
 

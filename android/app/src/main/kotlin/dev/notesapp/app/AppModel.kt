@@ -240,6 +240,8 @@ class AppModel(private val context: Context, val site: String) {
     /** Workers AI recognized summary/labels/OCR/embedding for non-encrypted photos (`photo_vision`), keyed by photo/video ID. */
     var photoVision by mutableStateOf<Map<String, dev.notesapp.core.PhotoVisionRow>>(emptyMap()); private set
     private var photoVisionVectors: Map<String, ByteArray> = emptyMap()
+    /** What photos taken moments apart look like, for stacking a shot retaken. */
+    val looks = PhotoLooks()
     private val visionQueryCache = LinkedHashMap<String, ByteArray?>()
     private var visionStopRequested = false
 
@@ -584,6 +586,7 @@ class AppModel(private val context: Context, val site: String) {
         placePatches = emptyMap()
         photoVision = emptyMap()
         photoVisionVectors = emptyMap()
+        looks.forget()
         placeRecords = emptyMap()
         forgetPhotoText()
         visionQueryCache.clear()
@@ -716,6 +719,7 @@ class AppModel(private val context: Context, val site: String) {
         placePatches = emptyMap()
         photoVision = emptyMap()
         photoVisionVectors = emptyMap()
+        looks.forget()
         placeRecords = emptyMap()
         forgetPhotoText()
         visionQueryCache.clear()

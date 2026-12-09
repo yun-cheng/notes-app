@@ -9,7 +9,7 @@ enum MapLook: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .auto: "Match app"
+        case .auto: "Auto (light or dark)"
         case .bright: "Bright"
         case .minimal: "Minimal"
         case .midnight: "Midnight"

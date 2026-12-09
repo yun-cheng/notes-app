@@ -351,9 +351,10 @@ struct MapPage: View {
             HStack(spacing: 6) {
                 MapLookMenu()
                 if !points.isEmpty {
-                    Button { pins.toggle() } label: { Label("Pins", systemImage: "mappin").mapTool(on: pins) }
+                    Button { pins.toggle() } label: { Image(systemName: "mappin").mapButton(on: pins) }
                         .buttonStyle(.plain)
-                        .help(pins ? "Hide grouped notes and photos on the map" : "Show grouped notes and photos on the map")
+                        .help(pins ? "Hide pins" : "Show pins")
+                        .accessibilityLabel("Pins")
                         .accessibilityAddTraits(pins ? .isSelected : [])
                 }
             }
@@ -521,8 +522,6 @@ struct MapPage: View {
 
 /// The Map theme button at the map's foot, the same choice as Settings, Appearance.
 private struct MapLookMenu: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
         Menu {
@@ -531,38 +530,23 @@ private struct MapLookMenu: View {
             }
             .pickerStyle(.inline)
         } label: {
-            let (land, water) = prefs.mapLook.swatch(dark: scheme == .dark)
-            HStack(spacing: 6) {
-                Circle().fill(LinearGradient(stops: [.init(color: land, location: 0.52), .init(color: water, location: 0.52)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .overlay(Circle().strokeBorder(Theme.line)).frame(width: 13, height: 13)
-                Text(prefs.mapLook.label)
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-            }
-            .mapTool(on: false)
+            // An icon alone, as the web's, its name in the tooltip; the looks are named in the menu.
+            Image(systemName: "square.3.layers.3d").mapButton()
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Choose map theme")
+        .help("Map theme: \(prefs.mapLook.label)")
         .accessibilityLabel("Map theme: \(prefs.mapLook.label)")
     }
 }
 
 extension View {
-    /// A control on the map, as the web's `.map-view__tool`.
-    fileprivate func mapTool(on: Bool) -> some View {
-        font(.system(size: 13)).lineLimit(1)
-            .foregroundStyle(on ? Theme.onAccent : Theme.text)
-            .padding(.horizontal, 11).frame(height: 32)
-            .background(Capsule().fill(on ? Theme.accent : Theme.surface).stroke(on ? Theme.accent : Theme.line))
-            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
-            .contentShape(Capsule())
-    }
-
-    fileprivate func mapButton() -> some View {
-        font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text).frame(width: 34, height: 34)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface).stroke(Theme.line))
+    /// A button on the map, as the web's `.map-view__tool`: an icon alone, filled while what it shows is on.
+    fileprivate func mapButton(on: Bool = false) -> some View {
+        font(.system(size: 15, weight: .medium)).foregroundStyle(on ? Theme.onAccent : Theme.text).frame(width: 34, height: 34)
+            .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.accent : Theme.surface).stroke(on ? Theme.accent : Theme.line))
             .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
             .contentShape(Rectangle())
     }

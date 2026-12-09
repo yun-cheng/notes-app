@@ -42,6 +42,7 @@ import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
 import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
 import { UseTemplate } from './EntrySheet';
+import { senderColor } from '../domain/senderColor';
 
 /** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
 export function PickCircle({ id }: { id: string | string[] }) {
@@ -87,7 +88,7 @@ function SenderHeader({ author }: { author: CardAuthor }) {
   const [broken, setBroken] = useState<string | null>(null);
   const initial = (author.name.trim()[0] || '?').toUpperCase();
   return (
-    <span className="bubble__sender">
+    <span className={`bubble__sender sender--${senderColor(author.id)}`}>
       {author.picture && broken !== author.picture ? (
         <img className="bubble__avatar" src={author.picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(author.picture!)} />
       ) : (
@@ -107,9 +108,13 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   const navigate = useNavigate();
   const location = useLocation();
   const live = useCardsSelect((v) => (reply ? v.index.byId.get(reply.id) : undefined));
+  const { accountId } = useServices();
   if (!reply) return null;
   const liveEntry = live && live.type !== 'tag' && !live.deleted ? live : undefined;
   const who = liveEntry?.author?.name || reply.authorName;
+  // In the color of who wrote it, as their name is; one's own, and an entry with no author, in the app's.
+  const by = liveEntry?.author?.id;
+  const color = by && by !== accountId ? ` sender--${senderColor(by)}` : '';
   const snippet = liveEntry ? displayTitle(liveEntry) : reply.preview || 'Original message';
   const onClick = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
     e.stopPropagation();
@@ -118,7 +123,7 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
     else if (liveEntry) void navigate(cardPath(liveEntry), { state: sheetState(location, liveEntry) });
   };
   return (
-    <button type="button" className="bubble__reply" onClick={onClick} title="Jump to original entry">
+    <button type="button" className={`bubble__reply${color}`} onClick={onClick} title="Jump to original entry">
       {who && <span className="bubble__reply-author">{who}</span>}
       <span className="bubble__reply-text">{snippet}</span>
     </button>

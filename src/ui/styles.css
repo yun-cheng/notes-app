@@ -32,7 +32,22 @@
   --code-title: light-dark(#2160a8, #8cb8f0);
   --code-type: light-dark(#1f6f74, #7fd0c8);
   --code-meta: light-dark(#a3434f, #f19aa5);
+  /* Each sender's name in a chat (`senderColor`), in Telegram's order: red, orange, violet, green, cyan, blue, pink. */
+  --sender-0: light-dark(#c03d33, #ff8a80);
+  --sender-1: light-dark(#b45a0c, #ffb36b);
+  --sender-2: light-dark(#7c4dbd, #c4a1ff);
+  --sender-3: light-dark(#3a8a2e, #8fd17f);
+  --sender-4: light-dark(#1a7f8e, #74d0de);
+  --sender-5: light-dark(#2f6fc0, #8ab8ff);
+  --sender-6: light-dark(#b8407c, #ff97c6);
 }
+.sender--0 { --sender: var(--sender-0); }
+.sender--1 { --sender: var(--sender-1); }
+.sender--2 { --sender: var(--sender-2); }
+.sender--3 { --sender: var(--sender-3); }
+.sender--4 { --sender: var(--sender-4); }
+.sender--5 { --sender: var(--sender-5); }
+.sender--6 { --sender: var(--sender-6); }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 /* Settings, Appearance, Text size: entries' text in the journal and an open entry. */
@@ -2020,19 +2035,20 @@ body:has(.viewer) .context-menu { z-index: 70; }
   .stream--chat .bubble { max-width: 88%; }
 }
 .bubble__top { display: flex; flex-direction: column; gap: 4px; margin-bottom: 2px; min-width: 0; }
-.bubble__sender { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--accent); line-height: 1.2; }
+.bubble__sender { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--sender, var(--accent)); line-height: 1.2; }
 .bubble__avatar {
   display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%;
-  background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 700; object-fit: cover;
+  background: color-mix(in srgb, var(--sender, var(--accent)) 22%, var(--surface)); color: var(--sender, var(--accent)); font-size: 10px; font-weight: 700; object-fit: cover;
 }
 .bubble__sender-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bubble__reply {
   display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; max-width: 100%;
-  padding: 4px 8px; border: 0; border-left: 2.5px solid var(--accent); border-radius: 4px 8px 8px 4px;
+  padding: 4px 8px; border: 0; border-left: 2.5px solid var(--sender, var(--accent)); border-radius: 4px 8px 8px 4px;
   background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); text-align: left; font: inherit; cursor: pointer;
 }
 .bubble__reply:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
-.bubble__reply-author { font-size: 11px; font-weight: 600; color: var(--accent); line-height: 1.2; }
+.bubble__reply[class*="sender--"] { background: color-mix(in srgb, var(--sender) 10%, transparent); }
+.bubble__reply-author { font-size: 11px; font-weight: 600; color: var(--sender, var(--accent)); line-height: 1.2; }
 .bubble__reply-text {
   display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12px; color: var(--muted); line-height: 1.3;

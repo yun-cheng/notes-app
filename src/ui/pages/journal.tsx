@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
-import { canPinWithRole, canPostWithRole, isChatSpace, isSavedMessages } from '../../domain/chatSettings';
+import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
@@ -36,7 +36,7 @@ import { Board, BoardSetup, useBoardKind } from './board';
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
-import { EntryBubble, MediaBatchBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
+import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { markVaultSeen } from '../vaultSeen';
 import { isEventLine, withEvents } from '../../domain/spaceEvents';
 import { useSpaceEvents } from '../useSpaceEvents';
@@ -206,6 +206,18 @@ function JournalStream() {
   }, [replyStateId, index, location.pathname, location.search, location.state, navigate]);
   // Saved Messages is one's own alone: a feed down one side, as Telegram shows it, not a chat of two sides.
   const chatRoom = !!vault && isChatSpace(vault) && !isSavedMessages(vault) && (filter.sort ?? 'written') === 'written' && !filter.board;
+  // A chat with one other person: its entries don't say who wrote them. Who else wrote in it is counted (up to two)
+  // only for a chat that doesn't say, a Telegram chat linked before that was kept.
+  const oneOnOne = useMemo(() => {
+    if (!vault || !isChatSpace(vault)) return false;
+    const others = new Set<string>();
+    if (vault.chat?.telegram?.personal === undefined)
+      for (const card of index.byId.values()) {
+        if (card.vaultId === vault.id && !card.deleted && card.author && card.author.id !== accountId) others.add(card.author.id);
+        if (others.size > 1) break;
+      }
+    return isOneOnOne(vault, others.size);
+  }, [vault, index, accountId]);
   const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
   // Mark a shared vault read up to its newest visible entry while it is open.
   useEffect(() => {
@@ -345,7 +357,7 @@ function JournalStream() {
             {vault && !vaultLocked && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && (
               <div className="vault-topic">{vault.chat.description}</div>
             )}
-            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
+            <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!oneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
           </>
         }
       >
@@ -364,6 +376,7 @@ function JournalStream() {
           </>
         ) : (
           <StreamChatProvider value={chatActions}>
+            <OneOnOneProvider value={oneOnOne}>
             <Stream
               key={`stream:${journalPath(filter)}`}
               place={`stream:${journalPath(filter)}`}
@@ -418,6 +431,7 @@ function JournalStream() {
                 </div>
               </div>
             )}
+            </OneOnOneProvider>
           </StreamChatProvider>
         )}
         <Outlet />

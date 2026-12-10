@@ -12,9 +12,9 @@ import { usePermissions } from './viewOnly';
 
 type Entry = NoteCard | TodoCard;
 
-function pinPreview(entry: Entry): string {
+function pinPreview(entry: Entry, names: boolean): string {
   const text = displayTitle(entry);
-  return entry.author?.name ? `${entry.author.name}: ${text}` : text;
+  return names && entry.author?.name ? `${entry.author.name}: ${text}` : text;
 }
 
 /**
@@ -27,10 +27,13 @@ export function PinnedBanner({
   pinned,
   onJump,
   canUnpin,
+  names = true,
 }: {
   pinned: Entry[];
   onJump: (id: string) => void;
   canUnpin: boolean;
+  /** Who wrote each, before its words; not in a chat with one person (`isOneOnOne`), as Telegram has it. */
+  names?: boolean;
 }) {
   const { repo } = useCards();
   const may = usePermissions();
@@ -80,7 +83,7 @@ export function PinnedBanner({
             <span className="pinned-banner__label">
               {pinned.length > 1 ? `Pinned message ${safeIndex + 1} of ${pinned.length}` : 'Pinned message'}
             </span>
-            <span className="pinned-banner__text">{pinPreview(current)}</span>
+            <span className="pinned-banner__text">{pinPreview(current, names)}</span>
           </span>
         </button>
         {pinned.length > 1 && (
@@ -128,7 +131,7 @@ export function PinnedBanner({
                         onJump(entry.id);
                       }}
                     >
-                      <span className="pinned-list__text">{pinPreview(entry)}</span>
+                      <span className="pinned-list__text">{pinPreview(entry, names)}</span>
                     </button>
                     {mayUnpin(entry) && (
                       <button

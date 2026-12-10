@@ -86,6 +86,10 @@ export interface StreamChatActions {
 const StreamChatContext = createContext<StreamChatActions | null>(null);
 export const StreamChatProvider = StreamChatContext.Provider;
 
+/** Set in a chat with one other person (`isOneOnOne`): who wrote an entry goes without saying there, so isn't said. */
+const OneOnOneContext = createContext(false);
+export const OneOnOneProvider = OneOnOneContext.Provider;
+
 /** Compact sender avatar + name shown on another member's entry in a shared vault or unified stream. */
 function SenderHeader({ author }: { author: CardAuthor }) {
   const [broken, setBroken] = useState<string | null>(null);
@@ -136,7 +140,8 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
 /** Top strip of a bubble (sender header + quoted reply), omitted when neither is shown. */
 function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: boolean; grouped?: boolean }) {
   const { accountId } = useServices();
-  const showSender = !mine && !grouped && !!card.author && card.author.id !== accountId;
+  const oneOnOne = useContext(OneOnOneContext);
+  const showSender = !mine && !grouped && !oneOnOne && !!card.author && card.author.id !== accountId;
   const showReply = !!card.replyTo;
   if (!showSender && !showReply && !card.forwardedFrom) return null;
   return (

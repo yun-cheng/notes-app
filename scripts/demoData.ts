@@ -960,7 +960,7 @@ export async function seed() {
   // reactions (more than Telegram names), a pin, an album, a voice message, a file the export left out, a round video
   // message, a GIF, a sticker and an animated sticker.
   const hiking = vaults.find((v) => v.name === 'Hiking crew' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Hiking crew' }));
-  await call(DEMO, `/vaults/${hiking.id}`, { chat: { telegram: { chat: '4001001', me: 'user1001' } } }, 'PATCH');
+  await call(DEMO, `/vaults/${hiking.id}`, { chat: { telegram: { chat: '4001001', me: 'user1001', personal: false } } }, 'PATCH');
   const mia = { id: 'telegram:user1002', name: 'Mia Torres' };
   const leo = { id: 'telegram:user1003', name: 'Leo' };
   const tg = (id: number, when: number, content: JSONNode, author: { id: string; name: string }, extras: Extras = {}) =>

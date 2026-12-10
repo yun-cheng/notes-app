@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSavedMessages, parseVaultChatSettings, SPACE_LAYOUTS } from './chatSettings';
+import { isOneOnOne, isSavedMessages, parseVaultChatSettings, SPACE_LAYOUTS } from './chatSettings';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from './settingsChanges';
 
 describe('parseVaultChatSettings defaultLayout', () => {
@@ -32,6 +32,23 @@ describe('parseVaultChatSettings defaultLayout', () => {
       after: 'photos',
     };
     expect(describeSettingsChange(change)).toEqual({ what: 'Default layout', from: 'List', to: 'Photos' });
+  });
+});
+
+describe('a chat with one other person', () => {
+  it('is a Telegram chat with a person, as Telegram says, else one where at most one other has written; or a space of two', () => {
+    const tg = (personal?: boolean) => ({ chat: { telegram: { chat: '5', ...(personal !== undefined ? { personal } : {}) } } });
+    expect(isOneOnOne(tg(true), 0)).toBe(true);
+    expect(isOneOnOne(tg(false), 1)).toBe(false);
+    expect(isOneOnOne(tg(), 1)).toBe(true);
+    expect(isOneOnOne(tg(), 2)).toBe(false);
+    expect(isOneOnOne({ members: 2 }, 1)).toBe(true);
+    expect(isOneOnOne({ members: 3 }, 1)).toBe(false);
+    // Not a chat at all, and Saved Messages, which is one's own alone.
+    expect(isOneOnOne({ members: 1 }, 0)).toBe(false);
+    expect(isOneOnOne({ chat: { telegram: { chat: '7', me: 'user7' } } }, 0)).toBe(false);
+    expect(parseVaultChatSettings({ telegram: { chat: '5', personal: false } })?.telegram).toEqual({ chat: '5', personal: false });
+    expect(parseVaultChatSettings({ telegram: { chat: '5', personal: 'no' } })).toBeUndefined();
   });
 });
 

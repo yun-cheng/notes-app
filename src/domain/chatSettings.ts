@@ -42,7 +42,12 @@ export interface VaultChatSettings {
    * one else in it.
    */
   /** The Telegram chat it was brought in from; `saved` for Saved Messages, the chat with oneself. */
-  telegram?: { chat: string; me?: string; saved?: true };
+  /**
+   * A chat from Telegram: its ID, which of its senders is this account (`me`), whether it's one's Saved Messages, and
+   * whether it's with one other person (`personal`: true for a chat with a person or a bot, false for a group;
+   * missing on one linked before 2026-12-10).
+   */
+  telegram?: { chat: string; me?: string; saved?: true; personal?: boolean };
 }
 
 /** How long a done todo is left before it's archived, as a space's settings offer it. */
@@ -130,7 +135,8 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     if (typeof t !== 'object' || typeof t.chat !== 'string' || !/^-?\d{1,20}$/.test(t.chat)) return undefined;
     if (t.me !== undefined && (typeof t.me !== 'string' || !/^(user|chat|channel)\d{1,20}$/.test(t.me))) return undefined;
     if (t.saved !== undefined && t.saved !== true) return undefined;
-    out.telegram = { chat: t.chat, ...(t.me ? { me: t.me as string } : {}), ...(t.saved ? { saved: true as const } : {}) };
+    if (t.personal !== undefined && typeof t.personal !== 'boolean') return undefined;
+    out.telegram = { chat: t.chat, ...(t.me ? { me: t.me as string } : {}), ...(t.saved ? { saved: true as const } : {}), ...(typeof t.personal === 'boolean' ? { personal: t.personal } : {}) };
   }
 
   return Object.keys(out).length ? out : null;
@@ -148,6 +154,18 @@ export const isSavedMessages = (v: { chat?: VaultChatSettings | null }): boolean
 };
 
 export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram;
+
+/**
+ * Whether a chat is with one other person, so its entries needn't say who wrote them, as Telegram and WhatsApp leave
+ * names out of a chat with one person: a Telegram chat with a person (as Telegram says, else, for one linked before
+ * that was kept, by at most one other having written in it, `others`), or a space shared by two.
+ */
+export function isOneOnOne(v: { members?: number; chat?: VaultChatSettings | null }, others: number): boolean {
+  if (!isChatSpace(v) || isSavedMessages(v)) return false;
+  const personal = v.chat?.telegram?.personal;
+  if (personal !== undefined) return personal;
+  return (v.members ?? 1) <= 2 && others <= 1;
+}
 
 export const isVaultAdmin = (role: VaultRole | undefined): boolean => role === undefined || role === 'owner' || role === 'admin';
 

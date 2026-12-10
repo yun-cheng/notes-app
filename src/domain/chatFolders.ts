@@ -1,5 +1,5 @@
 import { displayTitle, pinLine } from './content';
-import { isChatSpace, isSavedMessages } from './chatSettings';
+import { isChatSpace, isOneOnOne, isSavedMessages } from './chatSettings';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
 
@@ -97,8 +97,14 @@ export function computeVaultActivity(
   now = Date.now(),
 ): Map<string, VaultActivity> {
   const latestByVault = new Map<string, Card>();
+  // Who else has written in each, up to two, to tell a chat with one person (`isOneOnOne`).
+  const othersByVault = new Map<string, Set<string>>();
   for (const card of liveCards) {
     if (card.type === 'tag' || card.archived || card.template) continue;
+    if (card.author && card.author.id !== accountId) {
+      const others = othersByVault.get(card.vaultId) ?? new Set<string>();
+      if (others.size < 2) othersByVault.set(card.vaultId, others.add(card.author.id));
+    }
     const prev = latestByVault.get(card.vaultId);
     if (!prev || card.createdAt > prev.createdAt) latestByVault.set(card.vaultId, card);
     const extra = sharedInto.get(card.id);
@@ -128,7 +134,8 @@ export function computeVaultActivity(
     // One's own pin says You, as in the chat.
     const text = last.type === 'note' && last.service === 'pinned' && last.author?.id === accountId ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
     let preview = text;
-    if (isChatSpace(v) && !isSavedMessages(v) && last.author && !(last.type === 'note' && last.service)) {
+    // Who wrote it, in a chat with others; not in one with one person, as Telegram and WhatsApp leave it out there.
+    if (isChatSpace(v) && !isOneOnOne(v, othersByVault.get(v.id)?.size ?? 0) && !isSavedMessages(v) && last.author && !(last.type === 'note' && last.service)) {
       const prefix = last.author.id === accountId ? 'You' : last.author.name;
       preview = `${prefix}: ${text}`;
     }

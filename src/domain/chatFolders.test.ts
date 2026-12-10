@@ -52,7 +52,7 @@ describe('chatFolders', () => {
   it('computes last message preview, relative time, sorting, and folder filtering', () => {
     const now = new Date('2026-12-03T15:00:00Z').getTime();
     const vPersonal = vault('v-personal', 'Personal', 1);
-    const vFamily = vault('v-family', 'Family', 2);
+    const vFamily = vault('v-family', 'Family', 4);
     const vWork = vault('v-work', 'Work', 3);
     const cards = [
       note('n1', 'v-personal', now - 2 * 60 * 60_000, 'Groceries'),
@@ -70,6 +70,14 @@ describe('chatFolders', () => {
     const pins = (id: string) => ({ ...note('p1', 'v-family', now, '', { id, name: id === 'u1' ? 'Alex' : 'Sam' }), service: 'pinned' as const, replyTo: { id: 'n2', preview: 'Dinner at 6?' } });
     expect(computeVaultActivity([vFamily], [pins('u1')], new Map(), new Set(), 'u1', now).get('v-family')?.preview).toBe('You pinned “Dinner at 6?”');
     expect(computeVaultActivity([vFamily], [pins('u2')], new Map(), new Set(), 'u1', now).get('v-family')?.preview).toBe('Sam pinned “Dinner at 6?”');
+
+    // In a chat with one other person, as in Telegram and WhatsApp, no name before it, theirs or one's own.
+    const vSam = vault('v-sam', 'Sam', 2);
+    const two = [note('s1', 'v-sam', now - 60_000, 'See you', { id: 'u2', name: 'Sam' }), note('s2', 'v-sam', now, 'Bye', { id: 'u1', name: 'Alex' })];
+    expect(computeVaultActivity([vSam], two, new Map(), new Set(), 'u1', now).get('v-sam')?.preview).toBe('Bye');
+    expect(computeVaultActivity([vSam], two.slice(0, 1), new Map(), new Set(), 'u1', now).get('v-sam')?.preview).toBe('See you');
+    const group = { ...vault('v-tg', 'Hikers'), chat: { telegram: { chat: '9', personal: false } } };
+    expect(computeVaultActivity([group], [note('t1', 'v-tg', now, 'Hi', { id: 'telegram:user2', name: 'Mia' })], new Map(), new Set(), 'u1', now).get('v-tg')?.preview).toBe('Mia: Hi');
 
     const sorted = sortVaultsByActivity([vPersonal, vFamily, vWork], activity);
     expect(sorted.map((v) => v.id)).toEqual(['v-work', 'v-family', 'v-personal']);

@@ -176,7 +176,23 @@ data class CommentCount(val card_id: String, val open: Int)
 
 /** A user-defined tab grouping specific vaults / chat rooms. */
 @Serializable
-data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>)
+data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>) {
+    companion object {
+        const val TELEGRAM_ID = "telegram"
+        const val MAX_FOLDERS = 20
+        const val MAX_FOLDER_SPACES = 200
+
+        /** Adds `vaultId` to the `"Telegram"` folder (creating it last if absent), or null if already in it or full. */
+        fun withTelegramFolder(folders: List<ChatFolder>, vaultId: String): List<ChatFolder>? {
+            val had = folders.firstOrNull { it.id == TELEGRAM_ID }
+            if (had == null) {
+                return if (folders.size < MAX_FOLDERS) folders + ChatFolder(TELEGRAM_ID, "Telegram", listOf(vaultId)) else null
+            }
+            if (vaultId in had.vaultIds || had.vaultIds.size >= MAX_FOLDER_SPACES) return null
+            return folders.map { if (it.id == TELEGRAM_ID) it.copy(vaultIds = it.vaultIds + vaultId) else it }
+        }
+    }
+}
 
 /**
  * A tab above the list of spaces: All, Shared, Personal, or one of the account's own folders, as the web's

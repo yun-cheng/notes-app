@@ -458,15 +458,20 @@ object Attachments {
         if (given == null && motionSource != null && motionSource.first.isNotEmpty() && motionSource.first.size <= MAX_VIDEO_BYTES) {
             val (mBytes, mMime) = motionSource
             val mId = dev.notesapp.core.PhotoMeta.motionId(id)
-            val ext = if (mMime == "video/quicktime") "mov" else "mp4"
-            val dur = videoDuration(mBytes)
-            val clip = withoutPlace(mBytes, hides)
+            val isStickerAnim = mMime == dev.notesapp.core.StickerFile.MIME
+            val ext = when {
+                isStickerAnim -> "tgs"
+                mMime == "video/quicktime" -> "mov"
+                else -> "mp4"
+            }
+            val dur = if (isStickerAnim) null else videoDuration(mBytes)
+            val clip = if (isStickerAnim) dev.notesapp.core.PlaceStrip.Clean(mBytes, emptyList()) else withoutPlace(mBytes, hides)
             val kept = runCatching {
                 keep(
                     mId, clip.data, vaultId, model, seal,
                     Pending(
                         mId, vaultId, mMime, fileName = "motion.$ext",
-                        duration = dur, dropAfterUpload = true,
+                        duration = dur, dropAfterUpload = !isStickerAnim,
                     ),
                 )
             }

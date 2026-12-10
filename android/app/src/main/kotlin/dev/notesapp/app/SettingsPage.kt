@@ -738,6 +738,7 @@ private fun SettingsDataPage(back: () -> Unit) {
     }
 
     var importingPhotos by remember { mutableStateOf(false) }
+    var importingTelegram by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
@@ -747,10 +748,12 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
                 FormButton("Export as Markdown", onClick = ::exportMarkdown)
             }
-            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from Google Takeout, iCloud Photos, or a local folder.") {
+            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from Google Takeout, iCloud Photos, or a local folder, or chats from Telegram Desktop.") {
                 FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
                 FormDivider()
                 FormButton("Import photo library…") { importingPhotos = true }
+                FormDivider()
+                FormButton("Import from Telegram…") { importingTelegram = true }
             }
             FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
                 if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
@@ -792,6 +795,7 @@ private fun SettingsDataPage(back: () -> Unit) {
         }
     }
     if (importingPhotos) PhotoLibraryImportDialog { importingPhotos = false }
+    if (importingTelegram) TelegramImportDialog { importingTelegram = false }
 }
 
 private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))

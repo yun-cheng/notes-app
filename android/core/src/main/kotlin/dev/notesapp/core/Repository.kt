@@ -129,6 +129,7 @@ class Repository(
         cards.map { it!! }
     }
     suspend fun card(id: String) = locked { read(id) }
+    suspend fun isKept(id: String): Boolean = locked { read(id)?.let { !it.deleted } == true }
     private fun read(id: String) = (recordMirror?.get(id) ?: store.getCard(id))?.let(::decode)
     suspend fun vaults() = locked { store.listVaults() }
 
@@ -204,11 +205,12 @@ class Repository(
     suspend fun createNote(
         id: String? = null, title: String = "", content: JsonElement = Doc.empty, pages: List<JsonElement> = emptyList(), stack: List<String>? = null,
         tags: List<String> = emptyList(), vaultId: String? = null, createdAt: Long? = null, extra: JsonObject = JsonObject(emptyMap()), group: String? = null,
+        auto: Boolean = false,
     ): Card = locked {
         var f = jobj("type" to j("note"), "title" to j(title), "content" to content, "tags" to jstrings(tags))
         if (pages.isNotEmpty()) f = f.with("pages", jarr(pages))
         stack?.let { f = f.with("stack", jstrings(it)) }
-        write(newCard(id, vaultId, createdAt, JsonObject(f + extra)), group ?: action())
+        write(newCard(id, vaultId, createdAt, JsonObject(f + extra)), group ?: action(), auto = auto)
     }
 
     suspend fun createTodo(

@@ -66,6 +66,61 @@ data class CardReply(val id: String, val authorName: String? = null, val preview
     }
 }
 
+/** A photo or video still being fetched from Telegram, keeping its shape and tiny preview in the stream. */
+data class TelegramComing(
+    val kind: String, // "photo" | "video"
+    val look: String? = null, // "round" | "gif"
+    val width: Int? = null,
+    val height: Int? = null,
+    val thumb: String? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>("kind" to j(kind))
+            look?.let { fields["look"] = j(it) }
+            if (width != null && height != null && width > 0 && height > 0) {
+                fields["width"] = j(width)
+                fields["height"] = j(height)
+            }
+            thumb?.takeIf { it.startsWith("data:image/jpeg;base64,") }?.let { fields["thumb"] = j(it) }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): TelegramComing? {
+            val o = e as? JsonObject ?: return null
+            val kind = o["kind"].str?.takeIf { it == "photo" || it == "video" } ?: return null
+            val w = o["width"].long?.toInt()?.takeIf { it > 0 }
+            val h = o["height"].long?.toInt()?.takeIf { it > 0 }
+            val thumb = o["thumb"].str?.takeIf { it.startsWith("data:image/jpeg;base64,") }
+            return TelegramComing(kind, o["look"].str, if (w != null && h != null) w else null, if (w != null && h != null) h else null, thumb)
+        }
+    }
+}
+
+/** Which Telegram chat and message an entry came from or was sent as. */
+data class TelegramSource(
+    val chat: String,
+    val id: Long,
+    val coming: TelegramComing? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>("chat" to j(chat), "id" to j(id))
+            coming?.let { fields["coming"] = it.json }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): TelegramSource? {
+            val o = e as? JsonObject ?: return null
+            val chat = o["chat"].str?.takeIf { it.isNotEmpty() } ?: return null
+            val id = o["id"].long ?: return null
+            return TelegramSource(chat, id, TelegramComing.from(o["coming"]))
+        }
+    }
+}
+
 /** How a todo comes back: every N days, weeks, months or years, or every weekday. */
 data class Repeat(val unit: Unit, val every: Int) {
     enum class Unit { day, week, month, year, weekday }
@@ -215,6 +270,8 @@ data class Card(
     val isService: Boolean get() = type == CardType.note && service != null
     val forwardedFrom: String? get() = payload["forwardedFrom"].str?.takeIf { it.isNotBlank() }
     val editedAt: Long? get() = payload["editedAt"].long?.takeIf { it > 0L }
+    val telegram: TelegramSource? get() = TelegramSource.from(payload["telegram"])
+    fun withTelegram(source: TelegramSource?) = with("telegram", source?.json)
 
     /** The title, or for a card without one, its first line of text; a pure media entry names itself; a stack is Stack. */
     val displayTitle: String

@@ -879,6 +879,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 FormText("Whether entries you write in this space on this device get where they were written.")
             }
             busy?.let { b -> Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(b, color = Theme.text) } }
+            TelegramSpaceSection(vault)
             DeleteSpaceSection(vault) {
                 if (fromSpace) {
                     model.page = Page.Vaults
@@ -903,6 +904,113 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             if (vault.isEncrypted) step("Decrypting…") { VaultEncryption(model).decrypt(vault); model.say("Space is no longer private") }
             else change(VaultChanges(clearPin = true), if (owner) "Space is no longer private" else "Your PIN is removed")
         }
+    }
+}
+
+/** A space's Telegram link settings: linked status, Everything vs As I scroll, Unlink, Link again, and Connect Telegram. */
+@Composable
+private fun TelegramSpaceSection(vault: Vault) {
+    val model = LocalModel.current
+    val chat = vault.chat?.telegram?.chat ?: return
+    val rev = TelegramLocalLinks.revision
+    var link by remember(vault.id, chat) { mutableStateOf<dev.notesapp.core.TelegramLocalLink?>(null) }
+    var loaded by remember(vault.id, chat) { mutableStateOf(false) }
+    var mode by remember(vault.id, chat) { mutableStateOf("all") }
+    var busy by remember(vault.id, chat) { mutableStateOf(false) }
+    var error by remember(vault.id, chat) { mutableStateOf<String?>(null) }
+    var connecting by remember(vault.id, chat) { mutableStateOf(false) }
+
+    LaunchedEffect(vault.id, chat, rev) {
+        link = TelegramLocalLinks.get(model.repo, chat)
+        loaded = true
+    }
+    if (!loaded) return
+
+    val liveConnected = TelegramLiveBridge.isConnected
+    val liveProblem = TelegramLiveBridge.problem
+    val saved = vault.isSavedMessages
+    val currentLink = link
+    val shownMode = currentLink?.mode ?: mode
+
+    FormSection("Telegram") {
+        val statusText = buildString {
+            append(if (saved) "Your Saved Messages, from Telegram. " else "A chat from Telegram. ")
+            when {
+                currentLink != null && liveConnected ->
+                    append("Linked on this device: new messages, edits and reactions come in while the app is open, and what you write here goes to Telegram.")
+                currentLink != null -> {
+                    append("Linked on this device. ")
+                    append(liveProblem ?: "Telegram isn’t connected here, so nothing comes in or goes out until it is.")
+                }
+                liveConnected ->
+                    append("Not linked on this device: nothing new comes in, and what you write here stays here. Linking again brings in what was missed.")
+                else ->
+                    append("Not linked on this device. Connect Telegram here to link it again.")
+            }
+        }
+        FormText(statusText)
+
+        if (currentLink != null || liveConnected) {
+            val modeOptions = listOf("all" to "Everything", "scroll" to "As I scroll")
+            val shownLabel = modeOptions.firstOrNull { it.first == shownMode }?.second ?: "Everything"
+            ChoiceRow("Bring in", shownLabel) { close ->
+                for ((k, label) in modeOptions) {
+                    MenuCheck(label, shownMode == k) {
+                        close()
+                        if (busy || (currentLink != null && !liveConnected)) return@MenuCheck
+                        if (currentLink != null) {
+                            busy = true
+                            error = null
+                            model.scope.launch {
+                                val res = TelegramLiveBridge.changeMode(model, chat, k)
+                                busy = false
+                                res.onFailure { error = it.message ?: "Couldn’t update how this chat is brought in." }
+                            }
+                        } else {
+                            mode = k
+                        }
+                    }
+                }
+            }
+            FormText(
+                when {
+                    shownMode == "all" -> "Its whole history: search, Photos and the Map find all of it."
+                    currentLink?.complete == true -> "Earlier messages come as you scroll up to them. All of it is in now."
+                    else -> "The latest ${dev.notesapp.core.TelegramImport.SCROLL_PAGE} messages, then earlier ones as you scroll up to them, kept once in. Search finds only what’s in."
+                },
+            )
+        }
+        if (busy) FormText("Bringing it in from Telegram…", muted = false)
+        error?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp) }
+
+        if (currentLink != null) {
+            FormButton("Unlink", enabled = !busy) {
+                model.scope.launch {
+                    TelegramLocalLinks.unlinkHere(model.repo, chat)
+                    model.say("Unlinked. What’s here stays.")
+                }
+            }
+        } else if (liveConnected) {
+            FormButton("Link again", enabled = !busy) {
+                busy = true
+                error = null
+                model.scope.launch {
+                    val res = TelegramLiveBridge.linkAgain(model, chat, mode)
+                    busy = false
+                    res.onSuccess { count ->
+                        model.say(if (count > 0) "Brought in $count ${if (count == 1) "message" else "messages"} from Telegram" else "Linked to Telegram")
+                    }.onFailure {
+                        error = it.message ?: "Couldn’t link this chat."
+                    }
+                }
+            }
+        }
+        if (!liveConnected) {
+            FormButton("Connect Telegram", enabled = !busy) { connecting = true }
+        }
+    }
+    if (connecting) {
+        TelegramLiveBridge.ConnectDialog(onClose = { connecting = false })
     }
 }
 
@@ -948,6 +1056,7 @@ private fun DeleteSpaceSection(vault: Vault, onDeleted: () -> Unit) {
                 return@launch
             }
             model.repo.dropPendingVaultOps(vault.id)
+            if (telegram != null) TelegramLocalLinks.unlinkHere(model.repo, telegram)
             DeviceUnlock.turnOff(context, model.accountId, vault.id)
             onDeleted()
             model.say(

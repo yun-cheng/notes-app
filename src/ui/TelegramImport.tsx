@@ -3,14 +3,11 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
-import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, type TelegramChat, type TelegramExport, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
-import { readSticker } from '../domain/stickerFile';
-import { STICKER_ANIMATION_MIME } from '../domain/content';
-import type { CardReply, JSONNode, MediaKind, Vault } from '../domain/types';
+import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramMessages, type TelegramChat, type TelegramExport } from '../domain/telegramImport';
+import type { Vault } from '../domain/types';
 import { readZip } from '../domain/unzip';
-import { voiceName } from '../domain/voice';
-import { probeAudio } from '../photos/audio';
 import { useCards } from '../state/CardsContext';
+import { saveMessage, savePin, type Saving } from '../telegram/saveMessages';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
@@ -57,18 +54,6 @@ function laterText(chats: TelegramChat[]): string {
 }
 
 const day = (at?: number) => (at ? new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
-
-/** What a reply shows of the message it answers: its first words, else what it holds. */
-function previewOf(m: TelegramMessage): string {
-  const words = m.content
-    .flatMap((b) => (b.type === 'paragraph' || b.type === 'codeBlock' ? [b] : (b.content ?? [])))
-    .map((b) => (b.content ?? []).map((t) => t.text ?? '').join(''))
-    .join(' ')
-    .trim();
-  if (words) return words.slice(0, 120);
-  if (m.media?.look) return { sticker: 'Sticker', round: 'Video message', gif: 'GIF' }[m.media.look];
-  return { photo: 'Photo', video: 'Video', voice: 'Voice message', audio: m.media?.name ?? 'Audio', file: m.media?.name ?? 'File' }[m.media?.kind ?? 'file'] ?? 'Message';
-}
 
 /**
  * Brings in Telegram chats from Telegram Desktop's export (since 2026-12-10): each chat into a space of its own that
@@ -196,43 +181,6 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
   // A chat with more than one sender needs to know which is the importer, or that it's nobody.
   const unsure = chosen.filter((c) => me[c.id] === undefined && sendersOf(c).length > 1);
 
-  /** Saves one message's photo or file, returning its block and the kind of entry it makes. */
-  const saveMedia = async (m: TelegramMessage, vault: Vault): Promise<{ node: JSONNode; media: MediaKind } | null> => {
-    if (!m.media) return null;
-    if (m.media.animation) return saveAnimatedSticker(m.media, vault);
-    const open = opened!.files.get(norm(m.media.path));
-    if (!open) return null;
-    const raw = await open();
-    // A voice message is named as one recorded here is, by when it was sent, rather than Telegram's file name.
-    const name = m.media.kind === 'voice' ? voiceName(new Date(m.at), m.media.name.split('.').pop() || 'ogg') : m.media.name;
-    const file = new File([raw], name, { type: m.media.mime ?? raw.type });
-    if (m.media.kind === 'photo' || m.media.kind === 'video') {
-      const { node } = await photos.addBlock(m.media.kind, file, vault.id);
-      return { node: m.media.look ? { ...node, attrs: { ...node.attrs, look: m.media.look } } : node, media: m.media.kind };
-    }
-    if (m.media.kind === 'voice' || m.media.kind === 'audio') {
-      const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
-      const attrs = await photos.addFile(file, vault.id, facts.duration ?? m.media.duration ?? null);
-      return { node: { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } }, media: 'audio' };
-    }
-    return { node: { type: 'file', attrs: await photos.addFile(file, vault.id) }, media: 'file' };
-  };
-
-  /**
-   * An animated sticker: its still drawn from its animation (or Telegram's own small one), the animation kept beside
-   * it as a Live Photo's clip is, so it goes where the still goes. Null if neither can be read, to come in as its emoji.
-   */
-  const saveAnimatedSticker = async (media: TelegramMedia, vault: Vault): Promise<{ node: JSONNode; media: MediaKind } | null> => {
-    const raw = await opened!.files.get(norm(media.animation!))?.();
-    const json = raw ? await readSticker(raw) : null;
-    const drawn = json ? await import('./stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
-    const still = drawn ?? (media.path ? await opened!.files.get(norm(media.path))?.() : null);
-    if (!still) return null;
-    const animation = json && raw ? new File([raw], media.name, { type: STICKER_ANIMATION_MIME }) : undefined;
-    const { node } = await photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), vault.id, { motionVideo: animation });
-    return { node: { ...node, attrs: { ...node.attrs, look: 'sticker' } }, media: 'photo' };
-  };
-
   const startImport = async () => {
     if (!opened || !chosen.length) return;
     cancelledRef.current = false;
@@ -245,7 +193,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
     // Messages are counted as the review counted them; the lines about the chat come in with them, uncounted.
     const total = planned.reduce((n, p) => n + p.messages.filter((m) => !m.service).length, 0);
     let done = 0;
-    let action = '';
+    const actionRef = { current: '' };
     let imported = 0;
     let sinceUpload = 0;
     const out: ChatResult[] = [];
@@ -277,57 +225,22 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
       }
       result.vault = vault;
 
-      const byTelegram = new Map<number, TelegramMessage>(messages.map((m) => [m.id, m]));
+      const saving: Saving = { repo, photos, vaultId: vault.id, chatId: chat.id, files: opened.files, known: new Map(messages.map((m) => [m.id, m])), action: actionRef };
       const pins: { target: number; at: number }[] = [];
       for (const m of messages) {
         if (cancelledRef.current) break;
         if (!m.service && ++done % 25 === 0) setProgress({ done, total, chat: chat.name });
         try {
-          const id = await telegramCardId(vault.id, chat.id, m.id);
-          // One deleted (an import undone) comes in again, as the photo import's does.
-          if (await repo.isKept(id)) {
+          const outcome = await saveMessage(saving, m, (album) => `telegram-${chat.id}-${album}`);
+          if (outcome === 'had') {
             if (!m.service) result.had++;
             continue;
           }
-          const saved = await saveMedia(m, vault);
-          // A sticker that can't be shown is its emoji, as Telegram shows it where it can't draw one.
-          const fallback = !saved && m.media?.emoji ? m.media.emoji : undefined;
-          const missing = m.missing ?? (m.media && !saved && !fallback ? m.media.name : undefined);
-          const content: JSONNode[] = [
-            ...(saved ? [saved.node] : []),
-            ...(fallback ? [{ type: 'paragraph', content: [{ type: 'text', text: fallback }] }] : []),
-            ...m.content,
-            ...(missing ? [{ type: 'paragraph', content: [{ type: 'text', text: `📎 ${missing} (not in the export)` }] }] : []),
-          ];
-          let replyTo: CardReply | undefined;
-          if (m.replyTo !== undefined) {
-            const to = byTelegram.get(m.replyTo);
-            replyTo = { id: await telegramCardId(vault.id, chat.id, m.replyTo), ...(to ? { authorName: to.author.name, preview: previewOf(to) } : {}) };
-          }
           if (m.pins !== undefined) pins.push({ target: m.pins, at: m.at });
-          action = repo.action({ more: action || undefined });
-          await repo.createNote({
-            id,
-            title: '',
-            content: { type: 'doc', content: content.length ? content : [{ type: 'paragraph' }] },
-            tags: [],
-            vaultId: vault.id,
-            createdAt: m.at,
-            author: m.author,
-            telegram: { chat: chat.id, id: m.id },
-            ...(saved ? { media: saved.media } : {}),
-            ...(m.album !== undefined && saved && (saved.media === 'photo' || saved.media === 'video') ? { batch: `telegram-${chat.id}-${m.album}` } : {}),
-            ...(replyTo ? { replyTo } : {}),
-            ...(m.forwardedFrom ? { forwardedFrom: m.forwardedFrom } : {}),
-            ...(m.editedAt ? { editedAt: m.editedAt } : {}),
-            ...(m.location ? { location: m.location } : {}),
-            ...(m.reactions ? { reactions: m.reactions } : {}),
-            ...(m.service ? { service: true } : {}),
-          });
           if (!m.service) result.imported++;
           imported++;
           // Sent up as it goes, so the device holds a few files at a time rather than the whole chat's.
-          if (saved && ++sinceUpload % 10 === 0 && !cancelledRef.current) await Promise.race([photos.upload(), new Promise<void>((wake) => (wakeRef.current = wake))]);
+          if (outcome === 'saved-file' && ++sinceUpload % 10 === 0 && !cancelledRef.current) await Promise.race([photos.upload(), new Promise<void>((wake) => (wakeRef.current = wake))]);
         } catch (err) {
           if (!m.service) result.failed++;
           if (/quota/i.test(`${(err as Error)?.name} ${(err as Error)?.message}`)) {
@@ -337,19 +250,14 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         }
       }
       // A pinned message stays pinned, from when it was pinned; only by a line brought in now, so one unpinned here stays so.
-      for (const pin of pins) {
-        const target = await telegramCardId(vault.id, chat.id, pin.target);
-        if (!(await repo.isKept(target))) continue;
-        repo.action({ more: action || undefined });
-        await repo.update(target, { pinnedAt: pin.at });
-      }
+      for (const pin of pins) await savePin(saving, pin.target, pin.at);
     }
 
     if (imported > 0) {
       void photos.upload();
       void engine.sync();
       const text = `Imported ${plural(out.reduce((n, r) => n + r.imported, 0), 'message')} from Telegram`;
-      if (imported <= LOG_LIMIT) said(text, action);
+      if (imported <= LOG_LIMIT) said(text, actionRef.current);
       else toast(text);
     }
     setStopped(cancelledRef.current);

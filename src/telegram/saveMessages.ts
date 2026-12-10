@@ -1,0 +1,136 @@
+import { STICKER_ANIMATION_MIME } from '../domain/content';
+import { readSticker } from '../domain/stickerFile';
+import { telegramCardId, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
+import type { CardReply, JSONNode, MediaKind } from '../domain/types';
+import { voiceName } from '../domain/voice';
+import { probeAudio } from '../photos/audio';
+import type { PhotoService } from '../photos/service';
+import type { CardRepository } from '../storage/repository';
+
+/**
+ * Saving Telegram's messages as entries (since 2026-12-10), the same for a chat brought in from Telegram Desktop's
+ * export (`TelegramImport.tsx`) and one linked to Telegram live (`live.ts`): each message an entry whose ID comes from
+ * the space, the chat and the message (`telegramCardId`), so one saved before is never saved twice.
+ */
+
+/** A message's files by the path it names, opened only when it's saved: from the export's folder, or from Telegram. */
+export type TelegramFiles = ReadonlyMap<string, () => Promise<Blob>>;
+
+const norm = (path: string) => path.replace(/\\/g, '/').replace(/^\/+/, '');
+const fileAt = (files: TelegramFiles, path: string) => files.get(norm(path));
+
+/** What a reply shows of the message it answers: its first words, else what it holds. */
+export function previewOf(m: TelegramMessage): string {
+  const words = m.content
+    .flatMap((b) => (b.type === 'paragraph' || b.type === 'codeBlock' ? [b] : (b.content ?? [])))
+    .map((b) => (b.content ?? []).map((t) => t.text ?? '').join(''))
+    .join(' ')
+    .trim();
+  if (words) return words.slice(0, 120);
+  if (m.media?.look) return { sticker: 'Sticker', round: 'Video message', gif: 'GIF' }[m.media.look];
+  return { photo: 'Photo', video: 'Video', voice: 'Voice message', audio: m.media?.name ?? 'Audio', file: m.media?.name ?? 'File' }[m.media?.kind ?? 'file'] ?? 'Message';
+}
+
+export interface Saving {
+  repo: CardRepository;
+  photos: PhotoService;
+  vaultId: string;
+  /** Telegram's ID for the chat, as the space keeps it (`chat.telegram.chat`). */
+  chatId: string;
+  files: TelegramFiles;
+  /** Every message of the chat known here, by its ID, for a reply's quote. */
+  known: ReadonlyMap<number, TelegramMessage>;
+  /** The Undo step the entries join, carried from one to the next. */
+  action: { current: string };
+}
+
+type Saved = { node: JSONNode; media: MediaKind };
+
+/**
+ * An animated sticker: its still drawn from its animation (or Telegram's own small one), the animation kept beside
+ * it as a Live Photo's clip is, so it goes where the still goes. Null if neither can be read, to come in as its emoji.
+ */
+async function saveAnimatedSticker(s: Saving, media: TelegramMedia): Promise<Saved | null> {
+  const raw = await fileAt(s.files, media.animation!)?.();
+  const json = raw ? await readSticker(raw) : null;
+  const drawn = json ? await import('../ui/stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
+  const still = drawn ?? (media.path ? await fileAt(s.files, media.path)?.() : null);
+  if (!still) return null;
+  const animation = json && raw ? new File([raw], media.name, { type: STICKER_ANIMATION_MIME }) : undefined;
+  const { node } = await s.photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), s.vaultId, { motionVideo: animation });
+  return { node: { ...node, attrs: { ...node.attrs, look: 'sticker' } }, media: 'photo' };
+}
+
+/** Saves one message's photo or file, returning its block and the kind of entry it makes. */
+async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
+  if (!m.media) return null;
+  if (m.media.animation) return saveAnimatedSticker(s, m.media);
+  const open = fileAt(s.files, m.media.path);
+  if (!open) return null;
+  const raw = await open();
+  // A voice message is named as one recorded here is, by when it was sent, rather than Telegram's file name.
+  const name = m.media.kind === 'voice' ? voiceName(new Date(m.at), m.media.name.split('.').pop() || 'ogg') : m.media.name;
+  const file = new File([raw], name, { type: m.media.mime ?? raw.type });
+  if (m.media.kind === 'photo' || m.media.kind === 'video') {
+    const { node } = await s.photos.addBlock(m.media.kind, file, s.vaultId);
+    return { node: m.media.look ? { ...node, attrs: { ...node.attrs, look: m.media.look } } : node, media: m.media.kind };
+  }
+  if (m.media.kind === 'voice' || m.media.kind === 'audio') {
+    const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
+    const attrs = await s.photos.addFile(file, s.vaultId, facts.duration ?? m.media.duration ?? null);
+    return { node: { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } }, media: 'audio' };
+  }
+  return { node: { type: 'file', attrs: await s.photos.addFile(file, s.vaultId) }, media: 'file' };
+}
+
+/**
+ * Saves one message as an entry, unless it's here already (one deleted, as by an import undone, comes in again):
+ * 'had' for one that was, else whether it held a file, which the caller sends up now and then.
+ */
+export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (album: number) => string): Promise<'had' | 'saved' | 'saved-file'> {
+  const id = await telegramCardId(s.vaultId, s.chatId, m.id);
+  if (await s.repo.isKept(id)) return 'had';
+  const saved = await saveMedia(s, m);
+  // A sticker that can't be shown is its emoji, as Telegram shows it where it can't draw one.
+  const fallback = !saved && m.media?.emoji ? m.media.emoji : undefined;
+  const missing = m.missing ?? (m.media && !saved && !fallback ? m.media.name : undefined);
+  const content: JSONNode[] = [
+    ...(saved ? [saved.node] : []),
+    ...(fallback ? [{ type: 'paragraph', content: [{ type: 'text', text: fallback }] }] : []),
+    ...m.content,
+    ...(missing ? [{ type: 'paragraph', content: [{ type: 'text', text: `📎 ${missing} (not in the export)` }] }] : []),
+  ];
+  let replyTo: CardReply | undefined;
+  if (m.replyTo !== undefined) {
+    const to = s.known.get(m.replyTo);
+    replyTo = { id: await telegramCardId(s.vaultId, s.chatId, m.replyTo), ...(to ? { authorName: to.author.name, preview: previewOf(to) } : {}) };
+  }
+  s.action.current = s.repo.action({ more: s.action.current || undefined });
+  await s.repo.createNote({
+    id,
+    title: '',
+    content: { type: 'doc', content: content.length ? content : [{ type: 'paragraph' }] },
+    tags: [],
+    vaultId: s.vaultId,
+    createdAt: m.at,
+    author: m.author,
+    telegram: { chat: s.chatId, id: m.id },
+    ...(saved ? { media: saved.media } : {}),
+    ...(m.album !== undefined && saved && (saved.media === 'photo' || saved.media === 'video') ? { batch: batchOf(m.album) } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(m.forwardedFrom ? { forwardedFrom: m.forwardedFrom } : {}),
+    ...(m.editedAt ? { editedAt: m.editedAt } : {}),
+    ...(m.location ? { location: m.location } : {}),
+    ...(m.reactions ? { reactions: m.reactions } : {}),
+    ...(m.service ? { service: true } : {}),
+  });
+  return saved ? 'saved-file' : 'saved';
+}
+
+/** Pins what a "pinned a message" line pinned, from when it was, if that message is here. */
+export async function savePin(s: Saving, target: number, at: number): Promise<void> {
+  const id = await telegramCardId(s.vaultId, s.chatId, target);
+  if (!(await s.repo.isKept(id))) return;
+  s.repo.action({ more: s.action.current || undefined });
+  await s.repo.update(id, { pinnedAt: at });
+}

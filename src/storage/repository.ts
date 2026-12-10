@@ -5,6 +5,7 @@ import type { Backup } from '../domain/backup';
 import type { Reactions } from '../domain/reactions';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
+import { VaultSealed } from '../crypto/keyring';
 import { isEncryptedPayload } from '../crypto/vaultKeys';
 import { rehomeCards } from '../domain/rehome';
 import { changeType, retypePatch, type EntryType } from '../domain/retype';
@@ -760,7 +761,13 @@ export class CardRepository {
         for (const lostRecord of dirtyLost) {
           const card = await this.decode(lostRecord);
           if (isSealed(card) || card.deleted || card.type === 'tag' || isBlank(card)) continue;
-          await this.writeConflictCopy(card, true);
+          try {
+            await this.writeConflictCopy(card, true);
+          } catch (err) {
+            // If this account's default space is encrypted and currently locked, don't wedge sync forever.
+            if (err instanceof VaultSealed) break;
+            throw err;
+          }
         }
         await this.store.deleteCards(gone);
       }

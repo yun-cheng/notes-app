@@ -81,6 +81,20 @@ describe('DexieStore', () => {
     await vi.waitFor(() => expect(seen.at(-1)).toBe(2));
     stop();
   });
+  it('re-attaches cross-tab BroadcastChannel if re-subscribed after close (e.g. StrictMode)', async () => {
+    const name = `t-${Math.random()}`;
+    const here = new DexieStore(name);
+    const there = new DexieStore(name);
+    here.close();
+    const seen: number[] = [];
+    const stop = here.subscribe((records) => seen.push(records.length));
+    await vi.waitFor(() => expect(seen).toEqual([0]));
+    await there.putCards([rec('a')]);
+    await vi.waitFor(() => expect(seen.at(-1)).toBe(1));
+    stop();
+    here.close();
+    there.close();
+  });
   it('tracks unpushed changes and protects them from remote updates', async () => {
     const dx = new DexieStore(`t-${Math.random()}`);
     await dx.putCards([rec('a', 5)]);

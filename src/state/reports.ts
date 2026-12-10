@@ -29,7 +29,7 @@ const LOOK_EVERY = 5 * 60_000;
 let summary = NONE;
 let summaryOf: string | null = null;
 let lookedAt = 0;
-let looking = false;
+let lookingFor: string | null = null;
 const summaryListeners = new Set<() => void>();
 export const useReportsSummary = () =>
   useSyncExternalStore(
@@ -48,8 +48,8 @@ export async function lookForReports(accountId: string, now = false) {
     lookedAt = 0;
     setSummary(NONE);
   }
-  if (looking || (!now && Date.now() - lookedAt < LOOK_EVERY)) return;
-  looking = true;
+  if (lookingFor === accountId || (!now && Date.now() - lookedAt < LOOK_EVERY)) return;
+  lookingFor = accountId;
   try {
     const next = await fetchReportsSummary().catch(() => null);
     if (next && summaryOf === accountId) {
@@ -57,7 +57,7 @@ export async function lookForReports(accountId: string, now = false) {
       setSummary(next);
     }
   } finally {
-    looking = false;
+    if (lookingFor === accountId) lookingFor = null;
   }
 }
 

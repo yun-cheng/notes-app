@@ -69,7 +69,7 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
   };
   const [showResolved, setShowResolved] = useState(false);
   const synced = card.seq > 0;
-  const keyGen = useSyncExternalStore(keyring.subscribe, keyring.getGeneration);
+  const vaultKey = useSyncExternalStore(keyring.subscribe, () => keyring.key(card.vaultId));
   const cardIdRef = useRef(card.id);
   cardIdRef.current = card.id;
 
@@ -97,8 +97,8 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
     return () => {
       live = false;
     };
-    // The card's vault and keyring generation, not every edit to the card, decide how they're opened.
-  }, [card.id, card.vaultId, synced, keyring, keyGen]);
+    // The card's vault and its key, not every edit or other vaults' locks, decide how comments are opened.
+  }, [card.id, card.vaultId, synced, keyring, vaultKey]);
 
   const run = async (work: () => Promise<CardComment[]>) => {
     const targetId = card.id;

@@ -414,16 +414,17 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   const [resealTick, setResealTick] = useState(0);
   useEffect(() => {
     if (!index || !vaults?.some((v) => v.encryption)) return;
+    const vaultById = new Map(vaults.map((v) => [v.id, v]));
     const enc = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
     const homes = resealHomes.current;
     let moved = false;
     for (const [id, card] of index.byId) {
       const was = homes.get(id);
       if (was !== undefined && was !== card.vaultId && (enc.has(was) || enc.has(card.vaultId))) {
-        const dest = vaults.find((v) => v.id === card.vaultId);
-        if (dest && canWriteIn(dest, locked)) {
+        const dest = vaultById.get(card.vaultId);
+        if (dest) {
           resealed.current.delete(`${dest.id}:${!!dest.encryption}`);
-          moved = true;
+          if (canWriteIn(dest, locked)) moved = true;
         }
       }
       homes.set(id, card.vaultId);
@@ -539,7 +540,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       if (active && run === latest) setCards((prev) => (prev && prev.length === loaded.length && prev.every((card, i) => card === loaded[i]) ? prev : loaded));
     };
     // Opening or forgetting a key changes what can be read.
-    const stopKeys = keyring.subscribe(() => load(lastRecords).catch((e: unknown) => setError(String(e))));
+    const stopKeys = keyring.subscribe(() => load(lastRecords).catch((e: unknown) => active && setError(String(e))));
 
     let stopSync: (() => void) | null = null;
     let stopPhotos: (() => void) | null = null;
@@ -551,7 +552,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
         // nothing more to fetch, so it doesn't sync all over again.
         await engine.settled();
-        if (!news.comments && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
+        if (!news.comments && !news.changed && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
         await engine.sync();
         return engine.getStatus().state === 'idle';
       },
@@ -567,10 +568,10 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         void photos.vision?.loadCached();
         void photos.people?.loadCached();
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => active && setError(String(e)));
     void navigator.storage?.persist?.();
     const stop = repo.store.subscribe((records) => {
-      load(records).catch((e: unknown) => setError(String(e)));
+      load(records).catch((e: unknown) => active && setError(String(e)));
     });
     // Only the latest list counts, if an earlier one is still being checked.
     let dirtyRound = 0;

@@ -26,25 +26,16 @@ export function filesFromZip(bytes: Uint8Array, { maxFiles = IMPORT_LIMIT, maxBy
   const hidden = (name: string) => name.split('/').some((part) => part.startsWith('.') || part === '__MACOSX');
   let count = 0;
   let total = 0;
-  let exceeded: 'count' | 'size' | null = null;
   const files = unzipSync(bytes, {
     filter: (f) => {
       if (!IMPORTABLE.test(f.name) || hidden(f.name)) return false;
       count++;
+      if (count > maxFiles) throw new Error(`That archive has more than ${maxFiles.toLocaleString()} notes.`);
       total += f.originalSize;
-      if (count > maxFiles) {
-        exceeded = 'count';
-        return false;
-      }
-      if (total > maxBytes) {
-        exceeded = 'size';
-        return false;
-      }
+      if (total > maxBytes) throw new Error('That archive is too large to import at once.');
       return true;
     },
   });
-  if (exceeded === 'count') throw new Error(`That archive has more than ${maxFiles.toLocaleString()} notes.`);
-  if (exceeded === 'size') throw new Error('That archive is too large to import at once.');
   let actual = 0;
   for (const data of Object.values(files)) {
     actual += data.byteLength;

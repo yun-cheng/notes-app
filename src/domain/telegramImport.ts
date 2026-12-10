@@ -73,9 +73,6 @@ const isRaw = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.i
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : undefined);
 
-/** How many of a chat's latest pins stay pinned once it's imported. */
-export const PINS_KEPT = 3;
-
 /** What a chat holds in a `result.json`, or null for one that isn't a Telegram export. */
 export function readTelegramExport(json: unknown, folder = ''): TelegramExport | null {
   if (!isRaw(json)) return null;
@@ -465,13 +462,13 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
       ...(Object.keys(reactions).length ? { reactions } : {}),
     });
   }
-  // Telegram says when a message was pinned, never when it was unpinned, so only the latest few stay pinned: in a
-  // chat pinned in for years, the rest are long since unpinned there.
+  // Every message ever pinned stays pinned (the owner's call, 2026-12-10), as Telegram never says when one was
+  // unpinned: whoever imports it unpins what's no longer pinned. One pinned more than once is pinned from the last.
   const kept = new Set<number>();
   for (let i = out.length - 1; i >= 0; i--) {
     const pins = out[i].pins;
     if (pins === undefined) continue;
-    if (kept.has(pins) || kept.size >= PINS_KEPT) delete out[i].pins;
+    if (kept.has(pins)) delete out[i].pins;
     else kept.add(pins);
   }
   // An album: photos and videos one after another from one sender in the same second, as Telegram sends one.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatSummary, guessMe, isChatOrGroup, joinExports, PINS_KEPT, readTelegramExport, sendersOf, telegramCardId, telegramMessages, textBlocks } from './telegramImport';
+import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, textBlocks } from './telegramImport';
 
 const me = { id: 'acct-1', name: 'Ann' };
 const at = (s: number) => ({ date: '2024-01-01T10:00:00', date_unixtime: String(1_704_103_200 + s) });
@@ -124,12 +124,11 @@ describe('telegramMessages', () => {
     expect(byId.get(5)!.at).toBe(1_704_103_230_001);
   });
 
-  it('keeps only the latest pins pinned, as Telegram never says when one was unpinned', () => {
+  it('keeps every pin, each message pinned from the last time it was', () => {
     const pinning = (id: number, target: number) => ({ id, type: 'service', ...at(id), actor: 'Sam', actor_id: 'user2', action: 'pin_message', message_id: target });
     const many = { ...group, messages: [...group.messages.slice(0, 2), pinning(20, 2), pinning(21, 2), ...[22, 23, 24, 25].map((id) => pinning(id, id - 20))] };
     const pins = telegramMessages(readTelegramExport(many)!.chats[0], 'user1', me).filter((m) => m.pins !== undefined);
-    expect(pins.map((m) => [m.id, m.pins])).toEqual([[23, 3], [24, 4], [25, 5]]);
-    expect(pins).toHaveLength(PINS_KEPT);
+    expect(pins.map((m) => [m.id, m.pins])).toEqual([[22, 2], [23, 3], [24, 4], [25, 5]]);
   });
 
   it('brings in chats with a person and groups, not channels, bots or Saved Messages yet', () => {

@@ -37,6 +37,13 @@ function placeOf(records: readonly CardRecord[], id: string): { at: number; foun
 
 /** Records in ID order with these written and those removed, as a new list. */
 function withWrite(records: readonly CardRecord[], put: readonly CardRecord[], removed: readonly string[]): CardRecord[] {
+  // Large batches (initial pull, imports) merge in one pass rather than splicing repeatedly into a large array.
+  if (put.length + removed.length > 16) {
+    const byId = new Map(records.map((r) => [r.id, r]));
+    for (const record of put) byId.set(record.id, record);
+    for (const id of removed) byId.delete(id);
+    return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
   const next = records.slice();
   for (const record of put) {
     const { at, found } = placeOf(next, record.id);
@@ -79,7 +86,13 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
   private async readAll(): Promise<void> {
     const run = ++this.reads;
     this.during = [];
-    const all = await this.db.cards.toArray();
+    let all: CardRecord[];
+    try {
+      all = await this.db.cards.toArray();
+    } catch (err) {
+      if (run === this.reads) this.during = null;
+      throw err;
+    }
     if (run !== this.reads || !this.cardListeners.size) return;
     const during = this.during;
     this.during = null;
@@ -152,7 +165,9 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     const changed = await this.db.transaction('rw', cards, dirty, async () => {
       const ids = records.map((r) => r.id);
       const [pending, current] = await Promise.all([dirty.bulkGet(ids), cards.bulkGet(ids)]);
-      const changed = records.filter((r, i) => !pending[i] && current[i]?.seq !== r.seq);
+      const changed = records.filter(
+        (r, i) => !pending[i] && (current[i]?.seq !== r.seq || current[i]?.payload !== r.payload || current[i]?.vault_id !== r.vault_id || current[i]?.deleted !== r.deleted),
+      );
       if (changed.length) await cards.bulkPut(changed);
       return changed;
     });

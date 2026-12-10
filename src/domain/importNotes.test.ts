@@ -138,4 +138,10 @@ describe('filesFromZip', () => {
       { path: 'notes/a.md', text: 'A' },
     ]);
   });
+
+  it('rejects archives exceeding file count or uncompressed byte limits', () => {
+    const zip = zipSync({ 'a.md': strToU8('12345'), 'b.md': strToU8('67890') });
+    expect(() => filesFromZip(zip, { maxFiles: 1 })).toThrow(/more than 1 notes/);
+    expect(() => filesFromZip(zip, { maxBytes: 8 })).toThrow(/too large/);
+  });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { notifyUsers, wakeUsers } from './live';
 import { people, rec } from './testHarness';
 
 async function readStreamText(res: Response): Promise<string> {
@@ -104,6 +105,50 @@ describe('live sync events (SSE)', () => {
     await send(ann.cookie, 'POST', '/api/cards/card-1/comments', { body: 'Looks great!' });
     const body = await readStreamText(await call(`/api/sync/events?since=1&commentsSince=${seen}&timeout=50`, {}, ben.cookie));
     expect(body).toContain('event: sync');
+  });
+
+  it('does not drop a wakeup that arrives before the stream enters its wait loop', async () => {
+    const { ann, call, db } = await people();
+    const realPrepare = db.prepare;
+    let fired = false;
+    db.prepare = (sql) => {
+      // Simulate an in-isolate notify firing right while latestWatermark is running, before waitStep starts.
+      if (!fired && sql.includes('UNION ALL')) {
+        fired = true;
+        notifyUsers([ann.user.id]);
+      }
+      return realPrepare(sql);
+    };
+    const started = Date.now();
+    const body = await readStreamText(await call('/api/sync/events?since=0&timeout=4000', {}, ann.cookie));
+    db.prepare = realPrepare;
+    expect(body).toContain('event: sync');
+    expect(Date.now() - started).toBeLessThan(300);
+  });
+
+  it('chunks wakeUsers into <= 80 bound parameters per statement for large spaces', async () => {
+    const { ann, db } = await people();
+    const realPrepare = db.prepare;
+    const paramCounts: number[] = [];
+    db.prepare = (sql) => {
+      const stmt = realPrepare(sql);
+      if (sql.includes('SET live_mark = live_mark + 1')) {
+        return {
+          ...stmt,
+          bind(...values: unknown[]) {
+            paramCounts.push(values.length);
+            return stmt.bind(...values);
+          },
+        };
+      }
+      return stmt;
+    };
+    const many = [ann.user.id, ...Array.from({ length: 120 }, (_, i) => `u-${i}`)];
+    await wakeUsers(db, many);
+    db.prepare = realPrepare;
+    expect(paramCounts).toEqual([80, 41]);
+    const row = await db.prepare(`SELECT live_mark FROM users WHERE id = ?`).bind(ann.user.id).first<{ live_mark: number }>();
+    expect(row?.live_mark).toBe(1);
   });
 });
 

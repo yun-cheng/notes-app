@@ -445,12 +445,13 @@ object PhotoLayout {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
+fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true), initialPersonId: String? = null) {
     val model = LocalModel.current
     val context = LocalContext.current
     var kind by remember { mutableStateOf("All") }
     var favoritesOnly by remember { mutableStateOf(false) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
+    var selectedPersonId by remember(initialPersonId) { mutableStateOf(initialPersonId) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(setOf<String>()) }
     var datesFrom by remember { mutableStateOf<String?>(null) }
@@ -503,11 +504,38 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         remember(known) { known }
     }
     val semantic = if (q.isEmpty()) emptySet() else semanticHits
-    // Worked out again only when something it's made of changes: the page is drawn again for much less.
     val scoped = model.scoped(filter)
-    val (days, facts) = remember(model.index, model.today, model.sharedInto, scoped, kind, favoritesOnly, hits, read, semantic) {
+    val allowedVaults = remember(model.vaults, model.lockedVaults, scoped) {
+        val unlocked = model.unlockedVaultIds()
+        when {
+            scoped.vaultId != null -> if (scoped.vaultId in unlocked) setOf(scoped.vaultId!!) else emptySet()
+            scoped.vaultIds != null -> unlocked.intersect(scoped.vaultIds!!)
+            else -> unlocked
+        }
+    }
+    val peopleData = PhotoPeopleStore.data
+    val visiblePeople = remember(peopleData, allowedVaults, selectedPersonId) {
+        dev.notesapp.core.PhotoPeople.visiblePeople(peopleData, allowedVaults, includeHidden = selectedPersonId != null)
+    }
+    val selectedPersonPhotos = remember(visiblePeople, selectedPersonId) {
+        selectedPersonId?.let { pid -> visiblePeople.firstOrNull { it.id == pid }?.photoIds?.toSet() }
+    }
+    val personQueryPhotos = remember(peopleData, allowedVaults, q) {
+        if (q.isEmpty()) emptySet() else dev.notesapp.core.PhotoPeople.photosMatchingPersonQuery(peopleData, allowedVaults, q)
+    }
+    val scannableInScope = remember(model.index, allowedVaults) {
+        model.scannablePeoplePhotos().filter { it.vaultId in allowedVaults }
+    }
+    val unscannedPeopleCount = remember(scannableInScope, peopleData) {
+        val scanned = peopleData.scanned.toSet()
+        scannableInScope.count { it.photoId !in scanned }
+    }
+    // Worked out again only when something it's made of changes: the page is drawn again for much less.
+    val (days, facts) = remember(model.index, model.today, model.sharedInto, scoped, kind, favoritesOnly, hits, read, semantic, selectedPersonPhotos, personQueryPhotos) {
         photoDays(model, scoped, { card, m ->
-            !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) && (hits == null || card.id in hits || m.id in read || m.id in semantic)
+            !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) &&
+                (selectedPersonPhotos == null || m.id in selectedPersonPhotos) &&
+                (hits == null || card.id in hits || m.id in read || m.id in semantic || m.id in personQueryPhotos)
         }, favoritesOnly)
     }
     val all = remember(days) { days.flatMap { it.items } }
@@ -675,7 +703,16 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 }
             }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }, above = {
-            if (memories.isNotEmpty()) {
+            if (visiblePeople.isNotEmpty() || selectedPersonId != null || PhotoPeopleStore.running) {
+                PeopleStripView(
+                    people = visiblePeople,
+                    selectedId = selectedPersonId,
+                    unscannedCount = unscannedPeopleCount,
+                    onSelect = { selectedPersonId = it },
+                    onScan = { PhotoPeopleStore.scanPhotos(model, scannableInScope) },
+                )
+            }
+            if (memories.isNotEmpty() && selectedPersonId == null) {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

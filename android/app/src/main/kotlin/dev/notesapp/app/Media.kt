@@ -1003,6 +1003,49 @@ private fun PhotoInfoSheet(
                 }
                 if (placing) PlacePicker(if (isVideo) "shot" else "taken", place, { placing = false }) { model.savePlaceOfPhoto(media.id, liveCard, it) }
 
+                // On-device detected People in this photo
+                val photoPeople = dev.notesapp.core.PhotoPeople.peopleInPhoto(PhotoPeopleStore.data, media.id, model.unlockedVaultIds())
+                if (photoPeople.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("People", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((face, person) in photoPeople) {
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Theme.sunken)
+                                        .border(1.dp, Theme.line, RoundedCornerShape(50))
+                                        .padding(start = 4.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        Modifier.clickable {
+                                            dismiss()
+                                            closeViewer()
+                                            model.page = Page.Photos(personId = person.id)
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        FaceAvatar(face.avatar, 24.dp)
+                                        Text(person.name.ifBlank { "Unnamed" }, fontSize = 13.sp, color = Theme.text)
+                                    }
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        "Not this person",
+                                        Modifier.size(16.dp).clickable {
+                                            PhotoPeopleStore.removeFace(face.id)
+                                            model.say("Removed from this person")
+                                        },
+                                        tint = Theme.muted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Recognized contents & OCR (photo_vision)
                 val encryptedSpace = model.vault(liveCard.vaultId)?.let { it.isEncrypted || it.isPrivate } == true
                 val recognized = if (encryptedSpace) null else model.photoVision[media.id]

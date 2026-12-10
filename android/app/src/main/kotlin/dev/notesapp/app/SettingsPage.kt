@@ -388,6 +388,41 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                         FormText("Photo scanning isn't enabled on this server.")
                     }
                 }
+                FormDivider()
+                val scannablePeople = remember(model.index, model.vaults, model.lockedVaults) { model.scannablePeoplePhotos() }
+                val peopleData = PhotoPeopleStore.data
+                val scannedPeopleCount = remember(scannablePeople, peopleData) {
+                    val s = peopleData.scanned.toSet()
+                    scannablePeople.count { it.photoId in s }
+                }
+                val remainingPeople = scannablePeople.size - scannedPeopleCount
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("People (on-device)", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+                    Text(
+                        if (PhotoPeopleStore.running) "Scanning ${PhotoPeopleStore.done} of ${PhotoPeopleStore.total} photos…"
+                        else "$scannedPeopleCount of ${scannablePeople.size} photos scanned · ${peopleData.people.size} ${if (peopleData.people.size == 1) "person" else "people"}",
+                        fontSize = 13.sp,
+                        color = Theme.muted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (PhotoPeopleStore.running) {
+                            OutlinedButton(onClick = { PhotoPeopleStore.stopScan() }) { Text("Stop") }
+                        } else {
+                            if (remainingPeople > 0) {
+                                OutlinedButton(onClick = { PhotoPeopleStore.scanPhotos(model, scannablePeople) }) {
+                                    Text("Scan photos for people ($remainingPeople)")
+                                }
+                            }
+                            if (peopleData.people.isNotEmpty() || peopleData.scanned.isNotEmpty()) {
+                                OutlinedButton(onClick = {
+                                    PhotoPeopleStore.clearAll()
+                                    model.say("People data cleared")
+                                }) { Text("Reset people") }
+                            }
+                        }
+                    }
+                    PhotoPeopleStore.error?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
+                }
             }
             FormSection("Map", "How maps look on this device: the Map, and where you pick a place. Auto is Bright while the app is light and Night blue while it’s dark. You can also change it on the Map. Places are named on this device, from GeoNames.") {
                 ChoiceRow("Map style", MapLook.of(Settings.mapLook).label) { close ->

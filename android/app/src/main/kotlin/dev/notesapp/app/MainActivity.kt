@@ -25,6 +25,7 @@ class NotesApplication : Application() {
         Settings.init(this)
         PlaceNames.init(this)
         Attachments.init(this)
+        PhotoPeopleStore.init(this)
         LinkPreviews.init(this)
         model = AppModel(this, BuildConfig.SERVER)
         model.syncPeriodically()

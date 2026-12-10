@@ -67,7 +67,7 @@ sealed class Page {
     data class Calendar(val filter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) : Page()
     data class Timeline(val filter: StreamFilter = StreamFilter(type = StreamFilter.EntryType.todo, across = true)) : Page()
     data class Map(val filter: StreamFilter = StreamFilter(across = true)) : Page()
-    data class Photos(val filter: StreamFilter = StreamFilter(across = true)) : Page()
+    data class Photos(val filter: StreamFilter = StreamFilter(across = true), val personId: String? = null) : Page()
     data class Links(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Files(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class SpaceSettings(val vaultId: String) : Page()
@@ -464,16 +464,53 @@ class AppModel(private val context: Context, val site: String) {
         readyPhotoText = null
     }
 
+    /** All unlocked, non-sticker photos eligible for local on-device People scanning (works in unlocked encrypted spaces too). */
+    fun scannablePeoplePhotos(): List<PhotoPeopleStore.ScannablePhoto> {
+        val unlocked = vaults.filter { it.id !in lockedVaults && !it.isWithheld }.map { it.id }.toSet()
+        val seen = HashSet<String>()
+        val out = mutableListOf<PhotoPeopleStore.ScannablePhoto>()
+        for (card in index.live) {
+            if (!card.isEntry || card.archived || card.vaultId !in unlocked) continue
+            for (page in listOf(card.content) + card.morePages) {
+                for (m in Doc.media(page)) {
+                    if (m !is Doc.Media.Photo || m.look == "sticker" || !seen.add(m.id)) continue
+                    val displayId = dev.notesapp.core.PhotoMeta.displayPhotoId(m.id, dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id))
+                    out.add(PhotoPeopleStore.ScannablePhoto(m.id, displayId, card.vaultId))
+                }
+            }
+        }
+        return out
+    }
+
+    fun unlockedVaultIds(): Set<String> =
+        vaults.filter { it.id !in lockedVaults && !it.isWithheld }.map { it.id }.toSet()
+
     fun searchFor(query: String): List<CardSearch.Hit> {
         val base = textSearchFor(query)
         val photos = photoTextMatches(query)
-        if (photos.isEmpty()) return base
+        val personPhotos = dev.notesapp.core.PhotoPeople.photosMatchingPersonQuery(PhotoPeopleStore.data, unlockedVaultIds(), query)
+        if (photos.isEmpty() && personPhotos.isEmpty()) return base
         val seen = base.mapTo(HashSet()) { it.card.id }
-        return base + readyPhotoText?.holders.orEmpty().mapNotNull { (card, ids) ->
-            if (card.id in seen) return@mapNotNull null
-            val row = ids.firstOrNull { it in photos }?.let { photoVision[it] } ?: return@mapNotNull null
-            CardSearch.Hit(card, dev.notesapp.core.PhotoVision.snippet(row))
+        val extra = mutableListOf<CardSearch.Hit>()
+        if (photos.isNotEmpty()) {
+            for ((card, ids) in readyPhotoText?.holders.orEmpty()) {
+                if (card.id in seen) continue
+                val row = ids.firstOrNull { it in photos }?.let { photoVision[it] } ?: continue
+                seen.add(card.id)
+                extra.add(CardSearch.Hit(card, dev.notesapp.core.PhotoVision.snippet(row)))
+            }
         }
+        if (personPhotos.isNotEmpty()) {
+            for (card in index.live) {
+                if (!card.isEntry || card.id in seen) continue
+                val hasMatch = (listOf(card.content) + card.morePages).any { p -> Doc.media(p).any { it.id in personPhotos } }
+                if (hasMatch) {
+                    seen.add(card.id)
+                    extra.add(CardSearch.Hit(card, "Person in photo"))
+                }
+            }
+        }
+        return base + extra
     }
 
     /** Goes up each time `cards` changes: a cheap key for an effect to watch instead of every card. */
@@ -661,6 +698,7 @@ class AppModel(private val context: Context, val site: String) {
 
     private suspend fun begin(account: Account, token: String) {
         this.account = account
+        PhotoPeopleStore.switchAccount(account.id)
         askedQuickNotes = false
         autoArchiving = false
         loadVaultSeen(account.id)
@@ -789,6 +827,7 @@ class AppModel(private val context: Context, val site: String) {
                 Drafts.forget()
                 runCatching { old.clear() }
                 Attachments.forget(leaving.id, held)
+                PhotoPeopleStore.forgetAccount(leaving.id)
                 Feedback.forget(context, leaving.id)
             }
             store?.close()

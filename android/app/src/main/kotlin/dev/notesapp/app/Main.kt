@@ -312,7 +312,7 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         is Page.Calendar -> androidx.compose.runtime.key(page.filter) { CalendarPage(openDrawer, page.filter) }
         is Page.Timeline -> androidx.compose.runtime.key(page.filter) { TimelinePage(openDrawer, page.filter) }
         is Page.Map -> androidx.compose.runtime.key(page.filter) { MapPage(openDrawer, page.filter) }
-        is Page.Photos -> androidx.compose.runtime.key(page.filter) { PhotosPage(openDrawer, page.filter) }
+        is Page.Photos -> androidx.compose.runtime.key(page.filter, page.personId) { PhotosPage(openDrawer, page.filter, initialPersonId = page.personId) }
         is Page.Links -> androidx.compose.runtime.key(page.filter) { LinksPage(openDrawer, page.filter) }
         is Page.Files -> androidx.compose.runtime.key(page.filter) { FilesPage(openDrawer, page.filter) }
         is Page.SpaceSettings -> androidx.compose.runtime.key(page.vaultId) {

@@ -123,4 +123,6 @@ dependencies {
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.0")
     // Animated Telegram `.tgs` (gzipped Lottie) stickers, played over their still while on screen.
     implementation("com.airbnb.android:lottie-compose:6.6.6")
+    // On-device face detection for People clustering (100% local, works offline and in unlocked encrypted spaces).
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { chatMatches, sortChats, type ChatOrder } from '../domain/chatSearch';
 import { count as plural } from '../domain/plural';
 import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramMessages, type TelegramChat, type TelegramExport } from '../domain/telegramImport';
 import type { Vault } from '../domain/types';
@@ -10,6 +11,7 @@ import { useCards } from '../state/CardsContext';
 import { chatSpace, saveMessage, savePin, type Saving } from '../telegram/saveMessages';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
+import { ChatListTools } from './ChatListTools';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { useToast } from './Toast';
@@ -77,6 +79,8 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
   const [progress, setProgress] = useState({ done: 0, total: 0, chat: '' });
   const [results, setResults] = useState<ChatResult[]>([]);
   const [stopped, setStopped] = useState(false);
+  const [query, setQuery] = useState('');
+  const [order, setOrder] = useState<ChatOrder>('latest');
 
   const cancelledRef = useRef(false);
   const wakeRef = useRef<() => void>(() => {});
@@ -102,12 +106,14 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      // A search typed is cleared first, as a search field's Escape does.
+      if (query && stage === 'review') return setQuery('');
       closeSafe();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, onClose]);
+  }, [stage, onClose, query]);
 
   const handlePicked = async (e: ChangeEvent<HTMLInputElement>) => {
     const chosen = [...(e.target.files ?? [])];
@@ -178,6 +184,9 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
   const chats = useMemo(() => (opened?.exported.chats ?? []).filter(isChatOrGroup).sort((a, b) => (summaries.get(b.id)?.to ?? 0) - (summaries.get(a.id)?.to ?? 0)), [opened, summaries]);
   const later = (opened?.exported.chats ?? []).filter((c) => !isChatOrGroup(c));
   const chosen = chats.filter((c) => picked.has(c.id));
+  // Select all picks the chats shown, as a filtered list's does; ones picked before a search stay picked.
+  const shown = sortChats(chats.filter((c) => chatMatches(c.name, query)), order, (c) => c.name, (c) => summaries.get(c.id)?.to ?? 0);
+  const allShown = shown.length > 0 && shown.every((c) => picked.has(c.id));
   // A chat with more than one sender needs to know which is the importer, or that it's nobody.
   const unsure = chosen.filter((c) => me[c.id] === undefined && sendersOf(c).length > 1);
 
@@ -317,16 +326,31 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
 
         {stage === 'review' && opened && (
           <div className="photo-import__body">
-            {chats.length > 1 && (
+            <ChatListTools count={chats.length} query={query} onQuery={setQuery} order={order} onOrder={setOrder} />
+            {shown.length > 1 && (
               <div className="telegram-import__all">
                 <span>{chosen.length === chats.length ? `All ${chats.length} chats` : `${chosen.length} of ${chats.length} chats`}</span>
-                <button type="button" className="btn btn--quiet" onClick={() => setPicked(chosen.length === chats.length ? new Set() : new Set(chats.map((c) => c.id)))}>
-                  {chosen.length === chats.length ? 'Select none' : 'Select all'}
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  onClick={() =>
+                    setPicked((cur) => {
+                      const next = new Set(cur);
+                      for (const c of shown) {
+                        if (allShown) next.delete(c.id);
+                        else next.add(c.id);
+                      }
+                      return next;
+                    })
+                  }
+                >
+                  {allShown ? (query ? 'Select none of these' : 'Select none') : query ? `Select these ${shown.length}` : 'Select all'}
                 </button>
               </div>
             )}
-            <ul className="telegram-import__chats">
-              {chats.map((chat) => {
+            {query && !shown.length && <p className="prose-note">No chats called “{query.trim()}”.</p>}
+            <ul className="telegram-import__chats" hidden={!shown.length}>
+              {shown.map((chat) => {
                 const sum = summaries.get(chat.id) ?? chatSummary(chat);
                 const senders = sendersOf(chat);
                 const before = spaceFor(chat.id);

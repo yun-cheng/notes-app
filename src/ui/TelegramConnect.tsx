@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { encode } from 'uqr';
+import { chatMatches, sortChats, type ChatOrder } from '../domain/chatSearch';
 import { count as plural } from '../domain/plural';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -10,6 +11,7 @@ import { telegramKeys } from '../telegram/keys';
 import type { Linked, LinkProgress, LiveChat } from '../telegram/telegramLive';
 import { setStatus, setTelegramOn } from '../telegram/status';
 import { useBackToClose } from './backStack';
+import { ChatListTools } from './ChatListTools';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { PinInput } from './PinInput';
@@ -103,6 +105,8 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   const [results, setResults] = useState<Record<string, number>>({});
   /** Photos and files of each linked chat still to come after its words. */
   const [coming, setComing] = useState<Record<string, number>>({});
+  const [query, setQuery] = useState('');
+  const [order, setOrder] = useState<ChatOrder>('latest');
 
   const live = useRef<Live | null>(null);
   const client = useRef<Client | null>(null);
@@ -125,6 +129,8 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      // A search typed is cleared first, as a search field's Escape does.
+      if (query && stage === 'chats') return setQuery('');
       close();
     };
     window.addEventListener('keydown', onKey, true);
@@ -339,8 +345,11 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     void navigate(spacePath(vault));
   };
 
+  const shown = sortChats((chats ?? []).filter((c) => chatMatches(c.chat.name, query)), order, (c) => c.chat.name, (c) => c.at ?? 0);
   const unlinked = (chats ?? []).filter((c) => !linked[c.chat.id]);
-  const allPicked = unlinked.length > 0 && unlinked.every((c) => picked.has(c.chat.id));
+  // Select all picks the chats shown, as a filtered list's does; ones picked before a search stay picked.
+  const shownUnlinked = shown.filter((c) => !linked[c.chat.id]);
+  const allPicked = shownUnlinked.length > 0 && shownUnlinked.every((c) => picked.has(c.chat.id));
   const togglePick = (id: string) => setPicked((cur) => (cur.has(id) ? new Set([...cur].filter((x) => x !== id)) : new Set([...cur, id])));
   const pct = progress.p?.total ? Math.round((progress.p.done / progress.p.total) * 100) : 0;
 
@@ -510,16 +519,31 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
               </p>
             ) : (
               <>
-                {unlinked.length > 1 && (
+                <ChatListTools count={chats.length} query={query} onQuery={setQuery} order={order} onOrder={setOrder} />
+                {shownUnlinked.length > 1 && (
                   <div className="telegram-import__all">
                     <span>{picked.size ? `${picked.size} of ${unlinked.length} chats` : `${plural(unlinked.length, 'chat')} not linked`}</span>
-                    <button type="button" className="btn btn--quiet" onClick={() => setPicked(allPicked ? new Set() : new Set(unlinked.map((c) => c.chat.id)))}>
-                      {allPicked ? 'Select none' : 'Select all'}
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      onClick={() =>
+                        setPicked((cur) => {
+                          const next = new Set(cur);
+                          for (const c of shownUnlinked) {
+                            if (allPicked) next.delete(c.chat.id);
+                            else next.add(c.chat.id);
+                          }
+                          return next;
+                        })
+                      }
+                    >
+                      {allPicked ? (query ? 'Select none of these' : 'Select none') : query ? `Select these ${shownUnlinked.length}` : 'Select all'}
                     </button>
                   </div>
                 )}
-                <ul className="telegram-import__chats">
-                  {chats.map((c) => {
+                {query && !shown.length && <p className="prose-note">No chats called “{query.trim()}”.</p>}
+                <ul className="telegram-import__chats" hidden={!shown.length}>
+                  {shown.map((c) => {
                     const isLinked = !!linked[c.chat.id];
                     const space = spaceOf(c.chat.id);
                     const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${space.name}”` : ''].filter(Boolean).join(' · ');

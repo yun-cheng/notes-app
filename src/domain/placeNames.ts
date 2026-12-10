@@ -97,7 +97,7 @@ export function findTowns(g: Gazetteer, words: string, limit = 6): Town[] {
 
 /** Letters as they're typed without their marks: "Łódź" as "lodz", "Malmö" as "malmo". */
 const LETTERS: Record<string, string> = { ł: 'l', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ß: 'ss', æ: 'ae', œ: 'oe', ı: 'i' };
-const fold = (s: string) =>
+export const fold = (s: string) =>
   s
     .normalize('NFD')
     .replace(/\p{M}/gu, '')

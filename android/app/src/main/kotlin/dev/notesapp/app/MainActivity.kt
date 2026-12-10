@@ -26,6 +26,7 @@ class NotesApplication : Application() {
         PlaceNames.init(this)
         Attachments.init(this)
         PhotoPeopleStore.init(this)
+        TelegramLiveService.init(this)
         LinkPreviews.init(this)
         model = AppModel(this, BuildConfig.SERVER)
         model.syncPeriodically()

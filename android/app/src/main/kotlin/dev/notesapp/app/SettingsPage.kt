@@ -739,6 +739,7 @@ private fun SettingsDataPage(back: () -> Unit) {
 
     var importingPhotos by remember { mutableStateOf(false) }
     var importingTelegram by remember { mutableStateOf(false) }
+    var connectingTelegram by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
@@ -754,6 +755,20 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Import photo library…") { importingPhotos = true }
                 FormDivider()
                 FormButton("Import from Telegram…") { importingTelegram = true }
+            }
+            FormSection("Telegram", "Connect your own Telegram account on this device (never through the app’s server) to bring in chats live and keep them up to date.") {
+                val tgUser = TelegramLiveService.currentUser
+                val tgProblem = TelegramLiveService.problem
+                when {
+                    tgUser != null -> {
+                        FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
+                        FormButton("Manage Telegram chats…") { connectingTelegram = true }
+                    }
+                    else -> {
+                        if (tgProblem != null) FormText(tgProblem)
+                        FormButton("Connect Telegram…") { connectingTelegram = true }
+                    }
+                }
             }
             FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
                 if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
@@ -796,6 +811,7 @@ private fun SettingsDataPage(back: () -> Unit) {
     }
     if (importingPhotos) PhotoLibraryImportDialog { importingPhotos = false }
     if (importingTelegram) TelegramImportDialog { importingTelegram = false }
+    if (connectingTelegram) TelegramConnectDialog { connectingTelegram = false }
 }
 
 private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))

@@ -91,6 +91,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -243,6 +244,7 @@ fun BubbleView(
         return
     }
     val hasTopPhotos = card.type != CardType.todo && shown == 0 && remember(card.id, card.updatedAt) { Doc.media(card.content).isNotEmpty() }
+    val coming = if (shown == 0 && !hasTopPhotos) card.telegram?.coming else null
     val startPad = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp
     val endPad = if (paged) 24.dp else 12.dp
     Box(Modifier.widthIn(max = maxWidth)) {
@@ -265,6 +267,8 @@ fun BubbleView(
             }
             if (hasTopPhotos) {
                 AttachedPhotos(card, maxWidth, edgeToEdge = true)
+            } else if (coming != null) {
+                ComingMediaPreview(coming, maxWidth)
             }
             Column(
                 Modifier.padding(
@@ -1521,6 +1525,57 @@ fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pick: (Stri
                     }
                 }
             }
+        }
+    }
+}
+
+/** Stand-in for a photo or video still being fetched from Telegram: keeps its aspect ratio with Telegram's blurred preview and a spinner. */
+@Composable
+private fun ComingMediaPreview(coming: dev.notesapp.core.TelegramComing, maxWidth: Dp) {
+    val isRound = coming.look == "round"
+    val cw = coming.width
+    val ch = coming.height
+    val ratio = if (cw != null && ch != null && ch > 0) cw.toDouble() / ch.toDouble() else null
+    val shape = dev.notesapp.core.PhotoLayout.aloneShape(ratio)
+    val w = if (isRound) minOf(220.dp, maxWidth) else minOf(shape.width.dp, maxWidth)
+    val aspect = (shape.ratio ?: (4.0 / 3.0)).toFloat().coerceAtLeast(0.25f)
+    val h = if (isRound) w else (w / aspect).coerceIn(96.dp, 440.dp)
+    val bmp: androidx.compose.ui.graphics.ImageBitmap? = remember(coming.thumb) {
+        val raw = coming.thumb?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() } ?: return@remember null
+        runCatching {
+            val bytes = android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    Box(
+        Modifier
+            .width(w)
+            .height(h)
+            .clip(if (isRound) CircleShape else RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .background(Theme.sunken),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bmp != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bmp,
+                contentDescription = if (coming.kind == "video") "Loading video from Telegram" else "Loading photo from Telegram",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                alpha = 0.85f,
+            )
+        }
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.material3.CircularProgressIndicator(
+                Modifier.size(20.dp),
+                color = Color.White,
+                strokeWidth = 2.dp,
+            )
         }
     }
 }

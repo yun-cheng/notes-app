@@ -430,9 +430,46 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         }
                     }
                 }
+                val tgScroll = openVault?.id?.let { TelegramLiveService.scrollState[it] }
+                val tgChatId = openVault?.chat?.telegram?.chat
+                // Tell TelegramLiveService which coming media messages are currently on screen so they download first.
+                LaunchedEffect(list, tgChatId, dayUnits) {
+                    val cid = tgChatId ?: return@LaunchedEffect
+                    val byId = model.index.byId
+                    androidx.compose.runtime.snapshotFlow {
+                        val vis = list.layoutInfo.visibleItemsInfo
+                        val mid = (list.layoutInfo.viewportStartOffset + list.layoutInfo.viewportEndOffset) / 2
+                        vis.sortedBy { kotlin.math.abs((it.offset + it.size / 2) - mid) }
+                            .mapNotNull { info ->
+                                val key = info.key as? String ?: return@mapNotNull null
+                                val c = byId[key] ?: return@mapNotNull null
+                                val tg = c.telegram
+                                if (tg != null && tg.chat == cid && tg.coming != null) tg.id else null
+                            }
+                    }.collect { ids ->
+                        if (ids.isNotEmpty()) TelegramLiveService.wantFiles(cid, ids)
+                    }
+                }
+                // Auto-fetch earlier 50 messages from Telegram when approaching the top of an "As I scroll" linked chat.
+                val nearTopForTg by remember(list) {
+                    androidx.compose.runtime.derivedStateOf {
+                        val first = list.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: Int.MAX_VALUE
+                        first <= 12
+                    }
+                }
+                val hiddenAboveCount = if (chat) maxOf(0, all.size - visible.size) else 0
+                LaunchedEffect(nearTopForTg, hiddenAboveCount, tgScroll?.complete, tgScroll?.loading, openVault?.id) {
+                    val vid = openVault?.id ?: return@LaunchedEffect
+                    if (chat && nearTopForTg && hiddenAboveCount < dev.notesapp.core.TelegramImport.SCROLL_PAGE && tgScroll != null && !tgScroll.complete && !tgScroll.loading) {
+                        TelegramLiveService.askForEarlier(model, vid)
+                    }
+                }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val bubbleWidth = (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f
                     LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        if (chat && tgScroll != null && !tgScroll.complete && tgScroll.loading && hiddenAboveCount == 0) {
+                            item(key = "tg-earlier-spinner") { LoadingLine("Getting earlier messages from Telegram…") }
+                        }
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
                         for ((day, units) in dayUnits) {

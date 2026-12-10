@@ -587,6 +587,18 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         if (model.canManage(card)) {
             HorizontalDivider()
             item(if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived) }()
+            val tg = card.telegram
+            val mineTg = tg != null && (card.author == null || card.author?.id == model.accountId) && TelegramLiveService.currentUser != null
+            if (mineTg) {
+                item("Delete for everyone", Theme.alert) {
+                    model.scope.launch {
+                        val queued = TelegramLiveService.askToDeleteForEveryone(model, card.id, tg!!.chat)
+                        model.trash(listOf(card.id))
+                        if (queued) model.say("Deleted for everyone in Telegram", undoable = true)
+                    }
+                    if (inSheet) model.openEntry = null
+                }()
+            }
             item("Move to Trash", Theme.alert) { model.trash(listOf(card.id)); if (inSheet) model.openEntry = null }()
         }
     }

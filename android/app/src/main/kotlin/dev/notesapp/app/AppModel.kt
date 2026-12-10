@@ -684,7 +684,7 @@ class AppModel(private val context: Context, val site: String) {
         readySearch = null
         repo.keyring.forgetAll()
         repo = openRepo(account.id)
-        repo.onChange = { scope.launch { changed() } }
+        repo.onChange = { scope.launch { changed(); TelegramLiveService.notifyCardsChanged() } }
         tokens.current = account.id
         page = Page.Journal()
         begin(account, token)
@@ -699,6 +699,7 @@ class AppModel(private val context: Context, val site: String) {
     private suspend fun begin(account: Account, token: String) {
         this.account = account
         PhotoPeopleStore.switchAccount(account.id)
+        TelegramLiveService.bindAccount(this)
         askedQuickNotes = false
         autoArchiving = false
         loadVaultSeen(account.id)
@@ -828,6 +829,7 @@ class AppModel(private val context: Context, val site: String) {
                 runCatching { old.clear() }
                 Attachments.forget(leaving.id, held)
                 PhotoPeopleStore.forgetAccount(leaving.id)
+                TelegramLiveService.stop()
                 Feedback.forget(context, leaving.id)
             }
             store?.close()

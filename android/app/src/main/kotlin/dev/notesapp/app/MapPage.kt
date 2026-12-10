@@ -369,7 +369,6 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                                         if (MediaEntry.isPureMedia(card)) MediaBubbleView(card, bubbleWidth, picked = false, picking = false) {}
                                         else {
                                             BubbleView(card, bubbleWidth, picked = false, picking = false) {}
-                                            EntryAttachments(card)
                                         }
                                         if (card.isStack && card.id in model.openStacks) StackCards(card, bubbleWidth)
                                     }

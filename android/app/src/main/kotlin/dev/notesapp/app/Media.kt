@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -135,57 +136,141 @@ fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Modifier =
 }
 
 /**
- * An entry's photos, videos, voice messages, files and web links, under its bubble, as the web app's `Attachments`:
- * photos and videos whole at their own shapes (large, as thumbnails, or as a count, by the device's setting or the
- * entry's own), four at most with the rest counted on the last; voice messages playing where they are; files as chips;
- * links as cards.
+ * Returns the best-known width/height aspect ratio for a photo or video in a card.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+fun mediaAspectRatio(card: Card, media: Doc.Media, facts: dev.notesapp.core.PhotoFacts? = null): Double? {
+    PhotoShapes.ratios[media.id]?.let { if (it > 0f) return it.toDouble() }
+    val f = facts ?: dev.notesapp.core.PhotoMeta.mediaFactsIn(card, media.id)
+    val fw = f?.width
+    val fh = f?.height
+    if (fw != null && fh != null && fw > 0 && fh > 0) return fw.toDouble() / fh.toDouble()
+    if (media is Doc.Media.Video && (media.file.width ?: 0.0) > 0.0 && (media.file.height ?: 0.0) > 0.0) {
+        return media.file.width!! / media.file.height!!
+    }
+    return null
+}
+
+/**
+ * An entry's photos and videos inside its bubble (edge-to-edge at the top of a note, or under a todo's text),
+ * sized whole at their own shapes via `PhotoLayout.aloneShape` / `PhotoLayout.albumLayout`, up to 6 with `+N`.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun EntryAttachments(card: Card) {
-    val model = LocalModel.current
+fun AttachedPhotos(card: Card, maxWidth: Dp, edgeToEdge: Boolean = true) {
     val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
+    val style = card.payload["preview"]["photos"].str ?: Settings.photoStyle
+    var viewing by remember(card.id) { mutableStateOf<String?>(null) }
+    var menuFor by remember(card.id) { mutableStateOf<String?>(null) }
+    if (media.isEmpty()) return
+    val tileCorner = if (edgeToEdge) 0.dp else 10.dp
+    if (style == "off") {
+        Row(
+            Modifier
+                .padding(horizontal = if (edgeToEdge) 12.dp else 0.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.line, RoundedCornerShape(50))
+                .clickable { viewing = media[0].id }
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (media.all { it is Doc.Media.Video }) Icons.Outlined.Videocam else Icons.Outlined.Photo, null, Modifier.size(16.dp), tint = Theme.muted)
+            Text(mediaCount(media), color = Theme.muted, fontSize = 13.sp)
+        }
+    } else if (media.size == 1) {
+        val m = media[0]
+        val facts = remember(card.id, card.updatedAt, m.id) { dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id) }
+        val ratio = mediaAspectRatio(card, m, facts)
+        val shape = dev.notesapp.core.PhotoLayout.aloneShape(ratio)
+        val capW = if (style == "thumbs") minOf(maxWidth, 240.dp) else minOf(maxWidth, shape.width.dp)
+        val effectiveRatio = (shape.ratio ?: 1.25).toFloat()
+        val hDp = (capW.value / effectiveRatio).coerceIn(110f, if (style == "thumbs") 220f else dev.notesapp.core.PhotoLayout.MOST_TALL.toFloat()).dp
+        Box(Modifier.width(capW)) {
+            FillThumb(
+                m, card.vaultId,
+                Modifier
+                    .size(capW, hDp)
+                    .combinedClickable(onClick = { viewing = m.id }, onLongClick = { menuFor = m.id }),
+                facts = facts,
+                cornerRadius = tileCorner,
+            )
+            DropdownMenu(menuFor == m.id, { menuFor = null }) { PhotoMenu(m.id, card) { menuFor = null } }
+        }
+    } else {
+        val shown = media.take(MAX_PHOTOS)
+        val extra = maxOf(0, media.size - MAX_PHOTOS)
+        val ratios = shown.map { mediaAspectRatio(card, it) }
+        val layout = remember(ratios) { dev.notesapp.core.PhotoLayout.albumLayout(ratios) }
+        val albumW = minOf(maxWidth, if (style == "thumbs") minOf(layout.width.dp, 280.dp) else layout.width.dp)
+        val gap = 2.dp
+        Column(Modifier.width(albumW), verticalArrangement = Arrangement.spacedBy(gap)) {
+            layout.rows.forEachIndexed { rIdx, row ->
+                val rowRatio = layout.ratios[rIdx].toFloat().coerceAtLeast(0.5f)
+                val rowH = (albumW.value / rowRatio).coerceIn(72f, 260f).dp
+                Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for (idx in row) {
+                        val m = shown[idx]
+                        val facts = remember(card.id, card.updatedAt, m.id) { dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id) }
+                        val weight = (ratios[idx]?.let { dev.notesapp.core.PhotoLayout.shownRatio(it) } ?: 1.0).toFloat()
+                        val more = if (idx == shown.lastIndex) extra else 0
+                        Box(Modifier.weight(weight).fillMaxHeight()) {
+                            FillThumb(
+                                m, card.vaultId,
+                                Modifier
+                                    .fillMaxSize()
+                                    .combinedClickable(onClick = { viewing = m.id }, onLongClick = { menuFor = m.id }),
+                                facts = facts,
+                                cornerRadius = tileCorner,
+                            )
+                            if (more > 0) {
+                                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                                    Text("+$more", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            DropdownMenu(menuFor == m.id, { menuFor = null }) { PhotoMenu(m.id, card) { menuFor = null } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    viewing?.let { MediaViewer(media, it, card.vaultId, media.associate { m -> m.id to card }) { viewing = null } }
+}
+
+/**
+ * An entry's voice messages, files and link previews, inside its bubble under its text and above its tags and time.
+ */
+@Composable
+fun AttachedFiles(card: Card) {
+    val model = LocalModel.current
     val all = remember(card.id, card.updatedAt) { Doc.files(card.content).filter { !it.isVideo } }
     val voices = all.filter { it.isAudio }
     val files = all.filter { !it.isAudio }
     val links = remember(card.id, card.updatedAt) { Doc.linkUrls(card.content).filter { !Doc.isImageUrl(it) } }
     val linkStyle = card.payload["preview"]["links"].str ?: Settings.linkStyle
-    var viewing by remember(card.id) { mutableStateOf<String?>(null) }
-    var menuFor by remember(card.id) { mutableStateOf<String?>(null) }
-    val style = card.payload["preview"]["photos"].str ?: Settings.photoStyle
-    if (media.isEmpty() && all.isEmpty() && (links.isEmpty() || linkStyle == "off")) return
-    Column(Modifier.widthIn(max = 560.dp).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (media.isNotEmpty() && style == "off") {
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).clickable { viewing = media[0].id }.padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(if (media.all { it is Doc.Media.Video }) Icons.Outlined.Videocam else Icons.Outlined.Photo, null, Modifier.size(16.dp), tint = Theme.muted)
-                Text(mediaCount(media), color = Theme.muted, fontSize = 13.sp)
-            }
-        } else if (media.isNotEmpty()) {
-            val height = if (style == "thumbs") 120.dp else 180.dp
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                media.take(MAX_PHOTOS).forEachIndexed { i, m ->
-                    Box {
-                        ShapedThumb(
-                            m, card.vaultId, height, alone = media.size == 1 && style != "thumbs", more = if (i == MAX_PHOTOS - 1) media.size - MAX_PHOTOS else 0,
-                            modifier = Modifier.combinedClickable(onClick = { viewing = m.id }, onLongClick = { menuFor = m.id }),
-                        )
-                        DropdownMenu(menuFor == m.id, { menuFor = null }) { PhotoMenu(m.id, card) { menuFor = null } }
-                    }
-                }
-            }
-        }
+    val showLinks = links.isNotEmpty() && linkStyle != "off"
+    if (voices.isEmpty() && files.isEmpty() && !showLinks) return
+    Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (v in voices) VoicePlayer(v, card.vaultId, card)
         for (f in files) FileChip(f, card.vaultId)
-        if (linkStyle != "off") {
+        if (showLinks) {
             val preview = model.vault(card.vaultId)?.isEncrypted == false
-            for (url in links.take(3)) LinkCard(url, linkStyle == "compact", preview)
+            for (url in links.take(3)) LinkCard(url, linkStyle == "compact", preview, inBubble = true)
             if (links.size > 3) Text("and ${links.size - 3} more links", color = Theme.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
         }
     }
-    viewing?.let { MediaViewer(media, it, card.vaultId) { viewing = null } }
+}
+
+/**
+ * An entry's photos, videos, voice messages, files and web links, kept for legacy standalone callers.
+ */
+@Composable
+fun EntryAttachments(card: Card) {
+    Column(Modifier.widthIn(max = 420.dp).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        AttachedPhotos(card, 420.dp, edgeToEdge = false)
+        AttachedFiles(card)
+    }
 }
 
 /** An entry's links as cards, as under its bubble, for the open entry, whose photos and files are in its text. */
@@ -202,7 +287,7 @@ fun EntryLinks(card: Card) {
     }
 }
 
-const val MAX_PHOTOS = 4
+const val MAX_PHOTOS = 6
 
 /** "3 photos", "1 video", "2 photos and 1 video". */
 fun mediaCount(items: List<Doc.Media>): String {

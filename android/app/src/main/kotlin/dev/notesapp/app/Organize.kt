@@ -650,7 +650,7 @@ private fun BoardColumnView(column: dev.notesapp.core.BoardColumn, columns: List
                 val held = drag.card?.id == item.card.id
                 Box(Modifier.onGloballyPositioned { drag.cards[item.card.id] = it.boundsInRoot() }.graphicsLayer(alpha = if (held) 0.35f else 1f)) {
                     // Pressing a card opens it, as the web's; its grip moves it, dragged, or from its menu, tapped.
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(item.card, 280.dp); EntryAttachments(item.card) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(item.card, 280.dp) }
                     if (model.canEdit(item.card) && !model.viewOnly) Icon(
                         Icons.Outlined.DragIndicator, "Drag to move, or tap for a menu",
                         Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(RoundedCornerShape(6.dp)).background(Theme.surface)

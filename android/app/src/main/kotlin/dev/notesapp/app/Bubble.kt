@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.CircleShape
@@ -120,14 +121,25 @@ import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.layout.widthIn
 
-private val bubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp)
-private val mineBubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp)
+private fun bubbleCornerShape(mine: Boolean, grouped: Boolean, groupedNext: Boolean) = RoundedCornerShape(
+    topStart = if (!mine && grouped) 6.dp else 16.dp,
+    topEnd = if (mine && grouped) 6.dp else 16.dp,
+    bottomEnd = if (mine) (if (groupedNext) 6.dp else 4.dp) else 16.dp,
+    bottomStart = if (!mine) (if (groupedNext) 6.dp else 4.dp) else 16.dp,
+)
 
-/** A bubble's shape, with its tail on its sender's side, and its colors: picked, its own color, yours or another's. */
+/** A bubble's shape, with its tail on its sender's side (tight corners inside a 5-min run), and its colors. */
 @Composable
-private fun Modifier.bubbleLook(card: Card, mine: Boolean, picked: Boolean, highlighted: Boolean): Modifier {
+private fun Modifier.bubbleLook(
+    card: Card,
+    mine: Boolean,
+    picked: Boolean,
+    highlighted: Boolean,
+    grouped: Boolean = false,
+    groupedNext: Boolean = false,
+): Modifier {
     val tint = card.color?.let { Theme.tint(it) }
-    val shape = if (mine) mineBubbleShape else bubbleShape
+    val shape = bubbleCornerShape(mine, grouped, groupedNext)
     val background = when {
         picked -> Theme.accentSoft
         tint != null -> tint.copy(alpha = 0.16f)
@@ -168,6 +180,7 @@ fun BubbleView(
     picking: Boolean = false,
     mine: Boolean = false,
     grouped: Boolean = false,
+    groupedNext: Boolean = false,
     highlighted: Boolean = false,
     onPick: () -> Unit = {},
 ) {
@@ -184,59 +197,81 @@ fun BubbleView(
     val blank = remember(card.id, card.updatedAt, shown) { Doc.isBlank(doc) }
     val long = remember(card.id, card.updatedAt, shown) { Doc.previewLines(doc).size > 6 }
     val paged = pages.size > 1
+    val hasTopPhotos = card.type != CardType.todo && shown == 0 && remember(card.id, card.updatedAt) { Doc.media(card.content).isNotEmpty() }
+    val startPad = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp
+    val endPad = if (paged) 24.dp else 12.dp
+    val showSender = !mine && !grouped && card.author != null && card.author?.id != model.accountId
     Box(Modifier.widthIn(max = maxWidth)) {
         Column(
             Modifier
-                .bubbleLook(card, mine, picked, highlighted)
+                .bubbleLook(card, mine, picked, highlighted, grouped, groupedNext)
                 .onRightClick(card.id) { menu = true }
                 // A long press picks, as on the web on a phone; the menu's actions are in the open entry and the picking bar.
-                .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick)
-                .padding(start = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp, end = if (paged) 24.dp else 12.dp, top = 7.dp, bottom = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick),
         ) {
-            if (!mine && !grouped) {
-                card.author?.takeIf { it.id != model.accountId }?.let { SenderHeader(it) }
+            if (showSender || card.replyTo != null) {
+                Column(
+                    Modifier.padding(start = startPad, end = endPad, top = 7.dp, bottom = if (hasTopPhotos) 4.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (showSender) card.author?.let { SenderHeader(it) }
+                    card.replyTo?.let { ReplyQuote(it) }
+                }
             }
-            card.replyTo?.let { ReplyQuote(it) }
-            if (page == 0) BubbleTranslation(card)
-            // A translation shows in the words' place while it's shown, as the web's.
-            val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
-            if (translated != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (card.type == CardType.todo) TodoCheck(card)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        translated.pieces.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f)) }
-                        Text(translated.pieces.drop(1).joinToString("\n"), color = Theme.text, fontSize = Theme.entrySp(16f), lineHeight = Theme.entrySp(22f))
-                    }
-                }
-            } else if (card.type == CardType.todo) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TodoCheck(card)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
-                            textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
-                        )
-                        if (!blank || page > 0) BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
-                    }
-                }
-            } else {
-                if (card.isStack && page == 0) {
-                    val heading = card.title.trim()
-                    if (heading.isNotEmpty() || blank) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp), tint = Theme.accent)
-                            Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+            if (hasTopPhotos) {
+                AttachedPhotos(card, maxWidth, edgeToEdge = true)
+            }
+            Column(
+                Modifier.padding(
+                    start = startPad,
+                    end = endPad,
+                    top = if (hasTopPhotos) 6.dp else if (showSender || card.replyTo != null) 2.dp else 7.dp,
+                    bottom = 5.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (page == 0) BubbleTranslation(card)
+                // A translation shows in the words' place while it's shown, as the web's.
+                val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
+                if (translated != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (card.type == CardType.todo) TodoCheck(card)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            translated.pieces.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f)) }
+                            Text(translated.pieces.drop(1).joinToString("\n"), color = Theme.text, fontSize = Theme.entrySp(16f), lineHeight = Theme.entrySp(22f))
                         }
                     }
-                } else if (card.title.isNotBlank() && page == 0) {
-                    Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+                } else if (card.type == CardType.todo) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TodoCheck(card)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                card.title, color = if (card.isDone) Theme.muted else Theme.text, fontSize = Theme.entrySp(16f),
+                                textDecoration = if (card.isDone) TextDecoration.LineThrough else null,
+                            )
+                            if (!blank || page > 0) BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                        }
+                    }
+                    if (shown == 0) AttachedPhotos(card, (maxWidth - startPad - endPad).coerceAtLeast(160.dp), edgeToEdge = false)
+                } else {
+                    if (card.isStack && page == 0) {
+                        val heading = card.title.trim()
+                        if (heading.isNotEmpty() || blank) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp), tint = Theme.accent)
+                                Text(heading.ifEmpty { "Stack" }, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+                            }
+                        }
+                    } else if (card.title.isNotBlank() && page == 0) {
+                        Text(card.title, fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = Theme.entrySp(16f))
+                    }
+                    BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
+                    if (card.isStack && card.id !in model.openStacks) StackPreview(card)
                 }
-                BubbleText(doc, folded = !unfolded, revealed = revealed, memo = "${card.id}:${card.updatedAt}:$shown")
-                if (card.isStack && card.id !in model.openStacks) StackPreview(card)
+                if (shown == 0) AttachedFiles(card)
+                BubbleTags(card)
+                BubbleMeta(card, shown, pages.size, long, unfolded) { unfolded = !unfolded }
             }
-            BubbleTags(card)
-            BubbleMeta(card, shown, pages.size, long, unfolded) { unfolded = !unfolded }
         }
         if (paged) {
             // The previous and next page, each the full height of a side, going round past the last or the first.
@@ -259,6 +294,7 @@ fun MediaBubbleView(
     picking: Boolean = false,
     mine: Boolean = false,
     grouped: Boolean = false,
+    groupedNext: Boolean = false,
     highlighted: Boolean = false,
     onPick: () -> Unit = {},
 ) {
@@ -269,11 +305,16 @@ fun MediaBubbleView(
     val caption = remember(card.id, card.updatedAt) { dev.notesapp.core.MediaEntry.mediaCaption(card) }
     val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
     val files = remember(card.id, card.updatedAt) { Doc.files(card.content) }
-    val limit = minOf(maxWidth, 360.dp)
-    Box(Modifier.widthIn(max = limit)) {
+    val visualLimit = minOf(maxWidth, dev.notesapp.core.PhotoLayout.MOST_WIDE.dp)
+    val boxLimit = if ((kind == "photo" || kind == "video") && media.isNotEmpty()) {
+        val m = media.first()
+        val shape = dev.notesapp.core.PhotoLayout.aloneShape(mediaAspectRatio(card, m))
+        minOf(visualLimit, shape.width.dp)
+    } else visualLimit
+    Box(Modifier.widthIn(max = boxLimit)) {
         Column(
             Modifier
-                .bubbleLook(card, mine, picked, highlighted)
+                .bubbleLook(card, mine, picked, highlighted, grouped, groupedNext)
                 .onRightClick(card.id) { menu = true },
         ) {
             val showSender = !mine && !grouped && card.author != null && card.author?.id != model.accountId
@@ -287,12 +328,10 @@ fun MediaBubbleView(
             if ((kind == "photo" || kind == "video") && media.isNotEmpty()) {
                 val m = media.first()
                 val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)
-                val aspect = PhotoShapes.ratios[m.id]
-                    ?: (facts?.width?.let { w -> facts.height?.takeIf { it > 0 }?.let { h -> w.toFloat() / h } })
-                    ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1.2f)
-                val clamped = aspect.coerceIn(0.55f, 2.0f)
-                val wDp = minOf(limit, (280f * clamped).coerceIn(200f, 360f).dp)
-                val hDp = (wDp.value / clamped).coerceIn(160f, 360f).dp
+                val shape = dev.notesapp.core.PhotoLayout.aloneShape(mediaAspectRatio(card, m, facts))
+                val wDp = minOf(visualLimit, shape.width.dp)
+                val effectiveRatio = (shape.ratio ?: 1.25).toFloat()
+                val hDp = (wDp.value / effectiveRatio).coerceIn(110f, dev.notesapp.core.PhotoLayout.MOST_TALL.toFloat()).dp
                 FillThumb(
                     m, card.vaultId,
                     Modifier.size(wDp, hDp).combinedClickable(
@@ -300,6 +339,7 @@ fun MediaBubbleView(
                         onLongClick = onPick,
                     ),
                     facts = facts,
+                    cornerRadius = 0.dp,
                 )
             } else if (kind == "audio" && files.isNotEmpty()) {
                 Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (picking) onPick() }, onLongClick = onPick)) {
@@ -330,8 +370,8 @@ fun MediaBubbleView(
 }
 
 /**
- * Multiple pure photo/video entries sent together in one batch, rendered as a Telegram/WhatsApp-style collage bubble
- * in the stream while each photo remains its own independent entry.
+ * Multiple pure photo/video entries sent together in one batch, rendered as a Telegram/WhatsApp-style album bubble
+ * where each tile stays whole at its own shape (`PhotoLayout.albumLayout`).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -342,6 +382,7 @@ fun MediaBatchBubbleView(
     picking: Boolean = false,
     mine: Boolean = false,
     grouped: Boolean = false,
+    groupedNext: Boolean = false,
     highlightedId: String? = null,
     onPick: (String) -> Unit = {},
 ) {
@@ -368,27 +409,30 @@ fun MediaBatchBubbleView(
     val extraCaptions = maxOf(0, captions.size - 1)
     val visible = entries.take(6)
     val extra = maxOf(0, entries.size - 6)
-    val width = minOf(maxWidth, 340.dp)
+    val ratios = visible.map { mediaAspectRatio(it.card, it.media, it.facts) }
+    val layout = remember(ratios) { dev.notesapp.core.PhotoLayout.albumLayout(ratios) }
+    val width = minOf(maxWidth, layout.width.dp)
 
     @Composable
-    fun CollageTile(tile: Tile, height: Dp, more: Int, modifier: Modifier) {
+    fun CollageTile(tile: Tile, more: Int, modifier: Modifier) {
         val isSel = tile.card.id in picked
-        Box(modifier.height(height)) {
+        Box(modifier.fillMaxHeight()) {
             FillThumb(
                 tile.media, tile.card.vaultId,
-                Modifier.fillMaxWidth().fillMaxHeight().combinedClickable(
+                Modifier.fillMaxSize().combinedClickable(
                     onClick = { if (picking) onPick(tile.card.id) else viewing = tile.media.id },
                     onLongClick = { onPick(tile.card.id) },
                 ),
                 facts = tile.facts,
+                cornerRadius = 0.dp,
             )
             if (more > 0) {
-                Box(Modifier.matchParentSize().clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
                     Text("+$more", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
             }
             if (isSel) {
-                Box(Modifier.matchParentSize().border(3.dp, Theme.accent, RoundedCornerShape(6.dp)))
+                Box(Modifier.matchParentSize().border(3.dp, Theme.accent))
             }
         }
     }
@@ -396,7 +440,7 @@ fun MediaBatchBubbleView(
     Box(Modifier.width(width)) {
         Column(
             Modifier
-                .bubbleLook(lead, mine, allPicked, highlighted)
+                .bubbleLook(lead, mine, allPicked, highlighted, grouped, groupedNext)
                 .onRightClick(lead.id) { menuCard = lead },
         ) {
             val showSender = !mine && !grouped && lead.author != null && lead.author?.id != model.accountId
@@ -408,37 +452,14 @@ fun MediaBatchBubbleView(
             }
 
             val gap = 2.dp
-            when (visible.size) {
-                2 -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    CollageTile(visible[0], 165.dp, 0, Modifier.weight(1f))
-                    CollageTile(visible[1], 165.dp, 0, Modifier.weight(1f))
-                }
-                3 -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    CollageTile(visible[0], 175.dp, 0, Modifier.fillMaxWidth())
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        CollageTile(visible[1], 125.dp, 0, Modifier.weight(1f))
-                        CollageTile(visible[2], 125.dp, 0, Modifier.weight(1f))
-                    }
-                }
-                4 -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        CollageTile(visible[0], 130.dp, 0, Modifier.weight(1f))
-                        CollageTile(visible[1], 130.dp, 0, Modifier.weight(1f))
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        CollageTile(visible[2], 130.dp, 0, Modifier.weight(1f))
-                        CollageTile(visible[3], 130.dp, 0, Modifier.weight(1f))
-                    }
-                }
-                else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        CollageTile(visible[0], 135.dp, 0, Modifier.weight(1f))
-                        CollageTile(visible[1], 135.dp, 0, Modifier.weight(1f))
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        val bottom = visible.drop(2)
-                        bottom.forEachIndexed { idx, t ->
-                            CollageTile(t, 105.dp, if (idx == bottom.lastIndex) extra else 0, Modifier.weight(1f))
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                layout.rows.forEachIndexed { rIdx, row ->
+                    val rowRatio = layout.ratios[rIdx].toFloat().coerceAtLeast(0.5f)
+                    val rowH = (width.value / rowRatio).coerceIn(72f, 260f).dp
+                    Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        for (idx in row) {
+                            val weight = (ratios[idx]?.let { dev.notesapp.core.PhotoLayout.shownRatio(it) } ?: 1.0).toFloat()
+                            CollageTile(visible[idx], if (idx == visible.lastIndex) extra else 0, Modifier.weight(weight))
                         }
                     }
                 }
@@ -902,7 +923,6 @@ fun StackCards(stack: Card, bubbleWidth: Dp) {
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 BubbleView(entry, childWidth)
-                                EntryAttachments(entry)
                             }
                         }
                     }

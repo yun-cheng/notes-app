@@ -381,11 +381,46 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         }
                     }
                 }
+                // Scroll-anchor stability: keep what's being read in a chat steady while entries or media load above,
+                // and stay at the newest end when already at the foot (matching the web's `useHoldPlace`).
+                var anchorKey by remember(filter) { mutableStateOf<String?>(null) }
+                var anchorOffset by remember(filter) { mutableIntStateOf(0) }
+                var anchorAtFoot by remember(filter) { mutableStateOf(chat) }
+                val footThresholdPx = with(LocalDensity.current) { 40.dp.toPx() }
+                LaunchedEffect(list, chat, filter) {
+                    androidx.compose.runtime.snapshotFlow {
+                        val info = list.layoutInfo
+                        val vis = info.visibleItemsInfo
+                        if (vis.isEmpty()) Triple<String?, Int, Boolean>(null, 0, chat)
+                        else {
+                            val last = vis.last()
+                            val atFoot = chat && last.index >= info.totalItemsCount - 1 && (last.offset + last.size - info.viewportEndOffset) <= footThresholdPx
+                            val firstEntry = vis.firstOrNull { (it.key as? String)?.let(latestRowOf::containsKey) == true }
+                            Triple(firstEntry?.key as? String, firstEntry?.offset ?: 0, atFoot)
+                        }
+                    }.collect { (k, off, atFoot) ->
+                        anchorKey = k
+                        anchorOffset = off
+                        anchorAtFoot = atFoot
+                    }
+                }
+                LaunchedEffect(rows, dayUnits) {
+                    if (!chat || !settled || loadingMore || rows <= 0) return@LaunchedEffect
+                    if (anchorAtFoot) {
+                        list.scrollToItem(rows - 1)
+                        list.scrollBy(100_000f)
+                    } else {
+                        val k = anchorKey ?: return@LaunchedEffect
+                        val newRow = latestRowOf[k] ?: return@LaunchedEffect
+                        val current = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k }
+                        if (current == null || kotlin.math.abs(current.offset - anchorOffset) > 2) {
+                            list.scrollToItem(newRow, -anchorOffset)
+                        }
+                    }
+                }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val bubbleWidth = if (maxWidth < 600.dp) {
-                        if (chatRoom) (maxWidth - 32.dp) * 0.86f else maxWidth - 32.dp
-                    } else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
-                    LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val bubbleWidth = (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f
+                    LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         if (chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading earlier entries…") }
                         if (chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show earlier entries") } }
                         for ((day, units) in dayUnits) {
@@ -402,16 +437,29 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     is dev.notesapp.core.MediaEntry.StreamUnit.Single -> unit.item
                                     is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> unit.items.first()
                                 }
+                                val tail = when (unit) {
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> unit.item
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> unit.items.last()
+                                }
                                 val prev = if (idx > 0) when (val p = units[idx - 1]) {
                                     is dev.notesapp.core.MediaEntry.StreamUnit.Single -> p.item
                                     is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> p.items.last()
                                 } else null
+                                val next = if (idx + 1 < units.size) when (val n = units[idx + 1]) {
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> n.item
+                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> n.items.first()
+                                } else null
                                 val mine = chatRoom && lead.card.author?.id == model.accountId
-                                val grouped = lead.card.author != null &&
-                                    prev?.card?.author?.id == lead.card.author?.id &&
-                                    kotlin.math.abs(lead.at - (prev?.at ?: 0L)) <= 5 * 60_000L
+                                val grouped = chat && prev != null &&
+                                    prev.card.author?.id == lead.card.author?.id &&
+                                    kotlin.math.abs(lead.at - prev.at) <= 5 * 60_000L
+                                val groupedNext = chat && next != null &&
+                                    next.card.author?.id == tail.card.author?.id &&
+                                    kotlin.math.abs(next.at - tail.at) <= 5 * 60_000L
                                 Column(
-                                    Modifier.fillMaxWidth(),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
                                     horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -425,6 +473,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     picking = picked.isNotEmpty(),
                                                     mine = mine,
                                                     grouped = grouped,
+                                                    groupedNext = groupedNext,
                                                     highlighted = highlightedEntry == item.card.id,
                                                 ) {
                                                     picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
@@ -436,11 +485,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     picking = picked.isNotEmpty(),
                                                     mine = mine,
                                                     grouped = grouped,
+                                                    groupedNext = groupedNext,
                                                     highlighted = highlightedEntry == item.card.id,
                                                 ) {
                                                     picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
                                                 }
-                                                EntryAttachments(item.card)
                                             }
                                             if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
                                         }
@@ -451,6 +500,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                 picking = picked.isNotEmpty(),
                                                 mine = mine,
                                                 grouped = grouped,
+                                                groupedNext = groupedNext,
                                                 highlightedId = highlightedEntry,
                                             ) { cid ->
                                                 picked = if (cid in picked) picked - cid else picked + cid

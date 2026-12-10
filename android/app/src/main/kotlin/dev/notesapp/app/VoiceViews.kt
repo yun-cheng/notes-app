@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.StopCircle
@@ -338,60 +339,92 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
             Transcriber.start(file.id, samples, vaultId, model)
         }
     }
+    var menuOpen by remember(file.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.widthIn(max = 420.dp).clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { if (isCurrent) playback.toggle() else play() }, contentAlignment = Alignment.Center) {
-                Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play", tint = Theme.onAccent)
-            }
-            Waveform(file.peaks, if (duration > 0) time / duration else 0.0, Modifier.weight(1f).widthIn(min = 100.dp).height(26.dp)) { f -> play(f * duration) }
-            Text(Doc.clipLength(if (playing || time > 0) time else duration), fontSize = 12.sp, color = Theme.muted)
-            Text(
-                rateLabel(playback.rate),
-                Modifier.clip(RoundedCornerShape(50)).border(1.dp, Theme.line, RoundedCornerShape(50)).clickable { playback.faster() }.padding(horizontal = 6.dp),
-                fontSize = 12.sp, color = Theme.muted,
-            )
-            VolumeButton()
-            if (file.transcript != null) Icon(Icons.AutoMirrored.Outlined.Notes, if (showWords) "Hide transcript" else "Show transcript", Modifier.size(20.dp).clickable {
-                showWords = !showWords
-                if (showWords) hiddenTranscripts.remove(file.id) else hiddenTranscripts.add(file.id)
-            }, tint = if (showWords) Theme.accent else Theme.muted)
-        }
-        val transcript = file.transcript
-        if (transcript != null) {
-            if (showWords) {
-                HorizontalDivider(color = Theme.line)
-                when {
-                    transcript.isEmpty() -> Text("No words were heard.", color = Theme.muted, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, fontSize = 14.sp)
-                    file.cues.isEmpty() -> Text(transcript, color = Theme.text, fontSize = 14.sp)
-                    else -> {
-                        // One paragraph, wrapping as the web's, each sentence pressed to play from there.
-                        val soft = Theme.accentSoft
-                        Text(androidx.compose.ui.text.buildAnnotatedString {
-                            file.cues.forEachIndexed { i, cue ->
-                                withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("cue$i", linkInteractionListener = { play(cue.start) })) {
-                                    if (i == current) withStyle(androidx.compose.ui.text.SpanStyle(background = soft)) { append(cue.text) } else append(cue.text)
-                                }
-                                if (i < file.cues.size - 1) append(" ")
-                            }
-                        }, color = Theme.text, fontSize = 14.sp)
-                    }
+    Box {
+        Column(Modifier.widthIn(max = 420.dp).clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { if (isCurrent) playback.toggle() else play() }, contentAlignment = Alignment.Center) {
+                    Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play", tint = Theme.onAccent)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (transcript.isNotEmpty()) Row(Modifier.clickable { clipboard.setText(androidx.compose.ui.text.AnnotatedString(transcript)); model.say("Copied the transcript.") }, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(14.dp), tint = Theme.muted); Text("Copy", color = Theme.muted, fontSize = 12.sp)
-                    }
-                    if (canTranscribe && !working) Row(Modifier.clickable(onClick = ::transcribe), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Repeat, null, Modifier.size(14.dp), tint = Theme.muted); Text("Transcribe again", color = Theme.muted, fontSize = 12.sp)
+                Waveform(file.peaks, if (duration > 0) time / duration else 0.0, Modifier.weight(1f).widthIn(min = 100.dp).height(26.dp)) { f -> play(f * duration) }
+                Text(Doc.clipLength(if (playing || time > 0) time else duration), fontSize = 12.sp, color = Theme.muted)
+                Text(
+                    rateLabel(playback.rate),
+                    Modifier.clip(RoundedCornerShape(50)).border(1.dp, Theme.line, RoundedCornerShape(50)).clickable { playback.faster() }.padding(horizontal = 6.dp),
+                    fontSize = 12.sp, color = Theme.muted,
+                )
+                VolumeButton()
+                if (file.transcript != null) Icon(Icons.AutoMirrored.Outlined.Notes, if (showWords) "Hide transcript" else "Show transcript", Modifier.size(20.dp).clickable {
+                    showWords = !showWords
+                    if (showWords) hiddenTranscripts.remove(file.id) else hiddenTranscripts.add(file.id)
+                }, tint = if (showWords) Theme.accent else Theme.muted)
+                if (file.transcript != null || (canTranscribe && !working)) {
+                    Icon(Icons.Outlined.MoreVert, "Transcript options", Modifier.size(18.dp).clickable { menuOpen = true }, tint = Theme.muted)
+                }
+            }
+            val transcript = file.transcript
+            if (transcript != null) {
+                if (showWords) {
+                    HorizontalDivider(color = Theme.line)
+                    when {
+                        transcript.isEmpty() -> Text("No words were heard.", color = Theme.muted, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, fontSize = 14.sp)
+                        file.cues.isEmpty() -> Text(transcript, color = Theme.text, fontSize = 14.sp)
+                        else -> {
+                            // One paragraph, wrapping as the web's, each sentence pressed to play from there.
+                            val soft = Theme.accentSoft
+                            Text(androidx.compose.ui.text.buildAnnotatedString {
+                                file.cues.forEachIndexed { i, cue ->
+                                    withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("cue$i", linkInteractionListener = { play(cue.start) })) {
+                                        if (i == current) withStyle(androidx.compose.ui.text.SpanStyle(background = soft)) { append(cue.text) } else append(cue.text)
+                                    }
+                                    if (i < file.cues.size - 1) append(" ")
+                                }
+                            }, color = Theme.text, fontSize = 14.sp)
+                        }
                     }
                     if (working) Text("Transcribing…", color = Theme.muted, fontSize = 12.sp)
                 }
+            } else if (working) {
+                Text("Transcribing…", color = Theme.muted, fontSize = 12.sp)
+            } else if (canTranscribe) {
+                Row(Modifier.clickable(onClick = ::transcribe), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Outlined.Notes, null, Modifier.size(14.dp), tint = Theme.accent); Text("Transcribe", color = Theme.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
-        } else if (working) {
-            Text("Transcribing…", color = Theme.muted, fontSize = 12.sp)
-        } else if (canTranscribe) {
-            Row(Modifier.clickable(onClick = ::transcribe), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Outlined.Notes, null, Modifier.size(14.dp), tint = Theme.accent); Text("Transcribe", color = Theme.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        androidx.compose.material3.DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
+            val transcript = file.transcript
+            if (transcript != null) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(if (showWords) "Hide transcript" else "Show transcript") },
+                    onClick = {
+                        menuOpen = false
+                        showWords = !showWords
+                        if (showWords) hiddenTranscripts.remove(file.id) else hiddenTranscripts.add(file.id)
+                    },
+                )
+                if (transcript.isNotEmpty()) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Copy transcript") },
+                        onClick = {
+                            menuOpen = false
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(transcript))
+                            model.say("Copied the transcript.")
+                        },
+                    )
+                }
+                if (canTranscribe && !working) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Transcribe again") },
+                        onClick = { menuOpen = false; transcribe() },
+                    )
+                }
+            } else if (canTranscribe && !working) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("Transcribe") },
+                    onClick = { menuOpen = false; transcribe() },
+                )
             }
         }
     }

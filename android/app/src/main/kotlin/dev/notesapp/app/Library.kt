@@ -862,7 +862,13 @@ private const val BAND = 20_000f
 
 /** A photo or a video's still filling its tile, cut to its shape; its shape kept once it's seen. */
 @Composable
-fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier, facts: dev.notesapp.core.PhotoFacts? = null) {
+fun FillThumb(
+    media: Doc.Media,
+    vaultId: String,
+    modifier: Modifier,
+    facts: dev.notesapp.core.PhotoFacts? = null,
+    cornerRadius: Dp = 6.dp,
+) {
     val model = LocalModel.current
     val id = when (media) {
         is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, facts)
@@ -872,7 +878,8 @@ fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier, facts: dev.
         value = Attachments.bitmap(id, model, 800)
         value?.let { if (it.height > 0) PhotoShapes.keep(media.id, it.width.toFloat() / it.height) }
     }
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) {
+    val boxMod = if (cornerRadius > 0.dp) modifier.clip(RoundedCornerShape(cornerRadius)) else modifier
+    Box(boxMod.background(Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
         if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(Icons.Outlined.Photo, null, tint = Theme.muted)

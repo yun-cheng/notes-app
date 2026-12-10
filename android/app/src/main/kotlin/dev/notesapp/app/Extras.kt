@@ -35,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -131,7 +133,7 @@ object LinkPreviews {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Boolean = false) {
+fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Boolean = false, inBubble: Boolean = false) {
     val model = LocalModel.current
     val uri = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
@@ -144,7 +146,7 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
     Box {
         val open = Modifier.combinedClickable(onClick = { runCatching { uri.openUri(url) } }, onLongClick = { menu = true })
         if (compact) Row(
-            Modifier.clip(RoundedCornerShape(50)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).then(open).padding(horizontal = 10.dp, vertical = 3.dp),
+            Modifier.clip(RoundedCornerShape(50)).background(if (inBubble) Theme.sunken.copy(alpha = 0.7f) else Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).then(open).padding(horizontal = 10.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Link, null, Modifier.size(14.dp), tint = Theme.muted)
@@ -152,9 +154,21 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
             if (p?.title != null) Text(p?.site ?: Doc.siteName(url), maxLines = 1, fontSize = 12.sp, color = Theme.muted)
         } else {
             val rich = p?.title != null
-            Row(
+            val accent = Theme.accent
+            val cardMod = if (inBubble) {
+                Modifier
+                    .widthIn(max = 440.dp)
+                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp, bottomStart = 4.dp))
+                    .background(Theme.sunken.copy(alpha = 0.65f))
+                    .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.5.dp.toPx()) }
+                    .then(open)
+                    .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
+            } else {
                 Modifier.widthIn(max = 440.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).then(open)
-                    .padding(if (rich) PaddingValues(8.dp) else PaddingValues(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)),
+                    .padding(if (rich) PaddingValues(8.dp) else PaddingValues(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp))
+            }
+            Row(
+                cardMod,
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = if (rich) Alignment.Top else Alignment.CenterVertically,
             ) {
                 val src = p?.image

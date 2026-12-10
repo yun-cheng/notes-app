@@ -12,6 +12,8 @@ import { jsonColumn, type AppEnv, type Database } from './db';
 import { PHOTOS_CHANGED } from './photoVersions';
 import { unshare } from './shares';
 import { wakeUsers } from './live';
+import type { GoogleFetch } from './drive';
+import { driveConfigFor, runDriveDeletions } from './driveDeletions';
 import { accountChange, logSettings, vaultChanges, type Actor } from './settingsLog';
 import type { ChatFolder } from '../src/domain/chatFolders';
 import type { NotifyMode } from '../src/domain/notifications';
@@ -424,12 +426,27 @@ export const builtInVault = (userId: string, id: string) =>
   [defaultVaultId(userId), quickNotesVaultId(userId), diaryVaultId(userId), `reports-${userId}`].includes(id);
 
 /**
+ * A photo or file stays with the space it was added in when its entry moves to another (`card_moves`): one whose
+ * entry moved out of this space, to where it is now. Asked of the moved entries alone, not every entry anywhere.
+ */
+const MOVED_HOLDER = `SELECT c.vault_id FROM card_moves m JOIN cards c ON c.id = m.card_id
+  WHERE m.vault_id = ?1 AND c.vault_id <> ?1 AND instr(c.payload, attachments.id) > 0 ORDER BY m.seq DESC LIMIT 1`;
+
+/**
  * Deletes a space for everyone in it, by its owner, all at once or not at all: its entries with their history,
  * comments, shares and public links, the entries from elsewhere shared into it, its members and invites, reminders,
- * and where its photos were taken. Everyone's devices let it go at their next sync, woken now. Its photos and files
- * stay in the owner's Google Drive, as when an account is deleted. Kept in the owner's settings history by name.
+ * and its photos and files with where they were taken. Those of entries moved out of it to another space go along
+ * to that space and stay. With `files`, its own are deleted from the owner's Google Drive too, a batch at a time
+ * after (`driveDeletions.ts`); without, they stay there. Everyone's devices let it go at their next sync, woken now.
+ * Kept in the owner's settings history by name.
  */
-export async function deleteVault(db: Database, userId: string, id: string, at: number): Promise<{ deleted: true } | { error: 'not_found' | 'not_owner' | 'built_in' }> {
+export async function deleteVault(
+  db: Database,
+  userId: string,
+  id: string,
+  at: number,
+  { files = false }: { files?: boolean } = {},
+): Promise<{ deleted: true; files: number } | { error: 'not_found' | 'not_owner' | 'built_in' }> {
   const vault = (await listVaults(db, userId)).find((v) => v.id === id);
   if (!vault) return { error: 'not_found' };
   if (vault.owner_id !== userId) return { error: 'not_owner' };
@@ -437,6 +454,18 @@ export async function deleteVault(db: Database, userId: string, id: string, at: 
   const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
   await db.batch(
     [
+      // Photos and files of entries moved out of it go along, with where they were taken and what was read in them.
+      `UPDATE attachments SET vault_id = (${MOVED_HOLDER}) WHERE vault_id = ?1 AND EXISTS (${MOVED_HOLDER})`,
+      `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
+        WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
+      `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id)
+        WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
+      ...(files
+        ? [
+            `INSERT INTO drive_deletions (owner_id, drive_file_id, queued_at)
+              SELECT owner_id, drive_file_id, ?2 FROM attachments WHERE vault_id = ?1 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
+          ]
+        : []),
       `DELETE FROM reminders WHERE vault_id = ?1`,
       `DELETE FROM attachments WHERE vault_id = ?1`,
       `DELETE FROM photo_places WHERE vault_id = ?1`,
@@ -445,15 +474,16 @@ export async function deleteVault(db: Database, userId: string, id: string, at: 
       `DELETE FROM cards WHERE vault_id = ?1`,
       // With the vault go its members, invites and the rest kept for it.
       `DELETE FROM vaults WHERE id = ?1`,
-    ].map((sql) => db.prepare(sql).bind(id)),
+    ].map((sql) => (sql.includes('?2') ? db.prepare(sql).bind(id, at) : db.prepare(sql).bind(id))),
   );
   await logSettings(db, { id: userId }, at, [accountChange(userId, 'space_deleted', vault.name, null)]);
   await wakeUsers(db, members.map((m) => m.user_id));
-  return { deleted: true };
+  const queued = files ? ((await db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions WHERE owner_id = ? AND queued_at = ?`).bind(userId, at).first<{ n: number }>())?.n ?? 0) : 0;
+  return { deleted: true, files: queued };
 }
 
 /** Making a vault, changing it, and dropping its readable history once it is encrypted. */
-export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
+export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: GoogleFetch) {
   app.post('/vaults', async (c) => {
     const input = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null), true);
     if (!input?.name) return c.json({ error: 'Invalid space' }, 400);
@@ -495,8 +525,19 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
   });
 
   app.delete('/vaults/:id', async (c) => {
-    const result = await deleteVault(c.env.DB, c.get('user').id, c.req.param('id'), now());
-    if ('deleted' in result) return c.json(result);
+    const result = await deleteVault(c.env.DB, c.get('user').id, c.req.param('id'), now(), { files: c.req.query('files') === '1' });
+    if ('deleted' in result) {
+      // The first batch from Drive now, the rest every five minutes.
+      if (result.files) {
+        const work = runDriveDeletions(c.env.DB, driveConfigFor(c.env, googleFetch), now()).catch((err) => console.error('Could not delete from Drive', err));
+        try {
+          c.executionCtx.waitUntil(work);
+        } catch {
+          await work;
+        }
+      }
+      return c.json(result);
+    }
     if (result.error === 'not_found') return c.json({ error: 'Space not found' }, 404);
     return c.json({ error: result.error === 'not_owner' ? 'Only the owner can delete a space' : 'This space comes with the account and can’t be deleted' }, 400);
   });

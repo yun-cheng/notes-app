@@ -3,6 +3,7 @@ import { removeExpired } from './cleanup';
 import type { Bindings } from './db';
 import { runReminders } from './reminders';
 import { fillReportsSpace } from './reportsSpace';
+import { driveConfigFor, runDriveDeletions } from './driveDeletions';
 
 const app = createApp();
 
@@ -10,7 +11,8 @@ const app = createApp();
  * The server, run as a Cloudflare Worker. Cloudflare serves the built app from `dist` on its own; only `/api/*` and
  * `/.well-known/*` (where OAuth and MCP clients look for discovery documents) reach this code, as
  * `assets.run_worker_first` in wrangler.jsonc says. On the schedules in wrangler.jsonc: once a day expired rows go,
- * and every five minutes due-date reminders are sent, and reports that couldn't be put in the owner's space are.
+ * and every five minutes due-date reminders are sent, reports that couldn't be put in the owner's space are, and
+ * photos and files of a deleted space are deleted from Drive, a batch at a time.
  */
 export default {
   fetch: app.fetch,
@@ -19,6 +21,7 @@ export default {
     else {
       ctx.waitUntil(runReminders(env, Date.now()));
       ctx.waitUntil(fillReportsSpace(env.DB, env, Date.now()));
+      ctx.waitUntil(runDriveDeletions(env.DB, driveConfigFor(env), Date.now()));
     }
   },
 };

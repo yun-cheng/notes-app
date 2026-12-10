@@ -204,7 +204,7 @@ export function createApp({
     return c.json<SignedInAccounts>({ accounts: rest.map((s) => s.user) });
   });
 
-  vaultRoutes(app, now);
+  vaultRoutes(app, now, googleFetch);
   settingsLogRoutes(app);
   syncRoutes(app, now, sendPush);
   liveRoutes(app, now);

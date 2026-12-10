@@ -3068,6 +3068,9 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
 .telegram-import__kinds { position: static; flex: none; flex-wrap: wrap; row-gap: 6px; overflow: visible; margin: 0; padding: 0; background: none; }
 .telegram-import__kind-count { opacity: .7; font-variant-numeric: tabular-nums; }
 .telegram-import__chat.is-later .telegram-import__name { color: var(--muted); }
+.delete-space { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--alert) 45%, var(--line)); border-radius: 10px; }
+.delete-space__title { margin: 0; font-weight: 600; }
+.delete-space .prose-note { margin: 0; }
 .telegram-earlier { display: flex; justify-content: center; overflow-anchor: none; }
 .telegram-earlier__spinner { width: 18px; height: 18px; margin: 10px 0 4px; border: 2px solid var(--line); border-top-color: var(--muted); border-radius: 50%; animation: telegram-earlier-spin 0.8s linear infinite; }
 @keyframes telegram-earlier-spin { to { transform: rotate(360deg); } }

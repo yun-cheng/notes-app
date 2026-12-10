@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Vault } from '../src/domain/types';
-import { setup } from './testHarness';
+import { rec, setup } from './testHarness';
 
 const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
 
@@ -55,6 +55,31 @@ describe('vaults', () => {
     }
     const history = (await (await call('/api/settings-history', {}, ann.cookie)).json()) as { changes: { field: string; before: unknown }[] };
     expect(history.changes.find((c) => c.field === 'space_deleted')?.before).toBe('Bake club');
+  });
+  it('takes its own photos and files with it, from Drive when asked, and leaves those of entries moved out of it', async () => {
+    const deleted: string[] = [];
+    const googleFetch = async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') deleted.push(decodeURIComponent(url.split('/files/')[1]));
+      return new Response(null, { status: 204 });
+    };
+    const t = setup({ googleFetch, clientSecret: 'shh' });
+    const ann = await t.signIn('ann');
+    const vault = ((await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Trip' }) }, ann.cookie)).json()) as Vault).id;
+    await t.db.prepare(`INSERT INTO drive_accounts (user_id, refresh_token, access_token, access_expires_at, connected_at) VALUES (?, 'r', 'tok', ?, 0)`).bind(ann.user.id, 10 ** 13).run();
+    for (const [photo, file] of [['photo-stays-1', 'drive-a'], ['photo-goes-1', 'drive-b'], ['demo-photo-1', '']])
+      await t.db
+        .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES (?, ?, ?, ?, 'image/jpeg', 1, 0)`)
+        .bind(photo, ann.user.id, vault, file)
+        .run();
+    await t.push(ann.cookie, [rec(vault, 'beach', { payload: 'photo-stays-1' }), rec(vault, 'sunset', { payload: 'photo-goes-1' })]);
+    // The beach entry moves to Personal; its photo's record stays with the space it was added in.
+    await t.push(ann.cookie, [rec(ann.vault, 'beach', { payload: 'photo-stays-1', updated_at: 200 })]);
+    const res = await t.call(`/api/vaults/${vault}?files=1`, { method: 'DELETE' }, ann.cookie);
+    expect(await res.json()).toEqual({ deleted: true, files: 1 });
+    const left = await t.db.prepare(`SELECT id, vault_id FROM attachments ORDER BY id`).all<{ id: string; vault_id: string }>();
+    expect(left.results).toEqual([{ id: 'photo-stays-1', vault_id: ann.vault }]);
+    expect(deleted).toEqual(['drive-b']);
+    expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n).toBe(0);
   });
   it('rejects invalid input', async () => {
     const { signIn, create, patch } = vaultApi();

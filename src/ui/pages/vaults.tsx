@@ -16,6 +16,7 @@ import type { AiAccess, AiAccessSetting, Vault } from '../../domain/types';
 import { useCards, useServices } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
 import { deleteVault, type VaultChanges } from '../../sync/http';
+import { fileAttachments, photoIds } from '../../domain/content';
 import { Page, Section } from '../components';
 import { NotHere } from '../NotHere';
 import { Icon } from '../Icon';
@@ -989,51 +990,91 @@ function TelegramLinkSection({ vault }: { vault: Vault }) {
 }
 
 /**
- * Deleting the space, for everyone in it, by its owner; never one the account comes with. Once it's gone from the
- * server, every device lets it and its entries go at its next sync (this one at once).
+ * Deleting the space, for everyone in it, by its owner; never one the account comes with. Asked in place, as
+ * GitHub's and Slack's danger zones do: how much goes, and whether its photos and files go from Google Drive too
+ * (ticked, as deleting means). Once it's gone from the server, every device lets it and its entries go at its next
+ * sync (this one at once).
  */
 function DeleteSpaceSection({ vault }: { vault: Vault }) {
   const { accountId, engine, repo, latest } = useServices();
   const toast = useToast();
   const navigate = useNavigate();
+  const [asking, setAsking] = useState<{ entries: number; files: number } | null>(null);
+  const [fromDrive, setFromDrive] = useState(true);
   const [busy, setBusy] = useState(false);
   if (vault.owner_id !== accountId || isBuiltInVault(vault)) return null;
   const others = (vault.members ?? 1) - 1;
   const telegram = vault.chat?.telegram?.chat;
 
-  const remove = async () => {
+  const ask = () => {
     let entries = 0;
-    for (const card of latest().index.byId.values()) if (card.vaultId === vault.id && !card.deleted) entries++;
-    const who = others ? ` for you and the ${plural(others, 'other person', 'other people')} in it` : '';
-    const sure = confirm(
-      `Delete ${vault.name}${who}?\n\nIts ${plural(entries, 'entry', 'entries')} go from every device, and this can’t be undone.` +
-        `${telegram ? ' The chat stays in Telegram.' : ''} Its photos and files stay in your Google Drive.`,
-    );
-    if (!sure) return;
+    let files = 0;
+    for (const card of latest().index.byId.values()) {
+      if (card.vaultId !== vault.id || card.deleted) continue;
+      entries++;
+      for (const page of [card.content, ...(card.pages ?? [])]) if (page) files += photoIds(page).length + fileAttachments(page).length;
+    }
+    setFromDrive(true);
+    setAsking({ entries, files });
+  };
+
+  const remove = async () => {
     setBusy(true);
     try {
-      await deleteVault(vault.id);
+      await deleteVault(vault.id, asking?.files ? fromDrive : false);
     } catch (err) {
       setBusy(false);
       return toast(err instanceof SyncOffline ? 'Connect to the internet to delete a space.' : 'The space couldn’t be deleted. Try again in a moment.');
     }
     if (telegram) await unlinkHere(repo, telegram);
     void navigate('/vaults/spaces', { replace: true });
-    toast(`${vault.name} deleted`);
+    toast(asking?.files && fromDrive ? `${vault.name} deleted. Its photos and files are being deleted from Google Drive.` : `${vault.name} deleted`);
     void engine.sync();
   };
 
   return (
     <Section title="Delete space">
-      <p className="prose-note">
-        {others ? `Deletes it for everyone in it, with all its entries, on every device.` : 'Deletes it with all its entries, on every device.'} This can’t be undone.
-        {telegram ? ' The chat stays in Telegram.' : ''}
-      </p>
-      <div className="button-row">
-        <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
-          Delete {vault.name}
-        </button>
-      </div>
+      {!asking ? (
+        <>
+          <p className="prose-note">
+            {others ? 'Deletes it for everyone in it, with all its entries, on every device.' : 'Deletes it with all its entries, on every device.'} This can’t be undone.
+            {telegram ? ' The chat stays in Telegram.' : ''}
+          </p>
+          <div className="button-row">
+            <button type="button" className="btn btn--danger" onClick={ask}>
+              Delete {vault.name}…
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="delete-space" role="alertdialog" aria-labelledby="delete-space-title">
+          <p id="delete-space-title" className="delete-space__title">
+            Delete {vault.name}
+            {others ? ` for you and the ${plural(others, 'other person', 'other people')} in it` : ''}?
+          </p>
+          <p className="prose-note">
+            {asking.entries ? `Its ${plural(asking.entries, 'entry', 'entries')} go from every device` : 'It goes from every device'}, and this can’t be undone.
+            {telegram ? ' The chat stays in Telegram.' : ''}
+            {asking.files ? ' Photos and files of entries moved to other spaces stay with them.' : ''}
+          </p>
+          {asking.files > 0 && (
+            <label className="check-row">
+              <input type="checkbox" checked={fromDrive} onChange={(e) => setFromDrive(e.target.checked)} />
+              <span>Also delete its {plural(asking.files, 'photo or file', 'photos and files')} from your Google Drive</span>
+            </label>
+          )}
+          {asking.files > 0 && !fromDrive && <p className="prose-note">They stay in the app’s folder in your Google Drive, where you can delete them yourself.</p>}
+          <div className="button-row">
+            {/* Focused first, so Enter doesn't delete by mistake. */}
+            <button type="button" className="btn" disabled={busy} autoFocus onClick={() => setAsking(null)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
+              Delete for good
+            </button>
+          </div>
+        </div>
+      )}
     </Section>
   );
 }

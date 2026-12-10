@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { clipLength, displayPhotoId, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
+import { clipLength, displayPhotoId, liveMotion, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
 import { isPureMedia, photoCaptionIn, withMediaCaption } from '../domain/mediaEntry';
 import { patchMediaAttrs, type MediaPatch } from '../domain/mediaPatch';
 import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
@@ -367,13 +367,13 @@ export function PhotoInfo({
           </div>
         </div>
       )}
-      {facts?.motion && (
+      {liveMotion(facts) && (
         <div className="viewer__info-row">
           <Icon name="live" size={18} />
           <div>
             <div>Live Photo</div>
             <div className="viewer__info-sub">
-              {[facts.motion.duration ? clipLength(facts.motion.duration) : null, fileSize(facts.motion.size)].filter(Boolean).join(' · ')}
+              {[liveMotion(facts)!.duration ? clipLength(liveMotion(facts)!.duration!) : null, fileSize(liveMotion(facts)!.size)].filter(Boolean).join(' · ')}
             </div>
           </div>
         </div>

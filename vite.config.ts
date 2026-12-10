@@ -132,8 +132,8 @@ function demoSignIn(): Plugin {
       server.middlewares.use((req, res, next) => {
         const name = /^\/api\/(?:attachments|public\/[^/]+\/photos)\/demo-photo-([a-z-]+?)(?:--\d+)?$/.exec(req.url?.split('?')[0] ?? '')?.[1];
         // A photo's original (`demo-photo-<name>-original`) may have its own file (HEIC, RAW), else the same JPEG; a
-        // sticker is a WebP.
-        for (const [ext, type] of [['heic', 'image/heic'], ['raf', 'image/x-fuji-raf'], ['webp', 'image/webp']] as const) {
+        // sticker is a WebP, and an animated one's animation (`-motion`) a gzipped Lottie (`.tgs`).
+        for (const [ext, type] of [['heic', 'image/heic'], ['raf', 'image/x-fuji-raf'], ['webp', 'image/webp'], ['tgs', 'application/x-tgsticker']] as const) {
           const own = name && `scripts/demoPhotos/${name}.${ext}`;
           if (req.method === 'GET' && own && existsSync(own)) {
             res.setHeader('content-type', type);

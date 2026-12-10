@@ -136,16 +136,26 @@ describe('telegramMessages', () => {
     expect(['public_channel', 'private_channel', 'bot_chat', 'saved_messages'].some((type) => isChatOrGroup({ type }))).toBe(false);
   });
 
-  it('names a file the export left out, keeps a forwarded place, and an animated sticker as its emoji', () => {
+  it('names a file the export left out, and keeps a forwarded place', () => {
     expect(byId.get(8)).toMatchObject({ missing: 'map.pdf' });
     expect(byId.get(8)!.media).toBeUndefined();
     expect(byId.get(9)).toMatchObject({ forwardedFrom: 'Park news', location: { lat: 47.5, lng: 8.5, label: 'Trailhead' } });
-    expect(byId.get(10)!.content).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: '🥾' }] }]);
     expect(byId.has(11)).toBe(false);
   });
 
+  it('keeps an animated sticker as its animation, with Telegram\'s still when there is one, else its emoji', () => {
+    expect(byId.get(10)!.media).toEqual({ kind: 'photo', path: '', name: 'sticker.tgs', mime: 'image/webp', look: 'sticker', animation: 'export/stickers/sticker.tgs', emoji: '🥾' });
+    expect(byId.get(10)!.content).toEqual([]);
+    const sticker = (file: string, thumbnail?: string) => ({ id: 1, type: 'message', ...at(0), from: 'Sam', from_id: 'user2', file, ...(thumbnail ? { thumbnail } : {}), media_type: 'sticker', mime_type: 'application/x-tgsticker', sticker_emoji: '🐱', text: '', text_entities: [] });
+    const one = (m: Record<string, unknown>) => telegramMessages({ ...readTelegramExport({ ...group, messages: [m] })!.chats[0], folder: 'ex' }, 'user1', me)[0];
+    expect(one(sticker('stickers/a.tgs', 'stickers/a.tgs_thumb.webp')).media).toMatchObject({ path: 'ex/stickers/a.tgs_thumb.webp', animation: 'ex/stickers/a.tgs' });
+    const leftOut = '(File not included. Change data exporting settings to download.)';
+    expect(one(sticker(leftOut, 'stickers/a.tgs_thumb.webp')).media).toEqual({ kind: 'photo', path: 'ex/stickers/a.tgs_thumb.webp', name: leftOut, mime: 'image/webp', look: 'sticker', emoji: '🐱' });
+    expect(one(sticker(leftOut, leftOut)).content).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: '🐱' }] }]);
+  });
+
   it('sums up a chat', () => {
-    expect(chatSummary(chat)).toEqual({ messages: 8, media: 3, from: 1_704_103_210_000, to: 1_704_103_280_000 });
+    expect(chatSummary(chat)).toEqual({ messages: 8, media: 4, from: 1_704_103_210_000, to: 1_704_103_280_000 });
   });
 });
 

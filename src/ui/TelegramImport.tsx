@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
-import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, type TelegramChat, type TelegramExport, type TelegramMessage } from '../domain/telegramImport';
+import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, type TelegramChat, type TelegramExport, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
+import { readSticker } from '../domain/stickerFile';
+import { STICKER_ANIMATION_MIME } from '../domain/content';
 import type { CardReply, JSONNode, MediaKind, Vault } from '../domain/types';
 import { readZip } from '../domain/unzip';
 import { voiceName } from '../domain/voice';
@@ -197,6 +199,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
   /** Saves one message's photo or file, returning its block and the kind of entry it makes. */
   const saveMedia = async (m: TelegramMessage, vault: Vault): Promise<{ node: JSONNode; media: MediaKind } | null> => {
     if (!m.media) return null;
+    if (m.media.animation) return saveAnimatedSticker(m.media, vault);
     const open = opened!.files.get(norm(m.media.path));
     if (!open) return null;
     const raw = await open();
@@ -213,6 +216,21 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
       return { node: { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } }, media: 'audio' };
     }
     return { node: { type: 'file', attrs: await photos.addFile(file, vault.id) }, media: 'file' };
+  };
+
+  /**
+   * An animated sticker: its still drawn from its animation (or Telegram's own small one), the animation kept beside
+   * it as a Live Photo's clip is, so it goes where the still goes. Null if neither can be read, to come in as its emoji.
+   */
+  const saveAnimatedSticker = async (media: TelegramMedia, vault: Vault): Promise<{ node: JSONNode; media: MediaKind } | null> => {
+    const raw = await opened!.files.get(norm(media.animation!))?.();
+    const json = raw ? await readSticker(raw) : null;
+    const drawn = json ? await import('./stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
+    const still = drawn ?? (media.path ? await opened!.files.get(norm(media.path))?.() : null);
+    if (!still) return null;
+    const animation = json && raw ? new File([raw], media.name, { type: STICKER_ANIMATION_MIME }) : undefined;
+    const { node } = await photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), vault.id, { motionVideo: animation });
+    return { node: { ...node, attrs: { ...node.attrs, look: 'sticker' } }, media: 'photo' };
   };
 
   const startImport = async () => {
@@ -272,9 +290,12 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
             continue;
           }
           const saved = await saveMedia(m, vault);
-          const missing = m.missing ?? (m.media && !saved ? m.media.name : undefined);
+          // A sticker that can't be shown is its emoji, as Telegram shows it where it can't draw one.
+          const fallback = !saved && m.media?.emoji ? m.media.emoji : undefined;
+          const missing = m.missing ?? (m.media && !saved && !fallback ? m.media.name : undefined);
           const content: JSONNode[] = [
             ...(saved ? [saved.node] : []),
+            ...(fallback ? [{ type: 'paragraph', content: [{ type: 'text', text: fallback }] }] : []),
             ...m.content,
             ...(missing ? [{ type: 'paragraph', content: [{ type: 'text', text: `📎 ${missing} (not in the export)` }] }] : []),
           ];

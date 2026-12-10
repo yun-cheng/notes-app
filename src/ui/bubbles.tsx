@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useS
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
-import { cardPages, checklistProgress, displayPhotoId, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
+import { cardPages, checklistProgress, displayPhotoId, isStickerAnimation, liveMotion, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
 import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
@@ -15,6 +15,7 @@ import { ReactionsRow } from './Reactions';
 import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
+import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
@@ -949,13 +950,14 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
           className={`media-bubble__frame${isVid ? ' media-bubble__frame--video' : ''}`}
           aria-label={caption || (isVid ? `Play ${payload.file.name}` : 'Open photo')}
           onClick={onActivate}
-          onPointerEnter={(e) => e.pointerType === 'mouse' && !isVid && item.facts?.motion && setHover(true)}
+          onPointerEnter={(e) => e.pointerType === 'mouse' && !isVid && liveMotion(item.facts) && setHover(true)}
           onPointerLeave={() => setHover(false)}
         >
           {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} ratio={item.ratio} />}
           {isVid && look && <InlineLoop file={payload.file} />}
-          {!isVid && item.facts?.motion && <HoverPlay file={item.facts.motion} on={hover} />}
-          {!isVid && item.facts?.motion && <LiveBadge />}
+          {!isVid && isStickerAnimation(item.facts?.motion) && <AnimatedSticker file={item.facts!.motion!} />}
+          {!isVid && liveMotion(item.facts) && <HoverPlay file={liveMotion(item.facts)!} on={hover} />}
+          {!isVid && liveMotion(item.facts) && <LiveBadge />}
           {isVid && look === 'gif' && (
             <span className="video-mark" aria-hidden="true">
               GIF
@@ -1155,12 +1157,12 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
               setMenuCard(entry.card);
               menu.onContextMenu(e);
             }}
-            onPointerEnter={(e) => e.pointerType === 'mouse' && !entry.video && entry.media.facts?.motion && setHoverId(entry.card.id)}
+            onPointerEnter={(e) => e.pointerType === 'mouse' && !entry.video && liveMotion(entry.media.facts) && setHoverId(entry.card.id)}
             onPointerLeave={() => setHoverId((cur) => (cur === entry.card.id ? null : cur))}
           >
             {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={displayPhotoId(entry.media.id, entry.media.facts)} />}
-            {!entry.video && entry.media.facts?.motion && <HoverPlay file={entry.media.facts.motion} on={hoverId === entry.card.id} />}
-            {!entry.video && entry.media.facts?.motion && !(i === MAX_COLLAGE - 1 && extra > 0) && <LiveBadge />}
+            {!entry.video && liveMotion(entry.media.facts) && <HoverPlay file={liveMotion(entry.media.facts)!} on={hoverId === entry.card.id} />}
+            {!entry.video && liveMotion(entry.media.facts) && !(i === MAX_COLLAGE - 1 && extra > 0) && <LiveBadge />}
             {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
             {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
           </button>

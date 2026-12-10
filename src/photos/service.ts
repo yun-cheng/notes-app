@@ -358,7 +358,11 @@ export class PhotoService {
     }
     const motionSource = motionVideo ? { blob: motionVideo as Blob, mime: videoType(motionVideo), file: motionVideo } : embeddedMotion ? { blob: embeddedMotion.blob, mime: embeddedMotion.mime, file: new File([embeddedMotion.blob], 'motion.mp4', { type: embeddedMotion.mime }) } : null;
     if (motionSource && motionSource.blob.size > 0 && motionSource.blob.size <= MAX_VIDEO_BYTES) {
-      const [vFacts, vMeta] = await Promise.all([this.probe(motionSource.file).catch(() => NOTHING_KNOWN), readVideoMeta(motionSource.file).catch((): VideoMeta => ({ placeBytes: [] }))]);
+      // A sticker's animation (`STICKER_ANIMATION_MIME`) is no video: nothing to probe, and nothing in it says where.
+      const clip = motionSource.mime.startsWith('video/');
+      const [vFacts, vMeta] = clip
+        ? await Promise.all([this.probe(motionSource.file).catch(() => NOTHING_KNOWN), readVideoMeta(motionSource.file).catch((): VideoMeta => ({ placeBytes: [] }))])
+        : [NOTHING_KNOWN, { placeBytes: [] } as VideoMeta];
       const blank = sealed && !sharePlaces && vMeta.placeBytes.length ? await blankVideoPlace(motionSource.file, vMeta.placeBytes) : null;
       const mId = motionId(id);
       const mBlob = blank?.blob ?? motionSource.blob;

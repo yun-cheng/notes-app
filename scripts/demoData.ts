@@ -958,7 +958,7 @@ export async function seed() {
   // A Telegram group brought in from Telegram Desktop's export (since 2026-12-10): a space with only you in it that
   // shows as a chat, the others by their Telegram names, with lines about the group, a reply, an edit, a forward,
   // reactions (more than Telegram names), a pin, an album, a voice message, a file the export left out, a round video
-  // message, a GIF and a sticker.
+  // message, a GIF, a sticker and an animated sticker.
   const hiking = vaults.find((v) => v.name === 'Hiking crew' && v.owner_id === DEMO.id) ?? (await call<Vault>(DEMO, '/vaults', { name: 'Hiking crew' }));
   await call(DEMO, `/vaults/${hiking.id}`, { chat: { telegram: { chat: '4001001', me: 'user1001' } } }, 'PATCH');
   const mia = { id: 'telegram:user1002', name: 'Mia Torres' };
@@ -988,6 +988,9 @@ export async function seed() {
   tg(12, at(10, 18, 45), doc(looked(video('simmer', 540, 540), 'round', 'demo-file-simmer--9001')), leo, { media: 'video' });
   tg(13, at(10, 18, 46), doc(looked(video('lake-pan', 960, 540), 'gif', 'demo-file-lake-pan--9001')), mia, { media: 'video' });
   tg(14, at(10, 18, 50), doc({ type: 'photo', attrs: { id: 'demo-photo-sticker-peak--9001', width: 256, height: 256, look: 'sticker' } }), demoAuthor, { media: 'photo' });
+  // An animated sticker (since 2026-12-10): its still, with its animation kept beside it as a Live Photo's clip is.
+  const sunAnimation = { id: 'demo-photo-sticker-sun-motion', mime: 'application/x-tgsticker', size: statSync('scripts/demoPhotos/sticker-sun-motion.tgs').size };
+  tg(15, at(10, 18, 52), doc({ type: 'photo', attrs: { id: 'demo-photo-sticker-sun', width: 512, height: 512, look: 'sticker', motion: sunAnimation } }), mia, { media: 'photo' });
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.

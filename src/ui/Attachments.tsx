@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { useLocation, useNavigate } from 'react-router';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
-import { displayPhotoId, fileAttachments, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
@@ -121,12 +121,12 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card }: { card: Car
                 e.stopPropagation();
                 setPhotoMenu({ id: displayPhotoId(id, facts), photoId: id, video, facts, at: { x: e.clientX, y: e.clientY } });
               }}
-              onPointerEnter={(e) => e.pointerType === 'mouse' && facts?.motion && setHoverId(id)}
+              onPointerEnter={(e) => e.pointerType === 'mouse' && liveMotion(facts) && setHoverId(id)}
               onPointerLeave={() => setHoverId((cur) => (cur === id ? null : cur))}
             >
               {video ? <VideoStill file={video} lazy /> : <Thumb id={displayPhotoId(id, facts)} ratio={one ? ratio : undefined} />}
-              {!video && facts?.motion && <HoverPlay file={facts.motion} on={hoverId === id} />}
-              {!video && facts?.motion && <LiveBadge />}
+              {!video && liveMotion(facts) && <HoverPlay file={liveMotion(facts)!} on={hoverId === id} />}
+              {!video && liveMotion(facts) && <LiveBadge />}
               {video && !(i === MAX_PHOTOS - 1 && extra > 0) && <VideoMark duration={video.duration} />}
               {i === MAX_PHOTOS - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
             </button>
@@ -337,7 +337,7 @@ export function PhotoViewer({
   const [playingLive, setPlayingLive] = useState(false);
   const [liveUrl, setLiveUrl] = useState<string | null>(null);
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
-  const motion = video ? undefined : shown?.motion;
+  const motion = video ? undefined : liveMotion(shown);
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
   // Only swap in the untouched original on zoom when the photo hasn't been edited (an edited render is already up to 2400px).
   const full = useOriginalWhenZoomed(currentId, video || shown?.edit ? undefined : shown?.original, zoom.zoom.scale > 1);

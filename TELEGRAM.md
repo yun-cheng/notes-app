@@ -49,9 +49,9 @@ _Last updated 2026-12-03._
 | Voice messages & transcription | ✅ | Waveform player, 1×/1.5×/2× speed, continuous playback across messages, top playback bar, loudness leveling, and Whisper transcription with clickable sentences. |
 | Share current location | ✅ | Static location pin from the `+` menu or entry bar, opening in Apple/Google Maps. |
 | Live location sharing (real-time tracking) | ❌ | Only static location snapshots are supported. |
-| Video messages (circular video notes) | ❌ | Standard videos are supported; no circular hold-to-record video notes. |
+| Video messages (circular video notes) | 🟡 | Shown as circles that play silent and looped on screen when brought in from Telegram (since 2026-12-10); none recorded in the app yet. |
 | Polls & quizzes | ❌ | Checklists work for shared lists, but there are no native voting polls with vote counts/anonymity. |
-| Stickers, GIFs & custom animated emoji | ❌ | Standard Unicode emoji only; no GIF picker or sticker packs. |
+| Stickers, GIFs & custom animated emoji | 🟡 | Brought in from Telegram (since 2026-12-10): stickers on their own without a bubble, animated ones playing (Lottie), video stickers and GIFs looping silent; a message of one to three emoji shows them large, as Telegram does. No sticker packs or GIF picker for sending yet, and Telegram's own animated emoji aren't copied. |
 | Contact cards | ❌ | Not supported. |
 
 ---

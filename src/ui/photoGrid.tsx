@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { displayPhotoId, displayTitle } from '../domain/content';
+import { displayPhotoId, displayTitle, liveMotion } from '../domain/content';
 import { relativeDay } from '../domain/dates';
 import { layoutPhotos, type Box, type PhotoDay, type PhotoItem } from '../domain/photos';
 import { reactionCounts } from '../domain/reactions';
@@ -124,14 +124,14 @@ export function usePhotoCanvas(days: readonly (readonly PhotoItem[])[]) {
 /** What a photo's tile shows: the photo or a video's still, playing while a mouse rests on it (`hover`), and its marks. */
 export function TileFace({ item, seen, hover, onShape, children }: { item: PhotoItem; seen: boolean; hover: boolean; onShape: (id: string, ratio: number) => void; children?: ReactNode }) {
   const displayId = displayPhotoId(item.id, item.facts);
-  const plays = item.video ?? item.facts?.motion;
+  const plays = item.video ?? liveMotion(item.facts);
   const reactions = item.card.type === 'tag' ? [] : reactionCounts(item.card.reactions, '');
   const reactionTotal = reactions.reduce((sum, r) => sum + r.count, 0);
   return (
     <>
       {seen && (item.video ? <VideoStill file={item.video} onShape={(r) => onShape(item.id, r)} /> : <PhotoTileImage id={displayId} onShape={(r) => onShape(displayId, r)} />)}
       {seen && plays && <HoverPlay file={plays} on={hover} />}
-      {!item.video && item.facts?.motion && <LiveBadge />}
+      {!item.video && liveMotion(item.facts) && <LiveBadge />}
       {item.video && <VideoMark duration={item.video.duration} />}
       {children}
       {item.facts?.favorite && (

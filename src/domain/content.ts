@@ -546,6 +546,18 @@ export const isOriginal = (id: string) => id.endsWith('-original');
 /** The attachment ID of a Live Photo / Motion Photo's companion video clip (`PhotoMotion`). */
 export const motionId = (photoId: string) => `${photoId}-motion`;
 
+/** A Telegram animated sticker's file: a Lottie animation, gzipped (`.tgs`). */
+export const STICKER_ANIMATION_MIME = 'application/x-tgsticker';
+
+/**
+ * Whether a photo's companion is an animated sticker's animation (since 2026-12-10) rather than a Live Photo's clip:
+ * kept in the same place, so it goes wherever its still goes (the Trash, another space, an encrypted one).
+ */
+export const isStickerAnimation = (motion: PhotoMotion | undefined): boolean => motion?.mime === STICKER_ANIMATION_MIME;
+
+/** A photo's Live or Motion Photo clip, to play on hover and mark Live: none for an animated sticker's animation. */
+export const liveMotion = (facts: PhotoFacts | undefined): PhotoMotion | undefined => (facts?.motion && !isStickerAnimation(facts.motion) ? facts.motion : undefined);
+
 /** Whether an attachment is a photo's Live/motion video clip (`motionId`), which goes where its photo goes. */
 export const isMotion = (id: string) => id.endsWith('-motion');
 

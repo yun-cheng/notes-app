@@ -1,4 +1,4 @@
-import type { MediaLook } from './content';
+import { STICKER_ANIMATION_MIME, type MediaLook } from './content';
 import type { CardAuthor, CardLocation, JSONNode } from './types';
 
 /**
@@ -44,6 +44,13 @@ export interface TelegramMedia {
   duration?: number;
   /** A round video message, a GIF or a sticker, which show as Telegram shows them. */
   look?: MediaLook;
+  /**
+   * An animated sticker's animation (`.tgs`, a Lottie animation), from the export's folder: its still is drawn from it
+   * as it comes in, or else is `path` (Telegram's own small one), when there is one.
+   */
+  animation?: string;
+  /** What a sticker is in words, its emoji: what it comes in as if it can't be shown. */
+  emoji?: string;
 }
 
 /** One message, ready to be saved as an entry. */
@@ -156,13 +163,31 @@ const extOf = (path: string) => /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()
 const baseName = (path: string) => path.split('/').pop() ?? path;
 export const mimeOf = (path: string, given?: string): string => given || MIME[extOf(path)] || 'application/octet-stream';
 
-/** Its photo or file, and what kind of entry it makes. A sticker drawn as an animation is left to its emoji. */
+/**
+ * A sticker: an animated one (`.tgs`) as its animation, with Telegram's small still of it if the export has one; one
+ * the export left out as that still alone; else none, so it's its emoji.
+ */
+function stickerOf(m: Raw, file: string, name: string): TelegramMedia | null {
+  const thumb = str(m.thumbnail);
+  const still = thumb && !left(thumb) ? thumb : undefined;
+  const emoji = str(m.sticker_emoji);
+  const base = { kind: 'photo' as const, name, look: 'sticker' as const, ...(emoji ? { emoji } : {}) };
+  if (!left(file) && (str(m.mime_type) === STICKER_ANIMATION_MIME || extOf(file) === 'tgs')) return { ...base, path: still ?? '', mime: still ? mimeOf(still) : 'image/webp', animation: file };
+  if (left(file) && still) return { ...base, path: still, mime: mimeOf(still) };
+  return null;
+}
+
+/** Its photo or file, and what kind of entry it makes. A sticker that can't be drawn is left to its emoji. */
 function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
   const photo = str(m.photo);
   if (photo) return left(photo) ? { missing: 'Photo' } : { media: { kind: 'photo', path: photo, name: baseName(photo), mime: mimeOf(photo) } };
   const file = str(m.file);
   if (!file) return {};
   const name = str(m.file_name) ?? baseName(file);
+  if (m.media_type === 'sticker') {
+    const sticker = stickerOf(m, file, name);
+    if (sticker) return { media: sticker };
+  }
   if (left(file)) return m.media_type === 'sticker' ? {} : { missing: name || 'File' };
   const mime = mimeOf(file, str(m.mime_type));
   const duration = num(m.duration_seconds);
@@ -453,7 +478,7 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
       at,
       author,
       content,
-      ...(media ? { media: { ...media, path: folder ? `${folder}/${media.path}` : media.path } } : {}),
+      ...(media ? { media: { ...media, path: media.path && folder ? `${folder}/${media.path}` : media.path, ...(media.animation && folder ? { animation: `${folder}/${media.animation}` } : {}) } } : {}),
       ...(missing ? { missing } : {}),
       ...(num(m.reply_to_message_id) !== undefined && !str(m.reply_to_peer_id) ? { replyTo: num(m.reply_to_message_id) } : {}),
       ...(forwarded ? { forwardedFrom: forwarded } : {}),

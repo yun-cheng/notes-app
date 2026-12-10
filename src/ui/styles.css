@@ -2435,6 +2435,10 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble--sticker .media-bubble__frame img,
 .bubble--sticker .media-bubble__frame .video-still,
 .bubble--sticker .hover-play { width: 100%; height: auto; max-height: 180px; object-fit: contain; }
+/* An animated sticker plays over its still (since 2026-12-10), drawn to fill the sticker's frame. */
+.sticker-anim { position: absolute; inset: 0; display: block; pointer-events: none; }
+.sticker-anim canvas { display: block; width: 100% !important; height: 100% !important; }
+.bubble--sticker .media-bubble__frame:has(.sticker-anim.is-playing) > img { visibility: hidden; }
 /* A video sticker's still is hidden once it plays, as it would show through where the sticker is clear. */
 .bubble--sticker .media-bubble__frame:has(.hover-play.is-playing) > :is(img, .video-still) { visibility: hidden; }
 .bubble--sticker .media-bubble__top:not(:empty), .bubble--sticker .media-bubble__foot { padding-inline: 4px; }

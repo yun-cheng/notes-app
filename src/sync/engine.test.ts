@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server/app';
 import { createTestDb } from '../../server/testDb';
+import { Keyring } from '../crypto/keyring';
 import type { JSONNode, TodoCard, Vault } from '../domain/types';
 import { MemoryStore } from '../storage/memoryStore';
 import { CardRepository } from '../storage/repository';
@@ -575,6 +576,32 @@ describe('sharing', () => {
     // The rescued copies sync cleanly to Ben's own space on the next sync.
     await b.engine.sync();
     expect(b.engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+  });
+  it('completes sync without wedging when rescuing dirty cards while the default vault is encrypted and locked', async () => {
+    const { ann, ben, a, call, server } = await annAndBen();
+    const shared = ann.info.vaults[0].id;
+    await call(ann.cookie, 'POST', `/api/vaults/${shared}/members`, { email: 'ben@x.y', role: 'editor' });
+    await a.repo.createNote({ title: 'Shared plan', content: doc('v1') });
+    await a.engine.sync();
+
+    const keyring = new Keyring();
+    const store = new MemoryStore();
+    const benDefault = ben.info.vaults[0].id;
+    await store.putVaults(ben.info.vaults);
+    const repo = new CardRepository(store, keyring, () => clock++, () => `id-${++ids}`, undefined, benDefault);
+    await repo.init();
+    const engine = new SyncEngine(repo, server.transport(ben.cookie), 10, () => clock);
+    await engine.sync();
+
+    await repo.createNote({ title: 'Offline draft', content: doc('unsynced'), vaultId: shared });
+    // Mark Ben's own default space as encrypted in the keyring without unlocking its key.
+    keyring.setVaults([{ ...ben.info.vaults[0], encryption: { version: 1, kdf: { name: 'argon2id', salt: 's', memory: 1, iterations: 1, parallelism: 1 }, wrapped: 'w', recovery: 'r' } }]);
+    await call(ann.cookie, 'DELETE', `/api/vaults/${shared}/members/${ben.info.user.id}`);
+
+    await engine.sync();
+    expect(engine.getStatus().pending).toBe(0);
+    await engine.sync();
+    expect(engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
   });
   it('removes a card that someone moved to a vault this account is not in', async () => {
     const { ann, a, b, call } = await annAndBen();

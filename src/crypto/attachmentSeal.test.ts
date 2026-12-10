@@ -90,4 +90,41 @@ describe('sealed photos and files', () => {
     const opened = await openAttachment(key, sealed, 'long-1');
     expect(await opened!.blob.text()).toBe('secret payload');
   });
+
+  it('still opens legacy sealed files whose header exceeded HEADER_BYTES', async () => {
+    const key = await vaultKey();
+    const enc = new TextEncoder();
+    const vaultId = 'diary';
+    const id = 'legacy-1';
+    const rawKey = crypto.getRandomValues(new Uint8Array(32));
+    const fileKey = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const longName = 'a'.repeat(HEADER_BYTES + 500);
+    const json = JSON.stringify({ mime: 'text/plain', name: longName, size: 5, k: btoa(String.fromCharCode(...rawKey)) });
+    const sealedFactsBytes = new Uint8Array(
+      await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(`notes-app attachment v1|${id}|${vaultId}`) }, key, enc.encode(json)),
+    );
+    const vault = enc.encode(vaultId);
+    const head = new Uint8Array(10 + vault.length + 4 + 12 + sealedFactsBytes.length);
+    const view = new DataView(head.buffer);
+    head.set([0x6e, 0x61, 0x65, 0x31]);
+    view.setUint32(4, PIECE_BYTES);
+    view.setUint16(8, vault.length);
+    head.set(vault, 10);
+    view.setUint32(10 + vault.length, 12 + sealedFactsBytes.length);
+    head.set(iv, 14 + vault.length);
+    head.set(sealedFactsBytes, 26 + vault.length);
+    expect(head.length).toBeGreaterThan(HEADER_BYTES);
+    const bodyPlain = new Uint8Array(padded(5));
+    bodyPlain.set(enc.encode('hello'));
+    const bodyNonce = new Uint8Array(12);
+    bodyNonce[11] = 1;
+    const bodyCipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: bodyNonce }, fileKey, bodyPlain));
+    const legacy = new Blob([head, bodyCipher], { type: 'application/octet-stream' });
+
+    expect(await sealedVault(legacy)).toBe(vaultId);
+    const opened = await openAttachment(key, legacy, id);
+    expect(opened?.facts.name).toBe(longName);
+    expect(await opened?.blob.text()).toBe('hello');
+  });
 });

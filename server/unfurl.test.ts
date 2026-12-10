@@ -92,6 +92,35 @@ describe('the preview route', () => {
       expect(await res.json()).toEqual({ url });
     }
   });
+
+  it('does not cache transient fetch failures in the edge cache', async () => {
+    const store = new Map<string, Response>();
+    const prevCaches = (globalThis as { caches?: unknown }).caches;
+    (globalThis as { caches?: unknown }).caches = {
+      default: {
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => void store.set(req.url, res.clone()),
+      },
+    };
+    try {
+      let attempt = 0;
+      const webFetch = async () => {
+        attempt++;
+        if (attempt === 1) throw new TypeError('temporary timeout');
+        return page('<title>Recovered</title>');
+      };
+      const { call, signIn } = setup({ webFetch });
+      const { cookie } = await signIn('ann');
+      const first = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
+      expect(await first.json()).toEqual({ url: 'https://flaky.example/' });
+      expect(store.size).toBe(0);
+      const second = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
+      expect(await second.json()).toMatchObject({ url: 'https://flaky.example/', title: 'Recovered' });
+      expect(store.size).toBe(1);
+    } finally {
+      (globalThis as { caches?: unknown }).caches = prevCaches;
+    }
+  });
 });
 
 describe('fetching a pasted picture', () => {

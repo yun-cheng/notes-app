@@ -171,7 +171,7 @@ async function accessToken(db: Database, config: DriveConfig, userId: string, no
   const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (body.error === 'invalid_grant') {
     // The user revoked access in their Google account.
-    await db.prepare(`DELETE FROM drive_accounts WHERE user_id = ?`).bind(userId).run();
+    await db.prepare(`DELETE FROM drive_accounts WHERE user_id = ? AND refresh_token = ?`).bind(userId, account.refresh_token).run();
     throw new DriveNotConnected('Google Drive access was revoked');
   }
   if (!res.ok || !body.access_token) throw new DriveFailed('Refreshing the Drive token failed');

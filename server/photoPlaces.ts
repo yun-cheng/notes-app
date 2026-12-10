@@ -63,6 +63,10 @@ export function photoPlaceRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!can) return c.json({ error: 'Space not found' }, 404);
     const theirs = await c.env.DB.prepare(`SELECT user_id FROM photo_places WHERE photo_id = ?`).bind(id).first<{ user_id: string }>();
     if (theirs && theirs.user_id !== userId) return c.json({ error: 'Not yours' }, 403);
+    const attachment = await c.env.DB.prepare(`SELECT added_by, vault_id IN (${EDITABLE_VAULTS}) AS editable FROM attachments WHERE id = ?`)
+      .bind(userId, id)
+      .first<{ added_by: string | null; editable: number }>();
+    if (attachment && ((attachment.added_by && attachment.added_by !== userId) || !attachment.editable)) return c.json({ error: 'Not yours' }, 403);
     await c.env.DB.batch([
       c.env.DB.prepare(PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE photo_id = ?1 UNION SELECT ?2`)).bind(id, vaultId),
       c.env.DB.prepare(

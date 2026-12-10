@@ -200,4 +200,22 @@ describe('photo vision indexing on the server', () => {
     expect(await changed()).toEqual([true, false]);
     expect((await ask('photo-vision')).items).toEqual([]);
   });
+
+  it('blocks read-only viewers from hijacking vision rows and hides personal-PIN spaces', async () => {
+    const { ai } = fakeAi();
+    const { ann, ben, analyze, list, db } = await signedIn(ai);
+    db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${ann.vault}', '${ben.user.id}', 'viewer')`);
+    db.raw.exec(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES ('photo-shared-1', '${ann.user.id}', '${ann.vault}', '', 'image/jpeg', 1, 1)`);
+    expect((await analyze(ann.cookie, 'photo-shared-1', ann.vault)).status).toBe(200);
+
+    // Read-only viewer cannot move or overwrite Ann's photo_vision row using their own writable vault.
+    expect((await analyze(ben.cookie, 'photo-shared-1', ben.vault)).status).toBe(404);
+    expect((await list(ann.cookie)).items.find((i) => i.photo_id === 'photo-shared-1')?.vault_id).toBe(ann.vault);
+
+    // Viewer sees the row while unlocked, but not once they set a personal PIN on that space.
+    expect((await list(ben.cookie)).items.map((i) => i.photo_id)).toEqual(['photo-shared-1']);
+    db.raw.exec(`UPDATE vault_members SET role = 'editor', pin_hash = 'hash', pin_salt = 'salt', pin_iterations = 300000 WHERE vault_id = '${ann.vault}' AND user_id = '${ben.user.id}'`);
+    expect((await list(ben.cookie)).items).toEqual([]);
+    expect((await analyze(ben.cookie, 'photo-shared-2', ann.vault)).status).toBe(403);
+  });
 });

@@ -283,6 +283,10 @@ describe('photos in Google Drive', () => {
     expect(await seen(ben.cookie)).toEqual([]);
     t.db.raw.exec(`UPDATE vaults SET chat_settings = '{"sharePlaces":true}' WHERE id = '${t.ann.vault}'`);
     expect((await seen(ben.cookie)).map((p) => [p.photo_id, p.mine])).toEqual([['photo-0001', false]]);
+    // Even before Ann sets a place on a photo she uploaded, another editor cannot claim its place slot.
+    await upload(t, 'photo-0002', t.ann.cookie, t.ann.vault);
+    expect((await put(ben.cookie, 'photo-0002', '{"lat":0,"lng":1}')).status).toBe(403);
+    expect((await put(t.ann.cookie, 'photo-0002', '{"lat":35,"lng":135}')).status).toBe(200);
   });
 
   it('keeps a file of any kind under its name, and sends it back only as a download', async () => {

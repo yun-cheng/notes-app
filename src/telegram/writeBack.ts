@@ -1,4 +1,5 @@
 import { Long, type Message, type TelegramClient } from '@mtcute/web';
+import { fileAttachments, photoIds, storedPages } from '../domain/content';
 import { telegramCardId } from '../domain/telegramImport';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import type { CardRepository } from '../storage/repository';
@@ -54,8 +55,9 @@ const isEntry = (c: Card): c is Entry => c.type === 'note' || c.type === 'todo';
 
 const rpcText = (err: unknown): string => (err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '');
 
-const MEDIA = new Set(['image', 'video', 'file', 'audio', 'photoGrid', 'gallery']);
-const hasMedia = (card: Entry): boolean => (card.type === 'note' && !!card.media) || (card.content.content ?? []).some((n) => MEDIA.has(n.type));
+const hasMedia = (card: Entry): boolean =>
+  (card.type === 'note' && !!card.media) ||
+  [card.content, ...storedPages(card)].some((d) => photoIds(d).length > 0 || fileAttachments(d).length > 0);
 
 /** Telegram's refusals, in plain words. */
 function refusal(err: unknown): string {
@@ -156,14 +158,22 @@ export function startWriteBack(
     };
     const deleting = await readMeta<Record<string, number>>(DELETING_KEY);
     const unsent = await readMeta<Record<string, string>>(UNSENT_KEY);
-    let deletingChanged = false;
-    let unsentChanged = false;
+    const clearedDeleting = new Map<string, number>();
+    const addedUnsent: Record<string, string> = {};
+    const clearDeleting = (id: string) => {
+      if (deleting[id] !== undefined) clearedDeleting.set(id, deleting[id]);
+      delete deleting[id];
+    };
+    const markUnsent = (id: string, reason: string) => {
+      unsent[id] = reason;
+      addedUnsent[id] = reason;
+    };
     let soonest = Infinity;
     const cards = deps.cards();
     const now = Date.now();
 
     for (const card of cards.values()) {
-      if (stopped) return;
+      if (stopped) break;
       const link = byVault.get(card.vaultId);
       if (!link || !isEntry(card) || card.service || card.template) continue;
       const mine = card.author?.id === deps.accountId;
@@ -176,8 +186,7 @@ export function startWriteBack(
       // Asked to be deleted for everyone: once Undo's moment has passed, if it's still in the Trash.
       if (deleting[card.id] !== undefined) {
         if (!card.deleted || !card.telegram) {
-          delete deleting[card.id];
-          deletingChanged = true;
+          clearDeleting(card.id);
           continue;
         }
         const left = deleting[card.id] + DELETE_GRACE - now;
@@ -187,13 +196,13 @@ export function startWriteBack(
         }
         try {
           await client.deleteMessagesById(link.peer, [card.telegram.id], { revoke: true });
-          delete deleting[card.id];
-          deletingChanged = true;
+          clearDeleting(card.id);
         } catch (err) {
-          if (tryAgain(err)) retryAt.set(card.id, now + 30_000);
-          else {
-            delete deleting[card.id];
-            deletingChanged = true;
+          if (tryAgain(err)) {
+            retryAt.set(card.id, now + 30_000);
+            soonest = Math.min(soonest, 30_000);
+          } else {
+            clearDeleting(card.id);
             deps.tell(refusal(err));
           }
         }
@@ -207,8 +216,7 @@ export function startWriteBack(
         const words = telegramText(card);
         if (!words.text && !hasMedia(card)) continue;
         if (hasMedia(card)) {
-          unsent[card.id] = 'media';
-          unsentChanged = true;
+          markUnsent(card.id, 'media');
           deps.tell('Photos and files aren’t sent to Telegram yet: that one stays here for now. Words alone are sent.');
           continue;
         }
@@ -231,8 +239,7 @@ export function startWriteBack(
             retryAt.set(card.id, now + 30_000);
             soonest = Math.min(soonest, 30_000);
           } else {
-            unsent[card.id] = rpcText(err) || 'refused';
-            unsentChanged = true;
+            markUnsent(card.id, rpcText(err) || 'refused');
             deps.tell(`Not sent to Telegram. ${refusal(err)}`);
           }
         }
@@ -295,9 +302,13 @@ export function startWriteBack(
     }
 
     if (Object.keys(learnt).length) await deps.repo.setMeta(KNOWN_KEY, { ...(await readMeta<Known>(KNOWN_KEY)), ...learnt });
-    if (deletingChanged) await deps.repo.setMeta(DELETING_KEY, deleting);
-    if (unsentChanged) await deps.repo.setMeta(UNSENT_KEY, unsent);
-    if (soonest < Infinity) schedule(soonest);
+    if (clearedDeleting.size) {
+      const latest = await readMeta<Record<string, number>>(DELETING_KEY);
+      for (const [id, at] of clearedDeleting) if (latest[id] === at) delete latest[id];
+      await deps.repo.setMeta(DELETING_KEY, latest);
+    }
+    if (Object.keys(addedUnsent).length) await deps.repo.setMeta(UNSENT_KEY, { ...(await readMeta<Record<string, string>>(UNSENT_KEY)), ...addedUnsent });
+    if (!stopped && soonest < Infinity) schedule(soonest);
   }
 
   const heard = async (card: Card | undefined) => {

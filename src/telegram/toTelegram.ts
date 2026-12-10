@@ -30,7 +30,7 @@ const MARKS: Record<string, TelegramEntity['_']> = {
 };
 
 /** A line that stands in for a photo or file: still to come, too big, or left out of an export (`saveMessages.ts`). */
-const STAND_IN = /^📎 .+ \((in Telegram|over 100 MB, in Telegram|not in the export)\)$/;
+export const STAND_IN = /^📎 .+ \((in Telegram|over 100 MB, in Telegram|not in the export)\)$/;
 
 const textIn = (node: JSONNode): string => (node.type === 'text' ? (node.text ?? '') : (node.content ?? []).map(textIn).join(''));
 

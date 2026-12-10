@@ -6,6 +6,7 @@
 export interface LiveNews {
   seq: number;
   comments: boolean;
+  changed?: boolean;
 }
 
 export class LiveSync {
@@ -103,10 +104,10 @@ export class LiveSync {
     /** Parses what the server sent without advancing `lastComments` until the sync succeeds. */
     const parsePayload = (ev: Event): LiveNews & { commentsAt: number | null } => {
       try {
-        const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number };
+        const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number; changed?: boolean };
         const commentsAt = typeof data.comments === 'number' ? data.comments : null;
         const comments = commentsAt !== null && commentsAt > this.lastComments;
-        return { seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER, comments, commentsAt };
+        return { seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER, comments, ...(data.changed ? { changed: true } : {}), commentsAt };
       } catch {
         return { seq: Number.MAX_SAFE_INTEGER, comments: true, commentsAt: null };
       }

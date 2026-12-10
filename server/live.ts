@@ -224,7 +224,9 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
             if (closed || signal.aborted) break;
             if (woke || (await liveMark(db, userId)) !== mark) {
               if (closed || signal.aborted) break;
-              controller.enqueue(sse('sync', await latestWatermark(db, userId, first.comments, now())));
+              const next = await latestWatermark(db, userId, first.comments, now());
+              const changed = next.seq <= first.seq && next.comments <= first.comments;
+              controller.enqueue(sse('sync', changed ? { ...next, changed: true } : next));
               return close();
             }
           }

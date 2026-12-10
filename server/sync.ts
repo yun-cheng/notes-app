@@ -174,6 +174,12 @@ export async function pushRecords(
         : raw;
     const pinBlocked = pinLocked && pinnedOf(record.payload) !== serverPin;
 
+    const notePost = () => {
+      if (!post) return;
+      posts.add(id);
+      if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
+    };
+
     if (new TextEncoder().encode(record.payload).length > MAX_PAYLOAD_BYTES) {
       results.set(id, { id, status: 'too_large' });
     } else if (record.updated_at > now + MAX_CLOCK_AHEAD) {
@@ -186,22 +192,13 @@ export async function pushRecords(
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!current) {
-      if (post) {
-        posts.add(id);
-        if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
-      }
+      notePost();
       writes.push({ record, expected: null, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (current.seq === record.seq) {
-      if (post) {
-        posts.add(id);
-        if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
-      }
+      notePost();
       writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (record.updated_at > current.updated_at) {
-      if (post) {
-        posts.add(id);
-        if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
-      }
+      notePost();
       writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'conflict_client_won', seq, loser: current }) });
     } else {
       results.set(id, { id, status: 'conflict_server_won', server: current });

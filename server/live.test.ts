@@ -67,6 +67,23 @@ describe('live sync events (SSE)', () => {
     expect(elapsed).toBeLessThan(300);
   });
 
+  it('marks non-seq wakeups (e.g. resolving a comment) as changed so clients still sync', async () => {
+    const { ann, ben, send, push, call, json } = await people();
+    const shared = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'editor' });
+    await push(ann.cookie, [rec(shared.id, 'card-1')]);
+    const { comments } = await json<{ comments: { id: string }[] }>(send(ann.cookie, 'POST', '/api/cards/card-1/comments', { body: 'Hi' }));
+
+    const res = await call('/api/sync/events?since=1&timeout=4000', {}, ben.cookie);
+    const reading = readStreamText(res);
+    await new Promise((r) => setTimeout(r, 30));
+    await send(ann.cookie, 'PATCH', `/api/cards/card-1/comments/${comments[0].id}`, { resolved: true });
+
+    const body = await reading;
+    expect(body).toContain('event: sync');
+    expect(body).toContain('"changed":true');
+  });
+
   it('ignores pushes to another user’s private vault and closes cleanly on timeout', async () => {
     const { ann, ben, push, call } = await people();
     const res = await call('/api/sync/events?since=0&timeout=120', {}, ben.cookie);

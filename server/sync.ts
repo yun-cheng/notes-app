@@ -150,23 +150,28 @@ export async function pushRecords(
   // into several) go too, as one save.
   const slowPosted = new Map<string, number>();
   const posts = new Set<string>();
-  for (const record of records) {
-    const { id } = record;
+  for (const raw of records) {
+    const { id } = raw;
     const current = existing.get(id);
-    const meta = vaultMeta.get(record.vault_id);
+    const meta = vaultMeta.get(raw.vault_id);
     const slowSec = !meta?.isAdmin ? (meta?.chat?.slowModeSeconds ?? 0) : 0;
-    const post = !current && !record.deleted && isPost(record.payload);
-    const sameSave = slowPosted.has(record.vault_id) && Math.abs(record.updated_at - slowPosted.get(record.vault_id)!) <= SAME_SAVE_MS;
+    // Moving a card into a slow-mode space or restoring it from Trash counts as a new post too.
+    const post = (!current || current.vault_id !== raw.vault_id || current.deleted) && !raw.deleted && isPost(raw.payload);
+    const sameSave = slowPosted.has(raw.vault_id) && Math.abs(raw.updated_at - slowPosted.get(raw.vault_id)!) <= SAME_SAVE_MS;
     const slowBlocked =
       post &&
       slowSec > 0 &&
       !sameSave &&
-      (slowPosted.has(record.vault_id) || (meta?.lastPostedAt != null && now - meta.lastPostedAt < slowSec * 1000));
-    // Only admins may pin: a member's edit that pins or unpins is refused. One made from an older copy than the
-    // server's may differ only because an admin pinned it meanwhile, so it keeps the server's pin instead.
-    const pinLocked = !meta?.isAdmin && !!meta?.chat?.onlyAdminsPin && !encrypted.has(record.vault_id);
-    const serverPin = current ? pinnedOf(current.payload) : null;
-    if (pinLocked && current && current.seq !== record.seq && pinnedOf(record.payload) !== serverPin) record.payload = withPin(record.payload, serverPin);
+      (slowPosted.has(raw.vault_id) || (meta?.lastPostedAt != null && now - meta.lastPostedAt < slowSec * 1000));
+    // Only admins may pin: a member's edit (or move from another space) that pins or unpins is refused. One made from
+    // an older copy in the same space may differ only because an admin pinned it meanwhile, so it keeps the server's pin.
+    const pinLocked = !meta?.isAdmin && !!meta?.chat?.onlyAdminsPin && !encrypted.has(raw.vault_id);
+    const sameVault = !!current && current.vault_id === raw.vault_id;
+    const serverPin = sameVault ? pinnedOf(current.payload) : null;
+    const record =
+      pinLocked && sameVault && current.seq !== raw.seq && pinnedOf(raw.payload) !== serverPin
+        ? { ...raw, payload: withPin(raw.payload, serverPin) }
+        : raw;
     const pinBlocked = pinLocked && pinnedOf(record.payload) !== serverPin;
 
     if (new TextEncoder().encode(record.payload).length > MAX_PAYLOAD_BYTES) {
@@ -187,8 +192,16 @@ export async function pushRecords(
       }
       writes.push({ record, expected: null, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (current.seq === record.seq) {
+      if (post) {
+        posts.add(id);
+        if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
+      }
       writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (record.updated_at > current.updated_at) {
+      if (post) {
+        posts.add(id);
+        if (slowSec > 0 && !slowPosted.has(record.vault_id)) slowPosted.set(record.vault_id, record.updated_at);
+      }
       writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'conflict_client_won', seq, loser: current }) });
     } else {
       results.set(id, { id, status: 'conflict_server_won', server: current });
@@ -264,7 +277,7 @@ export async function pushRecords(
     await syncReminders(db, written.map((w) => w.record)).catch((err) => console.error('Could not note reminders', err));
     // Wake any connected live sync streams for the touched vaults (including the previous vault on moves).
     if (written.length) {
-      const createdVaults = [...new Set(written.filter((w) => !w.previous && posts.has(w.record.id)).map((w) => w.record.vault_id))];
+      const createdVaults = [...new Set(written.filter((w) => posts.has(w.record.id)).map((w) => w.record.vault_id))];
       if (createdVaults.length) {
         await db
           .batch(
@@ -307,7 +320,7 @@ export async function pullRecords(db: Database, userId: string, since: number): 
     )
     .bind(since, more ? last : Number.MAX_SAFE_INTEGER, userId, userId, userId, userId)
     .all<{ card_id: string; seq: number }>();
-  return { records: page, gone: moved.map((m) => m.card_id), next: more ? last : Math.max(last, ...moved.map((m) => m.seq)), more };
+  return { records: page, gone: moved.map((m) => m.card_id), next: more ? last : moved.reduce((m, r) => Math.max(m, r.seq), last), more };
 }
 
 function isRecord(value: unknown): value is CardRecord {

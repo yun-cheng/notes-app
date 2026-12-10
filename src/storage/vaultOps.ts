@@ -75,7 +75,7 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
 /** Applies a patch locally to an existing vault so UI updates immediately before syncing. */
 export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi: AiAccess = 'off'): Vault {
   const isOwner = (vault.role ?? 'owner') === 'owner';
-  const isAdmin = isVaultAdmin(vault.role);
+  const isAdmin = !vault.withheld && isVaultAdmin(vault.role);
   const pin = changes.pin === undefined ? vault.pin : changes.pin;
   const hidden = !!pin && (changes.hidden === undefined ? vault.hidden : changes.hidden);
   const notify = changes.notify === undefined ? vault.notify : changes.notify;

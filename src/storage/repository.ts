@@ -746,12 +746,28 @@ export class CardRepository {
       const gone = (await this.store.listCards()).filter(outOfReach).map((r) => r.id);
       await this.store.replaceVaults(effectiveVaults);
       await this.store.setMeta('shared', shared);
-      if (gone.length) await this.store.deleteCards(gone);
+      if (this.vault && !vaultIds.has(this.vault.id)) this.vault = null;
+      if (gone.length) {
+        // Rescue unsynced local work from spaces this account previously had access to (never from encrypted spaces,
+        // whose words must not be stored readable in the default space).
+        const knownById = new Map(known.map((v) => [v.id, v]));
+        const goneSet = new Set(gone);
+        const dirtyLost = (await this.store.listDirty()).filter((r) => {
+          if (!goneSet.has(r.id) || r.payload.startsWith('e1:')) return false;
+          const prev = knownById.get(r.vault_id);
+          return !!prev && !prev.withheld && !prev.encryption && !this.codec.isEncrypted?.(r.vault_id);
+        });
+        for (const lostRecord of dirtyLost) {
+          const card = await this.decode(lostRecord);
+          if (isSealed(card) || card.deleted || card.type === 'tag' || isBlank(card)) continue;
+          await this.writeConflictCopy(card, true);
+        }
+        await this.store.deleteCards(gone);
+      }
       // The log goes with the cards it's about, and keeps nothing readable from a vault that has since been encrypted.
       const lost = new Set(gone);
       const encrypted = new Set(effectiveVaults.filter((v) => v.encryption).map((v) => v.id));
       await this.forget((entry) => lost.has(entry.cardId) || (encrypted.has(entry.after.vault_id) && !isEncryptedPayload(entry.after.payload)));
-      if (this.vault && !vaultIds.has(this.vault.id)) this.vault = null;
       return after.some((key) => !before.has(key));
     });
   }
@@ -896,6 +912,30 @@ export class CardRepository {
     return this.store.setMeta('cursor', seq);
   }
 
+  /** Writes a conflict copy of `loser`, either in its own vault or in this account's default vault (`home`). */
+  private async writeConflictCopy(loser: Card, home: boolean): Promise<void> {
+    const pages = storedPages(loser);
+    const at = this.now();
+    const title = `${loser.title.trim() || 'Untitled'} (conflict copy)`;
+    const common = {
+      id: this.newId(),
+      vaultId: home ? (await this.defaultVault()).id : loser.vaultId,
+      updatedAt: at,
+      createdAt: loser.createdAt,
+      deleted: false,
+      seq: 0,
+      title,
+      content: loser.content,
+      ...(pages.length ? { pages } : {}),
+      tags: loser.tags,
+    };
+    await this.write(
+      loser.type === 'todo'
+        ? { ...common, type: 'todo', status: loser.status, due: loser.due, dueTime: loser.dueTime, repeat: loser.repeat, completedAt: loser.completedAt }
+        : { ...common, type: 'note' },
+    );
+  }
+
   /**
    * Keeps the losing side of a conflict as its own card, when it holds text the winner doesn't. `home` puts it in this
    * account's own vault, for an edit the server refused in a vault it can no longer change; never out of an encrypted
@@ -909,26 +949,7 @@ export class CardRepository {
       // Its other pages count too: an edit on page 2 is as much the losing side's words as one on page 1.
       const pages = storedPages(loser);
       if (loser.title === winner.title && JSON.stringify([loser.content, pages]) === JSON.stringify([winner.content, storedPages(winner)])) return;
-
-      const at = this.now();
-      const title = `${loser.title.trim() || 'Untitled'} (conflict copy)`;
-      const common = {
-        id: this.newId(),
-        vaultId: home ? (await this.defaultVault()).id : loser.vaultId,
-        updatedAt: at,
-        createdAt: loser.createdAt,
-        deleted: false,
-        seq: 0,
-        title,
-        content: loser.content,
-        ...(pages.length ? { pages } : {}),
-        tags: loser.tags,
-      };
-      await this.write(
-        loser.type === 'todo'
-          ? { ...common, type: 'todo', status: loser.status, due: loser.due, dueTime: loser.dueTime, repeat: loser.repeat, completedAt: loser.completedAt }
-          : { ...common, type: 'note' },
-      );
+      await this.writeConflictCopy(loser, home);
     });
   }
 }

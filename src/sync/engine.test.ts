@@ -539,6 +539,27 @@ describe('sharing', () => {
     expect(await b.titles()).toEqual(['Ben note']);
     expect((await b.store.listVaults()).map((v) => v.id)).toEqual(ben.info.vaults.map((v) => v.id));
   });
+  it('rescues unsynced offline edits as a conflict copy in the user’s own vault when removed from a shared space', async () => {
+    const { ann, ben, a, b, call } = await annAndBen();
+    const shared = ann.info.vaults[0].id;
+    await call(ann.cookie, 'POST', `/api/vaults/${shared}/members`, { email: 'ben@x.y', role: 'editor' });
+    const existing = await a.repo.createNote({ title: 'Shared plan', content: doc('v1') });
+    await a.engine.sync();
+    await b.engine.sync();
+
+    // Ben writes a new note and edits the shared note while offline; meanwhile Ann removes him from the space.
+    await b.repo.createNote({ title: 'Offline draft', content: doc('dont lose me'), vaultId: shared });
+    await b.repo.update(existing.id, { content: doc('my offline edit') });
+    await call(ann.cookie, 'DELETE', `/api/vaults/${shared}/members/${ben.info.user.id}`);
+
+    await b.engine.sync();
+    const rescued = (await b.cards()).filter((c) => !c.deleted);
+    expect(rescued.map((c) => c.title).sort()).toEqual(['Offline draft (conflict copy)', 'Shared plan (conflict copy)']);
+    expect(rescued.every((c) => c.vaultId === ben.info.vaults[0].id)).toBe(true);
+    // The rescued copies sync cleanly to Ben's own space on the next sync.
+    await b.engine.sync();
+    expect(b.engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+  });
   it('removes a card that someone moved to a vault this account is not in', async () => {
     const { ann, a, b, call } = await annAndBen();
     const shared = ann.info.vaults[0].id;

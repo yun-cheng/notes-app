@@ -27,7 +27,11 @@ const SHARE_NOTE = { view: 'You can view it', comment: 'You can view and comment
 export function permissions(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCard>): Permissions {
   const can = reach(card, vaults, shared);
   // A card set to view only can still be read, commented on and shared; nothing changes it until that's turned off.
-  return card.viewOnly ? { ...can, edit: false, manage: false, pin: false, protect: can.edit } : { ...can, protect: can.edit };
+  if (card.viewOnly) return { ...can, edit: false, manage: false, pin: false, protect: can.edit };
+  // A line about the chat ("Sam pinned …") is what happened: never edited, pinned or shared, as in Telegram, only
+  // archived or removed.
+  if (card.type === 'note' && card.service) return { ...can, edit: false, comment: false, share: false, pin: false, protect: false };
+  return { ...can, protect: can.edit };
 }
 
 function reach(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCard>): Omit<Permissions, 'protect'> {

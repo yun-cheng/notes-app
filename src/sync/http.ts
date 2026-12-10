@@ -12,6 +12,7 @@ import type { Account, AccountSummary, AiAppsResponse, ConfigResponse, DraftChan
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
+import type { SpaceEvent } from '../domain/spaceEvents';
 import type { FullReport, NewReport, NewShot, Report, ReportsSummary } from '../domain/reports';
 import { note, plainRequest } from '../state/trail';
 export type { VaultPeople } from './protocol';
@@ -385,6 +386,8 @@ export async function transcribePiece(vaultId: string, wav: Uint8Array<ArrayBuff
 const vaultPath = (id: string) => `/vaults/${encodeURIComponent(id)}`;
 
 export const fetchVaultPeople = (vaultId: string) => request<VaultPeople>(`${vaultPath(vaultId)}/members`);
+/** What happened in a space, as lines for its chat (`spaceEvents.ts`). */
+export const fetchSpaceEvents = (vaultId: string) => request<{ events: SpaceEvent[] }>(`${vaultPath(vaultId)}/events`).then((r) => r.events);
 export const addVaultMember = (vaultId: string, email: string, role: MemberRole) =>
   request<VaultPeople>(`${vaultPath(vaultId)}/members`, { method: 'POST', body: JSON.stringify({ email, role }) });
 export const removeVaultMember = (vaultId: string, userId: string) =>

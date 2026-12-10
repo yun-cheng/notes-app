@@ -447,7 +447,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
   app.patch('/vaults/:id', async (c) => {
     const update = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null));
     if (!update) return c.json({ error: 'Invalid space' }, 400);
-    const result = await updateVault(c.env.DB, c.get('user').id, c.req.param('id'), update);
+    const result = await updateVault(c.env.DB, c.get('user').id, c.req.param('id'), update, undefined, now());
     if ('vault' in result) return c.json(result.vault);
     if (result.error === 'not_found') return c.json({ error: 'Space not found' }, 404);
     const messages = {

@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { canManageRole, type MemberRole, type VaultRole } from '../src/domain/chatSettings';
 import type { Member, VaultPeople } from '../src/sync/protocol';
+import { eventOf, type EventRow, type SpaceEvent } from '../src/domain/spaceEvents';
 import { ROLE_SQL } from './access';
 import type { AppEnv, Database } from './db';
 import { logSettings, peopleChange } from './settingsLog';
@@ -60,6 +61,37 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     const vaultId = c.req.param('id');
     if (!(await roleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
     return c.json(await vaultPeople(c.env.DB, vaultId));
+  });
+
+  /**
+   * What happened in the space, oldest first, as lines for its chat (`spaceEvents.ts`): made, people added, joining,
+   * leaving and removed, renamed. From the record of its changes, so it holds what happened before this was built.
+   */
+  app.get('/vaults/:id/events', async (c) => {
+    const vaultId = c.req.param('id');
+    if (!(await roleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
+    const [made, changes] = await Promise.all([
+      c.env.DB.prepare(`SELECT v.created_at, v.owner_id, u.name FROM vaults v LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`)
+        .bind(vaultId)
+        .first<{ created_at: number; owner_id: string; name: string | null }>(),
+      c.env.DB.prepare(
+        `SELECT s.id, s.at, s.actor_id, a.name AS actor_name, s.field, s.before, s.after, w.id AS who_id, w.name AS who_name
+         FROM settings_changes s
+         LEFT JOIN users a ON a.id = s.actor_id
+         LEFT JOIN users w ON lower(w.email) = lower(coalesce(json_extract(s.after, '$.who'), json_extract(s.before, '$.who')))
+         WHERE s.vault_id = ? AND s.scope = 'space' AND s.field IN ('member', 'name')
+         ORDER BY s.at, s.rowid LIMIT 2000`,
+      )
+        .bind(vaultId)
+        .all<Omit<EventRow, 'before' | 'after'> & { before: string | null; after: string | null }>(),
+    ]);
+    const parse = (v: string | null): unknown => (v === null ? null : (JSON.parse(v) as unknown));
+    const events: SpaceEvent[] = made ? [{ id: `created-${vaultId}`, at: made.created_at, actor: { id: made.owner_id, name: made.name || 'Someone' }, kind: 'created' }] : [];
+    for (const row of changes.results) {
+      const event = eventOf({ ...row, before: parse(row.before), after: parse(row.after) });
+      if (event) events.push(event);
+    }
+    return c.json({ events });
   });
 
   /** Adds someone, or changes their role. Owners may assign admin/editor/viewer; admins may manage editors/viewers. */

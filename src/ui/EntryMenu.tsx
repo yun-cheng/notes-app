@@ -23,6 +23,7 @@ import { useCanChangeVaults, VaultChoices } from './VaultChoices';
 import { useTakeOut } from './useStacking';
 import { useLocation, useNavigate } from 'react-router';
 import { displayPhotoId, displayTitle, locationMapUrl, mediaItems, photoFactsIn, storedPages, textToDoc, type FileInfo, type PhotoOriginal } from '../domain/content';
+import { useAuthor } from './useSaveEntry';
 import { onEveryPage } from '../domain/library';
 import { useFileActions } from './files';
 import { useSaveOriginal } from './photoActions';
@@ -407,9 +408,12 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
-  const { repo, index } = useCards();
+  const { repo, index, vaults } = useCards();
+  const author = useAuthor();
   const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | null>(null);
-  const movable = useCanChangeVaults(card);
+  // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
+  const line = card.type === 'note' && !!card.service;
+  const movable = useCanChangeVaults(card) && !line;
   const may = usePermissions();
   const actions = useEntryActions();
   const selection = useSelection();
@@ -423,7 +427,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const entryPlace = placeForCard(card, placePoints);
   const currentStack = stackOf(card);
   const inStack = !viewOnly && !!currentStack;
-  const targetStacks = !viewOnly && !isStack(card) && !card.deleted
+  const targetStacks = !viewOnly && !isStack(card) && !card.deleted && !line
     ? index.live.filter((c): c is NoteCard => isStack(c) && !c.archived && c.id !== currentStack?.id && may(c).edit)
     : [];
   const can = may(card);
@@ -608,6 +612,12 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
                 const action = repo.action();
                 const pinning = !card.pinnedAt;
                 void repo.update(card.id, { pinnedAt: pinning ? Date.now() : null });
+                // In a shared space, a line says who pinned what, as a chat app shows one; Undo takes it too.
+                const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
+                if (pinning && shared && author) {
+                  repo.action({ more: action });
+                  void repo.createNote({ vaultId: card.vaultId, author, service: 'pinned', replyTo: { id: card.id, ...(card.author ? { authorName: card.author.name } : {}), preview: displayTitle(card).slice(0, 120) } });
+                }
                 said(pinning ? 'Pinned' : 'Unpinned', action);
               })}
             >

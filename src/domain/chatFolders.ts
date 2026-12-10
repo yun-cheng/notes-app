@@ -1,4 +1,4 @@
-import { displayTitle } from './content';
+import { displayTitle, pinLine } from './content';
 import { isChatSpace } from './chatSettings';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
@@ -110,7 +110,8 @@ export function computeVaultActivity(
       out.set(v.id, { lastAt: 0, preview: v.chat?.description || 'No messages yet', timeLabel: '' });
       continue;
     }
-    const text = displayTitle(last);
+    // One's own pin says You, as in the chat.
+    const text = last.type === 'note' && last.service === 'pinned' && last.author?.id === accountId ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
     let preview = text;
     if (isChatSpace(v) && last.author && !(last.type === 'note' && last.service)) {
       const prefix = last.author.id === accountId ? 'You' : last.author.name;

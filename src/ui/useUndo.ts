@@ -32,7 +32,7 @@ export function useCanRevert() {
       }
       const managing = !change.before || change.fields.includes('deleted') || change.fields.includes('vaultId');
       // Turning a card's view only on or off is taken back by whoever may turn it.
-      if (change.fields.every((f) => f === 'viewOnly' || f === 'updatedAt')) return can.protect;
+      if (change.before && change.fields.every((f) => f === 'viewOnly' || f === 'updatedAt')) return can.protect;
       return managing ? can.manage : can.edit;
     },
     [latest, may],

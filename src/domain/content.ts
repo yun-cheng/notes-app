@@ -37,6 +37,8 @@ export function plainText(content: JSONNode, titleOf?: (id: string, label: strin
 
 /** The title, or for a card without one, its first line of text; a pure media entry names itself, a stack is Stack. */
 export function displayTitle(card: Card): string {
+  // A pin's line has no words of its own: it says who pinned what (`spaceEvents.ts`).
+  if (card.type === 'note' && card.service === 'pinned') return pinLine(card.author?.name || 'Someone', card.replyTo?.preview);
   const title = card.title.trim() || firstLine(card.content);
   if (title) return title;
   if (card.type === 'note' && Array.isArray(card.stack)) return 'Stack';
@@ -52,6 +54,12 @@ export function displayTitle(card: Card): string {
     return media === 'video' ? 'Video' : 'File';
   }
   return 'Untitled';
+}
+
+/** "Ann pinned “Saturday?”", the message quoted short, or "Ann pinned a message" without it. */
+export function pinLine(who: string, quote?: string): string {
+  const words = quote?.trim().replace(/\s+/g, ' ');
+  return words ? `${who} pinned “${words.length > 40 ? `${words.slice(0, 39)}…` : words}”` : `${who} pinned a message`;
 }
 
 const FIRST_LINE_MAX = 80;
@@ -735,7 +743,7 @@ export function locationMapUrl(loc: { lat: number; lng: number; label?: string }
 /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */
 export function isBlank(card: Card): boolean {
   if (card.type === 'tag') return false;
-  // A stack is something, even before it's named.
-  if (card.type === 'note' && Array.isArray(card.stack)) return false;
+  // A stack is something, even before it's named, and so is a line about the chat, which has no words of its own.
+  if (card.type === 'note' && (Array.isArray(card.stack) || card.service)) return false;
   return !card.location && card.title.trim() === '' && card.tags.length === 0 && isEmptyDoc(card.content);
 }

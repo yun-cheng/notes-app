@@ -4,6 +4,12 @@ import { doc, link, note, p, tag, text } from './testFixtures';
 import type { JSONNode } from './types';
 
 describe('content', () => {
+  it('names a pin’s line by who pinned what', () => {
+    const line = note('l', '', { service: 'pinned', author: { id: 'u1', name: 'Ann' }, replyTo: { id: 'm', preview: 'Saturday at  the lake?' } });
+    expect(displayTitle(line)).toBe('Ann pinned “Saturday at the lake?”');
+    expect(displayTitle(note('l', '', { service: 'pinned' }))).toBe('Someone pinned a message');
+    expect(isBlank(line)).toBe(false);
+  });
   const body = doc(p(text('see '), link('a', 'A'), text(' and '), link('a', 'A'), link('b', 'B')));
   it('finds each linked card once', () => expect(linkedCardIds(body)).toEqual(['a', 'b']));
   it('extracts text including link labels', () => {

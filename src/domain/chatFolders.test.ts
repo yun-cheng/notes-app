@@ -65,6 +65,11 @@ describe('chatFolders', () => {
     expect(activity.get('v-family')?.timeLabel).toBe('3m');
     expect(activity.get('v-personal')?.preview).toBe('Groceries');
 
+    // A pin's line says who pinned what, You for one's own, with no name before it.
+    const pins = (id: string) => ({ ...note('p1', 'v-family', now, '', { id, name: id === 'u1' ? 'Alex' : 'Sam' }), service: 'pinned' as const, replyTo: { id: 'n2', preview: 'Dinner at 6?' } });
+    expect(computeVaultActivity([vFamily], [pins('u1')], new Map(), new Set(), 'u1', now).get('v-family')?.preview).toBe('You pinned “Dinner at 6?”');
+    expect(computeVaultActivity([vFamily], [pins('u2')], new Map(), new Set(), 'u1', now).get('v-family')?.preview).toBe('Sam pinned “Dinner at 6?”');
+
     const sorted = sortVaultsByActivity([vPersonal, vFamily, vWork], activity);
     expect(sorted.map((v) => v.id)).toEqual(['v-work', 'v-family', 'v-personal']);
 

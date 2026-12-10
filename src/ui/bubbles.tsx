@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
 import { cardPages, checklistProgress, displayPhotoId, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
-import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
+import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
 import { loadGazetteer } from './placeNames';
 import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
@@ -14,7 +14,7 @@ import { useCanComment } from './Comments';
 import { ReactionsRow } from './Reactions';
 import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
@@ -42,6 +42,7 @@ import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
 import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
 import { UseTemplate } from './EntrySheet';
+import { eventLine, isEventLine } from '../domain/spaceEvents';
 import { senderColor } from '../domain/senderColor';
 
 /** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
@@ -155,7 +156,7 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
  * context, as one tick would otherwise redraw every bubble on screen.
  */
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
-  if (card.service && card.type === 'note') return <ServiceLine note={card} at={at} />;
+  if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
   if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
   if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
   if (isPureMedia(card)) return <MediaBubble card={card} at={at} mine={mine} grouped={grouped} />;
@@ -773,18 +774,80 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
 
 /**
  * A line about the chat rather than a message in it ("Ann added Sam", "You pinned a message"), small in the middle of
- * the stream as Telegram shows one, with its time on hover. It picks and opens its menu as any entry does.
+ * the stream as Telegram shows one, with its time on hover. It picks and has a menu as any entry does, but doesn't
+ * open, and its menu only copies, archives or removes it (`permissions`): what happened isn't edited or replied to.
  */
 function ServiceLine({ note, at }: { note: NoteCard; at: number }) {
-  const { menu, selected, handlers } = useBubble(note, note.title.trim());
+  const menu = useEntryMenu(note, {});
+  const { selected, handlers } = useSelectable(note.id, NO_OPEN, menu.onContextMenu);
+  const chat = useContext(StreamChatContext);
+  const pinned = note.service === 'pinned' && note.replyTo ? note.replyTo : null;
+  const { accountId } = useServices();
+  const target = useCardsSelect((v) => (pinned ? v.index.byId.get(pinned.id) : undefined));
+  const quote = target && target.type !== 'tag' && !target.deleted ? displayTitle(target) : pinned?.preview;
+  const words = pinned ? eventLine({ id: note.id, at, actor: { id: note.author?.id ?? null, name: note.author?.name ?? 'Someone' }, kind: 'pinned' }, accountId, quote) : displayTitle(note);
   return (
     <div className={`bubble bubble--service${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} title={new Date(at).toLocaleString()} {...handlers}>
-      {displayTitle(note)}
+      <LineBody kind={note.service} at={at}>
+        {pinned && chat ? (
+          <button
+            type="button"
+            className="bubble__service-jump"
+            title="Go to the pinned message"
+            onClick={(e) => {
+              e.stopPropagation();
+              chat.jump(pinned.id);
+            }}
+          >
+            {words}
+          </button>
+        ) : (
+          words
+        )}
+      </LineBody>
       {menu.view}
     </div>
   );
 }
 
+/** A line of what happened in a shared space ("Sam joined"), made from the space's record: no entry, so no menu. */
+function EventLine({ note, at }: { note: NoteCard; at: number }) {
+  return (
+    <div className="bubble bubble--service" role="note" title={new Date(at).toLocaleString()}>
+      <LineBody kind={note.service} at={at}>
+        {note.title}
+      </LineBody>
+    </div>
+  );
+}
+
+const LINE_ICONS: Record<ServiceKind, IconName> = {
+  pinned: 'pin',
+  created: 'comment',
+  added: 'personAdd',
+  joined: 'personAdd',
+  left: 'personRemove',
+  removed: 'personRemove',
+  renamed: 'edit',
+};
+
+/**
+ * A line's look, unlike a day's badge over it: an icon for what happened, plain words with no pill, and the time, so
+ * the two never read as one another.
+ */
+function LineBody({ kind, at, children }: { kind: NoteCard['service']; at: number; children: ReactNode }) {
+  return (
+    <>
+      <Icon name={typeof kind === 'string' ? LINE_ICONS[kind] : 'info'} size={14} />
+      <span className="bubble__service-words">{children}</span>
+      <time className="bubble__service-time" dateTime={new Date(at).toISOString()}>
+        {formatClock(at)}
+      </time>
+    </>
+  );
+}
+
+const NO_OPEN = () => undefined;
 const NO_FOLD: Fold = { long: false, folded: false, toggle: () => undefined };
 const ONE_PAGE: Pager = { pages: [], count: 1, at: 0, went: '', steps: 0, step: () => undefined };
 

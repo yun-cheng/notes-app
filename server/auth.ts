@@ -87,6 +87,16 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
     db
       .prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role, is_admin) SELECT vault_id, ?, role, is_admin FROM vault_invites WHERE email = lower(?)`)
       .bind(user.id, user.email),
+    // Recorded as their joining, for the space's chat ("Sam joined", `spaceEvents.ts`).
+    db
+      .prepare(
+        `INSERT INTO settings_changes (id, at, scope, vault_id, user_id, actor_id, field, before, after)
+         SELECT lower(hex(randomblob(16))), ?, 'space', vault_id, ?, ?, 'member',
+           json_object('who', email, 'role', 'invited, ' || CASE WHEN is_admin THEN 'admin' ELSE role END),
+           json_object('who', email, 'role', CASE WHEN is_admin THEN 'admin' ELSE role END)
+         FROM vault_invites WHERE email = lower(?)`,
+      )
+      .bind(now, user.id, user.id, user.email),
     db.prepare(`DELETE FROM vault_invites WHERE email = lower(?)`).bind(user.email),
     db
       .prepare(

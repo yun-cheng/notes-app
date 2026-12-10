@@ -110,9 +110,17 @@ interface CardCommon extends CardEnvelope {
   forwardedFrom?: string | null;
   /** When its words were last changed after it was sent, shown as "edited". Only imported messages have it so far. */
   editedAt?: number | null;
-  /** A line about the chat rather than a message in it ("Ann added Sam"), shown small in the middle as Telegram does. */
-  service?: boolean;
+  /**
+   * A line about the chat rather than a message in it ("Ann added Sam"), shown small in the middle as Telegram does.
+   * `pinned` is one written when its author pinned the entry it replies to (since 2026-12-10, `spaceEvents.ts`), its
+   * words made as it's shown, so each member reads You for themself. The other kinds are only on the lines made, never
+   * stored, from a shared space's record, saying which icon each shows.
+   */
+  service?: boolean | ServiceKind;
 }
+
+/** What a line about a chat says happened: its icon. */
+export type ServiceKind = 'pinned' | 'created' | 'added' | 'joined' | 'left' | 'removed' | 'renamed';
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */
 export interface TelegramSource {

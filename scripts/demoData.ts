@@ -412,11 +412,31 @@ async function chatRooms(family: string, work: string, health: string, samDraft:
     SAM,
     [
       message('demo-sam-neighbours-rules', neighbours.id, at(6, 9, 0), 'Bins go out Thursday night. Please keep the drive clear for the van on Fridays.', { pinnedAt: at(6, 9, 1) }),
+      message('demo-sam-neighbours-rules-pinned', neighbours.id, at(6, 9, 1), '', { service: 'pinned', replyTo: { id: 'demo-sam-neighbours-rules', authorName: author.name, preview: 'Bins go out Thursday night.' } }),
       message('demo-sam-neighbours-party', neighbours.id, at(1, 18, 30), 'Street party on the 21st! Bring a dish if you can.'),
       message('demo-sam-school-trip', school.id, at(2, 8, 15), 'The museum trip is on Wednesday. Packed lunch, and back by 3.'),
     ],
     new Map(),
   );
+
+  // Neighbours' comings and goings, as lines among its messages (`spaceEvents.ts`): written straight into the record
+  // the server keeps, as the people in them (Kim, Leo) have no account here to do it.
+  const neighbourly = [
+    { id: 'demo-event-kim', email: 'kim@demo.test', name: 'Kim Novak' },
+    { id: 'demo-event-leo', email: 'leo@demo.test', name: 'Leo Park' },
+  ];
+  const who = (email: string, role: string | null) => (role ? JSON.stringify({ who: email, role }) : null);
+  const happened = (id: string, when: number, actor: string, field: string, before: string | null, after: string | null) =>
+    `INSERT OR REPLACE INTO settings_changes (id, at, scope, vault_id, user_id, actor_id, field, before, after) VALUES (${sql(id)}, ${when}, 'space', ${sql(neighbours.id)}, ${sql(actor)}, ${sql(actor)}, ${sql(field)}, ${before === null ? 'NULL' : sql(before)}, ${after === null ? 'NULL' : sql(after)})`;
+  runSql([
+    ...neighbourly.map((u) => `INSERT OR IGNORE INTO users (id, google_sub, email, name, created_at) VALUES (${sql(u.id)}, ${sql(`sub-${u.id}`)}, ${sql(u.email)}, ${sql(u.name)}, ${Date.now()})`),
+    happened('demo-event-added', at(6, 8, 40), SAM.id, 'member', null, who(DEMO.email, 'editor')),
+    happened('demo-event-renamed', at(6, 8, 45), SAM.id, 'name', JSON.stringify('Our street'), JSON.stringify('Neighbours')),
+    happened('demo-event-joined', at(5, 19, 0), 'demo-event-leo', 'member', who('leo@demo.test', 'invited, editor'), who('leo@demo.test', 'editor')),
+    happened('demo-event-added-kim', at(4, 12, 0), SAM.id, 'member', null, who('kim@demo.test', 'editor')),
+    happened('demo-event-left', at(3, 20, 0), 'demo-event-kim', 'member', who('kim@demo.test', 'editor'), null),
+    happened('demo-event-removed', at(2, 9, 0), SAM.id, 'member', who('leo@demo.test', 'editor'), null),
+  ]);
 
   await call(DEMO, `/vaults/${family}`, { pinned_at: at(9, 9), notify: { mode: 'replies', throttleSeconds: 300 } }, 'PATCH');
   await call(DEMO, `/vaults/${work}`, { notify: { mode: 'all', mutedUntil: Date.now() + 7 * 24 * 3600_000 } }, 'PATCH');
@@ -860,6 +880,12 @@ export async function seed() {
     author: demoAuthor,
     reactions: { '🏔️': [SAM.id, DEMO.id], '🏖️': [SAM.id] },
     pinnedAt: at(1, 9, 35),
+  });
+  // Pinning in a shared space leaves a line saying who pinned what (`spaceEvents.ts`).
+  note('demo-family-trip-pinned', at(1, 9, 35), doc(p()), [], '', family.id, {
+    author: demoAuthor,
+    service: 'pinned',
+    replyTo: { id: 'demo-family-trip', authorName: demoAuthor.name, preview: 'Summer trip' },
   });
   note('demo-family-reply', ago(9), lines("Awesome, thanks! I'll start dinner at 5:45."), [], '', family.id, {
     author: demoAuthor,

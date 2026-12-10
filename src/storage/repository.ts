@@ -68,7 +68,7 @@ interface EntryExtras {
   telegram?: TelegramSource | null;
   forwardedFrom?: string | null;
   editedAt?: number | null;
-  service?: boolean;
+  service?: boolean | 'pinned';
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
@@ -84,7 +84,7 @@ const extras = ({ color, preview, template, location, author, replyTo, pinnedAt,
   ...(telegram ? { telegram } : {}),
   ...(forwardedFrom ? { forwardedFrom } : {}),
   ...(editedAt ? { editedAt } : {}),
-  ...(service ? { service: true } : {}),
+  ...(service ? { service } : {}),
 });
 
 export class CardRepository {

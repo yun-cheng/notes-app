@@ -3,7 +3,7 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
-import { isFiltered, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
+import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
@@ -35,6 +35,8 @@ import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { markVaultSeen } from '../vaultSeen';
+import { isEventLine, withEvents } from '../../domain/spaceEvents';
+import { useSpaceEvents } from '../useSpaceEvents';
 
 
 /**
@@ -167,12 +169,16 @@ function JournalStream() {
   const filterKey = JSON.stringify(filter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const listed = useMemo(() => streamItems(index, filter, today, sharedInto), [index, filterKey, today, sharedInto]);
-  const all = useMemo(() => (found ? listed.filter((i) => found.has(i.card.id)) : listed), [listed, found]);
+  // A shared space's comings and goings, as lines among its entries, as a chat shows them: only in the whole space
+  // in the order written, not narrowed or searched.
+  const eventsShown = !!vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !found;
+  const events = useSpaceEvents(eventsShown ? vault.id : null, vault?.members, vault?.name);
+  const all = useMemo(() => (found ? listed.filter((i) => found.has(i.card.id)) : events.length ? withEvents(listed, events, accountId) : listed), [listed, found, events, accountId]);
   // Shown as a board, by todo state or by a group that still has tags; otherwise the board asks which.
   const board = useBoardKind(filter, all);
   // In the list, a stack's entries are in it; the board shows each on its own.
   const items = useMemo(() => (filter.board ? all : foldStacks(all, stacksOf(index))), [all, filter.board, index]);
-  const order = useMemo(() => (board ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : items.map((i) => i.card.id)), [board, items]);
+  const order = useMemo(() => (board ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : items.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))), [board, items]);
   const selection = useSelectionState(order);
   useEntryShortcuts(selection, filter, !vaultLocked);
   const navigate = useNavigate();
@@ -592,7 +598,7 @@ export function Stream({
               return (
                 <div key={item.card.id} className={`stream__item${mine ? ' stream__item--mine' : ''}${grouped ? ' stream__item--grouped' : ''}`}>
                   <div className={`stream__entry${mine ? ' stream__entry--mine' : ''}${service ? ' stream__entry--service' : ''}`} data-entry-id={item.card.id} data-rail-at={unit.start}>
-                    {selection && <PickCircle id={item.card.id} />}
+                    {selection && !isEventLine(item.card.id) && <PickCircle id={item.card.id} />}
                     <EntryBubble card={item.card} at={item.at} mine={mine} grouped={grouped} />
                   </div>
                 </div>

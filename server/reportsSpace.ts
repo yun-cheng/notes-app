@@ -46,11 +46,15 @@ const write = (db: Database, by: string, record: CardRecord, now: number, onWrit
   pushRecords(db, by, [record], now, null, null, onWritten).then(([r]) => r.status);
 
 /** Makes the space, or makes it again if the owner deleted it, with the app in it and a tag for each kind of report. */
-async function ensureSpace(db: Database, owner: Owner, now: number): Promise<string> {
+async function ensureSpace(db: Database, owner: Owner, now: number): Promise<string | null> {
   const id = reportsSpaceId(owner.id);
-  const there = await db.prepare(`SELECT 1 AS yes FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(id, BOT.id).first();
+  const there = await db
+    .prepare(`SELECT 1 AS yes FROM vault_members m JOIN vaults v ON v.id = m.vault_id WHERE m.vault_id = ? AND m.user_id = ? AND v.owner_id = ?`)
+    .bind(id, BOT.id, owner.id)
+    .first();
   if (there) return id;
-  await createVault(db, owner.id, { id, name: 'Reports', pin: null, hidden: false, ai_access: 'off', chat: { description: ABOUT, archiveDoneDays: 30 } }, now);
+  const created = await createVault(db, owner.id, { id, name: 'Reports', pin: null, hidden: false, ai_access: 'off', chat: { description: ABOUT, archiveDoneDays: 30 } }, now);
+  if ('error' in created) return null;
   await db.batch([
     // No Google account has this ID, so nobody can sign in as it.
     db.prepare(`INSERT INTO users (id, google_sub, email, name, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).bind(BOT.id, `app:${BOT.id}`, BOT.email, BOT.name, now),
@@ -93,6 +97,7 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
   const owner = await spaceOwner(db, env);
   if (!owner) return;
   const space = await ensureSpace(db, owner, now);
+  if (!space) return;
 
   const put = async (id: string, from: Owner, at: number, payload: CardPayload, shots: Shot[]): Promise<boolean> => {
     const record = { id, vault_id: space, updated_at: at, deleted: false, seq: 0, payload: JSON.stringify(payload) };

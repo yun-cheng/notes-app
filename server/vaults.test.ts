@@ -197,5 +197,7 @@ describe('vaults', () => {
     expect((await create(bob.cookie, { id, name: 'Stolen' })).status).toBe(409);
     expect((await create(ann.cookie, { id: 'vault-spoof', name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'diary-spoof', name: 'Bad' })).status).toBe(400);
+    expect((await create(ann.cookie, { id: 'notes-spoof', name: 'Bad' })).status).toBe(400);
+    expect((await create(ann.cookie, { id: 'reports-spoof', name: 'Bad' })).status).toBe(400);
   });
 });

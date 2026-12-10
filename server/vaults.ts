@@ -155,6 +155,7 @@ export interface VaultInput {
 }
 
 const CLIENT_VAULT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const RESERVED_VAULT_PREFIXES = ['vault-', 'diary-', 'notes-', 'reports-'] as const;
 
 export async function createVault(db: Database, userId: string, input: VaultInput, now: number): Promise<Vault | { error: 'conflict' }> {
   const id = input.id ?? crypto.randomUUID();
@@ -367,7 +368,7 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
   if (!body) return null;
   const out: VaultUpdate = {};
   if (allowId && body.id !== undefined) {
-    if (typeof body.id !== 'string' || !CLIENT_VAULT_ID.test(body.id) || body.id.startsWith('vault-') || body.id.startsWith('diary-')) return null;
+    if (typeof body.id !== 'string' || !CLIENT_VAULT_ID.test(body.id) || RESERVED_VAULT_PREFIXES.some((p) => (body.id as string).startsWith(p))) return null;
     out.id = body.id;
   }
   if (body.name !== undefined) {

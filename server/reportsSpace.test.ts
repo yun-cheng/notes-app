@@ -165,4 +165,14 @@ describe('the Reports space', () => {
     await removeExpired(t.db, 1_000_000 + (SHOT_DAYS + 1) * DAY);
     expect(await entry()).not.toContain('"photo"');
   });
+
+  it('refuses to write reports into a conflicting space owned by someone else', async () => {
+    const t = await app();
+    const o = await t.owner();
+    // Simulate a pre-existing vault with the owner's reports-<id> owned by someone else.
+    await t.db.prepare(`INSERT INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Trap', 1)`).bind(o.space, t.fay.user.id).run();
+    await t.db.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(o.space, t.fay.user.id).run();
+    await t.report({ body: 'Private bug' });
+    expect((await t.pull(t.fay.cookie)).records).toEqual([]);
+  });
 });

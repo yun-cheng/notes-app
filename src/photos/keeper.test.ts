@@ -57,6 +57,23 @@ describe('AttachmentKeeper', () => {
     expect(t.keeper.getState().trash).toEqual([]);
   });
 
+  it('keeps newly replaced pairs queued while earlier deletions are in flight', async () => {
+    const t = setup([holding('k', 'a2'), holding('m', 'c')]);
+    t.rows.push(row('a2'), row('c'));
+    await t.keeper.replaced([{ id: 'a', by: 'a2' }]);
+    const origRemove = t.server.api.remove;
+    t.server.api.remove = async (id) => {
+      if (id === 'a') await t.keeper.replaced([{ id: 'c', by: 'c2' }]);
+      return origRemove(id);
+    };
+    await t.keeper.sweep(true);
+    expect(t.server.removed).toEqual(['a']);
+    t.rows.push(row('c2'));
+    t.view.cards = [holding('k', 'a2'), holding('m', 'c2')];
+    await t.keeper.sweep(true);
+    expect(t.server.removed).toEqual(['a', 'c']);
+  });
+
   it('says what a sealed one in the Trash is, from the device, and sends the server no name for it', async () => {
     const clock = { now: DAY };
     const rows = [{ ...row('s'), mime: 'application/octet-stream', size: 90, sealed: 1 }];

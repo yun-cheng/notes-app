@@ -95,7 +95,8 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     try {
       all = await this.db.cards.toArray();
     } catch (err) {
-      if (run === this.reads) this.during = null;
+      if (run !== this.reads || !this.cardListeners.size) return;
+      this.during = null;
       throw err;
     }
     if (run !== this.reads || !this.cardListeners.size) return;

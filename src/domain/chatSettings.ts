@@ -37,15 +37,9 @@ export interface VaultChatSettings {
    */
   sharePlaces?: boolean;
   /**
-   * Set on a space a Telegram chat was imported into (since 2026-12-10): the chat's Telegram ID, matched to import it
-   * again into the same space, and which of its senders the one who imported it is. It shows as a chat, even with no
-   * one else in it.
-   */
-  /** The Telegram chat it was brought in from; `saved` for Saved Messages, the chat with oneself. */
-  /**
-   * A chat from Telegram: its ID, which of its senders is this account (`me`), whether it's one's Saved Messages, and
-   * whether it's with one other person (`personal`: true for a chat with a person or a bot, false for a group;
-   * missing on one linked before 2026-12-10).
+   * Set on a space a Telegram chat was imported into (since 2026-12-10): its Telegram ID, which sender is this
+   * account (`me`), whether it's Saved Messages (`saved`), and whether it's with one other person (`personal`: true
+   * for a person or bot, false for a group; missing on chats linked before 2026-12-10). Shows as a chat even alone.
    */
   telegram?: { chat: string; me?: string; saved?: true; personal?: boolean };
 }
@@ -142,7 +136,6 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
   return Object.keys(out).length ? out : null;
 }
 
-/** Whether a space shows as a chat: shared with others, or a Telegram chat imported into it. */
 /**
  * Whether a space is one's Telegram Saved Messages, the chat with oneself: marked so, or (one linked before the mark)
  * the chat whose ID is one's own, its `me` being `user` and that ID. Everything in it is one's own, so it reads as a
@@ -153,6 +146,7 @@ export const isSavedMessages = (v: { chat?: VaultChatSettings | null }): boolean
   return !!t && (!!t.saved || t.me === `user${t.chat}`);
 };
 
+/** Whether a space shows as a chat: shared with others, or a Telegram chat imported into it. */
 export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram;
 
 /**

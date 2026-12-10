@@ -106,6 +106,15 @@ export async function listVaults(db: Database, userId: string): Promise<Vault[]>
   return results.map(toVault);
 }
 
+/** One vault as `userId` sees it, or null if they are not a member. */
+export async function getVault(db: Database, userId: string, id: string): Promise<Vault | null> {
+  const row = await db
+    .prepare(`SELECT ${COLUMNS} FROM vaults v JOIN vault_members m ON m.vault_id = v.id JOIN users o ON o.id = v.owner_id WHERE m.user_id = ? AND v.id = ?`)
+    .bind(userId, id)
+    .first<VaultRow>();
+  return row ? toVault(row) : null;
+}
+
 export async function getAiDefaultAccess(db: Database, userId: string): Promise<AiAccess> {
   const row = await db.prepare(`SELECT ai_default_access FROM users WHERE id = ?`).bind(userId).first<{ ai_default_access: AiAccess }>();
   return row?.ai_default_access ?? 'off';
@@ -163,7 +172,7 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
     const existing = await db.prepare(`SELECT owner_id FROM vaults WHERE id = ?`).bind(id).first<{ owner_id: string }>();
     if (existing) {
       if (existing.owner_id !== userId) return { error: 'conflict' };
-      const own = (await listVaults(db, userId)).find((v) => v.id === id);
+      const own = await getVault(db, userId, id);
       if (own) return own;
     }
   }
@@ -199,10 +208,10 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
       .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at) VALUES (?, ?, 'owner', ?, ?)`)
       .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null),
   ]);
-  return (await listVaults(db, userId)).find((v) => v.id === id)!;
+  return (await getVault(db, userId, id))!;
 }
 
-export type VaultUpdate = Partial<VaultInput> & { ai_access?: AiAccessSetting; members_need_pin?: boolean; notify?: VaultNotify | null; chat?: VaultChatSettings | null; pinned_at?: number | null };
+export type VaultUpdate = Partial<VaultInput>;
 
 export type UpdateResult = { vault: Vault } | { error: 'not_found' | 'default_vault' | 'private_ai' | 'needs_key' | 'encrypted_open' | 'not_owner' };
 
@@ -251,7 +260,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
     );
   }
   await db.batch(stmts);
-  return { vault: (await listVaults(db, userId)).find((v) => v.id === current.id)! };
+  return { vault: (await getVault(db, userId, current.id))! };
 }
 
 /**
@@ -259,7 +268,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
  * member's lock is their own; in an encrypted vault, so is their copy of its key, which the owner gives them.
  */
 export async function updateVault(db: Database, userId: string, id: string, update: VaultUpdate, actor: Actor = { id: userId }, at = Date.now()): Promise<UpdateResult> {
-  const current = (await listVaults(db, userId)).find((v) => v.id === id);
+  const current = await getVault(db, userId, id);
   if (!current) return { error: 'not_found' };
   const result = await changeVault(db, userId, current, update);
   // What changed, kept for the History (settings_changes), whoever made it and through whatever.
@@ -332,7 +341,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       : []),
   ];
   await db.batch([save, ...ending, ...copies, ...memberUpdates]);
-  return { vault: (await listVaults(db, userId)).find((v) => v.id === id)! };
+  return { vault: (await getVault(db, userId, id))! };
 }
 
 function isPin(value: unknown): value is VaultPin {
@@ -456,7 +465,7 @@ export async function deleteVault(
   at: number,
   { files = false }: { files?: boolean } = {},
 ): Promise<{ deleted: true; files: number } | { error: 'not_found' | 'not_owner' | 'built_in' }> {
-  const vault = (await listVaults(db, userId)).find((v) => v.id === id);
+  const vault = await getVault(db, userId, id);
   if (!vault) return { error: 'not_found' };
   if (vault.owner_id !== userId) return { error: 'not_owner' };
   if (builtInVault(userId, id)) return { error: 'built_in' };
@@ -556,7 +565,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
 
   /** After a vault is encrypted, its history's plaintext versions are removed. */
   app.post('/vaults/:id/purge-plaintext', async (c) => {
-    const vault = (await listVaults(c.env.DB, c.get('user').id)).find((v) => v.id === c.req.param('id'));
+    const vault = await getVault(c.env.DB, c.get('user').id, c.req.param('id'));
     if (!vault || vault.owner_id !== c.get('user').id || !vault.encryption) return c.json({ error: 'Space not found' }, 404);
     await c.env.DB.prepare(
       `DELETE FROM card_versions WHERE payload NOT LIKE 'e1:%' AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`,

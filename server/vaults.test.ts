@@ -134,11 +134,11 @@ describe('vaults', () => {
     expect((await patch(cookie, vault.id, { pin: null })).vault).toMatchObject({ lock: 'none', pin: null, hidden: false });
   });
   it('turns off AI access when a vault becomes private', async () => {
-    const { db, signIn, create, patch } = vaultApi();
+    const { signIn, create, patch } = vaultApi();
     const { cookie } = await signIn('ann');
     const { vault } = await create(cookie, { name: 'A' });
-    db.raw.prepare(`UPDATE vaults SET ai_access = 'write' WHERE id = ?`).run(vault.id);
-    expect((await patch(cookie, vault.id, { pin })).vault.ai_access).toBe('off');
+    expect((await patch(cookie, vault.id, { ai_access: 'write' })).vault.ai_access).toBe('write');
+    expect((await patch(cookie, vault.id, { pin })).vault).toMatchObject({ ai_access: 'off', ai_access_override: null });
   });
   it('sets AI access on open and non-encrypted private vaults, never encrypted ones', async () => {
     const { signIn, create, patch } = vaultApi();

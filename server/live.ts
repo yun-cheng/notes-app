@@ -73,14 +73,19 @@ export async function notifyVaultMembers(db: Database, vaultIds: string[], cardI
     for (const r of direct.results) targets.add(r.user_id);
     for (const r of viaVault.results) targets.add(r.user_id);
   }
-  if (!targets.size) return;
-  const ids = [...targets];
+  await wakeUsers(db, targets);
+}
+
+/** Wakes these accounts' live streams, here and in other isolates, so their devices sync now. */
+export async function wakeUsers(db: Database, userIds: Iterable<string>): Promise<void> {
+  const ids = [...new Set(userIds)];
+  if (!ids.length) return;
   await db
     .prepare(`UPDATE users SET live_mark = live_mark + 1 WHERE id IN (${ids.map(() => '?').join(',')})`)
     .bind(...ids)
     .run()
     .catch((err) => console.error('Could not mark live streams', err));
-  notifyUsers(targets);
+  notifyUsers(ids);
 }
 
 /** The account's change counter, which `notifyVaultMembers` bumps. */

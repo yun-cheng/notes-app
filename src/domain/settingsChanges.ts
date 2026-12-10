@@ -82,6 +82,8 @@ export function describeSettingsChange(c: SettingsChange): { what: string; from?
       return { what: a ? 'Let AI apps change settings' : 'Stopped AI apps changing settings' };
     case 'folders':
       return { what: 'Changed the folders' };
+    case 'space_deleted':
+      return { what: 'Deleted a space', from: typeof b === 'string' ? b : undefined };
     default:
       return { what: `Changed ${c.field}` };
   }

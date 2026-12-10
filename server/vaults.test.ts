@@ -36,6 +36,26 @@ describe('vaults', () => {
     const [result] = await push(cookie, [{ id: 'a', vault_id: vault.id, updated_at: 1, deleted: false, seq: 0, payload: 'x' }]);
     expect(result.status).toBe('ok');
   });
+  it('is deleted by its owner, for everyone in it, but never one the account comes with', async () => {
+    const { signIn, create, push, pull, call } = vaultApi();
+    const ann = await signIn('ann');
+    const ben = await signIn('ben');
+    const { vault } = await create(ann.cookie, { name: 'Bake club' });
+    await push(ann.cookie, [{ id: 'cake', vault_id: vault.id, updated_at: 1, deleted: false, seq: 0, payload: 'x' }]);
+    await call(`/api/vaults/${vault.id}/members`, { method: 'POST', body: JSON.stringify({ email: 'ben@example.com', role: 'editor' }) }, ann.cookie);
+    const del = (cookie: string, id: string) => call(`/api/vaults/${id}`, { method: 'DELETE' }, cookie);
+    expect((await del(ben.cookie, vault.id)).status).toBe(400);
+    for (const own of ann.vaults) expect((await del(ann.cookie, own.id)).status).toBe(400);
+    expect((await del(ann.cookie, vault.id)).status).toBe(200);
+    expect((await del(ann.cookie, vault.id)).status).toBe(404);
+    for (const who of [ann, ben]) {
+      const me = (await (await call('/api/me', {}, who.cookie)).json()) as { vaults: Vault[] };
+      expect(me.vaults.some((v) => v.id === vault.id)).toBe(false);
+      expect((await pull(who.cookie)).records.some((r) => r.id === 'cake')).toBe(false);
+    }
+    const history = (await (await call('/api/settings-history', {}, ann.cookie)).json()) as { changes: { field: string; before: unknown }[] };
+    expect(history.changes.find((c) => c.field === 'space_deleted')?.before).toBe('Bake club');
+  });
   it('rejects invalid input', async () => {
     const { signIn, create, patch } = vaultApi();
     const { cookie, vault } = await signIn('ann');

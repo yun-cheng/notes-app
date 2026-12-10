@@ -384,6 +384,8 @@ export async function transcribePiece(vaultId: string, wav: Uint8Array<ArrayBuff
 
 
 const vaultPath = (id: string) => `/vaults/${encodeURIComponent(id)}`;
+/** Deletes a space for everyone in it, by its owner (`deleteVault` on the server). */
+export const deleteVault = (id: string) => request<{ deleted: true }>(vaultPath(id), { method: 'DELETE' });
 
 export const fetchVaultPeople = (vaultId: string) => request<VaultPeople>(`${vaultPath(vaultId)}/members`);
 /** What happened in a space, as lines for its chat (`spaceEvents.ts`). */

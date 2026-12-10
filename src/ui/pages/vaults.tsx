@@ -1,17 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useLeave } from './folders';
 import { count as plural } from '../../domain/plural';
-import { Link, useLocation, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
-import { isDefaultVault } from '../../domain/locks';
+import { isBuiltInVault, isDefaultVault } from '../../domain/locks';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../../domain/types';
-import { useCards } from '../../state/CardsContext';
+import { useCards, useServices } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
-import type { VaultChanges } from '../../sync/http';
+import { deleteVault, type VaultChanges } from '../../sync/http';
 import { Page, Section } from '../components';
 import { NotHere } from '../NotHere';
 import { Icon } from '../Icon';
@@ -873,6 +873,55 @@ function PlaceChoiceField({ vault }: { vault: Vault }) {
   );
 }
 
+/**
+ * Deleting the space, for everyone in it, by its owner; never one the account comes with. Once it's gone from the
+ * server, every device lets it and its entries go at its next sync (this one at once).
+ */
+function DeleteSpaceSection({ vault }: { vault: Vault }) {
+  const { accountId, engine, latest } = useServices();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  if (vault.owner_id !== accountId || isBuiltInVault(vault)) return null;
+  const others = (vault.members ?? 1) - 1;
+  const telegram = vault.chat?.telegram?.chat;
+
+  const remove = async () => {
+    let entries = 0;
+    for (const card of latest().index.byId.values()) if (card.vaultId === vault.id && !card.deleted) entries++;
+    const who = others ? ` for you and the ${plural(others, 'other person', 'other people')} in it` : '';
+    const sure = confirm(
+      `Delete ${vault.name}${who}?\n\nIts ${plural(entries, 'entry', 'entries')} go from every device, and this can’t be undone.` +
+        `${telegram ? ' The chat stays in Telegram.' : ''} Its photos and files stay in your Google Drive.`,
+    );
+    if (!sure) return;
+    setBusy(true);
+    try {
+      await deleteVault(vault.id);
+    } catch (err) {
+      setBusy(false);
+      return toast(err instanceof SyncOffline ? 'Connect to the internet to delete a space.' : 'The space couldn’t be deleted. Try again in a moment.');
+    }
+    void navigate('/vaults/spaces', { replace: true });
+    toast(`${vault.name} deleted`);
+    void engine.sync();
+  };
+
+  return (
+    <Section title="Delete space">
+      <p className="prose-note">
+        {others ? `Deletes it for everyone in it, with all its entries, on every device.` : 'Deletes it with all its entries, on every device.'} This can’t be undone.
+        {telegram ? ' The chat stays in Telegram.' : ''}
+      </p>
+      <div className="button-row">
+        <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
+          Delete {vault.name}
+        </button>
+      </div>
+    </Section>
+  );
+}
+
 export function VaultPage() {
   const { id } = useParams();
   const { vaults, locked, locks } = useCards();
@@ -920,6 +969,7 @@ export function VaultPage() {
       <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
       {!vault.withheld && <JustForYouSection vault={vault} />}
+      {!vault.withheld && <DeleteSpaceSection key={`delete-${vault.id}`} vault={vault} />}
     </Page>
   );
 }

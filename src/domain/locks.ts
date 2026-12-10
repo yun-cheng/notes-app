@@ -169,5 +169,8 @@ export function unreadVaultIds(
 /** Each account's first vault. It holds new cards, so it always stays open. */
 export const isDefaultVault = (vault: Vault) => vault.id === `vault-${vault.owner_id}`;
 
+/** The spaces an account comes with (Personal, Quick notes, Diary, Reports), which the app relies on: never deleted. */
+export const isBuiltInVault = (vault: Vault) => ['vault-', 'notes-', 'diary-', 'reports-'].some((p) => vault.id === `${p}${vault.owner_id}`);
+
 /** Oldest first, which puts the default vault at the top. */
 export const sortVaults = (vaults: Vault[]) => [...vaults].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));

@@ -11,6 +11,7 @@ import { ROLE_SQL } from './access';
 import { jsonColumn, type AppEnv, type Database } from './db';
 import { PHOTOS_CHANGED } from './photoVersions';
 import { unshare } from './shares';
+import { wakeUsers } from './live';
 import { accountChange, logSettings, vaultChanges, type Actor } from './settingsLog';
 import type { ChatFolder } from '../src/domain/chatFolders';
 import type { NotifyMode } from '../src/domain/notifications';
@@ -418,6 +419,39 @@ function keepTelegram(next: VaultChatSettings | null, current: VaultChatSettings
   return { ...(next ?? {}), telegram: current.telegram };
 }
 
+/** The spaces every account has from the start, which the app relies on being there: never deleted. */
+export const builtInVault = (userId: string, id: string) =>
+  [defaultVaultId(userId), quickNotesVaultId(userId), diaryVaultId(userId), `reports-${userId}`].includes(id);
+
+/**
+ * Deletes a space for everyone in it, by its owner, all at once or not at all: its entries with their history,
+ * comments, shares and public links, the entries from elsewhere shared into it, its members and invites, reminders,
+ * and where its photos were taken. Everyone's devices let it go at their next sync, woken now. Its photos and files
+ * stay in the owner's Google Drive, as when an account is deleted. Kept in the owner's settings history by name.
+ */
+export async function deleteVault(db: Database, userId: string, id: string, at: number): Promise<{ deleted: true } | { error: 'not_found' | 'not_owner' | 'built_in' }> {
+  const vault = (await listVaults(db, userId)).find((v) => v.id === id);
+  if (!vault) return { error: 'not_found' };
+  if (vault.owner_id !== userId) return { error: 'not_owner' };
+  if (builtInVault(userId, id)) return { error: 'built_in' };
+  const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
+  await db.batch(
+    [
+      `DELETE FROM reminders WHERE vault_id = ?1`,
+      `DELETE FROM attachments WHERE vault_id = ?1`,
+      `DELETE FROM photo_places WHERE vault_id = ?1`,
+      `DELETE FROM card_shares WHERE target_type = 'vault' AND target_id = ?1`,
+      // With each card go its versions, shares, invites, public links, comments and moves.
+      `DELETE FROM cards WHERE vault_id = ?1`,
+      // With the vault go its members, invites and the rest kept for it.
+      `DELETE FROM vaults WHERE id = ?1`,
+    ].map((sql) => db.prepare(sql).bind(id)),
+  );
+  await logSettings(db, { id: userId }, at, [accountChange(userId, 'space_deleted', vault.name, null)]);
+  await wakeUsers(db, members.map((m) => m.user_id));
+  return { deleted: true };
+}
+
 /** Making a vault, changing it, and dropping its readable history once it is encrypted. */
 export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
   app.post('/vaults', async (c) => {
@@ -458,6 +492,13 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number) {
       encrypted_open: 'Remove the encryption along with the PIN',
     };
     return c.json({ error: messages[result.error] }, 400);
+  });
+
+  app.delete('/vaults/:id', async (c) => {
+    const result = await deleteVault(c.env.DB, c.get('user').id, c.req.param('id'), now());
+    if ('deleted' in result) return c.json(result);
+    if (result.error === 'not_found') return c.json({ error: 'Space not found' }, 404);
+    return c.json({ error: result.error === 'not_owner' ? 'Only the owner can delete a space' : 'This space comes with the account and can’t be deleted' }, 400);
   });
 
   /** After a vault is encrypted, its history's plaintext versions are removed. */

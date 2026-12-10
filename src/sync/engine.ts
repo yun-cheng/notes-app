@@ -159,8 +159,10 @@ export class SyncEngine {
         } else if (op.op === 'ai_default') {
           if (!this.transport.updateAiDefaultAccess) continue;
           const res = await this.transport.updateAiDefaultAccess(op.ai_access);
-          await this.repo.putVaults(res.vaults);
           await this.repo.finishVaultOp(op);
+          if (!(await this.repo.pendingVaultOps()).length) {
+            await this.repo.putVaults(res.vaults);
+          }
         } else if (op.op === 'folders') {
           if (!this.transport.saveChatFolders) continue;
           await this.transport.saveChatFolders(op.folders);

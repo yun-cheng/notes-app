@@ -603,6 +603,29 @@ describe('sharing', () => {
     await engine.sync();
     expect(engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
   });
+  it('rescues unsynced offline edits to an individually shared card when the share is revoked, and never leaks from a newly encrypted space', async () => {
+    const { ann, ben, a, b, call } = await annAndBen();
+    const sharedCard = await a.repo.createNote({ title: 'Collab', content: doc('v1') });
+    await a.engine.sync();
+    await call(ann.cookie, 'POST', `/api/cards/${sharedCard.id}/shares`, { email: 'ben@x.y', role: 'edit' });
+    const room = ((await (await call(ann.cookie, 'POST', '/api/vaults', { name: 'Secret' })).json()) as Vault).id;
+    await call(ann.cookie, 'POST', `/api/vaults/${room}/members`, { email: 'ben@x.y', role: 'editor' });
+    const roomCard = await a.repo.createNote({ title: 'Private', content: doc('before'), vaultId: room });
+    await a.engine.sync();
+    await b.engine.sync();
+
+    // Ben edits both offline; Ann revokes the card share AND encrypts `room`.
+    await b.repo.update(sharedCard.id, { content: doc('ben offline edit') });
+    await b.repo.update(roomCard.id, { content: doc('should not leak to default') });
+    await call(ann.cookie, 'DELETE', `/api/cards/${sharedCard.id}/shares/user/${ben.info.user.id}`);
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'd3JhcHBlZA==', recovery: 'cmVjb3Zlcnk=' };
+    await call(ann.cookie, 'PATCH', `/api/vaults/${room}`, { pin, encryption });
+
+    await b.engine.sync();
+    const titles = (await b.cards()).filter((c) => !c.deleted).map((c) => c.title);
+    expect(titles).toEqual(['Collab (conflict copy)']);
+  });
   it('removes a card that someone moved to a vault this account is not in', async () => {
     const { ann, a, b, call } = await annAndBen();
     const shared = ann.info.vaults[0].id;

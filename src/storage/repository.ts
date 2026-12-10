@@ -748,15 +748,18 @@ export class CardRepository {
       await this.store.replaceVaults(effectiveVaults);
       await this.store.setMeta('shared', shared);
       if (this.vault && !vaultIds.has(this.vault.id)) this.vault = null;
+      const encrypted = new Set(effectiveVaults.filter((v) => v.encryption).map((v) => v.id));
       if (gone.length) {
-        // Rescue unsynced local work from spaces this account previously had access to (never from encrypted spaces,
-        // whose words must not be stored readable in the default space).
+        // Rescue unsynced local work from spaces or shared cards this account previously had access to (never from
+        // encrypted spaces, including one encrypted since the last sync, whose words must stay out of the default space).
         const knownById = new Map(known.map((v) => [v.id, v]));
+        const knownSharedIds = new Set((knownShared ?? []).map((s) => s.card_id));
         const goneSet = new Set(gone);
         const dirtyLost = (await this.store.listDirty()).filter((r) => {
-          if (!goneSet.has(r.id) || r.payload.startsWith('e1:')) return false;
+          if (!goneSet.has(r.id) || r.payload.startsWith('e1:') || encrypted.has(r.vault_id) || this.codec.isEncrypted?.(r.vault_id)) return false;
+          if (knownSharedIds.has(r.id)) return true;
           const prev = knownById.get(r.vault_id);
-          return !!prev && !prev.withheld && !prev.encryption && !this.codec.isEncrypted?.(r.vault_id);
+          return !!prev && !prev.withheld && !prev.encryption;
         });
         for (const lostRecord of dirtyLost) {
           const card = await this.decode(lostRecord);
@@ -767,7 +770,6 @@ export class CardRepository {
       }
       // The log goes with the cards it's about, and keeps nothing readable from a vault that has since been encrypted.
       const lost = new Set(gone);
-      const encrypted = new Set(effectiveVaults.filter((v) => v.encryption).map((v) => v.id));
       await this.forget((entry) => lost.has(entry.cardId) || (encrypted.has(entry.after.vault_id) && !isEncryptedPayload(entry.after.payload)));
       return after.some((key) => !before.has(key));
     });

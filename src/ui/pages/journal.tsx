@@ -11,6 +11,7 @@ import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { TelegramEarlier } from '../TelegramEarlier';
+import { useHoldPlace } from '../useHoldPlace';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
@@ -511,7 +512,8 @@ export function Stream({
   const selection = useSelection();
   const root = useRef<HTMLDivElement>(null);
   const box = useBoxSelect(root, selection);
-  const { shown, first, before, after, reveal } = useShownItems(items, chat, reach, 'entries', back?.at);
+  const { shown, first, before, after, reveal } = useShownItems(items, chat, reach, 'entries', back?.at, chat);
+  useHoldPlace(root, chat, !after);
   const jumpedRef = useRef<number>(0);
   useLayoutEffect(() => {
     if (!jumpTo || jumpTo.n === jumpedRef.current) return;

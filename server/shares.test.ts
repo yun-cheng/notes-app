@@ -184,5 +184,21 @@ describe('public links', () => {
     await t.push(ann.cookie, [rec(ann.vault, 'm1', { seq: seqOf(created), updated_at: 200, payload: note('Moved', { content: movedContent }) })]);
     const annShares = (await (await t.call('/api/cards/m1/links', { method: 'POST', body: '{}' }, ann.cookie)).json()) as CardShares;
     expect((await t.call(`/api/public/${annShares.links[0].token}/photos/ann-moved-1`)).status).toBe(200);
+
+    // A removed member cannot inject another attachment from `other` into a moved card to exfiltrate it via public link.
+    await addAttachment('ann-other-secret', ann.user.id, other, 'drive-ann-other-secret');
+    await t.call(`/api/vaults/${ann.vault}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+    const [m1After] = await t.push(ben.cookie, [
+      rec(ann.vault, 'm1', {
+        seq: seqOf(created) + 1,
+        updated_at: 300,
+        payload: note('Moved', { content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'ann-moved-1' } }, { type: 'photo', attrs: { id: 'ann-other-secret' } }] } }),
+      }),
+    ]);
+    expect(m1After.status).toBe('ok');
+    expect((await t.call(`/api/public/${annShares.links[0].token}/photos/ann-other-secret`)).status).toBe(404);
+    const benNewLink = (await (await t.call('/api/cards/m1/links', { method: 'POST', body: '{}' }, ben.cookie)).json()) as CardShares;
+    const benLinkToken = benNewLink.links.find((l) => l.token !== annShares.links[0].token)!.token;
+    expect((await t.call(`/api/public/${benLinkToken}/photos/ann-other-secret`)).status).toBe(404);
   });
 });

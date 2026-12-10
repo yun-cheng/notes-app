@@ -176,8 +176,8 @@ async function accessToken(db: Database, config: DriveConfig, userId: string, no
   }
   if (!res.ok || !body.access_token) throw new DriveFailed('Refreshing the Drive token failed');
   await db
-    .prepare(`UPDATE drive_accounts SET access_token = ?, access_expires_at = ? WHERE user_id = ?`)
-    .bind(body.access_token, now + (body.expires_in ?? 3600) * 1000, userId)
+    .prepare(`UPDATE drive_accounts SET access_token = ?, access_expires_at = ? WHERE user_id = ? AND refresh_token = ?`)
+    .bind(body.access_token, now + (body.expires_in ?? 3600) * 1000, userId, account.refresh_token)
     .run();
   return { token: body.access_token, account };
 }
@@ -193,8 +193,8 @@ async function folder(db: Database, config: DriveConfig, userId: string, token: 
   if (!res.ok || !body.id) throw new DriveFailed('Creating the photos folder failed');
   // Two first uploads at once both make a folder. The first one saved is kept, and the other removed.
   const kept = await db
-    .prepare(`UPDATE drive_accounts SET folder_id = coalesce(folder_id, ?) WHERE user_id = ? RETURNING folder_id`)
-    .bind(body.id, userId)
+    .prepare(`UPDATE drive_accounts SET folder_id = coalesce(folder_id, ?) WHERE user_id = ? AND refresh_token = ? RETURNING folder_id`)
+    .bind(body.id, userId, account.refresh_token)
     .first<{ folder_id: string }>();
   if (!kept) throw new DriveNotConnected('Drive was disconnected');
   if (kept.folder_id !== body.id) {

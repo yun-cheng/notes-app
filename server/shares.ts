@@ -75,17 +75,17 @@ interface PublicCard {
 }
 
 /** The card behind a live public link, as plain data for the read-only page. */
-async function publicCard(db: Database, token: string, now: number): Promise<{ card_id: string; payload: CardPayload; updated_at: number; vault_id: string } | null> {
+async function publicCard(db: Database, token: string, now: number): Promise<{ card_id: string; created_by: string; payload: CardPayload; updated_at: number; vault_id: string } | null> {
   const row = await db
     .prepare(
-      `SELECT l.card_id, c.payload, c.updated_at, c.vault_id FROM public_links l JOIN cards c ON c.id = l.card_id
+      `SELECT l.card_id, l.created_by, c.payload, c.updated_at, c.vault_id FROM public_links l JOIN cards c ON c.id = l.card_id
        WHERE l.token = ? AND (l.expires_at IS NULL OR l.expires_at > ?) AND c.deleted = 0`,
     )
     .bind(token, now)
-    .first<{ card_id: string; payload: string; updated_at: number; vault_id: string }>();
+    .first<{ card_id: string; created_by: string; payload: string; updated_at: number; vault_id: string }>();
   // An encrypted card has nothing the server can show: a link made before its vault was encrypted is as good as off.
   if (!row || row.payload.startsWith('e1:')) return null;
-  return { card_id: row.card_id, payload: parsePayload(row.payload), updated_at: row.updated_at, vault_id: row.vault_id };
+  return { card_id: row.card_id, created_by: row.created_by, payload: parsePayload(row.payload), updated_at: row.updated_at, vault_id: row.vault_id };
 }
 
 /** Public links: no session, read only. The page itself is the app at /s/:token. */
@@ -127,12 +127,27 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
       // and a camera original (which still holds EXIF location) never goes out over a public link.
       const ids = kind === 'photos' ? [...docs.flatMap(shownPhotoIds), ...docs.flatMap(fileAttachments).flatMap((f) => (f.poster ? [f.poster] : []))] : docs.flatMap(fileAttachments).map((f) => f.id);
       if (!card || !ids.includes(id) || isOriginal(id)) return c.json({ error: 'Not found' }, 404);
-      // Only an unsealed attachment belonging to the card's vault (or a vault it previously lived in before moving).
+      // Only an unsealed attachment belonging to the card's vault, or to a vault it moved from that both the link creator
+      // and the version author introducing the attachment still have access to.
       const row = await c.env.DB.prepare(
         `SELECT id, owner_id, drive_file_id, mime, size, place_bytes FROM attachments
-         WHERE id = ? AND sealed = 0 AND (vault_id = ? OR vault_id IN (SELECT vault_id FROM card_moves WHERE card_id = ?))`,
+         WHERE id = ? AND sealed = 0 AND (
+           vault_id = ?
+           OR (
+             vault_id IN (SELECT vault_id FROM card_moves WHERE card_id = ?)
+             AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+             AND (
+               NOT EXISTS (SELECT 1 FROM card_versions WHERE card_id = ?)
+               OR EXISTS (
+                 SELECT 1 FROM card_versions v
+                 WHERE v.card_id = ? AND instr(v.payload, ?) > 0
+                   AND (v.author_id IS NULL OR EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = attachments.vault_id AND m.user_id = v.author_id))
+               )
+             )
+           )
+         )`,
       )
-        .bind(id, card.vault_id, card.card_id)
+        .bind(id, card.vault_id, card.card_id, card.created_by, card.card_id, card.card_id, id)
         .first<{ id: string; owner_id: string; drive_file_id: string; mime: string; size: number; place_bytes: string | null }>();
       const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret } = c.env;
       if (!row || !clientId || !clientSecret) return c.json({ error: 'Not found' }, 404);

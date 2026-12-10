@@ -34,7 +34,7 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
   const owned = `(SELECT id FROM vaults WHERE owner_id = ?1)`;
   const [token, peers] = await Promise.all([
     db.prepare(`SELECT refresh_token FROM drive_accounts WHERE user_id = ?`).bind(userId).first<{ refresh_token: string }>(),
-    db.prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id IN ${owned} AND user_id != ?1`).bind(userId).all<{ user_id: string }>(),
+    db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id IN ${owned} AND user_id != ?1`).bind(userId).all<{ user_id: string }>(),
   ]);
   await db.batch(
     [

@@ -469,7 +469,7 @@ export async function deleteVault(
   if (!vault) return { error: 'not_found' };
   if (vault.owner_id !== userId) return { error: 'not_owner' };
   if (builtInVault(userId, id)) return { error: 'built_in' };
-  const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
+  const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
   await db.batch(
     [
       // Photos and files of entries moved out of it go along, with where they were taken and what was read in them.
@@ -478,7 +478,11 @@ export async function deleteVault(
       `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
       PHOTOS_CHANGED('vision', `SELECT a.vault_id FROM photo_vision v JOIN attachments a ON a.id = v.photo_id WHERE v.vault_id = ?1 AND a.vault_id <> ?1`),
-      `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id)
+      `DELETE FROM photo_vision WHERE vault_id = ?1 AND photo_id IN (
+        SELECT a.id FROM attachments a JOIN vaults v ON v.id = a.vault_id
+        WHERE a.vault_id <> ?1 AND (v.encryption IS NOT NULL OR v.lock = 'pin')
+      )`,
+      `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id), updated_at = ?2
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
       ...(files
         ? [
@@ -495,7 +499,7 @@ export async function deleteVault(
       `DELETE FROM cards WHERE vault_id = ?1`,
       // With the vault go its members, invites and the rest kept for it.
       `DELETE FROM vaults WHERE id = ?1`,
-    ].map((sql) => (sql.includes('?3') ? db.prepare(sql).bind(id, at, userId) : db.prepare(sql).bind(id))),
+    ].map((sql) => (sql.includes('?3') ? db.prepare(sql).bind(id, at, userId) : sql.includes('?2') ? db.prepare(sql).bind(id, at) : db.prepare(sql).bind(id))),
   );
   await logSettings(db, { id: userId }, at, [accountChange(userId, 'space_deleted', vault.name, null)]);
   await wakeUsers(db, members.map((m) => m.user_id));

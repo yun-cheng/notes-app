@@ -128,6 +128,10 @@ async function fetchPublic(url: string, fetcher: WebFetch, accept: string, type:
       current = new URL(next, current).href;
       continue;
     }
+    if (res.status >= 500 || res.status === 429) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`HTTP ${res.status}`);
+    }
     if (!res.ok || !type.test(res.headers.get('content-type') ?? '')) {
       await res.body?.cancel().catch(() => undefined);
       return null;

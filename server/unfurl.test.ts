@@ -107,6 +107,7 @@ describe('the preview route', () => {
       const webFetch = async () => {
         attempt++;
         if (attempt === 1) throw new TypeError('temporary timeout');
+        if (attempt === 2) return new Response('busy', { status: 503 });
         return page('<title>Recovered</title>');
       };
       const { call, signIn } = setup({ webFetch });
@@ -115,7 +116,10 @@ describe('the preview route', () => {
       expect(await first.json()).toEqual({ url: 'https://flaky.example/' });
       expect(store.size).toBe(0);
       const second = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
-      expect(await second.json()).toMatchObject({ url: 'https://flaky.example/', title: 'Recovered' });
+      expect(await second.json()).toEqual({ url: 'https://flaky.example/' });
+      expect(store.size).toBe(0);
+      const third = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
+      expect(await third.json()).toMatchObject({ url: 'https://flaky.example/', title: 'Recovered' });
       expect(store.size).toBe(1);
     } finally {
       (globalThis as { caches?: unknown }).caches = prevCaches;

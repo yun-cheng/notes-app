@@ -158,4 +158,35 @@ describe('drafts', () => {
     d.set('comment', 'c', 'ok');
     expect(d.get('comment', 'c')).toBe('ok');
   });
+
+  it('cancels pending sends on dispose so a switched-away account never writes to another', async () => {
+    const s = server();
+    const d = new Drafts('me', s.api, memory());
+    const stop = d.start();
+    d.set('comment', 'card-1', 'Draft from A');
+    stop();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(s.sent).toEqual([]);
+  });
+
+  it('keeps a same-millisecond edit dirty when it lands while a send is in flight', async () => {
+    const sent: DraftChange[][] = [];
+    let release!: () => void;
+    const api = {
+      send: async (changes: DraftChange[]) => {
+        sent.push(changes);
+        if (sent.length === 1) await new Promise<void>((r) => (release = r));
+      },
+      fetch: async () => ({ drafts: [], at: 0 }),
+    };
+    const d = new Drafts('me', api, memory(), () => 12345);
+    d.set('comment', 'c1', 'first');
+    const first = d.send();
+    // Edit in the exact same millisecond while the first send is in flight.
+    d.set('comment', 'c1', 'second');
+    release();
+    await first;
+    await d.send();
+    expect(sent).toEqual([[{ kind: 'comment', key: 'c1', value: 'first' }], [{ kind: 'comment', key: 'c1', value: 'second' }]]);
+  });
 });

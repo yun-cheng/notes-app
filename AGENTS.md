@@ -80,6 +80,11 @@ Claude Code through `CLAUDE.local.md`).
 
 - Never handle credentials or secrets: don't create, enter or paste API tokens, passwords or keys, even if asked. The
   demo's PIN, 1234, is a test value.
+- When the owner has to put in a key or other secret value, never have it pasted into the chat or anywhere an agent
+  reads. Write a small script that asks for it without showing it as it's typed (`stty -echo`), checks its shape, and
+  writes it where it goes (as `scripts/telegram-keys.sh` writes `.env.local`); run it in the owner's own terminal (the
+  Terminal panel, where there's one) for them to type into; then check only that it's there and of the right shape,
+  never printing or reading the value itself.
 - Don't sign in on Google's real sign-in page; use the demo sign-in (`/demo`, or Use the demo account in a native dev
   build).
 - Back up the local D1 before `npm run demo`: copy `.wrangler/state/v3/d1/miniflare-D1DatabaseObject/` somewhere

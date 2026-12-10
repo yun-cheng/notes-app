@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TelegramMessage } from '../domain/telegramImport';
 import type { Card, JSONNode } from '../domain/types';
 import type { PhotoService } from '../photos/service';
+import { comingMedia } from '../domain/mediaEntry';
 import type { CardRepository } from '../storage/repository';
 import { fillFile, saveMessage, standIn, type Saving } from './saveMessages';
 
@@ -43,6 +44,30 @@ describe('words first, files after', () => {
     expect(cards.get(id)).toMatchObject({ media: 'photo', batch: 'batch-1', content: { content: [{ type: 'image' }, words('Lunch')] } });
     // Once in, never twice.
     expect(await fillFile(saving, photo, noBatch)).toBe(false);
+  });
+
+  it('stands in at the photo’s shape, with Telegram’s tiny picture of it, until it comes', async () => {
+    const thumb = 'data:image/jpeg;base64,/9j/';
+    const sized = { ...photo, media: { ...photo.media!, width: 1280, height: 960, thumb } };
+    const { cards, saving } = setUp();
+    await saveMessage(saving, sized, noBatch);
+    const [id] = cards.keys();
+    expect(cards.get(id)).toMatchObject({ telegram: { chat: '42', id: 7, coming: { kind: 'photo', width: 1280, height: 960, thumb } } });
+    expect(comingMedia(cards.get(id)!)).toEqual({ coming: { kind: 'photo', width: 1280, height: 960, thumb }, caption: 'Lunch' });
+
+    await fillFile(saving, sized, noBatch);
+    expect(cards.get(id)!.telegram).toEqual({ chat: '42', id: 7 });
+    expect(comingMedia(cards.get(id)!)).toBeNull();
+  });
+
+  it('says a photo that can’t be had is in Telegram, rather than standing in as coming', async () => {
+    const gone = { ...photo, id: 8, media: { ...photo.media!, path: 'tg/8/photo.jpg', width: 10, height: 10 } };
+    const { cards, saving } = setUp();
+    await saveMessage(saving, gone, noBatch);
+    const [id] = cards.keys();
+    expect(await fillFile(saving, gone, noBatch)).toBe(false);
+    expect(cards.get(id)).toMatchObject({ telegram: { chat: '42', id: 8 }, content: { content: [words('Lunch'), words('📎 Photo (in Telegram)')] } });
+    expect(cards.get(id)!.telegram).not.toHaveProperty('coming');
   });
 
   it('stands a sticker in as its emoji, and leaves an entry deleted since alone', async () => {

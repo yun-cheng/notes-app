@@ -51,6 +51,11 @@ export interface TelegramMedia {
   animation?: string;
   /** What a sticker is in words, its emoji: what it comes in as if it can't be shown. */
   emoji?: string;
+  /** A photo's or video's size in pixels, when known. */
+  width?: number;
+  height?: number;
+  /** Telegram's own tiny blurred picture of it, as a `data:` JPEG: from a linked chat only, to stand in until it comes. */
+  thumb?: string;
 }
 
 /** One message, ready to be saved as an entry. */
@@ -178,10 +183,18 @@ function stickerOf(m: Raw, file: string, name: string): TelegramMedia | null {
   return null;
 }
 
+/** A photo's or video's size, as the export gives it, and the tiny picture a linked chat gives (`thumb_data`). */
+function shapeOf(m: Raw): Pick<TelegramMedia, 'width' | 'height' | 'thumb'> {
+  const width = num(m.width);
+  const height = num(m.height);
+  const thumb = str(m.thumb_data);
+  return { ...(width && height ? { width, height } : {}), ...(thumb?.startsWith('data:image/jpeg;base64,') ? { thumb } : {}) };
+}
+
 /** Its photo or file, and what kind of entry it makes. A sticker that can't be drawn is left to its emoji. */
 function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
   const photo = str(m.photo);
-  if (photo) return left(photo) ? { missing: 'Photo' } : { media: { kind: 'photo', path: photo, name: baseName(photo), mime: mimeOf(photo) } };
+  if (photo) return left(photo) ? { missing: 'Photo' } : { media: { kind: 'photo', path: photo, name: baseName(photo), mime: mimeOf(photo), ...shapeOf(m) } };
   const file = str(m.file);
   if (!file) return {};
   const name = str(m.file_name) ?? baseName(file);
@@ -210,7 +223,7 @@ function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
   })();
   if (!kind) return {};
   const look: MediaLook | undefined = m.media_type === 'video_message' ? 'round' : m.media_type === 'animation' ? 'gif' : m.media_type === 'sticker' ? 'sticker' : undefined;
-  return { media: { kind, path: file, name, mime, ...(duration ? { duration } : {}), ...(look ? { look } : {}) } };
+  return { media: { kind, path: file, name, mime, ...(duration ? { duration } : {}), ...(look ? { look } : {}), ...(kind === 'video' ? shapeOf(m) : {}) } };
 }
 
 type Mark = NonNullable<JSONNode['marks']>[number];

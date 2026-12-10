@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
 import { cardPages, checklistProgress, displayPhotoId, isStickerAnimation, liveMotion, formatLocation, linkedCardIds, CODE_CLOSE, CODE_OPEN, displayTitle, HIDE_CLOSE, HIDE_OPEN, leadLine, previewParts, splitLinks, translationPage, pagesHaveTranslation, withNewPage, withoutLeadLine, type PreviewPart } from '../domain/content';
 import { formatClock } from '../domain/dates';
-import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TodoCard } from '../domain/types';
+import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TelegramComing, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
 import { loadGazetteer } from './placeNames';
 import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
@@ -18,7 +18,7 @@ import { Icon, type IconName } from './Icon';
 import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
-import { isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
+import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import type { StreamItem } from '../domain/stream';
 import { withTranscript } from '../domain/voice';
 import { usePhotoUrl } from './editor/photo';
@@ -160,6 +160,8 @@ function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: 
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
   if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
   if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
+  const coming = card.telegram?.coming ? comingMedia(card) : null;
+  if (coming) return <ComingBubble card={card} at={at} mine={mine} grouped={grouped} {...coming} />;
   if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
   if (isPureMedia(card)) return <MediaBubble card={card} at={at} mine={mine} grouped={grouped} />;
   return <NoteBubble note={card} at={at} mine={mine} grouped={grouped} />;
@@ -864,6 +866,62 @@ function LineBody({ kind, at, children }: { kind: NoteCard['service']; at: numbe
 const NO_OPEN = () => undefined;
 const NO_FOLD: Fold = { long: false, folded: false, toggle: () => undefined };
 const ONE_PAGE: Pager = { pages: [], count: 1, at: 0, went: '', steps: 0, step: () => undefined };
+
+/**
+ * A photo or video from Telegram still to come (since 2026-12-10): drawn as it will be, at its own shape, with
+ * Telegram's tiny blurred picture of it and a spinner, so nothing moves when it comes; its caption and time as they
+ * will be. Opens its entry, as there's nothing yet to view.
+ */
+function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: NoteCard; at: number; mine?: boolean; grouped?: boolean; coming: TelegramComing; caption: string }) {
+  const trashed = useInTrash();
+  const selection = useSelection();
+  const openSheet = useOpen(card);
+  const chat = useContext(StreamChatContext);
+  const menu = useEntryMenu(card, { open: openSheet, reply: chat ? () => chat.reply(card) : undefined });
+  const selected = selection?.has(card.id) ?? false;
+  const video = coming.kind === 'video';
+  const ratio = coming.width && coming.height ? coming.width / coming.height : video ? 16 / 9 : 1;
+  // As a photo shows (`MediaPhoto`), its shape kept within limits; a video's still at its own.
+  const shape = { aspectRatio: String(video ? ratio : Math.max(0.55, Math.min(2.2, ratio))) };
+  const what = video ? 'Video' : 'Photo';
+  return (
+    <div
+      className={`bubble bubble--media bubble--media-visual${coming.look ? ` bubble--${coming.look}` : ''}${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+      role="article"
+      tabIndex={0}
+      aria-current={selected || undefined}
+      onContextMenu={menu.onContextMenu}
+    >
+      <div className="media-bubble__top">
+        <BubbleTop card={card} mine={mine} grouped={grouped} />
+      </div>
+      <button
+        type="button"
+        className={`media-bubble__frame media-bubble__frame--coming${video ? ' media-bubble__frame--video' : ''}`}
+        aria-label={`${what} coming from Telegram${caption ? `: ${caption}` : ''}`}
+        aria-busy="true"
+        onClick={(e) => {
+          if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) selection?.toggle(card.id, e.shiftKey);
+          else openSheet();
+        }}
+      >
+        <span className="media-bubble__coming" style={shape}>
+          {coming.thumb && <img className="media-bubble__blur" src={coming.thumb} alt="" draggable={false} />}
+          <span className="media-bubble__spinner" />
+        </span>
+      </button>
+      <div className="media-bubble__foot">
+        {caption && (
+          <p className="media-bubble__caption">
+            <LinkedText text={caption} />
+          </p>
+        )}
+        <BubbleMeta card={card} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
+      </div>
+      {menu.view}
+    </div>
+  );
+}
 
 function MediaPhoto({ id, ratio }: { id: string; ratio?: number }) {
   const { url } = usePhotoUrl(id, 1200);

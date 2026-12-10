@@ -126,6 +126,20 @@ export type ServiceKind = 'pinned' | 'created' | 'added' | 'joined' | 'left' | '
 export interface TelegramSource {
   chat: string;
   id: number;
+  /**
+   * Its photo or video, still to come from Telegram (a linked chat brings words first): what it is, its size in
+   * pixels and Telegram's own tiny blurred picture of it (a `data:` JPEG of about 1 KB), to stand in at its shape
+   * until it comes. Gone once it's here.
+   */
+  coming?: TelegramComing;
+}
+
+export interface TelegramComing {
+  kind: 'photo' | 'video';
+  look?: 'round' | 'gif';
+  width?: number;
+  height?: number;
+  thumb?: string;
 }
 
 /** The kind of a pure media entry (one photo, video, voice message or file, with optional caption). */

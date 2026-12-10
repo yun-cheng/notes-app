@@ -1,4 +1,5 @@
-import type { Dialog, FileDownloadLocation, Message, MessageAction, MessageEntity, Peer } from '@mtcute/web';
+import { strippedPhotoToJpg } from '@mtcute/core/utils.js';
+import type { Dialog, FileDownloadLocation, Message, MessageAction, MessageEntity, Peer, Photo, Video } from '@mtcute/web';
 import type { TelegramChat } from '../domain/telegramImport';
 
 /**
@@ -222,6 +223,22 @@ function exportAction(m: Message, a: MessageAction, actor: string): Raw | null {
 const extOf = (mime: string, fallback: string) =>
   ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'application/x-tgsticker': 'tgs' })[mime] ?? fallback;
 
+/**
+ * Telegram's own tiny blurred picture of a photo or video, sent with the message (a "stripped" thumbnail, a few
+ * hundred bytes), as a `data:` JPEG to stand in at its shape until it comes. None if it has none.
+ */
+function thumbOf(media: Photo | Video): string | undefined {
+  try {
+    const raw = media.getThumbnail('i')?.raw;
+    if (!raw || raw._ !== 'photoStrippedSize') return undefined;
+    let bin = '';
+    for (const b of strippedPhotoToJpg(raw.bytes)) bin += String.fromCharCode(b);
+    return `data:image/jpeg;base64,${btoa(bin)}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Its photo, file, place, poll or the like, as the export's fields, and the file to fetch for it. */
 function exportMedia(m: Message): { fields: Raw; file?: LiveFile } {
   const media = m.media;
@@ -232,7 +249,7 @@ function exportMedia(m: Message): { fields: Raw; file?: LiveFile } {
   switch (media.type) {
     case 'photo': {
       const path = `${at}/photo.jpg`;
-      return { fields: { photo: path, width: media.width, height: media.height }, file: { path, location: media } };
+      return { fields: { photo: path, width: media.width, height: media.height, thumb_data: thumbOf(media) }, file: { path, location: media } };
     }
     case 'video':
     case 'voice':
@@ -245,6 +262,7 @@ function exportMedia(m: Message): { fields: Raw; file?: LiveFile } {
       if (media.type === 'video') {
         fields.media_type = media.isRound ? 'video_message' : media.isAnimation || media.isLegacyGif ? 'animation' : 'video_file';
         fields.duration_seconds = Math.round(media.duration);
+        Object.assign(fields, { width: media.width, height: media.height, thumb_data: thumbOf(media) });
       } else if (media.type === 'voice') {
         fields.media_type = 'voice_message';
         fields.duration_seconds = Math.round(media.duration);

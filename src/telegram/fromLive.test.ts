@@ -97,6 +97,18 @@ describe('exportMessage', () => {
     expect(read(sticker.raw).media).toMatchObject({ look: 'sticker', animation: 'tg/5/sticker.tgs', emoji: '🐱' });
   });
 
+  it('keeps a photo’s and a video’s shape, and Telegram’s tiny picture of one, to stand in until it comes', () => {
+    const stripped = { _: 'photoStrippedSize', type: 'i', bytes: new Uint8Array([1, 30, 40, 0xab, 0xcd]) };
+    const photo = { type: 'photo', width: 1280, height: 960, getThumbnail: (t: string) => (t === 'i' ? { raw: stripped } : null) };
+    const media = read(exportMessage(message({ media: photo })).raw).media!;
+    expect(media).toMatchObject({ width: 1280, height: 960 });
+    const jpeg = atob(media.thumb!.replace('data:image/jpeg;base64,', ''));
+    expect([jpeg.charCodeAt(0), jpeg.charCodeAt(1)]).toEqual([0xff, 0xd8]);
+    const video = { type: 'video', fileName: null, raw: { size: 1000 }, mimeType: 'video/mp4', duration: 4, isRound: false, isAnimation: false, isLegacyGif: false, width: 720, height: 1280, getThumbnail: () => null };
+    expect(read(exportMessage(message({ media: video })).raw).media).toMatchObject({ kind: 'video', width: 720, height: 1280 });
+    expect(read(exportMessage(message({ media: video })).raw).media).not.toHaveProperty('thumb');
+  });
+
   it('leaves a file too big to bring named, not fetched', () => {
     const big = exportMessage(message({ media: { type: 'document', fileName: 'film.mkv', mimeType: 'video/x-matroska', raw: { size: MOST_LIVE_FILE_BYTES + 1 } } }));
     expect(big.file).toBeUndefined();

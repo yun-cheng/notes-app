@@ -19,6 +19,7 @@
     "demo": "node scripts/demo.mjs"
   },
   "dependencies": {
+    "@mtcute/core": "0.32.9",
     "@mtcute/web": "0.32.9",
     "@tiptap/extensions": "^3.33.0",
     "@tiptap/pm": "^3.33.0",

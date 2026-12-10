@@ -2,8 +2,9 @@ import { withTelegramFolder, type ChatFolder } from '../domain/chatFolders';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
 import { telegramCardId, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
-import type { CardReply, JSONNode, MediaKind, Vault } from '../domain/types';
+import type { CardReply, JSONNode, MediaKind, TelegramComing, Vault } from '../domain/types';
 import { voiceName } from '../domain/voice';
+import { COMING_NOTE } from '../domain/mediaEntry';
 import { probeAudio } from '../photos/audio';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
@@ -57,8 +58,6 @@ export interface Saving {
   sentCard?: (messageId: number) => string | undefined;
 }
 
-/** What a message's photo or file still to come is called where it will be. */
-const COMING = 'in Telegram';
 
 /**
  * What an entry shows in place of its photo or file until it's brought in: a sticker its emoji, as Telegram shows one
@@ -67,7 +66,21 @@ const COMING = 'in Telegram';
 export function standIn(m: TelegramMessage): string | undefined {
   if (!m.media) return undefined;
   if (m.media.emoji) return m.media.emoji;
-  return `📎 ${previewOf({ ...m, content: [] })} (${COMING})`;
+  return `📎 ${previewOf({ ...m, content: [] })} (${COMING_NOTE})`;
+}
+
+/**
+ * What a photo or video still to come stands in as (`TelegramSource.coming`): its shape and Telegram's tiny picture
+ * of it, so it takes its place at its size until it comes. Not a sticker, which stands in as its emoji.
+ */
+export function comingOf(media: TelegramMedia | undefined): TelegramComing | undefined {
+  if (!media || (media.kind !== 'photo' && media.kind !== 'video') || media.look === 'sticker') return undefined;
+  return {
+    kind: media.kind,
+    ...(media.look ? { look: media.look } : {}),
+    ...(media.width && media.height ? { width: media.width, height: media.height } : {}),
+    ...(media.thumb ? { thumb: media.thumb } : {}),
+  };
 }
 
 const textOf = (node: JSONNode): string => (node.content ?? []).map((t) => t.text ?? '').join('');
@@ -126,6 +139,7 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
   const fallback = !saved && m.media?.emoji ? m.media.emoji : undefined;
   const missing = later ? undefined : (m.missing ?? (m.media && !saved && !fallback ? m.media.name : undefined));
   const coming = later && !fallback ? standIn(m) : undefined;
+  const shape = coming ? comingOf(m.media) : undefined;
   const content: JSONNode[] = [
     ...(saved ? [saved.node] : []),
     ...(fallback ? [{ type: 'paragraph', content: [{ type: 'text', text: fallback }] }] : []),
@@ -148,7 +162,7 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
     vaultId: s.vaultId,
     createdAt: m.at,
     author: m.author,
-    telegram: { chat: s.chatId, id: m.id },
+    telegram: { chat: s.chatId, id: m.id, ...(shape ? { coming: shape } : {}) },
     ...(saved ? { media: saved.media } : {}),
     ...(batch ? { batch } : {}),
     ...(replyTo ? { replyTo } : {}),
@@ -169,15 +183,20 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
 export async function fillFile(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<boolean> {
   const id = await telegramCardId(s.vaultId, s.chatId, m.id);
   if (!m.media || !(await s.repo.isKept(id))) return false;
-  const saved = await saveMedia(s, m);
-  if (!saved) return false;
+  const saved = await saveMedia(s, m).catch(() => null);
+  const source = { chat: s.chatId, id: m.id };
+  if (!saved) {
+    // Not to be had: it says it's in Telegram, rather than standing in as if it were coming.
+    await s.repo.rewrite(id, (card) => (card.telegram?.coming ? { telegram: source } : null));
+    return false;
+  }
   const stand = standIn(m);
   const batch = saved.media === 'photo' || saved.media === 'video' ? batchOf(m) : undefined;
   s.repo.action({ auto: true });
   const done = await s.repo.rewrite(id, (card) => {
     if (card.type !== 'note' || card.media) return null;
     const rest = (card.content.content ?? []).filter((n) => !(n.type === 'paragraph' && textOf(n) === stand));
-    return { content: { type: 'doc', content: [saved.node, ...rest] }, media: saved.media, ...(batch ? { batch } : {}) };
+    return { content: { type: 'doc', content: [saved.node, ...rest] }, media: saved.media, telegram: source, ...(batch ? { batch } : {}) };
   });
   return !!done;
 }

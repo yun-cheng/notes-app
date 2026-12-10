@@ -991,6 +991,11 @@ export async function seed() {
   // An animated sticker (since 2026-12-10): its still, with its animation kept beside it as a Live Photo's clip is.
   const sunAnimation = { id: 'demo-photo-sticker-sun-motion', mime: 'application/x-tgsticker', size: statSync('scripts/demoPhotos/sticker-sun-motion.tgs').size };
   tg(15, at(10, 18, 52), doc({ type: 'photo', attrs: { id: 'demo-photo-sticker-sun', width: 512, height: 512, look: 'sticker', motion: sunAnimation } }), mia, { media: 'photo' });
+  // A photo and a video of a linked chat still to come (since 2026-12-10): standing in at their shape, the photo with
+  // Telegram's tiny blurred picture of it (32 by 18 pixels, as Telegram sends one), until they come.
+  const tiny = `data:image/jpeg;base64,${readFileSync('scripts/demoPhotos/coast-pier-tiny.jpg').toString('base64')}`;
+  tg(16, at(10, 19, 5), doc(p('The pier on the way home'), p('📎 Photo (in Telegram)')), leo, { telegram: { chat: '4001001', id: 16, coming: { kind: 'photo', width: 1600, height: 900, thumb: tiny } } });
+  tg(17, at(10, 19, 6), doc(p('📎 Video (in Telegram)')), leo, { telegram: { chat: '4001001', id: 17, coming: { kind: 'video', width: 720, height: 1280 } } });
 
   const pushed = mine.filter((d) => (diaryKey || d.vaultId !== diaryVault) && !(health.encryption && d.vaultId === health.id));
   // Cards an earlier demo had and this one doesn't: sent as deleted, so a browser that synced them lets them go.

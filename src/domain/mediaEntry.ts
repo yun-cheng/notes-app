@@ -1,7 +1,7 @@
 import { cardPages, fileAttachments, isAudio, isVideo, mediaItems, storedPages, type FileInfo, type Media } from './content';
 import type { Entry } from './entry';
 import type { StreamItem } from './stream';
-import type { Card, JSONNode, MediaKind, NoteCard, TodoCard } from './types';
+import type { Card, JSONNode, MediaKind, NoteCard, TelegramComing, TodoCard } from './types';
 
 export const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio', 'file'];
 export const isMediaKind = (v: unknown): v is MediaKind => typeof v === 'string' && (MEDIA_KINDS as readonly string[]).includes(v);
@@ -88,6 +88,27 @@ export function mediaCaption(card: Card): string {
     .map(paragraphText)
     .filter(Boolean);
   return lines.join('\n');
+}
+
+/** What a photo or file still to come from Telegram is said to be, after what it is: "📎 Photo (in Telegram)". */
+export const COMING_NOTE = 'in Telegram';
+const COMING_LINE = new RegExp(`^📎 .+ \\(${COMING_NOTE}\\)$`);
+
+/**
+ * A photo or video entry from Telegram whose picture is still to come (`TelegramSource.coming`), drawn at its shape
+ * until it does: what's coming and its caption, the line standing in for it left out. Null for any other, and for
+ * one with more than paragraphs of words, which shows them as written, with that line, until it comes.
+ */
+export function comingMedia(card: Card): { coming: TelegramComing; caption: string } | null {
+  const coming = card.telegram?.coming;
+  if (!coming || card.type !== 'note' || card.media) return null;
+  const blocks = card.content.content ?? [];
+  if (blocks.some((b) => b.type !== 'paragraph')) return null;
+  const caption = blocks
+    .map(paragraphText)
+    .filter((line) => line && !COMING_LINE.test(line))
+    .join('\n');
+  return { coming, caption };
 }
 
 export type PureMediaPayload =

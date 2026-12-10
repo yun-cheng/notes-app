@@ -2420,7 +2420,26 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble--round .media-bubble__frame img,
 .bubble--round .media-bubble__frame .video-still { width: 100%; height: 100%; max-height: none; }
 .bubble--round .video-mark { top: auto; right: auto; bottom: 8%; left: 50%; transform: translateX(-50%); }
-.bubble--round .media-bubble__top:not(:empty), .bubble--round .media-bubble__foot { padding-inline: 4px; }
+.bubble--round .media-bubble__top:not(:empty), .bubble--round /* A photo or video from Telegram still to come (since 2026-12-10): its shape, as big as it will be, with Telegram's tiny
+   picture of it blurred and a spinner over it. */
+.media-bubble__frame--coming { cursor: default; }
+.media-bubble__coming { position: relative; display: grid; place-items: center; width: 100%; max-height: 440px; overflow: hidden; }
+.media-bubble__frame--video .media-bubble__coming { max-height: 360px; }
+.bubble--round .media-bubble__coming { height: 100%; max-height: none; }
+.media-bubble__blur { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: cover; filter: blur(14px); transform: scale(1.15); }
+.media-bubble__frame .media-bubble__blur { max-height: none; }
+.media-bubble__spinner {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border: 3px solid color-mix(in srgb, #fff 35%, transparent);
+  border-top-color: #fff;
+  border-radius: 50%;
+  background: color-mix(in srgb, #000 25%, transparent);
+  animation: telegram-earlier-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .media-bubble__spinner { animation-duration: 3s; } }
+.media-bubble__foot { padding-inline: 4px; }
 /* One to three emoji alone (since 2026-12-10): large, without a bubble, as in Telegram; fewer are larger. */
 .bubble.bubble--emoji:not(.is-selected) { background: transparent; border-color: transparent; box-shadow: none; }
 .bubble.bubble--emoji { padding-inline: 4px; }

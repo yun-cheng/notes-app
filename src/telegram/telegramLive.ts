@@ -5,7 +5,7 @@ import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
 import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
-import { chatSpace, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
+import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
 
 /**
  * Telegram live (since 2026-12-10): this device signed in to the person's own Telegram account, as Telegram's own
@@ -55,6 +55,30 @@ async function setLinked(repo: CardRepository, change: (linked: Linked) => void)
   return linked;
 }
 
+/**
+ * Photos and files still to come, for each chat whose words came in first (`later`): the IDs of their messages,
+ * newest first, with where to ask for them and save them. Kept until each one comes, across closing the app.
+ */
+export type ComingFiles = Record<string, { peer: number; name: string; vault: string; ids: number[] }>;
+
+const COMING_KEY = 'telegram:coming';
+
+export async function comingFiles(repo: CardRepository): Promise<ComingFiles> {
+  const kept = await repo.getMeta(COMING_KEY);
+  return kept && typeof kept === 'object' ? (kept as ComingFiles) : {};
+}
+
+async function setComing(repo: CardRepository, change: (coming: ComingFiles) => void): Promise<void> {
+  const coming = { ...(await comingFiles(repo)) };
+  change(coming);
+  for (const [id, c] of Object.entries(coming)) if (!c.ids.length) delete coming[id];
+  await repo.setMeta(COMING_KEY, coming);
+}
+
+/** Wakes what brings in photos and files (`follow`), when a link leaves some to come. */
+const wakers = new Set<() => void>();
+const wakeFiles = () => wakers.forEach((wake) => wake());
+
 const clients = new Map<string, TelegramClient>();
 
 /** This account's Telegram connection on this device, made the first time it's asked for. Null with no app keys. */
@@ -90,6 +114,8 @@ export async function signOut(client: TelegramClient, accountId: string, repo: C
   clients.delete(accountId);
   // The spaces stay, with all that came in; they're no longer kept up to date.
   await repo.setMeta(LINKED_KEY, {});
+  // Those still to come can't be had without a sign-in: their entries keep saying they're in Telegram.
+  await repo.setMeta(COMING_KEY, {});
 }
 
 /** A chat in the person's list, with what it shows there. */
@@ -161,7 +187,8 @@ export async function linkChat(
     messages.push(m);
     if (messages.length % 100 === 0) onProgress?.({ stage: 'fetching', done: messages.length, total: 0 });
   }
-  const saved = await saveLive(client, me, chat, vault, messages, deps, { onProgress, signal, action: action ?? { current: '' } });
+  // The words first, so the whole chat is there in moments; its photos and files come after, newest first.
+  const saved = await saveLive(client, me, chat, vault, messages, deps, { onProgress, signal, action: action ?? { current: '' }, later: { peer } });
   return { vault, saved };
 }
 
@@ -173,19 +200,27 @@ async function saveLive(
   vault: Vault,
   messages: readonly Message[],
   deps: LiveDeps,
-  { onProgress, signal, action, auto }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action: { current: string }; auto?: boolean },
+  {
+    onProgress,
+    signal,
+    action,
+    auto,
+    later,
+  }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action: { current: string }; auto?: boolean; later?: { peer: number } },
 ): Promise<number> {
   const { read, files, batchOf } = readLive(client, chat, messages, me, deps.account);
-  const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId: chat.id, files, known: new Map(read.map((m) => [m.id, m])), action, auto, missingNote: 'over 100 MB, in Telegram' };
+  const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId: chat.id, files, known: new Map(read.map((m) => [m.id, m])), action, auto, later: !!later, missingNote: 'over 100 MB, in Telegram' };
   let saved = 0;
   let done = 0;
   let newest = 0;
+  const coming: number[] = [];
   for (const m of read) {
     if (signal?.aborted) break;
     if (++done % 10 === 0) onProgress?.({ stage: 'saving', done, total: read.length });
     try {
       const outcome = await saveMessage(saving, m, batchOf);
       if (outcome !== 'had') saved++;
+      if (outcome === 'saved-later') coming.push(m.id);
       if (m.pins !== undefined && outcome !== 'had') await savePin(saving, m.pins, m.at);
       if (outcome === 'saved-file' && saved % 10 === 0) await deps.photos.upload();
     } catch {
@@ -195,6 +230,13 @@ async function saveLive(
   }
   // Only as far as it got: stopped partway, the next link goes on from there.
   if (newest) await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].last = Math.max(l[chat.id].last, newest)));
+  if (later && coming.length) {
+    await setComing(deps.repo, (c) => {
+      const ids = new Set([...(c[chat.id]?.ids ?? []), ...coming]);
+      c[chat.id] = { peer: later.peer, name: chat.name, vault: vault.id, ids: [...ids].sort((a, b) => b - a) };
+    });
+    wakeFiles();
+  }
   if (saved) {
     void deps.photos.upload();
     deps.sync();
@@ -205,6 +247,57 @@ async function saveLive(
 /** Stops keeping a chat up to date. Its space stays, with everything that came in. */
 export async function unlinkChat(repo: CardRepository, chatId: string): Promise<void> {
   await setLinked(repo, (l) => delete l[chatId]);
+}
+
+/** How many photos and files to ask Telegram for at once. */
+const FILES_AT_ONCE = 20;
+
+/**
+ * Brings in the photos and files left to come after the words, newest first, a few at a time, until there are none,
+ * then waits for more. Stops with `signal`; what's left goes on next time.
+ */
+async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signal: AbortSignal, onError?: (err: unknown) => void): Promise<void> {
+  let sinceUpload = 0;
+  while (!signal.aborted) {
+    const coming = await comingFiles(deps.repo);
+    // The chat with the newest still to come first, so what's most likely looked at comes first.
+    const next = Object.entries(coming).sort(([, a], [, b]) => (b.ids[0] ?? 0) - (a.ids[0] ?? 0))[0];
+    if (!next) {
+      await new Promise<void>((wake) => {
+        const done = () => (wakers.delete(done), clearTimeout(timer), wake());
+        const timer = setTimeout(done, 60_000);
+        wakers.add(done);
+        signal.addEventListener('abort', done);
+      });
+      continue;
+    }
+    const [chatId, { peer, name, vault: vaultId, ids }] = next;
+    const batch = ids.slice(0, FILES_AT_ONCE);
+    const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
+    try {
+      if (vault) {
+        const messages = (await client.getMessages(peer, batch)).filter((m): m is Message => !!m);
+        const chat: TelegramChat = { id: chatId, name, type: 'personal_chat', messages: [], folder: '' };
+        const { read, files, batchOf } = readLive(client, chat, messages, me, deps.account);
+        const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
+        for (const m of read) {
+          if (signal.aborted) return;
+          // One that can't be had (gone from Telegram since) keeps saying it's in Telegram.
+          const filled = await fillFile(saving, m, batchOf).catch(() => false);
+          if (filled && ++sinceUpload % 10 === 0) await deps.photos.upload();
+        }
+      }
+    } catch (err) {
+      onError?.(err);
+      // Offline, or Telegram asks to wait: try again in a while rather than drop them.
+      await new Promise((wait) => setTimeout(wait, 30_000));
+      continue;
+    }
+    if (signal.aborted) return;
+    await setComing(deps.repo, (c) => c[chatId] && (c[chatId].ids = c[chatId].ids.filter((id) => !batch.includes(id))));
+    void deps.photos.upload();
+    deps.sync();
+  }
 }
 
 /**
@@ -285,13 +378,16 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       if (!vault) continue;
       const messages: Message[] = [];
       for await (const m of client.iterHistory(link.peer, { minId: link.last })) messages.push(m);
-      await saveLive(client, me, chatOf(id, link), vault, messages, deps, { action: { current: '' }, auto: true });
+      await saveLive(client, me, chatOf(id, link), vault, messages, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
     }
   });
   void client.startUpdatesLoop().catch(onError);
+  const filling = new AbortController();
+  void fillFiles(client, me, deps, filling.signal, onError);
 
   return () => {
     stopped = true;
+    filling.abort();
     client.onNewMessage.remove(onNew);
     client.onEditMessage.remove(onEdit);
     client.onDeleteMessage.remove(onDelete);

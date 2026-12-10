@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import type { TelegramMessage } from '../domain/telegramImport';
+import type { Card, JSONNode } from '../domain/types';
+import type { PhotoService } from '../photos/service';
+import type { CardRepository } from '../storage/repository';
+import { fillFile, saveMessage, standIn, type Saving } from './saveMessages';
+
+/** A store of entries in memory, with what the saving asks of the real one. */
+function setUp() {
+  const cards = new Map<string, Card>();
+  const repo = {
+    isKept: async (id: string) => cards.has(id),
+    action: () => 'a1',
+    createNote: async (init: Omit<Card, 'type'>) => void cards.set(init.id, { ...init, type: 'note' } as Card),
+    rewrite: async (id: string, change: (card: Card) => Partial<Card> | null) => {
+      const card = cards.get(id);
+      const patch = card && change(card);
+      if (!card || !patch) return undefined;
+      const next = { ...card, ...patch } as Card;
+      cards.set(id, next);
+      return next;
+    },
+  } as unknown as CardRepository;
+  const photos = { addBlock: async () => ({ node: { type: 'image', attrs: { photoId: 'p1' } } }) } as unknown as PhotoService;
+  const files = new Map([['tg/7/photo.jpg', async () => new Blob(['x'], { type: 'image/jpeg' })]]);
+  const saving: Saving = { repo, photos, vaultId: 'v1', chatId: '42', files, known: new Map(), action: { current: '' }, later: true };
+  return { cards, saving };
+}
+
+const words = (text: string): JSONNode => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+const photo: TelegramMessage = { id: 7, at: 1000, author: { id: 'telegram:user1', name: 'Ann' }, content: [words('Lunch')], media: { kind: 'photo', path: 'tg/7/photo.jpg', name: 'photo.jpg', mime: 'image/jpeg' } };
+const noBatch = () => undefined;
+
+describe('words first, files after', () => {
+  it('saves the words with what the photo is in its place, then puts the photo first in place of that', async () => {
+    const { cards, saving } = setUp();
+    expect(await saveMessage(saving, photo, noBatch)).toBe('saved-later');
+    const [id] = cards.keys();
+    expect(cards.get(id)).toMatchObject({ content: { content: [words('Lunch'), words('📎 Photo (in Telegram)')] } });
+    expect(cards.get(id)).not.toHaveProperty('media');
+
+    expect(await fillFile(saving, photo, () => 'batch-1')).toBe(true);
+    expect(cards.get(id)).toMatchObject({ media: 'photo', batch: 'batch-1', content: { content: [{ type: 'image' }, words('Lunch')] } });
+    // Once in, never twice.
+    expect(await fillFile(saving, photo, noBatch)).toBe(false);
+  });
+
+  it('stands a sticker in as its emoji, and leaves an entry deleted since alone', async () => {
+    const sticker = { ...photo, content: [], media: { ...photo.media!, look: 'sticker' as const, emoji: '🐱' } };
+    expect(standIn(sticker)).toBe('🐱');
+    const { cards, saving } = setUp();
+    await saveMessage(saving, sticker, noBatch);
+    const [id] = cards.keys();
+    expect(cards.get(id)).toMatchObject({ content: { content: [words('🐱')] } });
+    cards.delete(id);
+    expect(await fillFile(saving, sticker, noBatch)).toBe(false);
+  });
+});

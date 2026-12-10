@@ -46,7 +46,27 @@ export interface Saving {
   auto?: boolean;
   /** What a file too big or left out is said to be, after its name. */
   missingNote?: string;
+  /**
+   * Leaves photos and files to come after the words (`fillFile`), as a chat linked live brings in its history: the
+   * entry says what's coming in their place (`standIn`) until then.
+   */
+  later?: boolean;
 }
+
+/** What a message's photo or file still to come is called where it will be. */
+const COMING = 'in Telegram';
+
+/**
+ * What an entry shows in place of its photo or file until it's brought in: a sticker its emoji, as Telegram shows one
+ * it can't draw, else what it is, "📎 Photo (in Telegram)". Taken out again when it comes.
+ */
+export function standIn(m: TelegramMessage): string | undefined {
+  if (!m.media) return undefined;
+  if (m.media.emoji) return m.media.emoji;
+  return `📎 ${previewOf({ ...m, content: [] })} (${COMING})`;
+}
+
+const textOf = (node: JSONNode): string => (node.content ?? []).map((t) => t.text ?? '').join('');
 
 type Saved = { node: JSONNode; media: MediaKind };
 
@@ -91,18 +111,21 @@ async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
  * Saves one message as an entry, unless it's here already (one deleted, as by an import undone, comes in again):
  * 'had' for one that was, else whether it held a file, which the caller sends up now and then.
  */
-export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<'had' | 'saved' | 'saved-file'> {
+export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<'had' | 'saved' | 'saved-file' | 'saved-later'> {
   const id = await telegramCardId(s.vaultId, s.chatId, m.id);
   if (await s.repo.isKept(id)) return 'had';
-  const saved = await saveMedia(s, m);
+  const later = !!s.later && !!m.media;
+  const saved = later ? null : await saveMedia(s, m);
   // A sticker that can't be shown is its emoji, as Telegram shows it where it can't draw one.
   const fallback = !saved && m.media?.emoji ? m.media.emoji : undefined;
-  const missing = m.missing ?? (m.media && !saved && !fallback ? m.media.name : undefined);
+  const missing = later ? undefined : (m.missing ?? (m.media && !saved && !fallback ? m.media.name : undefined));
+  const coming = later && !fallback ? standIn(m) : undefined;
   const content: JSONNode[] = [
     ...(saved ? [saved.node] : []),
     ...(fallback ? [{ type: 'paragraph', content: [{ type: 'text', text: fallback }] }] : []),
     ...m.content,
     ...(missing ? [{ type: 'paragraph', content: [{ type: 'text', text: `📎 ${missing} (${s.missingNote ?? 'not in the export'})` }] }] : []),
+    ...(coming ? [{ type: 'paragraph', content: [{ type: 'text', text: coming }] }] : []),
   ];
   let replyTo: CardReply | undefined;
   if (m.replyTo !== undefined) {
@@ -129,7 +152,28 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
     ...(m.reactions ? { reactions: m.reactions } : {}),
     ...(m.service ? { service: true } : {}),
   });
-  return saved ? 'saved-file' : 'saved';
+  return later ? 'saved-later' : saved ? 'saved-file' : 'saved';
+}
+
+/**
+ * Brings in the photo or file of a message saved before without it (`later`): put first in its entry, as it would
+ * have been, in place of what stood in for it, whatever else changed in it since. False if there's no entry for it
+ * any more (deleted), or its file can't be had.
+ */
+export async function fillFile(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<boolean> {
+  const id = await telegramCardId(s.vaultId, s.chatId, m.id);
+  if (!m.media || !(await s.repo.isKept(id))) return false;
+  const saved = await saveMedia(s, m);
+  if (!saved) return false;
+  const stand = standIn(m);
+  const batch = saved.media === 'photo' || saved.media === 'video' ? batchOf(m) : undefined;
+  s.repo.action({ auto: true });
+  const done = await s.repo.rewrite(id, (card) => {
+    if (card.type !== 'note' || card.media) return null;
+    const rest = (card.content.content ?? []).filter((n) => !(n.type === 'paragraph' && textOf(n) === stand));
+    return { content: { type: 'doc', content: [saved.node, ...rest] }, media: saved.media, ...(batch ? { batch } : {}) };
+  });
+  return !!done;
 }
 
 /** Pins what a "pinned a message" line pinned, from when it was, if that message is here. */

@@ -101,6 +101,8 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<{ chat: string; at: number; of: number; p?: LinkProgress }>({ chat: '', at: 0, of: 0 });
   const [results, setResults] = useState<Record<string, number>>({});
+  /** Photos and files of each linked chat still to come after its words. */
+  const [coming, setComing] = useState<Record<string, number>>({});
 
   const live = useRef<Live | null>(null);
   const client = useRef<Client | null>(null);
@@ -270,6 +272,16 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (problem && stage === 'password') setBusy(false);
   }, [problem, stage]);
+
+  // How many photos and files are still to come, as they come in behind the words.
+  useEffect(() => {
+    if (stage !== 'chats' || !live.current) return;
+    const look = () =>
+      void live.current!.comingFiles(repo).then((c) => setComing(Object.fromEntries(Object.entries(c).map(([id, { ids }]) => [id, ids.length]))), () => undefined);
+    look();
+    const timer = window.setInterval(look, 3000);
+    return () => window.clearInterval(timer);
+  }, [stage, repo]);
 
   const spaceOf = (chatId: string): Vault | undefined => {
     const id = linked[chatId]?.vault;
@@ -510,7 +522,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                   {chats.map((c) => {
                     const isLinked = !!linked[c.chat.id];
                     const space = spaceOf(c.chat.id);
-                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', !isLinked && space ? `adds what’s new to “${space.name}”` : ''].filter(Boolean).join(' · ');
+                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${space.name}”` : ''].filter(Boolean).join(' · ');
                     return (
                       <li key={c.chat.id} className="telegram-import__chat">
                         {isLinked ? (
@@ -548,7 +560,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                 </ul>
                 {!chats.length && !problem && <p className="prose-note">No chats with people or groups yet.</p>}
                 <p className="prose-note">
-                  Each linked chat comes into a space of its own with its whole history: photos, videos, voice messages and files, replies, reactions and pins. New messages, edits and deletions come in while the app is open, and what came meanwhile when it opens. Your messages show on the right, as yours. Channels and bots come later; sending from here comes next.
+                  Each linked chat comes into a space of its own with its whole history: its words in moments, then its photos, videos, voice messages and files behind them, newest first, while the app is open. New messages, edits and deletions come in while the app is open, and what came meanwhile when it opens. Your messages show on the right, as yours. Channels and bots come later; sending from here comes next.
                 </p>
               </>
             )}

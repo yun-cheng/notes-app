@@ -33,6 +33,8 @@ import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
 import { useUndo } from './useUndo';
+import { askToDeleteForEveryone } from '../telegram/deleting';
+import { telegramOn } from '../telegram/status';
 
 type Entry = NoteCard | TodoCard;
 
@@ -408,8 +410,9 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
-  const { repo, index, vaults } = useCards();
+  const { repo, index, vaults, accountId } = useCards();
   const author = useAuthor();
+  const toast = useToast();
   const [panel, setPanel] = useState<'tags' | 'due' | 'vaults' | 'stack' | null>(null);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
   const line = card.type === 'note' && !!card.service;
@@ -709,6 +712,23 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           <Item icon="trash" danger onClick={run(() => actions.trash([card.id]))}>
             Move to Trash
           </Item>
+          {/* One's own message in a chat linked to Telegram on this device: gone from Telegram too, for everyone. */}
+          {card.telegram && card.author?.id === accountId && telegramOn(accountId) && (
+            <Item
+              icon="trash"
+              danger
+              onClick={run(async () => {
+                if (!confirm('Delete this message for everyone in Telegram? It can’t be brought back there. It stays in the Trash here.')) return;
+                if (!(await askToDeleteForEveryone(repo, card.id, card.telegram!.chat))) {
+                  toast('Link this chat in Settings → Your data → Telegram to delete it there.');
+                  return;
+                }
+                actions.trash([card.id]);
+              })}
+            >
+              Delete for everyone
+            </Item>
+          )}
         </div>
       )}
     </ContextMenu>

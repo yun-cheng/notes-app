@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useServices } from '../state/CardsContext';
 import { telegramKeys } from '../telegram/keys';
 import { setStatus, setTelegramOn, telegramOn, useTelegramStatus } from '../telegram/status';
+import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 
 /**
@@ -10,7 +11,10 @@ import { useAuthor } from './useSaveEntry';
  * is loaded only then, not for anyone who never connects.
  */
 export function useTelegramLive() {
-  const { repo, photos, engine, accountId, latest } = useServices();
+  const { repo, photos, engine, accountId, latest, subscribe } = useServices();
+  const toast = useToast();
+  const tellRef = useRef(toast);
+  tellRef.current = toast;
   const author = useAuthor();
   const account = useRef(author ?? { id: accountId, name: 'You' });
   account.current = author ?? { id: accountId, name: 'You' };
@@ -42,7 +46,17 @@ export function useTelegramLive() {
         return;
       }
       setStatus(accountId, { kind: 'on', name: me.displayName, ...(me.phoneNumber ? { phone: me.phoneNumber } : {}) });
-      const deps = { repo, photos, accountId, account: account.current, vaults: () => latest().vaults, sync: () => void engine.sync() };
+      const deps = {
+        repo,
+        photos,
+        accountId,
+        account: account.current,
+        vaults: () => latest().vaults,
+        sync: () => void engine.sync(),
+        cards: () => latest().index.byId,
+        onCards: subscribe,
+        tell: (text: string) => tellRef.current(text, { sticky: true }),
+      };
       const unfollow = live.follow(client, me, deps, (err) => console.warn('Telegram:', err));
       await new Promise((done) => stop.signal.addEventListener('abort', done));
       unfollow();
@@ -50,5 +64,5 @@ export function useTelegramLive() {
     if (navigator.locks) void navigator.locks.request(`telegram-live:${accountId}`, { signal: stop.signal }, run).catch(() => undefined);
     else void run();
     return () => stop.abort();
-  }, [on, accountId, repo, photos, engine, latest]);
+  }, [on, accountId, repo, photos, engine, latest, subscribe]);
 }

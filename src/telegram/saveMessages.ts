@@ -53,6 +53,8 @@ export interface Saving {
    * entry says what's coming in their place (`standIn`) until then.
    */
   later?: boolean;
+  /** The entry a message is when it was written here and sent to Telegram, rather than brought in from it. */
+  sentCard?: (messageId: number) => string | undefined;
 }
 
 /** What a message's photo or file still to come is called where it will be. */
@@ -114,6 +116,8 @@ async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
  * 'had' for one that was, else whether it held a file, which the caller sends up now and then.
  */
 export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<'had' | 'saved' | 'saved-file' | 'saved-later'> {
+  // Written here and sent: it's here already, as the entry it was written as.
+  if (s.sentCard?.(m.id)) return 'had';
   const id = await telegramCardId(s.vaultId, s.chatId, m.id);
   if (await s.repo.isKept(id)) return 'had';
   const later = !!s.later && !!m.media;
@@ -132,7 +136,7 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
   let replyTo: CardReply | undefined;
   if (m.replyTo !== undefined) {
     const to = s.known.get(m.replyTo);
-    replyTo = { id: await telegramCardId(s.vaultId, s.chatId, m.replyTo), ...(to ? { authorName: to.author.name, preview: previewOf(to) } : {}) };
+    replyTo = { id: s.sentCard?.(m.replyTo) ?? (await telegramCardId(s.vaultId, s.chatId, m.replyTo)), ...(to ? { authorName: to.author.name, preview: previewOf(to) } : {}) };
   }
   s.action.current = s.repo.action(s.auto ? { auto: true } : { more: s.action.current || undefined });
   const batch = saved && (saved.media === 'photo' || saved.media === 'video') ? batchOf(m) : undefined;
@@ -180,7 +184,7 @@ export async function fillFile(s: Saving, m: TelegramMessage, batchOf: (m: Teleg
 
 /** Pins what a "pinned a message" line pinned, from when it was, if that message is here. */
 export async function savePin(s: Saving, target: number, at: number): Promise<void> {
-  const id = await telegramCardId(s.vaultId, s.chatId, target);
+  const id = s.sentCard?.(target) ?? (await telegramCardId(s.vaultId, s.chatId, target));
   if (!(await s.repo.isKept(id))) return;
   s.repo.action(s.auto ? { auto: true } : { more: s.action.current || undefined });
   await s.repo.update(id, { pinnedAt: at });

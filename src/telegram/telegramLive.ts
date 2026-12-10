@@ -1,18 +1,21 @@
 import { TelegramClient, type DeleteMessageUpdate, type Message, type User } from '@mtcute/web';
-import { canBringIn, telegramCardId, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
-import type { CardAuthor, Vault } from '../domain/types';
+import { canBringIn, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
+import type { Card, CardAuthor, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
+import { LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
 import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
+import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
 
 /**
  * Telegram live (since 2026-12-10): this device signed in to the person's own Telegram account, as Telegram's own
  * apps are, talking to Telegram's servers itself, never through the app's server. Chats they link each come into a
  * space of their own, as an imported one does (the same one, if it was imported before), with their whole history,
  * then each new message, edit, reaction and deletion as it happens while the app is open, and on opening what came
- * meanwhile. Read only so far: writing back, sending files and calls come next (TELEGRAM.md).
+ * meanwhile; and what the person writes, edits, reacts and deletes for everyone there goes back to Telegram
+ * (`writeBack.ts`). Sending photos and files, and calls, come next.
  *
  * The session (Telegram's key for this device) is kept in this browser's IndexedDB, one for each of the app's
  * accounts, so signing in to Telegram under one account never shows its chats under another.
@@ -27,7 +30,16 @@ export interface LiveDeps {
   vaults: () => readonly Vault[];
   /** Sends what was saved up, after a batch. */
   sync: () => void;
+  /** Every card, by ID, as the app has them now, deleted ones too: what's written in a linked chat to send. */
+  cards: () => ReadonlyMap<string, Card>;
+  /** Hears each change to the cards. */
+  onCards: (listener: () => void) => () => void;
+  /** Says something to the person, in a toast. */
+  tell: (text: string) => void;
 }
+
+/** What linking a chat needs: none of what writing back does. */
+export type LinkDeps = Omit<LiveDeps, 'cards' | 'onCards' | 'tell'>;
 
 /** A chat linked on this device: its space, and the newest message brought in, to go on from. */
 export interface LinkedChat {
@@ -36,12 +48,13 @@ export interface LinkedChat {
   name: string;
   vault: string;
   last: number;
+  /** When it was linked: entries written in its space before then weren't for Telegram, and aren't sent. */
+  since?: number;
 }
 
 /** The chats linked on this device, by their ID as the export writes it (`exportChatId`). */
 export type Linked = Record<string, LinkedChat>;
 
-const LINKED_KEY = 'telegram:linked';
 
 export async function linkedChats(repo: CardRepository): Promise<Linked> {
   const kept = await repo.getMeta(LINKED_KEY);
@@ -78,6 +91,9 @@ async function setComing(repo: CardRepository, change: (coming: ComingFiles) => 
 /** Wakes what brings in photos and files (`follow`), when a link leaves some to come. */
 const wakers = new Set<() => void>();
 const wakeFiles = () => wakers.forEach((wake) => wake());
+
+/** What sends to Telegram what the person does in the linked chats, while `follow` runs. */
+let writing: WriteBack | null = null;
 
 const clients = new Map<string, TelegramClient>();
 
@@ -172,7 +188,7 @@ export async function linkChat(
   client: TelegramClient,
   me: User,
   live: LiveChat | (LinkedChat & { chat: TelegramChat }),
-  deps: LiveDeps,
+  deps: LinkDeps,
   { onProgress, signal, action }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action?: { current: string } } = {},
 ): Promise<{ vault: Vault; saved: number }> {
   const { chat, peer } = live;
@@ -183,7 +199,8 @@ export async function linkChat(
   deps.sync();
   const linked = await linkedChats(deps.repo);
   const after = linked[chat.id]?.last ?? 0;
-  await setLinked(deps.repo, (l) => (l[chat.id] = { peer, name: chat.name, vault: vault.id, last: after }));
+  const since = linked[chat.id]?.since ?? Date.now();
+  await setLinked(deps.repo, (l) => (l[chat.id] = { peer, name: chat.name, vault: vault.id, last: after, since }));
 
   const messages: Message[] = [];
   for await (const m of client.iterHistory(peer, { minId: after })) {
@@ -203,7 +220,7 @@ async function saveLive(
   chat: TelegramChat,
   vault: Vault,
   messages: readonly Message[],
-  deps: LiveDeps,
+  deps: LinkDeps,
   {
     onProgress,
     signal,
@@ -213,7 +230,19 @@ async function saveLive(
   }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action: { current: string }; auto?: boolean; later?: { peer: number } },
 ): Promise<number> {
   const { read, files, batchOf } = readLive(client, chat, messages, me, deps.account);
-  const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId: chat.id, files, known: new Map(read.map((m) => [m.id, m])), action, auto, later: !!later, missingNote: 'over 100 MB, in Telegram' };
+  const saving: Saving = {
+    repo: deps.repo,
+    photos: deps.photos,
+    vaultId: vault.id,
+    chatId: chat.id,
+    files,
+    known: new Map(read.map((m) => [m.id, m])),
+    action,
+    auto,
+    later: !!later,
+    missingNote: 'over 100 MB, in Telegram',
+    sentCard: (id) => writing?.sentCard(vault.id, chat.id, id),
+  };
   let saved = 0;
   let done = 0;
   let newest = 0;
@@ -325,26 +354,31 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
 
   const onNew = (m: Message) =>
     later(async () => {
+      // One sent from here comes back too: once it's sent, it's known for the entry it is.
+      if (m.isOutgoing) await writing?.settled();
       const found = await linkedFor(m.chat.id);
       if (found) await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, { action: { current: '' }, auto: true });
     });
 
-  const onEdit = (m: Message) =>
-    later(async () => {
-      const found = await linkedFor(m.chat.id);
-      if (!found) return;
-      const { read } = readLive(client, chatOf(found.id, found.link), [m], me, deps.account);
-      const edited = read[0];
-      if (!edited) return;
-      const id = await telegramCardId(found.vault.id, found.id, m.id);
-      deps.repo.action({ auto: true });
-      // Its words, reactions and when it was edited change; its photo or file stays the one brought in.
-      await deps.repo.rewrite(id, (card) => {
-        if (card.type !== 'note') return null;
-        const kept = card.media && card.content.content?.[0] ? [card.content.content[0]] : [];
-        return { content: { type: 'doc', content: [...kept, ...edited.content] }, editedAt: edited.editedAt ?? null, reactions: edited.reactions ?? {} };
-      });
+  /** Takes a message as Telegram has it now into its entry: its words, reactions and when it was edited. */
+  const applyEdit = async (m: Message) => {
+    const found = await linkedFor(m.chat.id);
+    if (!found) return;
+    const { read } = readLive(client, chatOf(found.id, found.link), [m], me, deps.account);
+    const edited = read[0];
+    if (!edited) return;
+    const id = await cardFor(writing, found.vault.id, found.id, m.id);
+    // Its words, reactions and when it was edited change; its photo or file stays the one brought in. Telegram's
+    // reactions name this account as `user<id>`; here it's the account, as its own reactions are written.
+    const card = await deps.repo.rewrite(id, (card) => {
+      if (card.type !== 'note') return null;
+      const kept = card.media && card.content.content?.[0] ? [card.content.content[0]] : [];
+      return { content: { type: 'doc', content: [...kept, ...edited.content] }, editedAt: edited.editedAt ?? null, reactions: edited.reactions ?? {} };
     });
+    // What Telegram has now, so it isn't taken for a change to send back.
+    await writing?.heard(card);
+  };
+  const onEdit = (m: Message) => later(() => applyEdit(m));
 
   const onDelete = (u: DeleteMessageUpdate) =>
     later(async () => {
@@ -354,7 +388,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       const chats = Object.entries(linked).filter(([, l]) => (u.channelId ? l.peer === -1_000_000_000_000 - u.channelId : l.peer > -1_000_000_000_000));
       for (const [id, link] of chats)
         for (const messageId of u.messageIds) {
-          const card = await telegramCardId(link.vault, id, messageId);
+          const card = await cardFor(writing, link.vault, id, messageId);
           if (!(await deps.repo.isKept(card))) continue;
           deps.repo.action({ auto: true });
           await deps.repo.setDeleted(card, true);
@@ -386,12 +420,26 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     }
   });
   void client.startUpdatesLoop().catch(onError);
+
+  // What the person does in the linked chats, to Telegram. A chat linked before this could write back is taken as
+  // linked now: what was written in it before wasn't meant for Telegram.
+  const links = async (): Promise<Record<string, WriteLink>> => {
+    let linked = await linkedChats(deps.repo);
+    if (Object.values(linked).some((l) => l.since === undefined)) {
+      const now = Date.now();
+      linked = await setLinked(deps.repo, (l) => Object.values(l).forEach((c) => (c.since ??= now)));
+    }
+    return Object.fromEntries(Object.entries(linked).map(([id, l]) => [id, { peer: l.peer, vault: l.vault, since: l.since! }]));
+  };
+  writing = startWriteBack(client, deps, links, (_chat, m) => applyEdit(m));
   const filling = new AbortController();
   void fillFiles(client, me, deps, filling.signal, onError);
 
   return () => {
     stopped = true;
     filling.abort();
+    writing?.stop();
+    writing = null;
     client.onNewMessage.remove(onNew);
     client.onEditMessage.remove(onEdit);
     client.onDeleteMessage.remove(onDelete);

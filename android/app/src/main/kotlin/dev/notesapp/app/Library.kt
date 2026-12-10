@@ -643,6 +643,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 Text("Favorites", fontSize = 13.sp, color = if (favoritesOnly) Color.White else Theme.text)
             }
         }
+        var importingLibrary by remember { mutableStateOf(false) }
         if (all.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -656,8 +657,12 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                     androidx.compose.material3.Button(onClick = {
                         addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     }) { Text("Add photos or videos") }
+                    androidx.compose.material3.OutlinedButton(onClick = { importingLibrary = true }) {
+                        Text("Import photo library")
+                    }
                 }
             }
+            if (importingLibrary) PhotoLibraryImportDialog(defaultVaultId = filter.vaultId) { importingLibrary = false }
             return@Column
         }
         PhotoScroll("${model.accountId} photos", stackedDays, Modifier.weight(1f), nearDays = { nearDays = it }, head = { day, modifier ->

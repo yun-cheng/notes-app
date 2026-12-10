@@ -71,7 +71,10 @@ export class SyncEngine {
   /** Syncs shortly after the latest local change. */
   schedule() {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.sync(), this.debounceMs);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.sync();
+    }, this.debounceMs);
   }
 
   /** Resolves once no sync is running (at once if none is). */
@@ -81,6 +84,10 @@ export class SyncEngine {
 
   /** Runs a sync. If one is already running, another follows it. */
   sync(): Promise<void> {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     if (this.status.state === 'expired') return Promise.resolve();
     if (this.running) {
       this.again = true;
@@ -138,13 +145,17 @@ export class SyncEngine {
         if (op.op === 'create') {
           if (!this.transport.createVault) continue;
           const saved = await this.transport.createVault({ ...op.changes, id: op.id });
-          await this.repo.putVaults([saved]);
           await this.repo.finishVaultOp(op);
+          if (!(await this.repo.pendingVaultOps()).some((o) => (o.op === 'create' || o.op === 'update') && o.id === op.id)) {
+            await this.repo.putVaults([saved]);
+          }
         } else if (op.op === 'update') {
           if (!this.transport.updateVault) continue;
           const saved = await this.transport.updateVault(op.id, op.changes);
-          await this.repo.putVaults([saved]);
           await this.repo.finishVaultOp(op);
+          if (!(await this.repo.pendingVaultOps()).some((o) => (o.op === 'create' || o.op === 'update') && o.id === op.id)) {
+            await this.repo.putVaults([saved]);
+          }
         } else if (op.op === 'ai_default') {
           if (!this.transport.updateAiDefaultAccess) continue;
           const res = await this.transport.updateAiDefaultAccess(op.ai_access);

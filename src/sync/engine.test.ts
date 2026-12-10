@@ -404,6 +404,22 @@ describe('safety while syncing', () => {
     await first;
     expect(spy).toHaveBeenCalledTimes(2);
   });
+
+  it('cancels a pending scheduled sync when sync() runs immediately', async () => {
+    const server = createServer();
+    const { info, cookie } = await server.signIn('ann');
+    const store = new MemoryStore();
+    await store.putVaults(info.vaults);
+    const repo = new CardRepository(store, jsonCodec, () => clock++, () => `id-${++ids}`);
+    await repo.init();
+    const transport = server.transport(cookie);
+    const engine = new SyncEngine(repo, transport, 50, () => clock);
+    const spy = vi.spyOn(transport, 'pull');
+    engine.schedule();
+    await engine.sync();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('vaults across devices', () => {

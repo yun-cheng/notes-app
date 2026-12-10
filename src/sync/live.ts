@@ -25,6 +25,7 @@ export class LiveSync {
      * seq the server has for this account, and whether a comment came since the last one this stream saw.
      */
     private onSync: (news: LiveNews) => Promise<boolean>,
+    private shouldConnect: () => boolean = () => true,
   ) {}
 
   start(): () => void {
@@ -52,7 +53,7 @@ export class LiveSync {
   }
 
   private resume() {
-    if (!this.running || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
     this.backoffMs = 1000;
     this.clearRetry();
     if (!this.source) void this.connect();
@@ -74,7 +75,7 @@ export class LiveSync {
   }
 
   private scheduleReconnect(delayMs: number) {
-    if (!this.running || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
     this.clearRetry();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -83,7 +84,7 @@ export class LiveSync {
   }
 
   private async connect() {
-    if (!this.running || this.source || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (!this.running || !this.shouldConnect() || this.source || document.visibilityState !== 'visible' || navigator.onLine === false) return;
     let since = 0;
     try {
       since = await this.getCursor();
@@ -91,7 +92,7 @@ export class LiveSync {
       this.scheduleReconnect(this.backoffMs);
       return;
     }
-    if (!this.running || this.source || document.visibilityState !== 'visible') return;
+    if (!this.running || !this.shouldConnect() || this.source || document.visibilityState !== 'visible') return;
     const params = new URLSearchParams({ account: this.accountId, since: String(since) });
     if (this.lastComments > 0) params.set('commentsSince', String(this.lastComments));
     const es = new EventSource(`/api/sync/events?${params.toString()}`, { withCredentials: true });
@@ -99,35 +100,38 @@ export class LiveSync {
 
     let gotHello = false;
     let handled = false;
-    /** Takes the newest comment's time, and says what's new. */
-    const parsePayload = (ev: Event): LiveNews => {
+    /** Parses what the server sent without advancing `lastComments` until the sync succeeds. */
+    const parsePayload = (ev: Event): LiveNews & { commentsAt: number | null } => {
       try {
         const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number };
-        const comments = typeof data.comments === 'number' && data.comments > this.lastComments;
-        if (comments) this.lastComments = data.comments!;
-        return { seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER, comments };
+        const commentsAt = typeof data.comments === 'number' ? data.comments : null;
+        const comments = commentsAt !== null && commentsAt > this.lastComments;
+        return { seq: typeof data.seq === 'number' ? data.seq : Number.MAX_SAFE_INTEGER, comments, commentsAt };
       } catch {
-        return { seq: Number.MAX_SAFE_INTEGER, comments: true };
+        return { seq: Number.MAX_SAFE_INTEGER, comments: true, commentsAt: null };
       }
     };
 
     es.addEventListener('hello', (ev) => {
       gotHello = true;
       this.backoffMs = 1000;
-      parsePayload(ev);
+      const { commentsAt } = parsePayload(ev);
+      // Establish baseline on first hello (when lastComments is still 0) without skipping unread comments.
+      if (this.lastComments === 0 && commentsAt !== null && commentsAt > 0) this.lastComments = commentsAt;
     });
 
     es.addEventListener('sync', (ev) => {
       if (handled) return;
       handled = true;
-      const news = parsePayload(ev);
+      const { commentsAt, ...news } = parsePayload(ev);
       if (this.source === es) this.source = null;
       es.close();
       // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
       void this.onSync(news)
         .catch(() => false)
         .then((ok) => {
-          if (!this.running || document.visibilityState !== 'visible') return;
+          if (ok && commentsAt !== null && commentsAt > this.lastComments) this.lastComments = commentsAt;
+          if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible') return;
           if (ok) {
             this.failedSyncMs = 1000;
             this.scheduleReconnect(150);
@@ -142,7 +146,7 @@ export class LiveSync {
       if (handled) return;
       if (this.source === es) this.source = null;
       es.close();
-      if (!this.running || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+      if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
       // Normal 25s server cycle closes after `hello`: reconnect promptly; network errors back off gently.
       const delay = gotHello ? 250 : this.backoffMs;
       if (!gotHello) this.backoffMs = Math.min(this.backoffMs * 2, 15_000);

@@ -643,4 +643,51 @@ describe('MCP server', () => {
     expect(await tool('list_todos', { due_after: 'yesterday' })).toEqual({ text: '"due_after" must be a date like 2026-11-10.', error: true });
     expect((await tool('complete_todo', { id: 'note-1' })).text).toBe('"Tokyo plan" is not a todo.');
   });
+
+  it('matches tags accurately on cold search_cards even when many untagged cards link to the tag, and stays under D1 bind limits for 100-card stacks', async () => {
+    const { tool, db, ann } = await world();
+    // Seed 60 untagged notes that mention/link to tag-1 in their body (newer than note-1 which carries tag-1).
+    const insert = db.raw.prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, ?, ?)`);
+    db.raw.exec('BEGIN');
+    for (let i = 0; i < 60; i++) {
+      insert.run(
+        `link-${i}`,
+        ann.vault,
+        500_000 + i,
+        200 + i,
+        payload({ type: 'note', title: `Link ${i}`, content: doc({ type: 'paragraph', content: [{ type: 'cardLink', attrs: { id: 'tag-1', label: 'Travel' } }] }), createdAt: 500_000 + i }),
+      );
+    }
+    for (let i = 0; i < 100; i++) {
+      insert.run(`stk-${i}`, ann.vault, 1000 + i, 300 + i, payload({ type: 'note', title: `S${i}`, content: doc(para(`s${i}`)), createdAt: 1000 + i }));
+    }
+    db.raw.prepare(`UPDATE seq_counter SET value = 500 WHERE id = 1`).run();
+    db.raw.exec('COMMIT');
+
+    clearMcpScopeCache();
+    const tagged = await tool('search_cards', { tag: 'Travel', limit: 10 });
+    expect(tagged.error).toBe(false);
+    expect(tagged.text).toContain('Tokyo plan');
+    expect(tagged.text).not.toContain('Link 59');
+
+    // Track max bind parameters per prepared statement during a 100-card cold manage_stack call.
+    let maxBinds = 0;
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = (sql: string) => {
+      const stmt = origPrepare(sql);
+      return {
+        ...stmt,
+        bind(...values: unknown[]) {
+          if (values.length > maxBinds) maxBinds = values.length;
+          return stmt.bind(...values);
+        },
+      };
+    };
+    clearMcpScopeCache();
+    const ids = Array.from({ length: 100 }, (_, i) => `stk-${i}`);
+    const stacked = await tool('manage_stack', { title: 'Big stack', card_ids: ids });
+    db.prepare = origPrepare;
+    expect(stacked.error).toBe(false);
+    expect(maxBinds).toBeLessThanOrEqual(50);
+  });
 });

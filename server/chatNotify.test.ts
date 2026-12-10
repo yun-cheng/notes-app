@@ -221,4 +221,35 @@ describe('chat push notifications & per-vault notification settings', () => {
     expect(sent).toEqual(['https://push.example/ben']);
     expect((await send(ben.cookie, 'PUT', '/api/notify-default', { mode: 'loud' })).status).toBe(400);
   });
+
+  it('masks message and comment push snippets in PIN-locked or personal-PIN spaces', async () => {
+    const sent: { endpoint: string; msg: PushMessage }[] = [];
+    const sendPush: SendPush = async (target, message) => {
+      if (!(message instanceof Uint8Array)) sent.push({ endpoint: target.endpoint, msg: message as PushMessage });
+      return 'sent';
+    };
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({ sendPush, startAt });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+    await send(ben.cookie, 'PUT', '/api/push/subscription', {
+      endpoint: 'https://push.example/ben',
+      keys: { p256dh: 'B'.repeat(80), auth: 'A'.repeat(22) },
+      timeZone: 'UTC',
+      locale: 'en-US',
+      remindAt: '09:00',
+      lead: 0,
+    });
+    const family = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: ben.user.email, role: 'editor' });
+    // Ben locks Family with a personal PIN -> push bodies must not leak plaintext snippets.
+    t.db.raw.exec(`UPDATE vault_members SET pin_hash = 'hash', pin_salt = 'salt', pin_iterations = 300000 WHERE vault_id = '${family.id}' AND user_id = '${ben.user.id}'`);
+    await t.push(ann.cookie, [rec(family.id, 'p1', { updated_at: startAt, payload: notePayload('Top secret plan', { id: ann.user.id, name: 'Ann' }) })]);
+    expect(sent.map((s) => s.msg.body)).toEqual(['New private message']);
+    sent.length = 0;
+    await send(ann.cookie, 'POST', '/api/cards/p1/comments', { body: 'Secret comment' });
+    expect(sent.map((s) => s.msg.body)).toEqual(['New private comment']);
+  });
 });

@@ -49,6 +49,8 @@ describe('VAPID', () => {
     const fetcher = (async (_url: string, init: RequestInit) => (seen.push(init), new Response(null, { status }))) as unknown as typeof fetch;
     const send = webPushSender(keys, 'https://notes.example', () => 1_800_000_000_000, fetcher);
     expect(await send(target, { title: 'Hi' })).toBe('sent');
+    expect(seen[0].redirect).toBe('manual');
+    expect(seen[0].signal).toBeInstanceOf(AbortSignal);
     const headers = seen[0].headers as Record<string, string>;
     expect(headers['content-encoding']).toBe('aes128gcm');
     expect(headers.authorization).toMatch(/^vapid t=/);

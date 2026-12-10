@@ -5,6 +5,7 @@ import { dueKey, fireAt, LATE, notification, reminderOf, type Reminder, type Rem
 import type { CardRecord } from '../src/domain/types';
 import { writableVault } from './access';
 import type { AppEnv, Bindings, Database } from './db';
+import { isPublicWebUrl } from './unfurl';
 import { b64url, validVapidKeys, webPushSender, type PushTarget, type SendPush, type VapidKeys } from './webpush';
 
 /**
@@ -78,22 +79,25 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
   // Due dates are local days, so the window is wide enough for any time zone.
   const { results } = await db
     .prepare(
-      `SELECT r.card_id, r.title, r.due, r.due_time, s.id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, s.locale, s.remind_at, s.lead_minutes
+      `SELECT r.card_id, r.title, r.due, r.due_time, (v.lock = 'pin' OR vm.pin_hash IS NOT NULL) AS pinned,
+              s.id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, s.locale, s.remind_at, s.lead_minutes
        FROM reminders r
+       JOIN vaults v ON v.id = r.vault_id
        JOIN vault_access m ON m.vault_id = r.vault_id AND m.role != 'viewer'
+       JOIN vault_members vm ON vm.vault_id = r.vault_id AND vm.user_id = m.user_id
        JOIN push_subscriptions s ON s.user_id = m.user_id
        WHERE r.due BETWEEN ? AND ?
          AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = r.due || ' ' || COALESCE(r.due_time, ''))`,
     )
     .bind(dateKeyUtc(now - 2 * DAY), dateKeyUtc(now + 2 * DAY))
-    .all<Reminder & Subscription & { card_id: string }>();
+    .all<Reminder & Subscription & { card_id: string; pinned: number }>();
   let sent = 0;
   const gone = new Set<string>();
   for (const row of results) {
     if (gone.has(row.id)) continue;
     const at = fireAt(row, row);
     if (at > now || now - at > LATE) continue;
-    const outcome = await send(row, notification(row.card_id, row, row));
+    const outcome = await send(row, notification(row.card_id, row.pinned ? { ...row, title: 'Private reminder' } : row, row));
     if (outcome === 'gone') {
       gone.add(row.id);
       continue;
@@ -208,7 +212,7 @@ interface SubscriptionBody {
 const LEADS = [0, 5, 10, 15, 30, 60, 120];
 
 const isPushEndpoint = (v: unknown): v is string => {
-  if (typeof v !== 'string' || v.length > 2000) return false;
+  if (typeof v !== 'string' || v.length > 2000 || !isPublicWebUrl(v)) return false;
   try {
     return new URL(v).protocol === 'https:';
   } catch {
@@ -248,14 +252,25 @@ export function reminderRoutes(app: Hono<AppEnv>, now: () => number, fetcher?: t
     const user = c.get('user').id;
     const { results } = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ? AND endpoint != ?`).bind(user, body.endpoint).all<{ n: number }>();
     if ((results[0]?.n ?? 0) >= MAX_SUBSCRIPTIONS) return c.json({ error: 'Reminders are on in too many browsers. Turn them off in one first.' }, 409);
-    // A browser shared by two accounts reminds the one signed in last.
-    await c.env.DB.prepare(
-      `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, time_zone, locale, remind_at, lead_minutes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, time_zone = excluded.time_zone,
-         locale = excluded.locale, remind_at = excluded.remind_at, lead_minutes = excluded.lead_minutes`,
-    )
-      .bind(await subscriptionId(body.endpoint), user, body.endpoint, body.keys!.p256dh, body.keys!.auth, zone, locale, remindAt, lead, now())
-      .run();
+    // A browser shared by two accounts reminds the one signed in last; drop stale sealed reminders if owner or keys changed.
+    const subId = await subscriptionId(body.endpoint);
+    const prev = await c.env.DB.prepare(`SELECT id, user_id, p256dh, auth FROM push_subscriptions WHERE endpoint = ?`)
+      .bind(body.endpoint)
+      .first<{ id: string; user_id: string; p256dh: string; auth: string }>();
+    const changed = !!prev && (prev.user_id !== user || prev.p256dh !== body.keys!.p256dh || prev.auth !== body.keys!.auth);
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, time_zone, locale, remind_at, lead_minutes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, time_zone = excluded.time_zone,
+           locale = excluded.locale, remind_at = excluded.remind_at, lead_minutes = excluded.lead_minutes`,
+      ).bind(subId, user, body.endpoint, body.keys!.p256dh, body.keys!.auth, zone, locale, remindAt, lead, now()),
+      ...(changed
+        ? [
+            c.env.DB.prepare(`DELETE FROM sealed_reminders WHERE subscription_id = ?`).bind(prev.id),
+            c.env.DB.prepare(`DELETE FROM reminders_sent WHERE subscription_id = ?`).bind(prev.id),
+          ]
+        : []),
+    ]);
     return c.json({ ok: true });
   });
 

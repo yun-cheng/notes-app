@@ -55,6 +55,10 @@ describe('reminders on the server', () => {
     expect(await (await call('/api/push/key', {}, ann.cookie)).json()).toEqual({ key: null });
     const put = (body: unknown) => call('/api/push/subscription', { method: 'PUT', body: JSON.stringify(body) }, ann.cookie);
     expect((await put({ ...subscription(), endpoint: 'http://insecure.example' })).status).toBe(400);
+    expect((await put({ ...subscription(), endpoint: 'https://127.0.0.1/push' })).status).toBe(400);
+    expect((await put({ ...subscription(), endpoint: 'https://169.254.169.254/latest' })).status).toBe(400);
+    expect((await put({ ...subscription(), endpoint: 'https://user:pass@push.example.com/a' })).status).toBe(400);
+    expect((await put({ ...subscription(), endpoint: 'https://push.example.com:8443/a' })).status).toBe(400);
     expect((await put({ ...subscription(), timeZone: 'Mars/Base', lead: 7 })).status).toBe(200);
     const row = await db.prepare(`SELECT time_zone, remind_at, lead_minutes FROM push_subscriptions`).first();
     expect(row).toEqual({ time_zone: 'UTC', remind_at: '08:30', lead_minutes: 0 });
@@ -150,5 +154,29 @@ describe('reminders on the server', () => {
     await put(diary.id, [{ card_id: 's1', subscription_id: mine, fire_at: fire + 86_400_000, body }]);
     await push(ann.cookie, [rec(diary.id, 's1', { seq: 1, updated_at: 200, deleted: true, payload: 'e1:sealed' })]);
     expect(await count()).toBe(0);
+  });
+
+  it('masks reminder titles in PIN-locked spaces and clears stale sealed reminders when a shared browser changes account', async () => {
+    const { db, signIn, call, push } = setup();
+    const ann = await signIn('ann');
+    const ben = await signIn('ben');
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'd3JhcHBlZA==', recovery: 'cmVjb3Zlcnk=' };
+    const locked = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Health', pin }) }, ann.cookie)).json()) as { id: string };
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify({ ...subscription('https://push.example.com/shared'), timeZone: 'UTC', lead: 0 }) }, ann.cookie);
+    await push(ann.cookie, [rec(locked.id, 't-pin', { payload: todo({ title: 'Doctor appointment', dueTime: '15:00' }) })]);
+
+    const sent: unknown[] = [];
+    await sendReminders(db, async (_target, message) => (sent.push(message), 'sent'), Date.parse('2026-11-20T15:01:00Z'));
+    expect(sent).toEqual([expect.objectContaining({ title: 'Private reminder', url: '/journal/t-pin' })]);
+
+    // Switching the same browser endpoint to Ben clears Ann's sealed reminders on that subscription.
+    const diary = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Diary', pin, encryption }) }, ann.cookie)).json()) as { id: string };
+    await push(ann.cookie, [rec(diary.id, 's1', { payload: 'e1:sealed' })]);
+    const subId = (await db.prepare(`SELECT id FROM push_subscriptions WHERE user_id = ?`).bind(ann.user.id).first<{ id: string }>())!.id;
+    await call(`/api/vaults/${diary.id}/sealed-reminders`, { method: 'PUT', body: JSON.stringify({ reminders: [{ card_id: 's1', subscription_id: subId, fire_at: Date.parse('2026-11-20T07:00:00Z'), body: b64url.encode(new Uint8Array([1, 2])) }] }) }, ann.cookie);
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM sealed_reminders`).first<{ n: number }>())!.n).toBe(1);
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify({ ...subscription('https://push.example.com/shared'), timeZone: 'UTC', lead: 0 }) }, ben.cookie);
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM sealed_reminders`).first<{ n: number }>())!.n).toBe(0);
   });
 });

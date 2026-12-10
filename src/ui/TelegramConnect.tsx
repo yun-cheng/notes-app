@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { encode } from 'uqr';
-import { chatMatches, sortChats, type ChatOrder } from '../domain/chatSearch';
+import { chatKind, chatKindTabs, chatMatches, sortChats, type ChatKind, type ChatOrder } from '../domain/chatSearch';
+import { canBringIn } from '../domain/telegramImport';
 import { count as plural } from '../domain/plural';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -11,7 +12,7 @@ import { telegramKeys } from '../telegram/keys';
 import type { Linked, LinkProgress, LiveChat } from '../telegram/telegramLive';
 import { setStatus, setTelegramOn } from '../telegram/status';
 import { useBackToClose } from './backStack';
-import { ChatListTools } from './ChatListTools';
+import { ChatKindTabs, ChatListTools } from './ChatListTools';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { PinInput } from './PinInput';
@@ -77,7 +78,7 @@ const when = (at?: number) => {
 /**
  * Connects this device to the person's own Telegram account (since 2026-12-10), as Telegram's own apps do: by
  * scanning a QR code with Telegram on their phone, or with their phone number and the code Telegram sends, and their
- * two-step password if they have one. Then lists their chats with people and groups, to link: each linked one comes
+ * two-step password if they have one. Then lists their chats, in tabs by kind, to link those with people, groups and Saved Messages: each linked one comes
  * into a space with its whole history and is kept up to date while the app is open (`useTelegramLive`).
  */
 export function TelegramConnect({ onClose }: { onClose: () => void }) {
@@ -107,6 +108,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   const [coming, setComing] = useState<Record<string, number>>({});
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<ChatOrder>('latest');
+  const [kind, setKind] = useState<ChatKind>('all');
 
   const live = useRef<Live | null>(null);
   const client = useRef<Client | null>(null);
@@ -345,10 +347,19 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     void navigate(spacePath(vault));
   };
 
-  const shown = sortChats((chats ?? []).filter((c) => chatMatches(c.chat.name, query)), order, (c) => c.chat.name, (c) => c.at ?? 0);
-  const unlinked = (chats ?? []).filter((c) => !linked[c.chat.id]);
-  // Select all picks the chats shown, as a filtered list's does; ones picked before a search stay picked.
-  const shownUnlinked = shown.filter((c) => !linked[c.chat.id]);
+  // Every chat, in tabs by kind; channels and bots shown as coming later.
+  const tabs = chatKindTabs((chats ?? []).map((c) => c.chat.type));
+  const inTab = tabs.some((t) => t.id === kind) ? kind : 'all';
+  const shown = sortChats(
+    (chats ?? []).filter((c) => (inTab === 'all' || chatKind(c.chat.type) === inTab) && chatMatches(c.chat.name, query)),
+    order,
+    (c) => c.chat.name,
+    (c) => c.at ?? 0,
+  );
+  const unlinked = (chats ?? []).filter((c) => canBringIn(c.chat) && !linked[c.chat.id]);
+  // Select all picks the chats shown, as a filtered list's does; ones picked before stay picked.
+  const shownUnlinked = shown.filter((c) => canBringIn(c.chat) && !linked[c.chat.id]);
+  const narrowed = !!query || inTab !== 'all';
   const allPicked = shownUnlinked.length > 0 && shownUnlinked.every((c) => picked.has(c.chat.id));
   const togglePick = (id: string) => setPicked((cur) => (cur.has(id) ? new Set([...cur].filter((x) => x !== id)) : new Set([...cur, id])));
   const pct = progress.p?.total ? Math.round((progress.p.done / progress.p.total) * 100) : 0;
@@ -519,6 +530,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
               </p>
             ) : (
               <>
+                <ChatKindTabs tabs={tabs} kind={inTab} onKind={setKind} />
                 <ChatListTools count={chats.length} query={query} onQuery={setQuery} order={order} onOrder={setOrder} />
                 {shownUnlinked.length > 1 && (
                   <div className="telegram-import__all">
@@ -537,7 +549,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                         })
                       }
                     >
-                      {allPicked ? (query ? 'Select none of these' : 'Select none') : query ? `Select these ${shownUnlinked.length}` : 'Select all'}
+                      {allPicked ? (narrowed ? 'Select none of these' : 'Select none') : narrowed ? `Select these ${shownUnlinked.length}` : 'Select all'}
                     </button>
                   </div>
                 )}
@@ -545,10 +557,11 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                 <ul className="telegram-import__chats" hidden={!shown.length}>
                   {shown.map((c) => {
                     const isLinked = !!linked[c.chat.id];
+                    const can = canBringIn(c.chat);
                     const space = spaceOf(c.chat.id);
-                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${space.name}”` : ''].filter(Boolean).join(' · ');
+                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${space.name}”` : '', can ? '' : `${chatKind(c.chat.type) === 'bots' ? 'bots' : 'channels'} come later`].filter(Boolean).join(' · ');
                     return (
-                      <li key={c.chat.id} className="telegram-import__chat">
+                      <li key={c.chat.id} className={`telegram-import__chat${can ? '' : ' is-later'}`}>
                         {isLinked ? (
                           <div className="telegram-import__pick telegram-connect__linked">
                             <Icon name="check" size={16} />
@@ -557,7 +570,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                           </div>
                         ) : (
                           <label className="telegram-import__pick">
-                            <input type="checkbox" checked={picked.has(c.chat.id)} onChange={() => togglePick(c.chat.id)} />
+                            <input type="checkbox" disabled={!can} checked={can && picked.has(c.chat.id)} onChange={() => togglePick(c.chat.id)} />
                             <span className="telegram-import__name">{c.chat.name}</span>
                             <span className="telegram-import__facts">
                               {c.preview}
@@ -582,9 +595,9 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                     );
                   })}
                 </ul>
-                {!chats.length && !problem && <p className="prose-note">No chats with people or groups yet.</p>}
+                {!chats.length && !problem && <p className="prose-note">No chats yet.</p>}
                 <p className="prose-note">
-                  Each linked chat comes into a space of its own with its whole history: its words in moments, then its photos, videos, voice messages and files behind them, newest first, while the app is open. New messages, edits and deletions come in while the app is open, and what came meanwhile when it opens. Your messages show on the right, as yours. Channels and bots come later; sending from here comes next.
+                  Each linked chat comes into a space of its own with its whole history: its words in moments, then its photos, videos, voice messages and files behind them, newest first, while the app is open. New messages, edits and deletions come in while the app is open, and what came meanwhile when it opens. Your messages show on the right, as yours. Saved Messages comes in too, as a space of your notes to yourself. Channels and bots come later; sending from here comes next.
                 </p>
               </>
             )}

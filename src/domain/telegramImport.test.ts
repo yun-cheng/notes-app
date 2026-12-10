@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, textBlocks } from './telegramImport';
+import { chatSummary, guessMe, canBringIn, joinExports, readTelegramExport, sendersOf, telegramCardId, telegramMessages, textBlocks } from './telegramImport';
 
 const me = { id: 'acct-1', name: 'Ann' };
 const at = (s: number) => ({ date: '2024-01-01T10:00:00', date_unixtime: String(1_704_103_200 + s) });
@@ -131,9 +131,9 @@ describe('telegramMessages', () => {
     expect(pins.map((m) => [m.id, m.pins])).toEqual([[22, 2], [23, 3], [24, 4], [25, 5]]);
   });
 
-  it('brings in chats with a person and groups, not channels, bots or Saved Messages yet', () => {
-    expect(['personal_chat', 'private_group', 'private_supergroup', 'public_supergroup'].every((type) => isChatOrGroup({ type }))).toBe(true);
-    expect(['public_channel', 'private_channel', 'bot_chat', 'saved_messages'].some((type) => isChatOrGroup({ type }))).toBe(false);
+  it('brings in chats with a person, groups and Saved Messages, not channels or bots yet', () => {
+    expect(['personal_chat', 'saved_messages', 'private_group', 'private_supergroup', 'public_supergroup'].every((type) => canBringIn({ type }))).toBe(true);
+    expect(['public_channel', 'private_channel', 'bot_chat'].some((type) => canBringIn({ type }))).toBe(false);
   });
 
   it('names a file the export left out, and keeps a forwarded place', () => {

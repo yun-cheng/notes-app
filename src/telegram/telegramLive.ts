@@ -1,5 +1,5 @@
 import { TelegramClient, type DeleteMessageUpdate, type Message, type User } from '@mtcute/web';
-import { isChatOrGroup, telegramCardId, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
+import { canBringIn, telegramCardId, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
 import type { CardAuthor, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
@@ -127,12 +127,14 @@ export interface LiveChat {
   unread: number;
 }
 
-/** Their chats with people and groups, as Telegram lists them, the latest first; channels, bots and Saved Messages wait. */
+/**
+ * Their chats, as Telegram lists them, the latest first: every kind, so the list shows what they have; channels and
+ * bots can't be linked yet (`canBringIn`).
+ */
 export async function listChats(client: TelegramClient, me: User): Promise<LiveChat[]> {
   const out: LiveChat[] = [];
   for await (const d of client.iterDialogs({ archived: 'keep' })) {
     const chat = exportChat(d, me.id);
-    if (!isChatOrGroup(chat)) continue;
     const last = d.lastMessage;
     out.push({ chat, peer: d.peer.id, ...(last ? { at: last.date.getTime() } : {}), preview: last?.text.slice(0, 80) || (last?.media ? 'Media' : ''), unread: d.unreadCount });
   }
@@ -174,6 +176,7 @@ export async function linkChat(
   { onProgress, signal, action }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action?: { current: string } } = {},
 ): Promise<{ vault: Vault; saved: number }> {
   const { chat, peer } = live;
+  if (!canBringIn(chat)) throw new Error('CHAT_KIND_LATER');
   const had = deps.vaults().find((v) => v.chat?.telegram?.chat === chat.id && !v.withheld);
   const vault = await chatSpace(deps.repo, deps.accountId, had, chat, `user${me.id}`);
   // A new space, or one newly in the Telegram folder, to the other devices.

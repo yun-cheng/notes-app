@@ -40,7 +40,7 @@ export function exportPeerId(peer: Peer): string {
   return peer.type === 'user' ? `user${peer.id}` : `channel${exportChatId(peer.id)}`;
 }
 
-/** What kind of chat it is, by the export's names, which say what the import brings in (`isChatOrGroup`). */
+/** What kind of chat it is, by the export's names, which say what the import brings in (`canBringIn`). */
 export function exportChatType(peer: Peer, self: number): string {
   if (peer.type === 'user') return peer.id === self ? 'saved_messages' : peer.isBot ? 'bot_chat' : 'personal_chat';
   switch (peer.chatType) {
@@ -58,7 +58,9 @@ export function exportChatType(peer: Peer, self: number): string {
 
 /** A chat as the import reads one, with no messages yet: they're fetched when it's linked. */
 export function exportChat(dialog: Pick<Dialog, 'peer'>, self: number): TelegramChat {
-  return { id: exportChatId(dialog.peer.id), name: dialog.peer.displayName, type: exportChatType(dialog.peer, self), messages: [], folder: '' };
+  const type = exportChatType(dialog.peer, self);
+  // One's chat with oneself is Saved Messages, as Telegram names it, not one's own name.
+  return { id: exportChatId(dialog.peer.id), name: type === 'saved_messages' ? 'Saved Messages' : dialog.peer.displayName, type, messages: [], folder: '' };
 }
 
 /** A run of words' kind in the export, or none for one it doesn't keep. */

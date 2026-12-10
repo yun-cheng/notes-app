@@ -121,11 +121,12 @@ export function joinExports(exports: readonly TelegramExport[]): TelegramExport 
 
 /** Who wrote in a chat, most messages first. */
 /**
- * Whether a chat is one the import brings in yet: a chat with one person, or a group (2026-12-10, the owner's call to
- * start with those). Channels, bots and Saved Messages wait.
+ * Whether a chat is one that's brought in yet (imported or linked): a chat with one person, a group (2026-12-10, the
+ * owner's call to start with those), or Saved Messages, one's notes to oneself (the owner's ask, the same day).
+ * Channels and bots wait.
  */
-export const isChatOrGroup = (chat: Pick<TelegramChat, 'type'>): boolean =>
-  ['personal_chat', 'private_group', 'private_supergroup', 'public_supergroup'].includes(chat.type);
+export const canBringIn = (chat: Pick<TelegramChat, 'type'>): boolean =>
+  ['personal_chat', 'saved_messages', 'private_group', 'private_supergroup', 'public_supergroup'].includes(chat.type);
 
 export function sendersOf(chat: TelegramChat): TelegramSender[] {
   const by = new Map<string, TelegramSender>();

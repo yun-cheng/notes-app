@@ -3065,6 +3065,9 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
 .photo-import__done { margin: 4px 0; font-size: 14px; line-height: 1.5; }
 .telegram-import__steps { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5; color: var(--text); }
 .telegram-import__steps li + li { margin-top: 4px; }
+.telegram-import__kinds { position: static; flex: none; flex-wrap: wrap; row-gap: 6px; overflow: visible; margin: 0; padding: 0; background: none; }
+.telegram-import__kind-count { opacity: .7; font-variant-numeric: tabular-nums; }
+.telegram-import__chat.is-later .telegram-import__name { color: var(--muted); }
 .telegram-import__tools { display: flex; gap: 8px; align-items: center; }
 .telegram-import__search { min-width: 0; }
 .telegram-import__order { flex: none; min-height: 40px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; color: var(--text); cursor: pointer; }

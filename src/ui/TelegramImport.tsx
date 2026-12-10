@@ -2,16 +2,16 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
-import { chatMatches, sortChats, type ChatOrder } from '../domain/chatSearch';
+import { chatKind, chatKindTabs, chatMatches, sortChats, type ChatKind, type ChatOrder } from '../domain/chatSearch';
 import { count as plural } from '../domain/plural';
-import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, sendersOf, telegramMessages, type TelegramChat, type TelegramExport } from '../domain/telegramImport';
+import { chatSummary, guessMe, canBringIn, joinExports, readTelegramExport, sendersOf, telegramMessages, type TelegramChat, type TelegramExport } from '../domain/telegramImport';
 import type { Vault } from '../domain/types';
 import { readZip } from '../domain/unzip';
 import { useCards } from '../state/CardsContext';
 import { chatSpace, saveMessage, savePin, type Saving } from '../telegram/saveMessages';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
-import { ChatListTools } from './ChatListTools';
+import { ChatKindTabs, ChatListTools } from './ChatListTools';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { useToast } from './Toast';
@@ -44,13 +44,13 @@ const norm = (path: string) => path.replace(/\\/g, '/').replace(/^\/+/, '');
 const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 const typeLabel = (type: string) =>
   ({ personal_chat: 'Chat', bot_chat: 'Bot', saved_messages: 'Saved Messages', private_group: 'Group', private_supergroup: 'Group', public_supergroup: 'Public group', private_channel: 'Channel', public_channel: 'Public channel' })[type] ?? 'Chat';
-/** What an export holds that isn't imported yet: "2 channels, a bot and Saved Messages". */
+/** What an export holds that isn't imported yet: "2 channels and a bot". */
 function laterText(chats: TelegramChat[]): string {
   const count = (types: string[]) => chats.filter((c) => types.includes(c.type)).length;
   const channels = count(['public_channel', 'private_channel']);
   const bots = count(['bot_chat']);
-  const parts = [channels ? plural(channels, 'channel') : '', bots ? plural(bots, 'bot') : '', count(['saved_messages']) ? 'Saved Messages' : ''].filter(Boolean);
-  const rest = chats.length - channels - bots - count(['saved_messages']);
+  const parts = [channels ? plural(channels, 'channel') : '', bots ? plural(bots, 'bot') : ''].filter(Boolean);
+  const rest = chats.length - channels - bots;
   if (rest) parts.push(plural(rest, 'other chat'));
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '');
 }
@@ -81,6 +81,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
   const [stopped, setStopped] = useState(false);
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<ChatOrder>('latest');
+  const [kind, setKind] = useState<ChatKind>('all');
 
   const cancelledRef = useRef(false);
   const wakeRef = useRef<() => void>(() => {});
@@ -146,8 +147,8 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         }
       }
       const exported = joinExports(exports);
-      if (exported.chats.length && !exported.chats.some(isChatOrGroup)) {
-        toast(`That export has ${laterText(exported.chats)}, which can’t be imported yet: only chats with people and groups.`, { sticky: true });
+      if (exported.chats.length && !exported.chats.some(canBringIn)) {
+        toast(`That export has ${laterText(exported.chats)}, which can’t be imported yet: only chats with people, groups and Saved Messages.`, { sticky: true });
         return;
       }
       if (!exported.chats.length) {
@@ -169,7 +170,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         if (id) guessed[chat.id] = id;
       }
       setMe(guessed);
-      setPicked(new Set(exported.chats.filter(isChatOrGroup).map((c) => c.id)));
+      setPicked(new Set(exported.chats.filter(canBringIn).map((c) => c.id)));
       setOpened({ exported, files });
       setStage('review');
     } catch (err) {
@@ -179,14 +180,25 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
     }
   };
 
-  // Chats with people and groups, the latest first, as Telegram lists them; channels, bots and Saved Messages wait.
+  // Every chat in the export, in tabs by kind; those that can come in (chats, groups, Saved Messages) to tick, channels
+  // and bots shown as coming later.
   const summaries = useMemo(() => new Map((opened?.exported.chats ?? []).map((c) => [c.id, chatSummary(c)])), [opened]);
-  const chats = useMemo(() => (opened?.exported.chats ?? []).filter(isChatOrGroup).sort((a, b) => (summaries.get(b.id)?.to ?? 0) - (summaries.get(a.id)?.to ?? 0)), [opened, summaries]);
-  const later = (opened?.exported.chats ?? []).filter((c) => !isChatOrGroup(c));
+  const every = opened?.exported.chats ?? [];
+  const chats = every.filter(canBringIn);
+  const later = every.filter((c) => !canBringIn(c));
+  const tabs = chatKindTabs(every.map((c) => c.type));
+  const inTab = tabs.some((t) => t.id === kind) ? kind : 'all';
   const chosen = chats.filter((c) => picked.has(c.id));
-  // Select all picks the chats shown, as a filtered list's does; ones picked before a search stay picked.
-  const shown = sortChats(chats.filter((c) => chatMatches(c.name, query)), order, (c) => c.name, (c) => summaries.get(c.id)?.to ?? 0);
-  const allShown = shown.length > 0 && shown.every((c) => picked.has(c.id));
+  const shown = sortChats(
+    every.filter((c) => (inTab === 'all' || chatKind(c.type) === inTab) && chatMatches(c.name, query)),
+    order,
+    (c) => c.name,
+    (c) => summaries.get(c.id)?.to ?? 0,
+  );
+  // Select all picks the chats shown, as a filtered list's does; ones picked before stay picked.
+  const pickable = shown.filter(canBringIn);
+  const allShown = pickable.length > 0 && pickable.every((c) => picked.has(c.id));
+  const narrowed = !!query || inTab !== 'all';
   // A chat with more than one sender needs to know which is the importer, or that it's nobody.
   const unsure = chosen.filter((c) => me[c.id] === undefined && sendersOf(c).length > 1);
 
@@ -326,8 +338,9 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
 
         {stage === 'review' && opened && (
           <div className="photo-import__body">
-            <ChatListTools count={chats.length} query={query} onQuery={setQuery} order={order} onOrder={setOrder} />
-            {shown.length > 1 && (
+            <ChatKindTabs tabs={tabs} kind={inTab} onKind={setKind} />
+            <ChatListTools count={every.length} query={query} onQuery={setQuery} order={order} onOrder={setOrder} />
+            {pickable.length > 1 && (
               <div className="telegram-import__all">
                 <span>{chosen.length === chats.length ? `All ${chats.length} chats` : `${chosen.length} of ${chats.length} chats`}</span>
                 <button
@@ -336,7 +349,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
                   onClick={() =>
                     setPicked((cur) => {
                       const next = new Set(cur);
-                      for (const c of shown) {
+                      for (const c of pickable) {
                         if (allShown) next.delete(c.id);
                         else next.add(c.id);
                       }
@@ -344,7 +357,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
                     })
                   }
                 >
-                  {allShown ? (query ? 'Select none of these' : 'Select none') : query ? `Select these ${shown.length}` : 'Select all'}
+                  {allShown ? (narrowed ? 'Select none of these' : 'Select none') : narrowed ? `Select these ${pickable.length}` : 'Select all'}
                 </button>
               </div>
             )}
@@ -354,12 +367,14 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
                 const sum = summaries.get(chat.id) ?? chatSummary(chat);
                 const senders = sendersOf(chat);
                 const before = spaceFor(chat.id);
-                const on = picked.has(chat.id);
+                const can = canBringIn(chat);
+                const on = can && picked.has(chat.id);
                 return (
-                  <li key={chat.id} className="telegram-import__chat">
+                  <li key={chat.id} className={`telegram-import__chat${can ? '' : ' is-later'}`}>
                     <label className="telegram-import__pick">
                       <input
                         type="checkbox"
+                        disabled={!can}
                         checked={on}
                         onChange={() => setPicked((cur) => (cur.has(chat.id) ? new Set([...cur].filter((id) => id !== chat.id)) : new Set([...cur, chat.id])))}
                       />
@@ -369,6 +384,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
                         {sum.media ? ` · ${plural(sum.media, 'photo or file', 'photos and files')}` : ''}
                         {sum.from ? ` · ${day(sum.from)}${sum.to && day(sum.to) !== day(sum.from) ? ` – ${day(sum.to)}` : ''}` : ''}
                         {before ? ` · adds what’s new to “${before.name}”` : ''}
+                        {can ? '' : ` · ${chatKind(chat.type) === 'bots' ? 'bots' : 'channels'} come later`}
                       </span>
                     </label>
                     {on && senders.length > 1 && (
@@ -393,7 +409,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
                 );
               })}
             </ul>
-            {later.length > 0 && <p className="prose-note">Not imported yet: {laterText(later)}. Only chats with people and groups come in for now.</p>}
+            {later.length > 0 && inTab === 'all' && !query && <p className="prose-note">Not imported yet: {laterText(later)}. Channels and bots come later.</p>}
             <p className="prose-note">
               Your messages show on the right, as yours; everyone else’s on the left with their name. Files are uploaded to your Google Drive in the background.{' '}
               {chosen.reduce((n, c) => n + c.messages.length, 0) <= LOG_LIMIT ? 'You can undo the whole import in one step. ' : ''}Stopped partway, import again to go on from there.

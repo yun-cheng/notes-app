@@ -8,7 +8,7 @@ import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLi
 import { telegramKeys } from './keys';
 import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
 import { linksChanged, onLinkAsked, onLinksChanged, type LinkAnswer } from './spaceLink';
-import { nextFiles } from './fileOrder';
+import { DOWNLOADS_AT_ONCE, fileKey, nextFiles } from './fileOrder';
 import { onEarlierAsked, onFilesWanted, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
 import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
 
@@ -90,11 +90,18 @@ export async function comingFiles(repo: CardRepository): Promise<ComingFiles> {
   return kept && typeof kept === 'object' ? (kept as ComingFiles) : {};
 }
 
-async function setComing(repo: CardRepository, change: (coming: ComingFiles) => void): Promise<void> {
-  const coming = { ...(await comingFiles(repo)) };
-  change(coming);
-  for (const [id, c] of Object.entries(coming)) if (!c.ids.length) delete coming[id];
-  await repo.setMeta(COMING_KEY, coming);
+/** Changes to what's to come, one after another, as several downloads finish at once. */
+let comingChanges: Promise<void> = Promise.resolve();
+
+function setComing(repo: CardRepository, change: (coming: ComingFiles) => void): Promise<void> {
+  const next = comingChanges.then(async () => {
+    const coming = { ...(await comingFiles(repo)) };
+    change(coming);
+    for (const [id, c] of Object.entries(coming)) if (!c.ids.length) delete coming[id];
+    await repo.setMeta(COMING_KEY, coming);
+  });
+  comingChanges = next.catch(() => undefined);
+  return next;
 }
 
 /** Wakes what brings in photos and files (`follow`), when a link leaves some to come. */
@@ -325,64 +332,68 @@ export async function unlinkChat(repo: CardRepository, chatId: string): Promise<
 }
 
 /** The messages on screen and near it, nearest the middle first, whose files come before the rest (`wantFiles`). */
-let wanted: { chat: string; ids: number[]; at: number; n: number } | null = null;
+let wanted: { chat: string; ids: number[]; at: number } | null = null;
 
 /**
- * Brings in the photos and files left to come after the words, a few at a time, until there are none, then waits
- * for more: those of the messages on screen first, nearest the middle first, changing course as soon as the screen
- * does; otherwise the newest first. Stops with `signal`; what's left goes on next time.
+ * Brings in the photos and files left to come after the words, a few at once (`DOWNLOADS_AT_ONCE`), each download
+ * taking the next as it's done: those of the messages on screen first, nearest the middle first, so a change of
+ * screen is followed at once; otherwise the newest first. Waits for more when none are left. Stops with `signal`;
+ * what's left goes on next time.
  */
 async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signal: AbortSignal, onError?: (err: unknown) => void): Promise<void> {
-  let sinceUpload = 0;
-  while (!signal.aborted) {
-    const coming = await comingFiles(deps.repo);
-    const next = nextFiles(coming, wanted, Date.now());
-    if (!next) {
-      await new Promise<void>((wake) => {
-        const done = () => (wakers.delete(done), clearTimeout(timer), wake());
-        const timer = setTimeout(done, 60_000);
-        wakers.add(done);
-        signal.addEventListener('abort', done);
-      });
-      continue;
-    }
-    const { chat: chatId, ids: batch } = next;
-    const { peer, name, vault: vaultId } = coming[chatId];
-    // Asked for as the screen was: once it changes, what's on it now comes next, after the one being brought in.
-    const asked = wanted?.n;
-    const tried: number[] = [];
-    const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
-    try {
-      if (vault) {
-        const messages = (await client.getMessages(peer, batch)).filter((m): m is Message => !!m);
-        const chat: TelegramChat = { id: chatId, name, type: 'personal_chat', messages: [], folder: '' };
-        const { read, files, batchOf } = readLive(client, chat, messages, me, deps.account);
-        const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
-        // In the order asked, nearest the middle of the screen first.
-        const order = new Map(batch.map((id, i) => [id, i]));
-        read.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-        for (const m of read) {
-          if (signal.aborted) return;
-          if (wanted?.n !== asked) break;
-          // One that can't be had (gone from Telegram since) keeps saying it's in Telegram.
-          const filled = await fillFile(saving, m, batchOf).catch(() => false);
-          tried.push(m.id);
-          if (filled && ++sinceUpload % 10 === 0) await deps.photos.upload();
+  const busy = new Set<string>();
+  // Messages asked of Telegram along with one wanted then, for when theirs come next; null for one it no longer has.
+  const asked = new Map<string, Message | null>();
+  const download = async () => {
+    while (!signal.aborted) {
+      const coming = await comingFiles(deps.repo);
+      const next = nextFiles(coming, wanted, Date.now(), busy);
+      if (!next) {
+        await new Promise<void>((wake) => {
+          const done = () => (wakers.delete(done), clearTimeout(timer), wake());
+          const timer = setTimeout(done, 60_000);
+          wakers.add(done);
+          signal.addEventListener('abort', done);
+        });
+        continue;
+      }
+      const { chat: chatId, ids } = next;
+      const key = fileKey(chatId, ids[0]);
+      busy.add(key);
+      try {
+        const { peer, name, vault: vaultId } = coming[chatId];
+        const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
+        if (vault) {
+          if (!asked.has(key)) {
+            if (asked.size > 200) asked.clear();
+            const ask = ids.filter((id) => id === ids[0] || !asked.has(fileKey(chatId, id)));
+            const got = await client.getMessages(peer, ask);
+            ask.forEach((id, i) => asked.set(fileKey(chatId, id), got[i] ?? null));
+          }
+          const message = asked.get(key);
+          asked.delete(key);
+          // One Telegram no longer has is done with; one that can't be had keeps saying it's in Telegram.
+          if (message) {
+            const chat: TelegramChat = { id: chatId, name, type: 'personal_chat', messages: [], folder: '' };
+            const { read, files, batchOf } = readLive(client, chat, [message], me, deps.account);
+            const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
+            // Sent up to Drive as each comes (one upload runs at a time, taking whatever's waiting).
+            for (const m of read) if (await fillFile(saving, m, batchOf).catch(() => false)) void deps.photos.upload();
+          }
         }
-        // Those Telegram no longer has are done with too.
-        for (const id of batch) if (!messages.some((m) => m.id === id)) tried.push(id);
-      } else tried.push(...batch);
-    } catch (err) {
-      onError?.(err);
-      // Offline, or Telegram asks to wait: try again in a while rather than drop them.
-      await new Promise((wait) => setTimeout(wait, 30_000));
-      continue;
+        if (signal.aborted) return;
+        await setComing(deps.repo, (c) => c[chatId] && (c[chatId].ids = c[chatId].ids.filter((id) => id !== ids[0])));
+        deps.sync();
+      } catch (err) {
+        onError?.(err);
+        // Offline, or Telegram asks to wait: try again in a while rather than drop it.
+        await new Promise((wait) => setTimeout(wait, 30_000));
+      } finally {
+        busy.delete(key);
+      }
     }
-    if (signal.aborted) return;
-    await setComing(deps.repo, (c) => c[chatId] && (c[chatId].ids = c[chatId].ids.filter((id) => !tried.includes(id))));
-    void deps.photos.upload();
-    deps.sync();
-  }
+  };
+  await Promise.all(Array.from({ length: DOWNLOADS_AT_ONCE }, download));
 }
 
 /**
@@ -517,7 +528,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   };
   const unhearEarlier = onEarlierAsked(deps.accountId, (vaultId) => void earlier(vaultId));
   const unhearWanted = onFilesWanted(deps.accountId, (chat, ids) => {
-    wanted = { chat, ids, at: Date.now(), n: (wanted?.n ?? 0) + 1 };
+    wanted = { chat, ids, at: Date.now() };
     wakeFiles();
   });
 

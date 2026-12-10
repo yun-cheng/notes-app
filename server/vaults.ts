@@ -465,14 +465,17 @@ export async function deleteVault(
     [
       // Photos and files of entries moved out of it go along, with where they were taken and what was read in them.
       `UPDATE attachments SET vault_id = (${MOVED_HOLDER}) WHERE vault_id = ?1 AND EXISTS (${MOVED_HOLDER})`,
+      PHOTOS_CHANGED('places', `SELECT a.vault_id FROM photo_places p JOIN attachments a ON a.id = p.photo_id WHERE p.vault_id = ?1 AND a.vault_id <> ?1`),
       `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
+      PHOTOS_CHANGED('vision', `SELECT a.vault_id FROM photo_vision v JOIN attachments a ON a.id = v.photo_id WHERE v.vault_id = ?1 AND a.vault_id <> ?1`),
       `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id)
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
       ...(files
         ? [
+            // Only the deleting owner's own Drive files; an attachment moved in from someone else's space stays in their Drive.
             `INSERT INTO drive_deletions (owner_id, drive_file_id, queued_at)
-              SELECT owner_id, drive_file_id, ?2 FROM attachments WHERE vault_id = ?1 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
+              SELECT owner_id, drive_file_id, ?2 FROM attachments WHERE vault_id = ?1 AND owner_id = ?3 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
           ]
         : []),
       `DELETE FROM reminders WHERE vault_id = ?1`,
@@ -483,7 +486,7 @@ export async function deleteVault(
       `DELETE FROM cards WHERE vault_id = ?1`,
       // With the vault go its members, invites and the rest kept for it.
       `DELETE FROM vaults WHERE id = ?1`,
-    ].map((sql) => (sql.includes('?2') ? db.prepare(sql).bind(id, at) : db.prepare(sql).bind(id))),
+    ].map((sql) => (sql.includes('?3') ? db.prepare(sql).bind(id, at, userId) : db.prepare(sql).bind(id))),
   );
   await logSettings(db, { id: userId }, at, [accountChange(userId, 'space_deleted', vault.name, null)]);
   await wakeUsers(db, members.map((m) => m.user_id));

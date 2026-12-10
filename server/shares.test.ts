@@ -59,6 +59,23 @@ describe('sharing one card', () => {
     await send(ann.cookie, 'POST', '/api/cards/a1/shares', { email: 'ben@example.com', role: 'edit' });
     expect((await send(ben.cookie, 'POST', '/api/cards/a1/shares', { email: 'cat@example.com', role: 'view' })).status).toBe(404);
     expect((await send(ben.cookie, 'GET', '/api/cards/a1/shares')).status).toBe(404);
+    // Even if Ben is also a viewer of Ann's vault, an edit share does not let him manage shares or links.
+    await send(ann.cookie, 'POST', `/api/vaults/${ann.vault}/members`, { email: 'ben@example.com', role: 'viewer' });
+    expect((await send(ben.cookie, 'GET', '/api/cards/a1/shares')).status).toBe(404);
+    expect((await send(ben.cookie, 'POST', '/api/cards/a1/links', {})).status).toBe(404);
+  });
+  it('blocks a viewer from sharing their own card into a vault they cannot post in', async () => {
+    const { ann, ben, push, send, json } = await people();
+    const family = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: 'ben@example.com', role: 'viewer' });
+    await push(ben.cookie, [rec(ben.vault, 'b1', { payload: note('Spam') })]);
+    expect((await send(ben.cookie, 'POST', '/api/cards/b1/shares', { vault_id: family.id, role: 'view' })).status).toBe(404);
+    // Promoting Ben to editor lets him share into it, unless broadcast mode is on.
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: 'ben@example.com', role: 'editor' });
+    await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { chat: { onlyAdminsPost: true } });
+    expect((await send(ben.cookie, 'POST', '/api/cards/b1/shares', { vault_id: family.id, role: 'view' })).status).toBe(404);
+    await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { chat: { onlyAdminsPost: false } });
+    expect((await send(ben.cookie, 'POST', '/api/cards/b1/shares', { vault_id: family.id, role: 'view' })).status).toBe(200);
   });
   it('holds a share for an email until that person signs up', async () => {
     const { ann, push, send, signIn, ids } = await people();

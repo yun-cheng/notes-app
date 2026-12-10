@@ -6,7 +6,7 @@ import { cardPages, fileAttachments, isOriginal, shownPhotoIds, walk } from '../
 import { DAY, isTimeKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
 import type { CardPayload } from '../src/domain/types';
-import { allows, cardAccess, inEncryptedVault, sharedIntoVaults, sharedWith } from './access';
+import { CAN_WRITE_ACCESS, cardAccess, inEncryptedVault, sharedIntoVaults, sharedWith } from './access';
 import type { SharedResponse } from '../src/sync/protocol';
 import { randomToken } from './auth';
 import { jsonColumn, type AppEnv, type Database, type Statement } from './db';
@@ -53,7 +53,7 @@ export async function cardShares(db: Database, cardId: string, now: number): Pro
 /** Only members who can edit a card's own vault may share it onward, and not yet from an encrypted vault. */
 async function mayShare(c: Context<AppEnv>, cardId: string): Promise<boolean> {
   const access = await cardAccess(c.env.DB, c.get('user').id, cardId);
-  if (!access?.member || !allows(access, 'write')) return false;
+  if (!access?.memberWrite) return false;
   return !(await inEncryptedVault(c.env.DB, cardId));
 }
 
@@ -185,9 +185,9 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
     const at = now();
 
     if (typeof body?.vault_id === 'string') {
-      // Only into vaults the sharer belongs to, and not the card's own vault.
+      // Only into vaults the sharer can post in, and not the card's own vault.
       const ok = await db
-        .prepare(`SELECT 1 AS ok FROM vault_access m JOIN cards c ON c.id = ? WHERE m.vault_id = ? AND m.user_id = ? AND c.vault_id != m.vault_id`)
+        .prepare(`SELECT 1 AS ok FROM vault_access m JOIN cards c ON c.id = ? WHERE m.vault_id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')} AND c.vault_id != m.vault_id`)
         .bind(cardId, body.vault_id, me.id)
         .first();
       if (!ok) return c.json({ error: 'Space not found' }, 404);

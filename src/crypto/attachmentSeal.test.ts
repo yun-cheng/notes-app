@@ -79,4 +79,15 @@ describe('sealed photos and files', () => {
     const opened = await openAttachment(key, await sealAttachment(key, new Blob([]), 'e', 'diary', { mime: 'text/plain' }), 'e');
     expect(opened!.blob.size).toBe(0);
   });
+
+  it('keeps very long filenames within HEADER_BYTES so sealed files remain readable', async () => {
+    const key = await vaultKey();
+    const plain = new Blob(['secret payload'], { type: 'text/plain' });
+    const sealed = await sealAttachment(key, plain, 'long-1', 'diary', { mime: 'text/plain', name: '長'.repeat(1500) });
+    expect(await sealedVault(sealed)).toBe('diary');
+    const facts = await sealedFacts(key, await bytes(sealed.slice(0, HEADER_BYTES)), 'long-1');
+    expect(facts?.mime).toBe('text/plain');
+    const opened = await openAttachment(key, sealed, 'long-1');
+    expect(await opened!.blob.text()).toBe('secret payload');
+  });
 });

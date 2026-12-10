@@ -21,10 +21,19 @@ async function roleIn(db: Database, vaultId: string, userId: string): Promise<Va
   return row?.role ?? null;
 }
 
-/** Whether `email` is invited into the vault as an admin, which only its owner may change. */
-async function invitedAsAdmin(db: Database, vaultId: string, email: string): Promise<boolean> {
-  const row = await db.prepare(`SELECT is_admin FROM vault_invites WHERE vault_id = ? AND email = ?`).bind(vaultId, email).first<{ is_admin: number }>();
-  return !!row?.is_admin;
+/** A member's role once not withheld (has set the required PIN and been granted the key if encrypted). */
+async function activeRoleIn(db: Database, vaultId: string, userId: string): Promise<VaultRole | null> {
+  const row = await db
+    .prepare(`SELECT role FROM vault_access WHERE vault_id = ? AND user_id = ?`)
+    .bind(vaultId, userId)
+    .first<{ role: VaultRole }>();
+  return row?.role ?? null;
+}
+
+/** The role `email` is currently invited into the vault with, or null if not invited. */
+async function inviteRoleIn(db: Database, vaultId: string, email: string): Promise<MemberRole | null> {
+  const row = await db.prepare(`SELECT ${ROLE_SQL()} AS role FROM vault_invites WHERE vault_id = ? AND email = ?`).bind(vaultId, email).first<{ role: MemberRole }>();
+  return row?.role ?? null;
 }
 
 export async function vaultPeople(db: Database, vaultId: string): Promise<VaultPeople> {
@@ -69,7 +78,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
    */
   app.get('/vaults/:id/events', async (c) => {
     const vaultId = c.req.param('id');
-    if (!(await roleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
+    if (!(await activeRoleIn(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
     const [made, changes] = await Promise.all([
       c.env.DB.prepare(`SELECT v.created_at, v.owner_id, u.name FROM vaults v LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`)
         .bind(vaultId)
@@ -98,7 +107,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
   app.post('/vaults/:id/members', async (c) => {
     const vaultId = c.req.param('id');
     const me = c.get('user');
-    const myRole = await roleIn(c.env.DB, vaultId, me.id);
+    const myRole = await activeRoleIn(c.env.DB, vaultId, me.id);
     if (myRole !== 'owner' && myRole !== 'admin') return c.json({ error: 'Space not found' }, 404);
     const body = await c.req.json<{ email?: unknown; role?: unknown }>().catch(() => null);
     const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -125,14 +134,15 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
         .run();
       await logSettings(c.env.DB, { id: me.id }, now(), [peopleChange(vaultId, me.id, email, targetRole ?? null, role)]);
     } else {
-      if (myRole === 'admin' && (await invitedAsAdmin(c.env.DB, vaultId, email))) return c.json({ error: 'Only the owner can change an admin invite' }, 403);
+      const priorInvite = await inviteRoleIn(c.env.DB, vaultId, email);
+      if (myRole === 'admin' && priorInvite === 'admin') return c.json({ error: 'Only the owner can change an admin invite' }, 403);
       await c.env.DB.prepare(
         `INSERT INTO vault_invites (vault_id, email, role, is_admin, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(vault_id, email) DO UPDATE SET role = excluded.role, is_admin = excluded.is_admin`,
       )
         .bind(vaultId, email, dbRole, isAdmin, me.id, now())
         .run();
-      await logSettings(c.env.DB, { id: me.id }, now(), [peopleChange(vaultId, me.id, email, null, `invited, ${role}`)]);
+      await logSettings(c.env.DB, { id: me.id }, now(), [peopleChange(vaultId, me.id, email, priorInvite ? `invited, ${priorInvite}` : null, `invited, ${role}`)]);
     }
     return c.json(await vaultPeople(c.env.DB, vaultId));
   });
@@ -148,22 +158,25 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!vault || vault.owner_id !== c.get('user').id) return c.json({ error: 'Space not found' }, 404);
     if (!vault.encryption) return c.json({ error: 'The space is not encrypted' }, 400);
     const body = await c.req.json<{ public?: unknown; grant?: unknown }>().catch(() => null);
-    if (typeof body?.public !== 'string' || typeof body.grant !== 'string' || body.grant.length > MAX_GRANT) return c.json({ error: 'Give the key and who it is for' }, 400);
+    if (typeof body?.public !== 'string' || typeof body.grant !== 'string' || !body.grant || body.grant.length > MAX_GRANT) return c.json({ error: 'Give the key and who it is for' }, 400);
     const row = await c.env.DB.prepare(`SELECT encryption FROM vault_members WHERE vault_id = ? AND user_id = ? AND role != 'owner'`)
       .bind(vaultId, target)
       .first<{ encryption: string | null }>();
     if (!row) return c.json({ error: 'Member not found' }, 404);
     if (!row.encryption || (JSON.parse(row.encryption) as { public: string }).public !== body.public) return c.json({ error: 'They asked for the key again: try once more' }, 409);
-    await c.env.DB.prepare(`UPDATE vault_members SET key_grant = ? WHERE vault_id = ? AND user_id = ?`).bind(body.grant, vaultId, target).run();
+    const updated = await c.env.DB.prepare(`UPDATE vault_members SET key_grant = ? WHERE vault_id = ? AND user_id = ? AND encryption = ? RETURNING user_id`)
+      .bind(body.grant, vaultId, target, row.encryption)
+      .first<{ user_id: string }>();
+    if (!updated) return c.json({ error: 'They asked for the key again: try once more' }, 409);
     return c.json(await vaultPeople(c.env.DB, vaultId));
   });
 
-  /** The owner removes anyone, an admin removes editors/viewers, or any non-owner member leaves. */
+  /** The owner removes anyone, an active admin removes editors/viewers, or any non-owner member leaves (even while withheld). */
   app.delete('/vaults/:id/members/:userId', async (c) => {
     const vaultId = c.req.param('id');
     const target = c.req.param('userId');
     const me = c.get('user').id;
-    const [mine, theirs] = await Promise.all([roleIn(c.env.DB, vaultId, me), roleIn(c.env.DB, vaultId, target)]);
+    const [mine, theirs] = await Promise.all([target === me ? roleIn(c.env.DB, vaultId, me) : activeRoleIn(c.env.DB, vaultId, me), roleIn(c.env.DB, vaultId, target)]);
     if (!mine || !theirs || theirs === 'owner') return c.json({ error: 'Member not found' }, 404);
     const canRemove = target === me || canManageRole(mine, theirs);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);
@@ -175,10 +188,10 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
 
   app.delete('/vaults/:id/invites/:email', async (c) => {
     const vaultId = c.req.param('id');
-    const mine = await roleIn(c.env.DB, vaultId, c.get('user').id);
+    const mine = await activeRoleIn(c.env.DB, vaultId, c.get('user').id);
     if (mine !== 'owner' && mine !== 'admin') return c.json({ error: 'Space not found' }, 404);
     const targetEmail = c.req.param('email').toLowerCase();
-    if (mine === 'admin' && (await invitedAsAdmin(c.env.DB, vaultId, targetEmail))) return c.json({ error: 'Only the owner can cancel an admin invite' }, 403);
+    if (mine === 'admin' && (await inviteRoleIn(c.env.DB, vaultId, targetEmail)) === 'admin') return c.json({ error: 'Only the owner can cancel an admin invite' }, 403);
     await c.env.DB.prepare(`DELETE FROM vault_invites WHERE vault_id = ? AND email = ?`).bind(vaultId, targetEmail).run();
     return c.json(await vaultPeople(c.env.DB, vaultId));
   });

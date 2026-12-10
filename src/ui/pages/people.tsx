@@ -27,7 +27,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
   const [role, setRole] = useState<MemberRole>('editor');
   const myRole = vault.role ?? 'owner';
   const owner = myRole === 'owner';
-  const admin = isVaultAdmin(myRole);
+  const admin = !vault.withheld && isVaultAdmin(myRole);
   const encrypted = !!vault.encryption;
   const vaultKey = keyring.key(vault.id);
 
@@ -74,7 +74,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
       {people && (
         <div className="list">
           {people.members.map((m) => {
-            const canManageMember = m.user_id !== accountId && canManageRole(myRole, m.role);
+            const canManageMember = !vault.withheld && m.user_id !== accountId && canManageRole(myRole, m.role);
             return (
               <div className="row" key={m.user_id}>
                 <span className="row__body">
@@ -118,7 +118,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                 <span className="row__title">{i.email}</span>
                 <span className="row__preview">Invited · {ROLE_LABEL[i.role]} · joins when they first sign in</span>
               </span>
-              {canManageRole(myRole, i.role) && (
+              {!vault.withheld && canManageRole(myRole, i.role) && (
                 <button type="button" className="btn" onClick={() => void run(() => cancelVaultInvite(vault.id, i.email))}>
                   Cancel
                 </button>

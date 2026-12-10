@@ -220,7 +220,7 @@ function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null,
  * A member's own lock & notifications, plus room name & chat settings if they are an admin.
  */
 async function updateOwnLock(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
-  const isAdmin = current.role === 'admin';
+  const isAdmin = current.role === 'admin' && !current.withheld;
   const { pin: newPin, hidden: newHidden, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, name: newName, chat: newChat, ...rest } = update;
   if (Object.values(rest).some((v) => v !== undefined)) return { error: 'not_owner' };
   if (!isAdmin && (newName !== undefined || newChat !== undefined)) return { error: 'not_owner' };
@@ -358,9 +358,17 @@ function isEncryption(value: unknown): boolean {
   if (!e || e.version !== 1 || JSON.stringify(e).length > 4000) return false;
   if (e.member !== undefined) {
     const m = e.member;
-    return !!m && typeof m.kdf === 'object' && !!m.kdf && typeof m.wrapped === 'string' && typeof m.public === 'string' && (m.grant === null || m.grant === undefined || typeof m.grant === 'string');
+    return (
+      !!m &&
+      typeof m.kdf === 'object' &&
+      !!m.kdf &&
+      !Array.isArray(m.kdf) &&
+      typeof m.wrapped === 'string' &&
+      typeof m.public === 'string' &&
+      (m.grant === null || m.grant === undefined || typeof m.grant === 'string')
+    );
   }
-  return typeof e.kdf === 'object' && typeof e.wrapped === 'string' && typeof e.recovery === 'string';
+  return typeof e.kdf === 'object' && !!e.kdf && !Array.isArray(e.kdf) && typeof e.wrapped === 'string' && typeof e.recovery === 'string';
 }
 
 /** Reads the fields of a vault create or update, or returns null if any is invalid. */

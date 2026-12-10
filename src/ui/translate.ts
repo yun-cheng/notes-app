@@ -191,12 +191,15 @@ async function onServer(id: string, pieces: string[]): Promise<Outcome> {
 export async function translateEntry(id: string, pieces: string[], { server = false, keep = false } = {}): Promise<TranslateResult> {
   const found = api();
   if (!found && !server) return { kind: 'unavailable' };
+  const activeStore = store;
   const source = pieces.join('\n');
   translations.set(id, 'working');
   changed();
   let out: Outcome = server ? await onServer(id, pieces) : { kind: 'unavailable' };
+  if (store !== activeStore) return { kind: 'failed' };
   if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
     const device = await onDevice(found, pieces).catch((): Outcome => ({ kind: 'failed' }));
+    if (store !== activeStore) return { kind: 'failed' };
     // Used up on the server and not possible here either: that's the one to say.
     if (out.kind !== 'limit' || device.kind === 'done' || device.kind === 'same') out = device;
   }

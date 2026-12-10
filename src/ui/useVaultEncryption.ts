@@ -19,11 +19,11 @@ export class SealedOutOfReach extends Error {}
 export function useVaultEncryption() {
   const { repo, engine, keyring, vaults, locks, reseal, attachments } = useCards();
 
-  const save = async (vault: Vault, changes: VaultChanges): Promise<Vault> => {
+  const save = async (vault: Vault, changes: VaultChanges, { sync = true } = {}): Promise<Vault> => {
     const updated = await repo.updateVaultLocal(vault.id, changes);
     // The codec must know straight away, not when the vault list next loads.
     keyring.setVaults(vaults.map((v) => (v.id === updated.id ? updated : v)));
-    void engine.sync();
+    if (sync) void engine.sync();
     return updated;
   };
 
@@ -34,7 +34,7 @@ export function useVaultEncryption() {
     // Noted first, so the cards are still stored again if this stops partway (see `finishEncrypting`).
     await repo.setMeta(encryptingName(vault.id), true);
     try {
-      await save(vault, { pin: await hashPin(pin), encryption });
+      await save(vault, { pin: await hashPin(pin), encryption }, { sync: false });
     } catch (err) {
       await repo.setMeta(encryptingName(vault.id), null);
       throw err;
@@ -66,7 +66,7 @@ export function useVaultEncryption() {
     if (unknown)
       throw new SealedOutOfReach(`${unknown === 1 ? 'A photo or file' : `${unknown} photos or files`} in it hasn’t reached the server from another device yet. Try again once it has.`);
     const key = keyring.key(vault.id);
-    await save(vault, keepPin ? { encryption: null } : { pin: null, encryption: null });
+    await save(vault, keepPin ? { encryption: null } : { pin: null, encryption: null }, { sync: false });
     await repo.recodeVault(vault.id);
     await repo.setMeta(deviceKeyName(vault.id), null);
     await repo.setMeta(encryptingName(vault.id), null);

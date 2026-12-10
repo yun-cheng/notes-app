@@ -761,13 +761,7 @@ export class CardRepository {
         for (const lostRecord of dirtyLost) {
           const card = await this.decode(lostRecord);
           if (isSealed(card) || card.deleted || card.type === 'tag' || isBlank(card)) continue;
-          try {
-            await this.writeConflictCopy(card, true);
-          } catch (err) {
-            // If this account's default space is encrypted and currently locked, don't wedge sync forever.
-            if (err instanceof VaultSealed) break;
-            throw err;
-          }
+          if (!(await this.writeConflictCopy(card, true))) break;
         }
         await this.store.deleteCards(gone);
       }
@@ -919,8 +913,8 @@ export class CardRepository {
     return this.store.setMeta('cursor', seq);
   }
 
-  /** Writes a conflict copy of `loser`, either in its own vault or in this account's default vault (`home`). */
-  private async writeConflictCopy(loser: Card, home: boolean): Promise<void> {
+  /** Writes a conflict copy of `loser`, either in its own vault or in this account's default vault (`home`). Returns false if `home` is encrypted and locked. */
+  private async writeConflictCopy(loser: Card, home: boolean): Promise<boolean> {
     const pages = storedPages(loser);
     const at = this.now();
     const title = `${loser.title.trim() || 'Untitled'} (conflict copy)`;
@@ -936,11 +930,18 @@ export class CardRepository {
       ...(pages.length ? { pages } : {}),
       tags: loser.tags,
     };
-    await this.write(
-      loser.type === 'todo'
-        ? { ...common, type: 'todo', status: loser.status, due: loser.due, dueTime: loser.dueTime, repeat: loser.repeat, completedAt: loser.completedAt }
-        : { ...common, type: 'note' },
-    );
+    try {
+      await this.write(
+        loser.type === 'todo'
+          ? { ...common, type: 'todo', status: loser.status, due: loser.due, dueTime: loser.dueTime, repeat: loser.repeat, completedAt: loser.completedAt }
+          : { ...common, type: 'note' },
+      );
+      return true;
+    } catch (err) {
+      // If this account's default space is encrypted and currently locked, don't wedge sync forever.
+      if (home && err instanceof VaultSealed) return false;
+      throw err;
+    }
   }
 
   /**

@@ -349,7 +349,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     }
   }, [vaults, locked, repo, engine, keyring]);
 
-  // Tracks whether this provider is still mounted so deferred work never fires under a newly switched account.
+  // Guards deferred sync/reseal timers against firing after an account switch.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;

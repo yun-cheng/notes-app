@@ -1,6 +1,6 @@
 import { TelegramClient, type DeleteMessageUpdate, type Message, type User } from '@mtcute/web';
 import { canBringIn, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
-import type { Card, CardAuthor, Vault } from '../domain/types';
+import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
 import { LINKED_KEY } from './deleting';
@@ -453,18 +453,15 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       if (card.type !== 'note') return null;
       const existing = card.content.content ?? [];
       const mediaNodes = existing.filter((n) => n.type === 'photo' || n.type === 'file');
-      const standIns = !mediaNodes.length
-        ? existing.filter((n) => n.type === 'paragraph' && STAND_IN.test((n.content ?? []).map((t) => t.text ?? '').join('')))
-        : [];
-      const nextContent = mediaNodes.length
-        ? [...mediaNodes, ...edited.content]
-        : standIns.length
-          ? [...edited.content, ...standIns]
-          : edited.content.length
-            ? edited.content
-            : existing.length
-              ? existing
-              : [{ type: 'paragraph' }];
+      let nextContent: JSONNode[];
+      if (mediaNodes.length) {
+        nextContent = [...mediaNodes, ...edited.content];
+      } else {
+        const standIns = existing.filter((n) => n.type === 'paragraph' && STAND_IN.test((n.content ?? []).map((t) => t.text ?? '').join('')));
+        if (standIns.length) nextContent = [...edited.content, ...standIns];
+        else if (edited.content.length) nextContent = edited.content;
+        else nextContent = existing.length ? existing : [{ type: 'paragraph' }];
+      }
       return { content: { type: 'doc', content: nextContent }, editedAt: edited.editedAt ?? null, reactions: edited.reactions ?? {} };
     });
     // What Telegram has now, so it isn't taken for a change to send back.

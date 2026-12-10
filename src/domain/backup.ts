@@ -134,7 +134,6 @@ function isCard(value: unknown): value is Card {
   return true;
 }
 
-/** Every vault in a backup has the fields the app relies on (`id`, `name`, valid lock/timestamp), so a damaged backup can't crash restore. */
 function isVault(value: unknown): value is Vault {
   const v = value as Partial<Vault> | null;
   return (
@@ -164,7 +163,7 @@ export function parseBackup(text: string): Backup {
   // A backup from before the diary was a vault holds diary cards, which come back as notes.
   const cards = Array.isArray(data.cards) ? data.cards.map((c) => (c && typeof c === 'object' ? modernCard(c) : c)) : null;
   if (!cards || !cards.every(isCard) || !Array.isArray(data.vaults) || !data.vaults.every(isVault)) {
-    throw new Error('That backup is damaged: some cards are missing required fields.');
+    throw new Error('That backup is damaged: some cards or spaces are missing required fields.');
   }
   return { ...data, cards } as Backup;
 }

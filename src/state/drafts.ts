@@ -85,14 +85,13 @@ export class Drafts {
     window.addEventListener('storage', this.onStorage);
   }
 
-  /** Attaches storage sync and returns a cleanup that cancels pending sends so an old account never writes to a new one. */
+  /** Attaches cross-tab storage sync; cleanup cancels pending sends across account switches. */
   start(): () => void {
     this.disposed = false;
     this.listen();
     return () => this.dispose();
   }
 
-  /** Cancels any pending send and stops listening for storage events. */
   dispose() {
     this.disposed = true;
     if (this.timer) {

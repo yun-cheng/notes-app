@@ -176,7 +176,8 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     const vaultId = c.req.param('id');
     const target = c.req.param('userId');
     const me = c.get('user').id;
-    const [mine, theirs] = await Promise.all([target === me ? roleIn(c.env.DB, vaultId, me) : activeRoleIn(c.env.DB, vaultId, me), roleIn(c.env.DB, vaultId, target)]);
+    const myRole = target === me ? roleIn : activeRoleIn;
+    const [mine, theirs] = await Promise.all([myRole(c.env.DB, vaultId, me), roleIn(c.env.DB, vaultId, target)]);
     if (!mine || !theirs || theirs === 'owner') return c.json({ error: 'Member not found' }, 404);
     const canRemove = target === me || canManageRole(mine, theirs);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);

@@ -205,12 +205,41 @@ data class Card(
     val ordered get() = flag("ordered")
     val keptToVault get() = payload["scope"].str == "vault"
 
-    /** The title, or for a card without one, its first line of text; a stack with neither is a Stack. */
+    /** Service line kind ("pinned", "created", "added", "joined", "left", "removed", "renamed", or "info" for boolean `true`). */
+    val service: String?
+        get() {
+            val s = payload["service"] ?: return null
+            s.str?.takeIf { it.isNotEmpty() }?.let { return it }
+            return if (s.bool == true) "info" else null
+        }
+    val isService: Boolean get() = type == CardType.note && service != null
+    val forwardedFrom: String? get() = payload["forwardedFrom"].str?.takeIf { it.isNotBlank() }
+    val editedAt: Long? get() = payload["editedAt"].long?.takeIf { it > 0L }
+
+    /** The title, or for a card without one, its first line of text; a pure media entry names itself; a stack is Stack. */
     val displayTitle: String
         get() {
+            if (type == CardType.note && service == "pinned") {
+                return SpaceEvents.pinLine(author?.name ?: "Someone", replyTo?.preview)
+            }
             title.trim().takeIf { it.isNotEmpty() }?.let { return it }
             Doc.firstLine(content).takeIf { it.isNotEmpty() }?.let { return it }
-            return if (isStack) "Stack" else "Untitled"
+            if (isStack) return "Stack"
+            val kind = if (type == CardType.note) media ?: MediaEntry.mediaKind(this) else null
+            if (kind != null) {
+                if (kind == "photo" || kind == "video") {
+                    val look = Doc.mediaLook(content)
+                    if (look == "sticker") return "Sticker"
+                    if (look == "round") return "Video message"
+                    if (look == "gif") return "GIF"
+                }
+                if (kind == "photo") return "Photo"
+                if (kind == "audio") return "Voice message"
+                val file = Doc.files(content).firstOrNull()
+                if (file != null && file.name.isNotBlank() && file.name != "Untitled") return file.name
+                return if (kind == "video") "Video" else "File"
+            }
+            return "Untitled"
         }
 
     /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */

@@ -301,6 +301,9 @@ class ServerApi(
     /** Deletes a space for everyone in it, by its owner, and its photos and files from Drive too if asked. */
     suspend fun deleteVault(id: String, fromDrive: Boolean = false) =
         json(DeleteVaultResult.serializer(), vault(id) + if (fromDrive) "?files=1" else "", "DELETE")
+    /** What happened in a shared space, as lines for its chat (`SpaceEvents`). */
+    suspend fun spaceEvents(id: String): List<SpaceEvent> =
+        json(SpaceEventsResponse.serializer(), vault(id) + "/events").events
     override suspend fun syncCreateVault(changes: VaultChanges): Vault = createVault(changes)
     override suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault = updateVault(id, changes)
     override suspend fun syncSetAiDefaultAccess(access: String): List<Vault> = setAiDefaultAccess(access).vaults

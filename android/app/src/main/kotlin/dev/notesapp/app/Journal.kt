@@ -144,8 +144,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     } else Stream.foldStacks(all, model.shown.stackOf)
     // Whether the stream reads like a chat, newest at the bottom.
     val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
-    val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && (filter.vaultId?.let { model.vault(it)?.members ?: 1 } ?: 1) > 1
+    val openVault = filter.vaultId?.let { model.vault(it) }
+    val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && openVault != null && openVault.isChatSpace && !openVault.isSavedMessages
+    val oneOnOne = remember(openVault, model.shown, model.accountId) { openVault?.let { model.isOneOnOne(it) } == true }
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
+    LaunchedEffect(liveSharedVault?.id, liveSharedVault?.members, liveSharedVault?.name) {
+        val vid = liveSharedVault?.id ?: return@LaunchedEffect
+        model.loadSpaceEvents(vid)
+    }
+    val spaceEvents = if (liveSharedVault != null && filter.sort == StreamFilter.Sort.Written && !filter.archived && !filter.template && !filter.isNarrowed && !searching) {
+        model.spaceEventsCache[liveSharedVault.id].orEmpty()
+    } else emptyList()
+    if (spaceEvents.isNotEmpty()) {
+        all = remember(all, spaceEvents, model.accountId) { dev.notesapp.core.SpaceEvents.withEvents(all, spaceEvents, model.accountId) }
+    }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     var showNotify by remember { mutableStateOf(false) }
     var showRoomInfo by remember { mutableStateOf(false) }
@@ -191,7 +203,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
-                TextButton(onClick = { picked = all.map { it.card.id }.toSet() }) { Text("Select all") }
+                TextButton(onClick = { picked = all.map { it.card.id }.filterNot(dev.notesapp.core.SpaceEvents::isEventLine).toSet() }) { Text("Select all") }
                 androidx.compose.material3.OutlinedButton(onClick = { picked = emptySet() }) { Text("Done") }
                 return@TopBar
             }
@@ -235,7 +247,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         if (pinnedEntries.isNotEmpty()) {
             val safeIdx = pinnedIndex % pinnedEntries.size
             val currentPin = pinnedEntries[safeIdx]
-            val pinPreview = currentPin.author?.name?.let { "$it: ${currentPin.displayTitle}" } ?: currentPin.displayTitle
+            val pinPreview = if (oneOnOne) currentPin.displayTitle else (currentPin.author?.name?.let { "$it: ${currentPin.displayTitle}" } ?: currentPin.displayTitle)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -449,61 +461,74 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     is dev.notesapp.core.MediaEntry.StreamUnit.Single -> n.item
                                     is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> n.items.first()
                                 } else null
-                                val mine = chatRoom && lead.card.author?.id == model.accountId
-                                val grouped = chat && prev != null &&
+                                val service = lead.card.isService
+                                val mine = chatRoom && !service && lead.card.author?.id == model.accountId
+                                val grouped = chat && prev != null && !service && !prev.card.isService &&
                                     prev.card.author?.id == lead.card.author?.id &&
                                     kotlin.math.abs(lead.at - prev.at) <= 5 * 60_000L
-                                val groupedNext = chat && next != null &&
+                                val groupedNext = chat && next != null && !service && !next.card.isService &&
                                     next.card.author?.id == tail.card.author?.id &&
                                     kotlin.math.abs(next.at - tail.at) <= 5 * 60_000L
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
-                                    horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    when (unit) {
-                                        is dev.notesapp.core.MediaEntry.StreamUnit.Single -> {
-                                            val item = unit.item
-                                            if (dev.notesapp.core.MediaEntry.isPureMedia(item.card)) {
-                                                MediaBubbleView(
-                                                    item.card, bubbleWidth,
-                                                    picked = item.card.id in picked,
-                                                    picking = picked.isNotEmpty(),
-                                                    mine = mine,
-                                                    grouped = grouped,
-                                                    groupedNext = groupedNext,
-                                                    highlighted = highlightedEntry == item.card.id,
-                                                ) {
-                                                    picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                androidx.compose.runtime.CompositionLocalProvider(LocalOneOnOne provides oneOnOne) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
+                                        horizontalAlignment = if (service) Alignment.CenterHorizontally else if (mine) Alignment.End else Alignment.Start,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        when (unit) {
+                                            is dev.notesapp.core.MediaEntry.StreamUnit.Single -> {
+                                                val item = unit.item
+                                                if (item.card.isService) {
+                                                    ServiceLineView(
+                                                        item.card, item.at,
+                                                        picked = item.card.id in picked,
+                                                        picking = picked.isNotEmpty(),
+                                                    ) {
+                                                        if (!dev.notesapp.core.SpaceEvents.isEventLine(item.card.id)) {
+                                                            picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                                        }
+                                                    }
+                                                } else if (dev.notesapp.core.MediaEntry.isPureMedia(item.card)) {
+                                                    MediaBubbleView(
+                                                        item.card, bubbleWidth,
+                                                        picked = item.card.id in picked,
+                                                        picking = picked.isNotEmpty(),
+                                                        mine = mine,
+                                                        grouped = grouped,
+                                                        groupedNext = groupedNext,
+                                                        highlighted = highlightedEntry == item.card.id,
+                                                    ) {
+                                                        picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                                    }
+                                                } else {
+                                                    BubbleView(
+                                                        item.card, bubbleWidth,
+                                                        picked = item.card.id in picked,
+                                                        picking = picked.isNotEmpty(),
+                                                        mine = mine,
+                                                        grouped = grouped,
+                                                        groupedNext = groupedNext,
+                                                        highlighted = highlightedEntry == item.card.id,
+                                                    ) {
+                                                        picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
+                                                    }
                                                 }
-                                            } else {
-                                                BubbleView(
-                                                    item.card, bubbleWidth,
-                                                    picked = item.card.id in picked,
-                                                    picking = picked.isNotEmpty(),
-                                                    mine = mine,
-                                                    grouped = grouped,
-                                                    groupedNext = groupedNext,
-                                                    highlighted = highlightedEntry == item.card.id,
-                                                ) {
-                                                    picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
-                                                }
+                                                if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
                                             }
-                                            if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
-                                        }
-                                        is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> {
-                                            MediaBatchBubbleView(
-                                                unit.items, bubbleWidth,
-                                                picked = picked,
-                                                picking = picked.isNotEmpty(),
-                                                mine = mine,
-                                                grouped = grouped,
-                                                groupedNext = groupedNext,
-                                                highlightedId = highlightedEntry,
-                                            ) { cid ->
-                                                picked = if (cid in picked) picked - cid else picked + cid
+                                            is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> {
+                                                MediaBatchBubbleView(
+                                                    unit.items, bubbleWidth,
+                                                    picked = picked,
+                                                    picking = picked.isNotEmpty(),
+                                                    mine = mine,
+                                                    grouped = grouped,
+                                                    groupedNext = groupedNext,
+                                                    highlightedId = highlightedEntry,
+                                                ) { cid ->
+                                                    picked = if (cid in picked) picked - cid else picked + cid
+                                                }
                                             }
                                         }
                                     }

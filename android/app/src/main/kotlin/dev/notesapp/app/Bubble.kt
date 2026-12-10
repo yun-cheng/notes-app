@@ -44,7 +44,16 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PersonRemove
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Add
@@ -120,6 +129,9 @@ import kotlinx.serialization.json.JsonElement
 import java.text.DateFormat
 import java.util.Date
 import androidx.compose.foundation.layout.widthIn
+
+/** Set in a 1-on-1 chat (DM / 2-person space) where sender names are omitted over entries. */
+val LocalOneOnOne = androidx.compose.runtime.compositionLocalOf { false }
 
 private fun bubbleCornerShape(mine: Boolean, grouped: Boolean, groupedNext: Boolean) = RoundedCornerShape(
     topStart = if (!mine && grouped) 6.dp else 16.dp,
@@ -200,7 +212,9 @@ fun BubbleView(
     val hasTopPhotos = card.type != CardType.todo && shown == 0 && remember(card.id, card.updatedAt) { Doc.media(card.content).isNotEmpty() }
     val startPad = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp
     val endPad = if (paged) 24.dp else 12.dp
-    val showSender = !mine && !grouped && card.author != null && card.author?.id != model.accountId
+    val oneOnOne = LocalOneOnOne.current
+    val showSender = !mine && !grouped && !oneOnOne && card.author != null && card.author?.id != model.accountId
+    val showTop = showSender || card.replyTo != null || card.forwardedFrom != null
     Box(Modifier.widthIn(max = maxWidth)) {
         Column(
             Modifier
@@ -209,12 +223,13 @@ fun BubbleView(
                 // A long press picks, as on the web on a phone; the menu's actions are in the open entry and the picking bar.
                 .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick),
         ) {
-            if (showSender || card.replyTo != null) {
+            if (showTop) {
                 Column(
                     Modifier.padding(start = startPad, end = endPad, top = 7.dp, bottom = if (hasTopPhotos) 4.dp else 0.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (showSender) card.author?.let { SenderHeader(it) }
+                    card.forwardedFrom?.let { ForwardedStrip(it) }
                     card.replyTo?.let { ReplyQuote(it) }
                 }
             }
@@ -225,7 +240,7 @@ fun BubbleView(
                 Modifier.padding(
                     start = startPad,
                     end = endPad,
-                    top = if (hasTopPhotos) 6.dp else if (showSender || card.replyTo != null) 2.dp else 7.dp,
+                    top = if (hasTopPhotos) 6.dp else if (showTop) 2.dp else 7.dp,
                     bottom = 5.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -317,10 +332,12 @@ fun MediaBubbleView(
                 .bubbleLook(card, mine, picked, highlighted, grouped, groupedNext)
                 .onRightClick(card.id) { menu = true },
         ) {
-            val showSender = !mine && !grouped && card.author != null && card.author?.id != model.accountId
-            if (showSender || card.replyTo != null) {
+            val oneOnOne = LocalOneOnOne.current
+            val showSender = !mine && !grouped && !oneOnOne && card.author != null && card.author?.id != model.accountId
+            if (showSender || card.replyTo != null || card.forwardedFrom != null) {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (showSender) card.author?.let { SenderHeader(it) }
+                    card.forwardedFrom?.let { ForwardedStrip(it) }
                     card.replyTo?.let { ReplyQuote(it) }
                 }
             }
@@ -443,10 +460,12 @@ fun MediaBatchBubbleView(
                 .bubbleLook(lead, mine, allPicked, highlighted, grouped, groupedNext)
                 .onRightClick(lead.id) { menuCard = lead },
         ) {
-            val showSender = !mine && !grouped && lead.author != null && lead.author?.id != model.accountId
-            if (showSender || lead.replyTo != null) {
+            val oneOnOne = LocalOneOnOne.current
+            val showSender = !mine && !grouped && !oneOnOne && lead.author != null && lead.author?.id != model.accountId
+            if (showSender || lead.replyTo != null || lead.forwardedFrom != null) {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (showSender) lead.author?.let { SenderHeader(it) }
+                    lead.forwardedFrom?.let { ForwardedStrip(it) }
                     lead.replyTo?.let { ReplyQuote(it) }
                 }
             }
@@ -497,12 +516,13 @@ fun MediaBatchBubbleView(
     }
 }
 
-/** Compact sender avatar + name shown on another member's entry in shared vaults or the unified stream. */
+/** Compact sender avatar + name shown on another member's entry, tinted in the sender's deterministic chat color. */
 @Composable
 private fun SenderHeader(author: CardAuthor) {
     val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, author.picture) {
         value = author.picture?.let { WebImages.load(it) }
     }
+    val tint = Theme.sender(author.id)
     Row(
         Modifier.padding(bottom = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -516,35 +536,125 @@ private fun SenderHeader(author: CardAuthor) {
             )
         } else {
             val letter = author.name.trim().firstOrNull()?.uppercase() ?: "?"
-            Box(Modifier.size(18.dp).clip(CircleShape).background(Theme.accentSoft), contentAlignment = Alignment.Center) {
-                Text(letter, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.accent)
+            Box(Modifier.size(18.dp).clip(CircleShape).background(tint.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+                Text(letter, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = tint)
             }
         }
-        Text(author.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(author.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** Quoted message header on a reply bubble; tapping scrolls to (or opens) the original entry. */
+@Composable
+private fun ForwardedStrip(from: String) {
+    Text(
+        buildAnnotatedString {
+            append("Forwarded from ")
+            withStyle(SpanStyle(color = Theme.accent, fontWeight = FontWeight.SemiBold)) { append(from) }
+        },
+        fontSize = 12.sp,
+        color = Theme.muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * A centered system event line in a shared or imported chat ("Ann added Sam", "You pinned “…”"), matching web's
+ * `ServiceLine` / `EventLine`: small, centered, no pill, an icon + plain words + time.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ServiceLineView(
+    card: Card,
+    at: Long,
+    picked: Boolean = false,
+    picking: Boolean = false,
+    onPick: () -> Unit = {},
+) {
+    val model = LocalModel.current
+    val isServerEvent = dev.notesapp.core.SpaceEvents.isEventLine(card.id)
+    var menu by remember { mutableStateOf(false) }
+    val pinned = if (card.service == "pinned") card.replyTo else null
+    val target = pinned?.let { model.card(it.id)?.takeIf { c -> c.isEntry && !c.deleted } }
+    val quote = target?.displayTitle ?: pinned?.preview
+    val words = if (pinned != null) {
+        dev.notesapp.core.SpaceEvents.eventLine(
+            dev.notesapp.core.SpaceEvent(
+                id = card.id,
+                at = at,
+                actor = dev.notesapp.core.EventPerson(card.author?.id, card.author?.name ?: "Someone"),
+                kind = "pinned",
+            ),
+            model.accountId,
+            quote,
+        )
+    } else {
+        card.displayTitle
+    }
+    val icon = when (card.service) {
+        "pinned" -> Icons.Outlined.PushPin
+        "created" -> Icons.Outlined.ChatBubbleOutline
+        "added", "joined" -> Icons.Outlined.PersonAdd
+        "left", "removed" -> Icons.Outlined.PersonRemove
+        "renamed" -> Icons.Outlined.Edit
+        else -> Icons.Outlined.Info
+    }
+    Box(Modifier.fillMaxWidth().padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+        val clickMod = when {
+            isServerEvent -> Modifier
+            picking -> Modifier.clickable(onClick = onPick)
+            pinned != null -> Modifier.combinedClickable(onClick = { model.jump(pinned.id) }, onLongClick = onPick)
+            else -> Modifier.combinedClickable(onClick = {}, onLongClick = onPick)
+        }
+        Row(
+            Modifier
+                .widthIn(max = 520.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (picked) Theme.accentSoft else Color.Transparent)
+                .then(if (!isServerEvent) Modifier.onRightClick(card.id) { menu = true } else Modifier)
+                .then(clickMod)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, Modifier.size(14.dp), tint = Theme.muted.copy(alpha = 0.8f))
+            Text(
+                words,
+                Modifier.weight(1f, fill = false),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = Theme.muted,
+                textAlign = TextAlign.Center,
+            )
+            Text(formatMillis(at, date = null), fontSize = 11.sp, color = Theme.muted.copy(alpha = 0.75f))
+        }
+        if (!isServerEvent) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+    }
+}
+
+/** Quoted message header on a reply bubble, tinted in the quoted sender's color; tapping scrolls to the original entry. */
 @Composable
 private fun ReplyQuote(reply: CardReply) {
     val model = LocalModel.current
     val live = model.card(reply.id)?.takeIf { it.isEntry && !it.deleted }
     val who = live?.author?.name ?: reply.authorName
+    val by = live?.author?.id
     val snippet = live?.displayTitle ?: reply.preview ?: "Original message"
-    val accent = Theme.accent
+    val stripe = if (by != null && by != model.accountId) Theme.sender(by) else Theme.accent
+    val bg = if (by != null && by != model.accountId) stripe.copy(alpha = 0.10f) else Theme.sunken.copy(alpha = 0.65f)
     Row(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Theme.sunken.copy(alpha = 0.65f))
-            .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.5.dp.toPx()) }
+            .background(bg)
+            .drawBehind { drawLine(stripe, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.5.dp.toPx()) }
             .clickable { model.jump(reply.id) }
             .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             if (!who.isNullOrBlank()) {
-                Text(who, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(who, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = stripe, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(snippet, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -1140,6 +1250,7 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
                     Modifier.size(22.dp).clip(CircleShape).clickable { model.showOnMap(loc.place, card.id) }.padding(4.dp), tint = Theme.muted,
                 )
             }
+            card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
             Text(formatMillis(card.createdAt, date = null), Modifier.padding(start = 4.dp))
         }
     }
@@ -1206,26 +1317,53 @@ fun dueText(card: Card, today: String, short: Boolean = false): String {
     return starts?.let { "Starts ${DateKey.relativeDayInSentence(it, today)}, due $whenDue" } ?: "Due $whenDue"
 }
 
-/** An entry's reactions as the web's chips, each emoji with how many put it on, filled where this account did, a press toggling it; then the faint smiley that opens the picker. */
+/** An entry's reactions as the web's chips, with who-reacted attribution on long-press (and accessibility label). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Reactions(card: Card, large: Boolean = false) {
     val model = LocalModel.current
     var picking by remember { mutableStateOf(false) }
+    var inspectEmoji by remember { mutableStateOf<String?>(null) }
     val canReact = !card.deleted && model.canWrite(card)
+    val names = remember(model.shown) { dev.notesapp.core.ReactionAttribution.authorNames(model.shown) }
     fun toggle(emoji: String) {
         val me = model.accountId
         model.update(card.id) { c -> c.toggleReaction(emoji, me) }
     }
     for ((emoji, by) in card.reactions.filterValues { it.isNotEmpty() }.toSortedMap()) {
         val mine = model.accountId in by
+        val who = dev.notesapp.core.ReactionAttribution.reactedBy(by, model.accountId) { names[it] }
         val shape = RoundedCornerShape(50)
-        Row(
-            Modifier.clip(shape).background(if (mine) Theme.accentSoft else Theme.surface).border(1.dp, if (mine) Theme.accent.copy(alpha = 0.55f) else Theme.line, shape)
-                .clickable(enabled = canReact) { toggle(emoji) }.padding(start = if (large) 8.dp else 5.dp, end = if (large) 10.dp else 7.dp, top = 1.dp, bottom = 1.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(emoji, fontSize = if (large) 16.sp else 13.sp)
-            Text("${by.size}", fontSize = if (large) 13.sp else 11.sp, fontWeight = FontWeight.Medium, color = if (mine) Theme.text else Theme.muted)
+        Box {
+            Row(
+                Modifier
+                    .clip(shape)
+                    .background(if (mine) Theme.accentSoft else Theme.surface)
+                    .border(1.dp, if (mine) Theme.accent.copy(alpha = 0.55f) else Theme.line, shape)
+                    .semantics { contentDescription = "$emoji ${by.size}: $who" }
+                    .combinedClickable(
+                        onClick = { if (canReact) toggle(emoji) else inspectEmoji = emoji },
+                        onLongClick = { inspectEmoji = emoji },
+                    )
+                    .padding(start = if (large) 8.dp else 5.dp, end = if (large) 10.dp else 7.dp, top = 1.dp, bottom = 1.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(emoji, fontSize = if (large) 16.sp else 13.sp)
+                Text("${by.size}", fontSize = if (large) 13.sp else 11.sp, fontWeight = FontWeight.Medium, color = if (mine) Theme.text else Theme.muted)
+            }
+            if (inspectEmoji == emoji) {
+                Popup(alignment = Alignment.TopCenter, onDismissRequest = { inspectEmoji = null }) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Theme.raised)
+                            .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("$emoji $who", fontSize = 12.sp, color = Theme.text)
+                    }
+                }
+            }
         }
     }
     if (canReact) {

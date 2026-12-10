@@ -107,6 +107,19 @@ object Doc {
         return ids
     }
 
+    /** Visual look of the first photo or video in a document (`"sticker"`, `"round"`, `"gif"`), if set. */
+    fun mediaLook(node: JsonElement): String? {
+        var found: String? = null
+        walk(node) { n ->
+            if (found != null) return@walk
+            val t = type(n)
+            if (t == "photo" || (t == "file" && n["attrs"]["mime"].str?.startsWith("video/") == true)) {
+                found = n["attrs"]["look"].str?.takeIf { it == "sticker" || it == "round" || it == "gif" }
+            }
+        }
+        return found
+    }
+
     /** A document with no words, no photos and no files. */
     fun isBlank(node: JsonElement) = plainText(node).isEmpty() && photoIds(node).isEmpty() && fileIds(node).isEmpty()
 

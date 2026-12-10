@@ -293,6 +293,56 @@ class AppModel(private val context: Context, val site: String) {
 
     data class VaultPreview(val lastAt: Long, val preview: String, val timeLabel: String)
 
+    /** Whether a vault is a 1-on-1 chat (no sender names over entries, pinned bar, or chat list). */
+    fun isOneOnOne(vault: Vault): Boolean {
+        if (!vault.isChatSpace || vault.isSavedMessages) return false
+        if (vault.chat?.telegram?.personal != null) return vault.isOneOnOne(0)
+        val others = HashSet<String>()
+        for (c in index.byId.values) {
+            if (c.vaultId == vault.id && !c.deleted && c.author != null && c.author!!.id != accountId) {
+                others.add(c.author!!.id)
+                if (others.size > 1) break
+            }
+        }
+        return vault.isOneOnOne(others.size)
+    }
+
+    /** Cached server events for shared spaces so re-opening shows them immediately. */
+    val spaceEventsCache = androidx.compose.runtime.mutableStateMapOf<String, List<dev.notesapp.core.SpaceEvent>>()
+
+    fun loadSpaceEvents(vaultId: String) {
+        scope.launch {
+            runCatching { api.spaceEvents(vaultId) }.onSuccess { got ->
+                spaceEventsCache[vaultId] = got
+            }
+        }
+    }
+
+    /** Pins or unpins an entry; in a shared space, pinning writes a centered "You pinned “…”" line in the same undo group. */
+    fun togglePin(card: Card, pin: Boolean) {
+        val group = repo.action()
+        val at = if (pin) System.currentTimeMillis() else null
+        val shared = (vault(card.vaultId)?.members ?: 1) > 1
+        val author = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
+        perform { r ->
+            r.update(card.id, group = group) { it.withPinnedAt(at) }
+            if (pin && shared) {
+                val reply = dev.notesapp.core.CardReply(
+                    id = card.id,
+                    authorName = card.author?.name,
+                    preview = card.displayTitle.take(120),
+                )
+                val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                    put("service", dev.notesapp.core.j("pinned"))
+                    put("replyTo", reply.json)
+                    author?.let { put("author", it.json) }
+                }
+                r.createNote(vaultId = card.vaultId, extra = kotlinx.serialization.json.JsonObject(extra), group = group)
+            }
+        }
+        say(if (pin) "Pinned" else "Unpinned", undoable = true)
+    }
+
     /** Each space's last message and its time, worked out again only when the cards or spaces change. */
     fun vaultPreviews(): Map<String, VaultPreview> {
         val key = sidebarKey
@@ -343,8 +393,8 @@ class AppModel(private val context: Context, val site: String) {
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
                     else {
                         val text = last.displayTitle
-                        val shared = (v.members ?: 1) > 1
-                        val preview = if (shared && last.author != null) {
+                        val shared = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
+                        val preview = if (shared && !last.isService && last.author != null) {
                             val prefix = if (last.author!!.id == accountId) "You" else last.author!!.name
                             "$prefix: $text"
                         } else text
@@ -1046,7 +1096,7 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Whether this account may change the card: its role in the card's vault, or the share that reached it, and not view only. */
-    fun canEdit(card: Card) = !viewOnly && !card.viewOnly && canWrite(card)
+    fun canEdit(card: Card) = !viewOnly && !card.viewOnly && !card.isService && canWrite(card)
 
     /** Whether this account could change it, view only aside. */
     fun canWrite(card: Card): Boolean {
@@ -1056,7 +1106,7 @@ class AppModel(private val context: Context, val site: String) {
 
     /** Whether this account may pin or unpin the entry inside its vault. */
     fun canPin(card: Card): Boolean {
-        if (viewOnly || card.viewOnly) return false
+        if (viewOnly || card.viewOnly || card.isService) return false
         return vault(card.vaultId)?.canPin == true
     }
 

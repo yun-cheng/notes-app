@@ -534,6 +534,14 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             item("Copy") { copyEntry(context, model, card) }()
             return@DropdownMenu
         }
+        if (card.isService) {
+            item("Copy") { copyEntry(context, model, card) }()
+            if (model.canWrite(card) && !model.viewOnly) {
+                item(if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived) }()
+                item("Move to Trash", color = Theme.alert) { model.trash(listOf(card.id)) }()
+            }
+            return@DropdownMenu
+        }
         // In the web's order: what opens it; what it is; its color; what's done with it; where it goes.
         if (!inSheet) item(if (edit) "Edit" else "Open") { model.openEntry = card.id }()
         if (!model.viewOnly && !card.archived) item("Reply") {
@@ -544,9 +552,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         if (model.canPin(card) && !card.archived && !card.template) {
             val pinning = card.pinnedAt == null
             item(if (pinning) "Pin" else "Unpin") {
-                val at = if (pinning) System.currentTimeMillis() else null
-                model.update(card.id) { it.withPinnedAt(at) }
-                model.say(if (pinning) "Pinned" else "Unpinned")
+                model.togglePin(card, pinning)
             }()
         }
         if (card.template && !model.viewOnly) item("Use this template") { model.startFrom(card) }()

@@ -138,6 +138,20 @@ data class Vault(
     fun isBuiltIn(userId: String) =
         id == "vault-$userId" || id == "notes-$userId" || id == "diary-$userId" || id == "reports-$userId"
 
+    /** Whether this space is a Telegram Saved Messages feed (down one side, not two). */
+    val isSavedMessages get() = chat?.telegram?.let { it.saved == true || it.me == "user${it.chat}" } == true
+
+    /** Whether this space renders as a chat (shared with others, or a Telegram chat). */
+    val isChatSpace get() = (members ?: 1) > 1 || chat?.telegram != null
+
+    /** Whether this chat is with one other person, so sender names are omitted. */
+    fun isOneOnOne(others: Int): Boolean {
+        if (!isChatSpace || isSavedMessages) return false
+        val personal = chat?.telegram?.personal
+        if (personal != null) return personal
+        return (members ?: 1) <= 2 && others <= 1
+    }
+
     companion object {
         fun quickNotesId(userId: String) = "notes-$userId"
     }

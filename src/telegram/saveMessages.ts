@@ -1,7 +1,7 @@
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
 import { telegramCardId, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
-import type { CardReply, JSONNode, MediaKind } from '../domain/types';
+import type { CardReply, JSONNode, MediaKind, Vault } from '../domain/types';
 import { voiceName } from '../domain/voice';
 import { probeAudio } from '../photos/audio';
 import type { PhotoService } from '../photos/service';
@@ -9,7 +9,7 @@ import type { CardRepository } from '../storage/repository';
 
 /**
  * Saving Telegram's messages as entries (since 2026-12-10), the same for a chat brought in from Telegram Desktop's
- * export (`TelegramImport.tsx`) and one linked to Telegram live (`live.ts`): each message an entry whose ID comes from
+ * export (`TelegramImport.tsx`) and one linked to Telegram live (`telegramLive.ts`): each message an entry whose ID comes from
  * the space, the chat and the message (`telegramCardId`), so one saved before is never saved twice.
  */
 
@@ -42,6 +42,10 @@ export interface Saving {
   known: ReadonlyMap<number, TelegramMessage>;
   /** The Undo step the entries join, carried from one to the next. */
   action: { current: string };
+  /** Saved by the app on its own (a message come in live), not by someone's hand: each its own step, marked so. */
+  auto?: boolean;
+  /** What a file too big or left out is said to be, after its name. */
+  missingNote?: string;
 }
 
 type Saved = { node: JSONNode; media: MediaKind };
@@ -87,7 +91,7 @@ async function saveMedia(s: Saving, m: TelegramMessage): Promise<Saved | null> {
  * Saves one message as an entry, unless it's here already (one deleted, as by an import undone, comes in again):
  * 'had' for one that was, else whether it held a file, which the caller sends up now and then.
  */
-export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (album: number) => string): Promise<'had' | 'saved' | 'saved-file'> {
+export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<'had' | 'saved' | 'saved-file'> {
   const id = await telegramCardId(s.vaultId, s.chatId, m.id);
   if (await s.repo.isKept(id)) return 'had';
   const saved = await saveMedia(s, m);
@@ -98,14 +102,15 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (album
     ...(saved ? [saved.node] : []),
     ...(fallback ? [{ type: 'paragraph', content: [{ type: 'text', text: fallback }] }] : []),
     ...m.content,
-    ...(missing ? [{ type: 'paragraph', content: [{ type: 'text', text: `📎 ${missing} (not in the export)` }] }] : []),
+    ...(missing ? [{ type: 'paragraph', content: [{ type: 'text', text: `📎 ${missing} (${s.missingNote ?? 'not in the export'})` }] }] : []),
   ];
   let replyTo: CardReply | undefined;
   if (m.replyTo !== undefined) {
     const to = s.known.get(m.replyTo);
     replyTo = { id: await telegramCardId(s.vaultId, s.chatId, m.replyTo), ...(to ? { authorName: to.author.name, preview: previewOf(to) } : {}) };
   }
-  s.action.current = s.repo.action({ more: s.action.current || undefined });
+  s.action.current = s.repo.action(s.auto ? { auto: true } : { more: s.action.current || undefined });
+  const batch = saved && (saved.media === 'photo' || saved.media === 'video') ? batchOf(m) : undefined;
   await s.repo.createNote({
     id,
     title: '',
@@ -116,7 +121,7 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (album
     author: m.author,
     telegram: { chat: s.chatId, id: m.id },
     ...(saved ? { media: saved.media } : {}),
-    ...(m.album !== undefined && saved && (saved.media === 'photo' || saved.media === 'video') ? { batch: batchOf(m.album) } : {}),
+    ...(batch ? { batch } : {}),
     ...(replyTo ? { replyTo } : {}),
     ...(m.forwardedFrom ? { forwardedFrom: m.forwardedFrom } : {}),
     ...(m.editedAt ? { editedAt: m.editedAt } : {}),
@@ -131,6 +136,20 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (album
 export async function savePin(s: Saving, target: number, at: number): Promise<void> {
   const id = await telegramCardId(s.vaultId, s.chatId, target);
   if (!(await s.repo.isKept(id))) return;
-  s.repo.action({ more: s.action.current || undefined });
+  s.repo.action(s.auto ? { auto: true } : { more: s.action.current || undefined });
   await s.repo.update(id, { pinnedAt: at });
+}
+
+/**
+ * The space a Telegram chat goes into: the one it went into before (`had`), else a new one named after it, which
+ * shows as a chat (`chat.telegram`), with `me` the chat's sender that's this account.
+ */
+export async function chatSpace(repo: CardRepository, accountId: string, had: Vault | undefined, chat: { id: string; name: string }, me?: string): Promise<Vault> {
+  const telegram = { chat: chat.id, ...(me ? { me } : {}) };
+  if (!had) {
+    const created = await repo.createVaultLocal(accountId, { name: chat.name, pin: null, encryption: null });
+    return repo.updateVaultLocal(created.id, { chat: { telegram } });
+  }
+  if (had.chat?.telegram?.me !== telegram.me) return repo.updateVaultLocal(had.id, { chat: { ...had.chat, telegram } });
+  return had;
 }

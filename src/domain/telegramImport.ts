@@ -214,8 +214,12 @@ function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
 
 type Mark = NonNullable<JSONNode['marks']>[number];
 
-/** A run of text's look in this app, from its kind in Telegram. Mentions, hashtags and the like stay plain. */
+/**
+ * A run of text's look in this app, from its kind in Telegram. Mentions, hashtags and the like stay plain. The export
+ * gives each run one kind; a message from Telegram live can give it several (`types`), as words both bold and italic.
+ */
 function marksOf(e: Raw): Mark[] {
+  if (Array.isArray(e.types)) return e.types.flatMap((type) => marksOf({ ...e, type, types: undefined }));
   const text = str(e.text) ?? '';
   switch (e.type) {
     case 'bold':

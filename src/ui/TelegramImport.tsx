@@ -7,7 +7,7 @@ import { chatSummary, guessMe, isChatOrGroup, joinExports, readTelegramExport, s
 import type { Vault } from '../domain/types';
 import { readZip } from '../domain/unzip';
 import { useCards } from '../state/CardsContext';
-import { saveMessage, savePin, type Saving } from '../telegram/saveMessages';
+import { chatSpace, saveMessage, savePin, type Saving } from '../telegram/saveMessages';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
@@ -203,7 +203,6 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
       const result: ChatResult = { chat, imported: 0, had: 0, failed: 0 };
       out.push(result);
       setProgress({ done, total, chat: chat.name });
-      const telegram = { chat: chat.id, ...(me[chat.id] ? { me: me[chat.id] } : {}) };
       let vault = spaceFor(chat.id);
       if (vault && !writable(vault)) {
         result.problem = `Unlock “${vault.name}” first, then import again.`;
@@ -211,13 +210,9 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         continue;
       }
       try {
-        if (!vault) {
-          const created = await repo.createVaultLocal(accountId, { name: chat.name, pin: null, encryption: null });
-          vault = await repo.updateVaultLocal(created.id, { chat: { telegram } });
-          void engine.sync();
-        } else if (vault.chat?.telegram?.me !== telegram.me) {
-          vault = await repo.updateVaultLocal(vault.id, { chat: { ...vault.chat, telegram } });
-        }
+        const made = !vault;
+        vault = await chatSpace(repo, accountId, vault, chat, me[chat.id] || undefined);
+        if (made) void engine.sync();
       } catch {
         result.problem = 'Couldn’t make a space for it.';
         done += messages.filter((m) => !m.service).length;
@@ -231,7 +226,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         if (cancelledRef.current) break;
         if (!m.service && ++done % 25 === 0) setProgress({ done, total, chat: chat.name });
         try {
-          const outcome = await saveMessage(saving, m, (album) => `telegram-${chat.id}-${album}`);
+          const outcome = await saveMessage(saving, m, (one) => (one.album !== undefined ? `telegram-${chat.id}-${one.album}` : undefined));
           if (outcome === 'had') {
             if (!m.service) result.had++;
             continue;

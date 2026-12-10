@@ -623,4 +623,45 @@ class AttachmentSweepTest {
         assertEquals("2024-05-04T09:00:00+09:00", after.taken)
         assertEquals("p1-original", after.original?.id)
     }
+
+    @Test fun deleteSpaceBuiltInsAndSettingsHistory() = runBlocking {
+        for (prefix in listOf("vault-", "notes-", "diary-", "reports-")) {
+            assertTrue(Vault("${prefix}u1", "Built-in", "u1").isBuiltIn("u1"))
+            assertFalse(Vault("${prefix}u2", "Other", "u2").isBuiltIn("u1"))
+        }
+        assertFalse(Vault("custom-1", "Trip", "u1").isBuiltIn("u1"))
+
+        val desc = SettingsChanges.describe(
+            SettingsChange("s1", 100L, "account", null, null, "u1", "u1", "Me", null, "space_deleted", j("Bake club"), null),
+        )
+        assertEquals("Deleted a space", desc.what)
+        assertEquals("Bake club", desc.from)
+        assertNull(desc.to)
+
+        // VaultChatSettings preserves telegram metadata through normalized().
+        val tg = VaultChatSettings(telegram = TelegramSpaceLink(chat = "123", me = "u1", personal = true))
+        assertEquals(tg, tg.normalized())
+
+        // ServerApi.deleteVault calls DELETE /api/vaults/{id} with optional ?files=1.
+        val seen = mutableListOf<Pair<String, String>>()
+        val api = ServerApi("https://example.test", "tok", transport = Transport { req ->
+            seen += req.method to req.url
+            HttpResponse(200, """{"deleted":true,"files":2}""".toByteArray())
+        })
+        val res1 = api.deleteVault("v-99", fromDrive = false)
+        assertTrue(res1.deleted)
+        val res2 = api.deleteVault("v-99", fromDrive = true)
+        assertEquals(2, res2.files)
+        assertEquals(
+            listOf("DELETE" to "https://example.test/api/vaults/v-99", "DELETE" to "https://example.test/api/vaults/v-99?files=1"),
+            seen,
+        )
+
+        // Dropping pending ops clears queued creates/updates for a deleted vault.
+        val repo = makeRepo()
+        val offline = repo.createVaultLocal("u1", VaultChanges(name = "Temp"))
+        assertTrue(repo.pendingVaultOps().any { it.id == offline.id })
+        repo.dropPendingVaultOps(offline.id)
+        assertFalse(repo.pendingVaultOps().any { it.id == offline.id })
+    }
 }

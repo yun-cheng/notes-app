@@ -16,6 +16,15 @@ data class CardRecord(
     val payload: String,
 )
 
+/** Link from a space to a Telegram chat (imported or live). */
+@Serializable
+data class TelegramSpaceLink(
+    val chat: String,
+    val me: String? = null,
+    val saved: Boolean? = null,
+    val personal: Boolean? = null,
+)
+
 /** Admin-controlled settings for a shared vault / chat room. */
 @Serializable
 data class VaultChatSettings(
@@ -29,6 +38,8 @@ data class VaultChatSettings(
     val archiveDoneDays: Int? = null,
     /** Whether everyone in a shared space sees where photos were taken. */
     val sharePlaces: Boolean? = null,
+    /** Set when this space holds a Telegram chat. */
+    val telegram: TelegramSpaceLink? = null,
 ) {
     /** Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set. */
     val hasRoomSettings: Boolean
@@ -42,8 +53,9 @@ data class VaultChatSettings(
         val slow = slowModeSeconds?.takeIf { it > 0 }
         val archive = archiveDoneDays?.takeIf { it > 0 }
         val places = sharePlaces?.takeIf { it }
-        return if (desc == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null) null
-        else VaultChatSettings(desc, layout, post, pin, slow, archive, places)
+        val tg = telegram?.takeIf { it.chat.isNotBlank() }
+        return if (desc == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null) null
+        else VaultChatSettings(desc, layout, post, pin, slow, archive, places, tg)
     }
 
     companion object {
@@ -122,6 +134,9 @@ data class Vault(
     fun isDefault(userId: String) = id == "vault-$userId"
     /** Every account's Quick notes, made at sign-in (or by the app, for an account from before it), as the web's. */
     fun isQuickNotes(userId: String) = id == quickNotesId(userId)
+    /** The built-in spaces an account comes with (Personal, Quick notes, Diary, Reports), which can't be deleted. */
+    fun isBuiltIn(userId: String) =
+        id == "vault-$userId" || id == "notes-$userId" || id == "diary-$userId" || id == "reports-$userId"
 
     companion object {
         fun quickNotesId(userId: String) = "notes-$userId"

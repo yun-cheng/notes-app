@@ -464,6 +464,13 @@ class Repository(
         setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), next)
     }
 
+    /** Drops any queued offline create/update ops for a space that was just deleted on the server. */
+    suspend fun dropPendingVaultOps(id: String) = locked {
+        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: return@locked
+        val kept = ops.filterNot { (it.op == "create" || it.op == "update") && it.id == id }
+        if (kept.size != ops.size) setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), kept)
+    }
+
     /** The cards changed here that the server doesn't have yet, which their bubbles mark with a clock. */
     suspend fun unsyncedIds(): Set<String> = locked { store.listDirty().map { it.id }.toSet() }
 

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.notesapp.core.ApiError
+import dev.notesapp.core.Doc
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChanges
@@ -877,6 +879,17 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 FormText("Whether entries you write in this space on this device get where they were written.")
             }
             busy?.let { b -> Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(b, color = Theme.text) } }
+            DeleteSpaceSection(vault) {
+                if (fromSpace) {
+                    model.page = Page.Vaults
+                } else {
+                    back()
+                    val current = model.page
+                    if ((current is Page.Journal && current.filter.vaultId == id) || (current is Page.SpaceSettings && current.vaultId == id)) {
+                        model.page = Page.Vaults
+                    }
+                }
+            }
         }
         recoveryKey?.let { RecoveryKeySheet(it) { recoveryKey = null } }
         if (confirmStop) Confirm("Stop encrypting ${vault.name}?", "Its cards, photos and files will be stored readable again, still locked by its PIN.", "Stop encrypting", { confirmStop = false }) {
@@ -889,6 +902,113 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             deviceOn = false
             if (vault.isEncrypted) step("Decrypting…") { VaultEncryption(model).decrypt(vault); model.say("Space is no longer private") }
             else change(VaultChanges(clearPin = true), if (owner) "Space is no longer private" else "Your PIN is removed")
+        }
+    }
+}
+
+/** Deleting the space, for everyone in it, by its owner; never one the account comes with. */
+@Composable
+private fun DeleteSpaceSection(vault: Vault, onDeleted: () -> Unit) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    if (vault.owner_id != model.accountId || vault.isBuiltIn(model.accountId)) return
+    var asking by remember(vault.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var fromDrive by remember(vault.id) { mutableStateOf(true) }
+    var busy by remember(vault.id) { mutableStateOf(false) }
+    val others = (vault.members ?: 1) - 1
+    val telegram = vault.chat?.telegram?.chat
+
+    fun ask() {
+        var entries = 0
+        var files = 0
+        for (card in model.index.byId.values) {
+            if (card.vaultId != vault.id || card.deleted) continue
+            entries++
+            for (page in listOf(card.content) + card.turnPages) {
+                files += Doc.photoIds(page).size + Doc.fileIds(page).size
+            }
+        }
+        fromDrive = true
+        asking = entries to files
+    }
+
+    fun remove() {
+        val current = asking ?: return
+        val deleteFiles = current.second > 0 && fromDrive
+        busy = true
+        model.scope.launch {
+            try {
+                model.api.deleteVault(vault.id, deleteFiles)
+            } catch (e: Exception) {
+                busy = false
+                model.say(
+                    if (e is ApiError.Offline) "Connect to the internet to delete a space."
+                    else "The space couldn’t be deleted. Try again in a moment.",
+                )
+                return@launch
+            }
+            model.repo.dropPendingVaultOps(vault.id)
+            DeviceUnlock.turnOff(context, model.accountId, vault.id)
+            onDeleted()
+            model.say(
+                if (deleteFiles) "${vault.name} deleted. Its photos and files are being deleted from Google Drive."
+                else "${vault.name} deleted",
+            )
+            model.sync?.sync()
+        }
+    }
+
+    FormSection("Delete space") {
+        val state = asking
+        if (state == null) {
+            val base = if (others > 0) "Deletes it for everyone in it, with all its entries, on every device." else "Deletes it with all its entries, on every device."
+            FormText(base + " This can’t be undone." + if (telegram != null) " The chat stays in Telegram." else "")
+            FormButton("Delete ${vault.name}…", enabled = !busy, color = Theme.alert, onClick = ::ask)
+        } else {
+            val (entries, files) = state
+            val titleText = buildString {
+                append("Delete ${vault.name}")
+                if (others > 0) append(" for you and the $others ${if (others == 1) "other person" else "other people"} in it")
+                append("?")
+            }
+            Text(titleText, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = Theme.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            val noteText = buildString {
+                append(if (entries > 0) "Its $entries ${if (entries == 1) "entry" else "entries"} go from every device" else "It goes from every device")
+                append(", and this can’t be undone.")
+                if (telegram != null) append(" The chat stays in Telegram.")
+                if (files > 0) append(" Photos and files of entries moved to other spaces stay with them.")
+            }
+            FormText(noteText)
+            if (files > 0) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy) { fromDrive = !fromDrive }
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = fromDrive, onCheckedChange = { if (!busy) fromDrive = it })
+                    Text(
+                        "Also delete its $files ${if (files == 1) "photo or file" else "photos and files"} from your Google Drive",
+                        color = Theme.text,
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!fromDrive) {
+                    FormText("They stay in the app’s folder in your Google Drive, where you can delete them yourself.")
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { asking = null }, enabled = !busy) { Text("Cancel") }
+                TextButton(onClick = ::remove, enabled = !busy) {
+                    Text(if (busy) "Deleting…" else "Delete for good", color = if (busy) Theme.muted else Theme.alert, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }

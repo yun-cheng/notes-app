@@ -329,6 +329,7 @@ object SettingsChanges {
             }
             "ai_settings" -> Description(if (truthy(a)) "Let AI apps change settings" else "Stopped AI apps changing settings")
             "folders" -> Description("Changed the folders")
+            "space_deleted" -> Description("Deleted a space", from = b.str)
             else -> Description("Changed ${c.field}")
         }
     }

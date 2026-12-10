@@ -97,6 +97,7 @@ object UrlConnectionTransport : Transport {
 )
 @Serializable data class ConnectedApp(val id: String, val name: String, val created_at: Long, val last_used_at: Long? = null)
 @Serializable data class OwnedVault(val id: String, val name: String, val cards: Int, val others: Int)
+@Serializable data class DeleteVaultResult(val deleted: Boolean = true, val files: Int = 0)
 /** What deleting an account would take: the vaults it owns, with their entries and other members. */
 @Serializable data class AccountSummary(val vaults: List<OwnedVault>, val joined: Int)
 
@@ -297,6 +298,9 @@ class ServerApi(
 
     suspend fun createVault(c: VaultChanges) = json(Vault.serializer(), "/vaults", "POST", c.json)
     suspend fun updateVault(id: String, c: VaultChanges) = json(Vault.serializer(), vault(id), "PATCH", c.json)
+    /** Deletes a space for everyone in it, by its owner, and its photos and files from Drive too if asked. */
+    suspend fun deleteVault(id: String, fromDrive: Boolean = false) =
+        json(DeleteVaultResult.serializer(), vault(id) + if (fromDrive) "?files=1" else "", "DELETE")
     override suspend fun syncCreateVault(changes: VaultChanges): Vault = createVault(changes)
     override suspend fun syncUpdateVault(id: String, changes: VaultChanges): Vault = updateVault(id, changes)
     override suspend fun syncSetAiDefaultAccess(access: String): List<Vault> = setAiDefaultAccess(access).vaults

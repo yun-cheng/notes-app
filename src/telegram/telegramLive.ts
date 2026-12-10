@@ -7,6 +7,7 @@ import { LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
 import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
+import { linksChanged, onLinkAsked, onLinksChanged, type LinkAnswer } from './spaceLink';
 import { onEarlierAsked, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
 import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
 
@@ -71,6 +72,7 @@ async function setLinked(repo: CardRepository, change: (linked: Linked) => void)
   const linked = { ...(await linkedChats(repo)) };
   change(linked);
   await repo.setMeta(LINKED_KEY, linked);
+  linksChanged();
   return linked;
 }
 
@@ -233,7 +235,6 @@ export async function linkChat(
   } else if (mode === 'all' && !signal?.aborted) await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].complete = true));
   // The words first, so the whole chat is there in moments; its photos and files come after, newest first.
   const saved = await saveLive(client, me, chat, vault, messages, deps, { onProgress, signal, action: action ?? { current: '' }, later: { peer } });
-  wakeScroll();
   return { vault, saved };
 }
 
@@ -310,23 +311,16 @@ export async function setLinkMode(client: TelegramClient, me: User, chatId: stri
   if (!link || (link.mode ?? 'all') === mode) return 0;
   if (mode === 'scroll') {
     await setLinked(deps.repo, (l) => l[chatId] && Object.assign(l[chatId], { mode, complete: l[chatId].complete ?? true }));
-    wakeScroll();
     return 0;
   }
   const chat: TelegramChat = { id: chatId, name: link.name, type: 'personal_chat', messages: [], folder: '' };
   const { saved } = await linkChat(client, me, { ...link, chat }, deps, { ...opts, mode });
-  wakeScroll();
   return saved;
 }
-
-/** Tells the running `follow` that a chat's mode changed, so the spaces show it. */
-const scrollWakers = new Set<() => void>();
-const wakeScroll = () => scrollWakers.forEach((wake) => wake());
 
 /** Stops keeping a chat up to date. Its space stays, with everything that came in. */
 export async function unlinkChat(repo: CardRepository, chatId: string): Promise<void> {
   await setLinked(repo, (l) => delete l[chatId]);
-  wakeScroll();
 }
 
 /** How many photos and files to ask Telegram for at once. */
@@ -511,8 +505,23 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     });
   };
   const unhearEarlier = onEarlierAsked(deps.accountId, (vaultId) => void earlier(vaultId));
-  const republish = () => void publish();
-  scrollWakers.add(republish);
+
+  // A space's settings asking for its chat to be linked again, or brought in another way (`spaceLink.ts`).
+  const unhearLinks = onLinkAsked(deps.accountId, async (ask): Promise<LinkAnswer> => {
+    try {
+      if (ask.type === 'mode') {
+        const saved = await setLinkMode(client, me, ask.chat, ask.mode, deps);
+        return { type: 'linked', chat: ask.chat, saved };
+      }
+      const found = (await listChats(client, me)).find((c) => c.chat.id === ask.chat);
+      if (!found) return { type: 'failed', chat: ask.chat, message: 'This chat isn’t in your Telegram any more.' };
+      const { saved } = await linkChat(client, me, found, deps, { mode: ask.mode });
+      return { type: 'linked', chat: ask.chat, saved };
+    } catch (err) {
+      return { type: 'failed', chat: ask.chat, message: err instanceof Error && err.message === 'CHAT_KIND_LATER' ? 'This kind of chat can’t be linked yet.' : 'Telegram didn’t answer. Try again in a moment.' };
+    }
+  });
+  const unhearChanges = onLinksChanged(() => void publish());
   void publish();
   const filling = new AbortController();
   void fillFiles(client, me, deps, filling.signal, onError);
@@ -523,7 +532,8 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     writing?.stop();
     writing = null;
     unhearEarlier();
-    scrollWakers.delete(republish);
+    unhearLinks();
+    unhearChanges();
     publishScroll(deps.accountId, {});
     client.onNewMessage.remove(onNew);
     client.onEditMessage.remove(onEdit);

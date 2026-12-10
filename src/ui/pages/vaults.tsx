@@ -4,8 +4,12 @@ import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { ARCHIVE_DONE_OPTIONS, formatDuration, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
+import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isBuiltInVault, isDefaultVault } from '../../domain/locks';
+import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
+import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
+import { useTelegramStatus } from '../../telegram/status';
+import { TelegramConnect } from '../TelegramConnect';
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { AiAccess, AiAccessSetting, Vault } from '../../domain/types';
@@ -873,12 +877,123 @@ function PlaceChoiceField({ vault }: { vault: Vault }) {
   );
 }
 
+/** How long the tab keeping the chats up to date has to say it heard, before the space says nobody did. */
+const NO_ANSWER_MS = 5000;
+
+/**
+ * A space brought in from Telegram (since 2026-12-10, the owner's ask): that it is, whether it's kept up to date on
+ * this device and how (`spaceLink.ts`), Unlink, Link again, and Everything or As I scroll. Linking happens on this
+ * device alone, so another device shows its own.
+ */
+function TelegramLinkSection({ vault }: { vault: Vault }) {
+  const { repo, accountId } = useCards();
+  const chat = vault.chat!.telegram!.chat;
+  const status = useTelegramStatus(accountId);
+  const { link, answer, setAnswer } = useTelegramLink(repo, accountId, chat);
+  const toast = useToast();
+  const [mode, setMode] = useState<LinkMode>('all');
+  const [connecting, setConnecting] = useState(false);
+  // Connected on this device: the tab keeping the chats up to date may be another one, where this one only sees it starting.
+  const on = status.kind === 'on' || status.kind === 'starting';
+  const busy = answer?.type === 'working';
+
+  useEffect(() => {
+    if (answer?.type !== 'linked') return;
+    toast(answer.saved ? `Brought in ${plural(answer.saved, 'message')} from Telegram` : 'Linked to Telegram');
+    setAnswer(null);
+  }, [answer]);
+
+  const ask = (what: Parameters<typeof askLink>[1]) => {
+    setAnswer(null);
+    askLink(accountId, what);
+    // No tab heard: the Telegram connection isn't running anywhere just now.
+    setTimeout(() => setAnswer((a) => a ?? { type: 'failed', chat, message: 'Telegram isn’t connected in any open tab just now. Try again in a moment.' }), NO_ANSWER_MS);
+  };
+  const unlink = async () => {
+    await unlinkHere(repo, chat);
+    toast('Unlinked. What’s here stays.');
+  };
+
+  if (link === undefined) return null;
+  const saved = isSavedMessages(vault);
+  const shownMode = link?.mode ?? mode;
+  return (
+    <Section title="Telegram">
+      <p className="prose-note">
+        {saved ? 'Your Saved Messages, from Telegram. ' : 'A chat from Telegram. '}
+        {link
+          ? on
+            ? 'Linked on this device: new messages, edits and reactions come in while the app is open, and what you write here goes to Telegram.'
+            : `Linked on this device. ${status.kind === 'problem' ? status.message : 'Telegram isn’t connected here, so nothing comes in or goes out until it is.'}`
+          : on
+            ? 'Not linked on this device: nothing new comes in, and what you write here stays here. Linking again brings in what was missed.'
+            : 'Not linked on this device. Connect Telegram here to link it again.'}
+      </p>
+      {(link || on) && (
+        <label className="field-row">
+          <span className="field-row__label">Bring in</span>
+          <select
+            aria-label="Bring in"
+            value={shownMode}
+            disabled={busy || (!!link && !on)}
+            onChange={(e) => {
+              const next = e.target.value as LinkMode;
+              if (link) ask({ type: 'mode', chat, mode: next });
+              else setMode(next);
+            }}
+          >
+            <option value="all">Everything</option>
+            <option value="scroll">As I scroll</option>
+          </select>
+        </label>
+      )}
+      {(link || on) && (
+        <p className="prose-note">
+          {shownMode === 'all'
+            ? 'Its whole history: search, Photos and the Map find all of it.'
+            : link?.complete
+              ? 'Earlier messages come as you scroll up to them. All of it is in now.'
+              : `The latest ${SCROLL_PAGE} messages, then earlier ones as you scroll up to them, kept once in. Search finds only what’s in.`}
+        </p>
+      )}
+      {busy && (
+        <p className="prose-note" role="status">
+          Bringing it in from Telegram…
+        </p>
+      )}
+      {answer?.type === 'failed' && (
+        <p className="prose-note" role="alert">
+          {answer.message}
+        </p>
+      )}
+      <div className="button-row">
+        {link && (
+          <button type="button" className="btn" disabled={busy} onClick={() => void unlink()}>
+            Unlink
+          </button>
+        )}
+        {link ? null : on ? (
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => ask({ type: 'link', chat, mode })}>
+            Link again
+          </button>
+        ) : null}
+        {!on && (
+          <button type="button" className="btn btn--primary" onClick={() => setConnecting(true)}>
+            Connect Telegram
+          </button>
+        )}
+      </div>
+      {connecting && <TelegramConnect onClose={() => setConnecting(false)} />}
+    </Section>
+  );
+}
+
 /**
  * Deleting the space, for everyone in it, by its owner; never one the account comes with. Once it's gone from the
  * server, every device lets it and its entries go at its next sync (this one at once).
  */
 function DeleteSpaceSection({ vault }: { vault: Vault }) {
-  const { accountId, engine, latest } = useServices();
+  const { accountId, engine, repo, latest } = useServices();
   const toast = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -902,6 +1017,7 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
       setBusy(false);
       return toast(err instanceof SyncOffline ? 'Connect to the internet to delete a space.' : 'The space couldn’t be deleted. Try again in a moment.');
     }
+    if (telegram) await unlinkHere(repo, telegram);
     void navigate('/vaults/spaces', { replace: true });
     toast(`${vault.name} deleted`);
     void engine.sync();
@@ -966,6 +1082,7 @@ export function VaultPage() {
       {vault.withheld && <SetOwnPin vault={vault} />}
       {/* By who it affects (since 2026-12-05): the space, for everyone; its people; who can see it; then this member's own. */}
       {!vault.withheld && <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />}
+      {!vault.withheld && vault.chat?.telegram && <TelegramLinkSection key={`telegram-${vault.id}`} vault={vault} />}
       <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
       {!vault.withheld && <JustForYouSection vault={vault} />}

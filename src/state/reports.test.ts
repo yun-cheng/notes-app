@@ -27,4 +27,19 @@ describe('lookForReports', () => {
 
     expect(fetchReportsSummary).toHaveBeenCalledTimes(2);
   });
+
+  it('runs a forced now=true refresh even while an earlier fetch for the same account is in flight', async () => {
+    let releaseOld!: (v: { unread: number }) => void;
+    vi.mocked(fetchReportsSummary)
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseOld = resolve)))
+      .mockResolvedValueOnce({ unread: 0 });
+
+    const bg = lookForReports('acct-c', false);
+    const forced = lookForReports('acct-c', true);
+    await forced;
+    releaseOld({ unread: 5 });
+    await bg;
+
+    expect(fetchReportsSummary).toHaveBeenCalledTimes(2);
+  });
 });

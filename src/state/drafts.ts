@@ -94,6 +94,7 @@ export class Drafts {
 
   dispose() {
     this.disposed = true;
+    this.cached = null;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -201,6 +202,7 @@ export class Drafts {
         if (this.disposed) return;
         const batch = dirty.slice(i, i + 100);
         await this.api.send(batch.map(([k, e]) => ({ ...split(k), value: e.value })));
+        if (this.disposed) return;
         const kept = this.read();
         for (const [k, e] of batch) {
           const now = kept.entries[k];

@@ -1,4 +1,4 @@
-import { HEADER_BYTES, openAttachment, readHeader, sealAttachment, sealedFacts, sealedVault, type SealedFacts } from '../crypto/attachmentSeal';
+import { HEADER_BYTES, headerBytesNeeded, openAttachment, readHeader, sealAttachment, sealedFacts, sealedVault, type SealedFacts } from '../crypto/attachmentSeal';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { isMotion, isOriginal, motionId, originalId, posterId, type PhotoCamera, type PhotoFacts, type PhotoMotion, type PhotoOriginal } from '../domain/content';
 import type { PlacePatch } from '../domain/exifPlace';
@@ -252,7 +252,9 @@ export class PhotoService {
   private async startThere(id: string): Promise<Uint8Array | null> {
     const known = this.starts.get(id);
     if (known) return known;
-    const start = (await this.transport.start?.(id, HEADER_BYTES).catch(() => null)) ?? null;
+    let start = (await this.transport.start?.(id, HEADER_BYTES).catch(() => null)) ?? null;
+    const need = start ? headerBytesNeeded(start) : null;
+    if (need) start = (await this.transport.start?.(id, need).catch(() => null)) ?? start;
     if (start) this.starts.set(id, start);
     return start;
   }
@@ -263,8 +265,18 @@ export class PhotoService {
    */
   async sealedFacts(id: string): Promise<SealedFacts | null> {
     const local = await this.store.getPhoto(id);
-    const start = local ? (local.sealed ? new Uint8Array(await local.blob.slice(0, HEADER_BYTES).arrayBuffer()) : null) : await this.startThere(id);
-    const header = start && readHeader(start);
+    let start: Uint8Array | null = null;
+    if (local) {
+      if (local.sealed) {
+        start = new Uint8Array(await local.blob.slice(0, HEADER_BYTES).arrayBuffer());
+        const need = headerBytesNeeded(start);
+        if (need && need <= local.blob.size) start = new Uint8Array(await local.blob.slice(0, need).arrayBuffer());
+      }
+    } else {
+      start = await this.startThere(id);
+    }
+    if (!start) return null;
+    const header = readHeader(start);
     const key = header && this.keys?.key(header.vaultId);
     return key ? sealedFacts(key, start, id) : null;
   }

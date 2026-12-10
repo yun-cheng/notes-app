@@ -30,6 +30,7 @@ let summary = NONE;
 let summaryOf: string | null = null;
 let lookedAt = 0;
 let lookingFor: string | null = null;
+let requestSeq = 0;
 const summaryListeners = new Set<() => void>();
 export const useReportsSummary = () =>
   useSyncExternalStore(
@@ -48,16 +49,17 @@ export async function lookForReports(accountId: string, now = false) {
     lookedAt = 0;
     setSummary(NONE);
   }
-  if (lookingFor === accountId || (!now && Date.now() - lookedAt < LOOK_EVERY)) return;
+  if (!now && (lookingFor === accountId || Date.now() - lookedAt < LOOK_EVERY)) return;
+  const seq = ++requestSeq;
   lookingFor = accountId;
   try {
     const next = await fetchReportsSummary().catch(() => null);
-    if (next && summaryOf === accountId) {
+    if (next && seq === requestSeq && summaryOf === accountId) {
       lookedAt = Date.now();
       setSummary(next);
     }
   } finally {
-    if (lookingFor === accountId) lookingFor = null;
+    if (seq === requestSeq && lookingFor === accountId) lookingFor = null;
   }
 }
 

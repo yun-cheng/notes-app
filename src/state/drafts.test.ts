@@ -169,6 +169,23 @@ describe('drafts', () => {
     expect(s.sent).toEqual([]);
   });
 
+  it('does not resurrect wiped storage if dispose happens while a send is in flight', async () => {
+    let release!: () => void;
+    const api = {
+      send: () => new Promise<void>((r) => (release = r)),
+      fetch: async () => ({ drafts: [], at: 0 }),
+    };
+    const store = memory();
+    const d = new Drafts('me', api, store);
+    d.set('comment', 'card-1', 'Secret draft');
+    const inFlight = d.send();
+    store.removeItem('notes-app:drafts:me');
+    d.dispose();
+    release();
+    await inFlight;
+    expect(store.getItem('notes-app:drafts:me')).toBeNull();
+  });
+
   it('keeps a same-millisecond edit dirty when it lands while a send is in flight', async () => {
     const sent: DraftChange[][] = [];
     let release!: () => void;

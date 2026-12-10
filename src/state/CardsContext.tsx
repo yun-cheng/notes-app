@@ -494,7 +494,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         setSharedInto(byCard);
         setCommentCounts(new Map(((counts as CommentCount[] | undefined) ?? []).map((k) => [k.card_id, k.open])));
         setChatFolders((folders as ChatFolder[] | undefined) ?? []);
-      });
+      }).catch(() => undefined);
     read();
     const stop = engine.subscribe(() => engine.getStatus().state !== 'syncing' && read());
     const stopRepo = repo.subscribeMeta(read);
@@ -577,7 +577,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     let dirtyRound = 0;
     const stopDirty = repo.store.subscribeDirty((ids) => {
       const round = ++dirtyRound;
-      void repo.waiting(ids).then((waiting) => round === dirtyRound && unsynced.set(waiting));
+      void repo.waiting(ids).then((waiting) => round === dirtyRound && unsynced.set(waiting), () => undefined);
     });
     const stopVaults = repo.store.subscribeVaults((list) => {
       keyring.setVaults(list);

@@ -128,17 +128,24 @@ const MAX_HEADER_BYTES = 64 * 1024;
 
 const startOf = async (blob: Blob, bytes = HEADER_BYTES): Promise<Bytes> => new Uint8Array(await blob.slice(0, bytes).arrayBuffer());
 
-/** Reads a sealed header from a Blob, growing past `HEADER_BYTES` (up to 64 KiB) for any legacy long-name header. */
-async function readHeaderFrom(blob: Blob): Promise<SealedHeader | null> {
-  const start = await startOf(blob);
-  const direct = readHeader(start);
-  if (direct || start.length < 14 || MAGIC.some((b, i) => start[i] !== b)) return direct;
+/** If `start` begins a sealed header truncated past `start.length`, returns the full header length (up to 64 KiB); otherwise null. */
+export function headerBytesNeeded(start: Uint8Array): number | null {
+  if (start.length < 14 || MAGIC.some((b, i) => start[i] !== b)) return null;
   const view = new DataView(start.buffer, start.byteOffset, start.byteLength);
   const factsAt = 10 + view.getUint16(8);
   if (start.length < factsAt + 4) return null;
   const bodyAt = factsAt + 4 + view.getUint32(factsAt);
-  if (bodyAt <= HEADER_BYTES || bodyAt > MAX_HEADER_BYTES || bodyAt > blob.size) return null;
-  return readHeader(await startOf(blob, bodyAt));
+  return bodyAt > start.length && bodyAt <= MAX_HEADER_BYTES ? bodyAt : null;
+}
+
+/** Reads a sealed header from a Blob, growing past `HEADER_BYTES` (up to 64 KiB) for any legacy long-name header. */
+async function readHeaderFrom(blob: Blob): Promise<SealedHeader | null> {
+  const start = await startOf(blob);
+  const direct = readHeader(start);
+  if (direct) return direct;
+  const need = headerBytesNeeded(start);
+  if (!need || need > blob.size) return null;
+  return readHeader(await startOf(blob, need));
 }
 
 /** The vault a sealed file was sealed for, or null for one that isn't sealed. */

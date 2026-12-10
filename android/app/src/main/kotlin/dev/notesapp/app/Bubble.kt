@@ -209,12 +209,42 @@ fun BubbleView(
     val blank = remember(card.id, card.updatedAt, shown) { Doc.isBlank(doc) }
     val long = remember(card.id, card.updatedAt, shown) { Doc.previewLines(doc).size > 6 }
     val paged = pages.size > 1
-    val hasTopPhotos = card.type != CardType.todo && shown == 0 && remember(card.id, card.updatedAt) { Doc.media(card.content).isNotEmpty() }
-    val startPad = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp
-    val endPad = if (paged) 24.dp else 12.dp
+    val bigEmoji = remember(card.id, card.updatedAt) { dev.notesapp.core.BigEmoji.bigEmojiOf(card) }
+    val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
     val oneOnOne = LocalOneOnOne.current
     val showSender = !mine && !grouped && !oneOnOne && card.author != null && card.author?.id != model.accountId
     val showTop = showSender || card.replyTo != null || card.forwardedFrom != null
+    if (bigEmoji != null && shown == 0 && translated == null) {
+        val emojiSize = when (bigEmoji.count) {
+            1 -> Theme.entrySp(54f)
+            2 -> Theme.entrySp(44f)
+            else -> Theme.entrySp(36f)
+        }
+        Box(Modifier.widthIn(max = maxWidth)) {
+            Column(
+                Modifier
+                    .then(if (picked || highlighted) Modifier.bubbleLook(card, mine, picked, highlighted, grouped, groupedNext) else Modifier)
+                    .onRightClick(card.id) { menu = true }
+                    .combinedClickable(onClick = { if (picking) onPick() else model.openEntry = card.id }, onLongClick = onPick)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (showTop) {
+                    if (showSender) card.author?.let { SenderHeader(it) }
+                    card.replyTo?.let { ReplyQuote(it) }
+                }
+                Text(bigEmoji.text, fontSize = emojiSize, lineHeight = emojiSize * 1.15f)
+                BubbleTags(card)
+                BubbleMeta(card, 0, 1, false, false, timePill = true) {}
+            }
+            EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
+        }
+        return
+    }
+    val hasTopPhotos = card.type != CardType.todo && shown == 0 && remember(card.id, card.updatedAt) { Doc.media(card.content).isNotEmpty() }
+    val startPad = if (paged) (if (card.type == CardType.todo) 22.dp else 24.dp) else 12.dp
+    val endPad = if (paged) 24.dp else 12.dp
     Box(Modifier.widthIn(max = maxWidth)) {
         Column(
             Modifier
@@ -247,7 +277,6 @@ fun BubbleView(
             ) {
                 if (page == 0) BubbleTranslation(card)
                 // A translation shows in the words' place while it's shown, as the web's.
-                val translated = (Translations.states[card.id] as? Translations.State.Done)?.kept?.takeIf { it.shown && page == 0 }
                 if (translated != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (card.type == CardType.todo) TodoCheck(card)
@@ -321,21 +350,28 @@ fun MediaBubbleView(
     val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
     val files = remember(card.id, card.updatedAt) { Doc.files(card.content) }
     val visualLimit = minOf(maxWidth, dev.notesapp.core.PhotoLayout.MOST_WIDE.dp)
-    val boxLimit = if ((kind == "photo" || kind == "video") && media.isNotEmpty()) {
-        val m = media.first()
-        val shape = dev.notesapp.core.PhotoLayout.aloneShape(mediaAspectRatio(card, m))
-        minOf(visualLimit, shape.width.dp)
-    } else visualLimit
+    val look = media.firstOrNull()?.look
+    val isFramelessLook = look == "sticker" || look == "round"
+    val boxLimit = when {
+        look == "sticker" -> minOf(maxWidth, 180.dp)
+        look == "round" -> minOf(maxWidth, 240.dp)
+        (kind == "photo" || kind == "video") && media.isNotEmpty() -> {
+            val m = media.first()
+            val shape = dev.notesapp.core.PhotoLayout.aloneShape(mediaAspectRatio(card, m))
+            minOf(visualLimit, shape.width.dp)
+        }
+        else -> visualLimit
+    }
     Box(Modifier.widthIn(max = boxLimit)) {
         Column(
             Modifier
-                .bubbleLook(card, mine, picked, highlighted, grouped, groupedNext)
+                .then(if (!isFramelessLook || picked || highlighted) Modifier.bubbleLook(card, mine, picked, highlighted, grouped, groupedNext) else Modifier)
                 .onRightClick(card.id) { menu = true },
         ) {
             val oneOnOne = LocalOneOnOne.current
             val showSender = !mine && !grouped && !oneOnOne && card.author != null && card.author?.id != model.accountId
             if (showSender || card.replyTo != null || card.forwardedFrom != null) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.padding(start = if (isFramelessLook) 4.dp else 12.dp, end = if (isFramelessLook) 4.dp else 12.dp, top = 7.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (showSender) card.author?.let { SenderHeader(it) }
                     card.forwardedFrom?.let { ForwardedStrip(it) }
                     card.replyTo?.let { ReplyQuote(it) }
@@ -345,19 +381,59 @@ fun MediaBubbleView(
             if ((kind == "photo" || kind == "video") && media.isNotEmpty()) {
                 val m = media.first()
                 val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(card, m.id)
-                val shape = dev.notesapp.core.PhotoLayout.aloneShape(mediaAspectRatio(card, m, facts))
-                val wDp = minOf(visualLimit, shape.width.dp)
-                val effectiveRatio = (shape.ratio ?: 1.25).toFloat()
-                val hDp = (wDp.value / effectiveRatio).coerceIn(110f, dev.notesapp.core.PhotoLayout.MOST_TALL.toFloat()).dp
-                FillThumb(
-                    m, card.vaultId,
-                    Modifier.size(wDp, hDp).combinedClickable(
-                        onClick = { if (picking) onPick() else viewing = m.id },
-                        onLongClick = onPick,
-                    ),
-                    facts = facts,
-                    cornerRadius = 0.dp,
-                )
+                when (look) {
+                    "sticker" -> {
+                        val side = minOf(maxWidth, 180.dp)
+                        Box(
+                            Modifier.size(side).combinedClickable(
+                                onClick = { if (picking) onPick() else viewing = m.id },
+                                onLongClick = onPick,
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
+                            if (m is Doc.Media.Video) {
+                                InlineLoopVideo(m.file, Modifier.fillMaxSize())
+                            } else if (dev.notesapp.core.PhotoMeta.isStickerAnimation(facts?.motion)) {
+                                AnimatedStickerOverlay(facts!!.motion!!.id, Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                    "round" -> {
+                        val diameter = minOf(maxWidth, 240.dp)
+                        Box(
+                            Modifier.size(diameter).clip(CircleShape).combinedClickable(
+                                onClick = { if (picking) onPick() else viewing = m.id },
+                                onLongClick = onPick,
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
+                            if (m is Doc.Media.Video) {
+                                InlineLoopVideo(m.file, Modifier.fillMaxSize())
+                                VideoMark(m.file.duration, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
+                            }
+                        }
+                    }
+                    else -> {
+                        val shape = dev.notesapp.core.PhotoLayout.aloneShape(mediaAspectRatio(card, m, facts))
+                        val wDp = minOf(visualLimit, shape.width.dp)
+                        val effectiveRatio = (shape.ratio ?: 1.25).toFloat()
+                        val hDp = (wDp.value / effectiveRatio).coerceIn(110f, dev.notesapp.core.PhotoLayout.MOST_TALL.toFloat()).dp
+                        Box(
+                            Modifier.size(wDp, hDp).combinedClickable(
+                                onClick = { if (picking) onPick() else viewing = m.id },
+                                onLongClick = onPick,
+                            ),
+                        ) {
+                            FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
+                            if (m is Doc.Media.Video && look == "gif") {
+                                InlineLoopVideo(m.file, Modifier.fillMaxSize())
+                                GifBadge(Modifier.align(Alignment.TopEnd))
+                            }
+                        }
+                    }
+                }
             } else if (kind == "audio" && files.isNotEmpty()) {
                 Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp).combinedClickable(onClick = { if (picking) onPick() }, onLongClick = onPick)) {
                     VoicePlayer(files.first(), card.vaultId, card)
@@ -369,14 +445,19 @@ fun MediaBubbleView(
             }
 
             Column(
-                Modifier.padding(start = 12.dp, end = 12.dp, top = if (caption.isEmpty()) 4.dp else 6.dp, bottom = 6.dp),
+                Modifier.padding(
+                    start = if (isFramelessLook) 4.dp else 12.dp,
+                    end = if (isFramelessLook) 4.dp else 12.dp,
+                    top = if (caption.isEmpty()) 4.dp else 6.dp,
+                    bottom = 6.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (caption.isNotEmpty()) {
                     Text(caption, color = Theme.text, fontSize = Theme.entrySp(15f), lineHeight = Theme.entrySp(21f))
                 }
                 BubbleTags(card)
-                BubbleMeta(card, 0, 1, false, false) {}
+                BubbleMeta(card, 0, 1, false, false, timePill = isFramelessLook) {}
             }
         }
         EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
@@ -1186,7 +1267,7 @@ fun WaitingMark() = IconText(Icons.Outlined.HourglassEmpty, "Waiting")
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boolean, fold: () -> Unit) {
+fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boolean, timePill: Boolean = false, fold: () -> Unit) {
     val model = LocalModel.current
     val muted = Theme.muted
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
@@ -1251,7 +1332,10 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
                 )
             }
             card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
-            Text(formatMillis(card.createdAt, date = null), Modifier.padding(start = 4.dp))
+            val timeMod = if (timePill) {
+                Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)
+            } else Modifier.padding(start = 4.dp)
+            Text(formatMillis(card.createdAt, date = null), timeMod)
         }
     }
 }

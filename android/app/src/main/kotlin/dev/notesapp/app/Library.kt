@@ -118,7 +118,7 @@ fun photoDays(
     val placed = mutableListOf<Placed>()
     for (card in cards) {
         val pages = listOf(card.content) + card.morePages
-        val found = pages.flatMap { Doc.media(it) }.filter { it.id !in seen && take(card, it) }
+        val found = pages.flatMap { Doc.media(it) }.filter { it.look != "sticker" && it.id !in seen && take(card, it) }
         if (found.isEmpty()) continue
         val mine = HashMap<String, dev.notesapp.core.PhotoFacts>()
         for (page in pages) for ((k, v) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) mine.putIfAbsent(k, v)
@@ -878,12 +878,20 @@ fun FillThumb(
         value = Attachments.bitmap(id, model, 800)
         value?.let { if (it.height > 0) PhotoShapes.keep(media.id, it.width.toFloat() / it.height) }
     }
+    val isSticker = media.look == "sticker"
     val boxMod = if (cornerRadius > 0.dp) modifier.clip(RoundedCornerShape(cornerRadius)) else modifier
-    Box(boxMod.background(Theme.sunken), contentAlignment = Alignment.Center) {
+    Box(boxMod.background(if (isSticker) Color.Transparent else Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
-        if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (b != null) androidx.compose.foundation.Image(
+            b.asImageBitmap(), null, Modifier.fillMaxSize(),
+            contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
+        )
         else Icon(Icons.Outlined.Photo, null, tint = Theme.muted)
-        if (media is Doc.Media.Video) VideoMark(media.file.duration, Modifier.align(Alignment.TopEnd))
-        else if (facts?.motion != null) LiveBadge(modifier = Modifier.align(Alignment.TopEnd))
+        if (media is Doc.Media.Video && !isSticker) {
+            if (media.look == "gif") GifBadge(Modifier.align(Alignment.TopEnd))
+            else VideoMark(media.file.duration, Modifier.align(if (media.look == "round") Alignment.BottomCenter else Alignment.TopEnd))
+        } else if (dev.notesapp.core.PhotoMeta.liveMotion(facts) != null) {
+            LiveBadge(modifier = Modifier.align(Alignment.TopEnd))
+        }
     }
 }

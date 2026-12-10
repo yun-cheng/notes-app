@@ -121,4 +121,6 @@ dependencies {
     implementation("com.google.mlkit:language-id:17.0.6")
     // The Map, over the web's own tiles (OpenFreeMap, no key). Drawn with OpenGL ES, as every phone has it.
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.0")
+    // Animated Telegram `.tgs` (gzipped Lottie) stickers, played over their still while on screen.
+    implementation("com.airbnb.android:lottie-compose:6.6.6")
 }

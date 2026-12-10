@@ -335,6 +335,114 @@ fun VideoMark(duration: Double?, modifier: Modifier = Modifier) {
     }
 }
 
+/** Compact GIF pill shown on looping GIF videos in the stream. */
+@Composable
+fun GifBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier.padding(6.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 7.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("GIF", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private val stickerJsonCache = android.util.LruCache<String, String>(64)
+
+/**
+ * Plays a Telegram `.tgs` (gzipped Lottie JSON) animated sticker silently in a loop over its still preview while on
+ * screen, respecting Android's reduced-motion setting.
+ */
+@Composable
+fun AnimatedStickerOverlay(motionId: String, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    if (reducedMotion) return
+    val lottieJson by produceState<String?>(stickerJsonCache.get(motionId), motionId) {
+        if (value != null) return@produceState
+        val bytes = Attachments.data(motionId, model) ?: return@produceState
+        val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            dev.notesapp.core.StickerFile.readSticker(bytes)
+        } ?: return@produceState
+        stickerJsonCache.put(motionId, decoded)
+        value = decoded
+    }
+    val json = lottieJson ?: return
+    val comp by com.airbnb.lottie.compose.rememberLottieComposition(com.airbnb.lottie.compose.LottieCompositionSpec.JsonString(json))
+    if (comp != null) {
+        com.airbnb.lottie.compose.LottieAnimation(
+            composition = comp,
+            iterations = com.airbnb.lottie.compose.LottieConstants.IterateForever,
+            modifier = modifier,
+        )
+    }
+}
+
+/**
+ * Plays a round video message, GIF, or video sticker inline: muted and looped while composed on screen, releasing its
+ * `MediaPlayer` immediately when scrolled away.
+ */
+@Composable
+fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    if (reducedMotion) return
+    val videoFile by produceState<File?>(null, file.id) {
+        value = Attachments.fileFor(file.id, file.name.ifEmpty { "loop.mp4" }, model)
+    }
+    val path = videoFile?.absolutePath ?: return
+    var player by remember(path) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    androidx.compose.runtime.DisposableEffect(path) {
+        onDispose {
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            player = null
+        }
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            android.view.TextureView(ctx).apply {
+                isOpaque = false
+                surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                        val mp = android.media.MediaPlayer()
+                        player = mp
+                        runCatching {
+                            mp.setSurface(android.view.Surface(st))
+                            mp.setDataSource(path)
+                            mp.isLooping = true
+                            mp.setVolume(0f, 0f)
+                            mp.setOnPreparedListener { it.start() }
+                            mp.prepareAsync()
+                        }.onFailure {
+                            runCatching { mp.release() }
+                            if (player === mp) player = null
+                        }
+                    }
+                    override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                        runCatching { player?.stop() }
+                        runCatching { player?.release() }
+                        player = null
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                }
+            }
+        },
+    )
+}
+
 /** Compact LIVE pill shown on Live Photos & Motion Photos across tiles, bubbles, and the viewer. */
 @Composable
 fun LiveBadge(active: Boolean = false, modifier: Modifier = Modifier) {
@@ -550,7 +658,7 @@ fun MediaViewer(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (currentFacts?.motion != null && currentMedia is Doc.Media.Photo) {
+                if (dev.notesapp.core.PhotoMeta.liveMotion(currentFacts) != null && currentMedia is Doc.Media.Photo) {
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(if (livePlaying) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))

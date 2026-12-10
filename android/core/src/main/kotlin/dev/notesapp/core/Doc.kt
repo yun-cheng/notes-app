@@ -450,11 +450,14 @@ object Doc {
         return out
     }
 
-    sealed class Media(open val id: String) {
+    sealed class Media(open val id: String, open val look: String? = null) {
         /** `ratio`, its width over its height, where its block says (one added since 2026-11-26 keeps its size). */
-        data class Photo(override val id: String, val ratio: Double? = null) : Media(id)
-        data class Video(val file: FileInfo) : Media(file.id)
+        data class Photo(override val id: String, val ratio: Double? = null, override val look: String? = null) : Media(id, look)
+        data class Video(val file: FileInfo, override val look: String? = null) : Media(file.id, look)
     }
+
+    private fun parseLook(attrs: JsonElement?): String? =
+        attrs["look"].str?.takeIf { it == "sticker" || it == "round" || it == "gif" }
 
     fun media(content: JsonElement): List<Media> {
         val items = mutableListOf<Media>()
@@ -462,9 +465,9 @@ object Doc {
             if (type(n) == "photo") n["attrs"]["id"].str?.let {
                 val w = positive(n["attrs"]["width"])
                 val h = positive(n["attrs"]["height"])
-                items.add(Media.Photo(it, if (w != null && h != null) w / h else null))
+                items.add(Media.Photo(it, if (w != null && h != null) w / h else null, parseLook(n["attrs"])))
             }
-            if (type(n) == "file") files(n).firstOrNull()?.takeIf { it.isVideo }?.let { items.add(Media.Video(it)) }
+            if (type(n) == "file") files(n).firstOrNull()?.takeIf { it.isVideo }?.let { items.add(Media.Video(it, parseLook(n["attrs"]))) }
         }
         return items
     }

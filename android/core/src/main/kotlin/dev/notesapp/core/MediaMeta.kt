@@ -73,6 +73,8 @@ object PhotoMeta {
     fun originalId(photoId: String) = "$photoId-original"
     fun motionId(photoId: String) = "$photoId-motion"
     fun displayPhotoId(photoId: String, facts: PhotoFacts?) = facts?.edited ?: photoId
+    fun isStickerAnimation(motion: PhotoMotion?): Boolean = motion?.mime == StickerFile.MIME
+    fun liveMotion(facts: PhotoFacts?): PhotoMotion? = facts?.motion?.takeUnless(::isStickerAnimation)
 
     private fun cleanText(v: JsonElement?, max: Int = 120): String? =
         v.str?.trim()?.takeIf { it.isNotEmpty() }?.take(max)

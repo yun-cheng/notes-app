@@ -194,13 +194,13 @@ export async function savePin(s: Saving, target: number, at: number): Promise<vo
  * The space a Telegram chat goes into: the one it went into before (`had`), else a new one named after it, which
  * shows as a chat (`chat.telegram`), with `me` the chat's sender that's this account.
  */
-export async function chatSpace(repo: CardRepository, accountId: string, had: Vault | undefined, chat: { id: string; name: string }, me?: string): Promise<Vault> {
-  const telegram = { chat: chat.id, ...(me ? { me } : {}) };
+export async function chatSpace(repo: CardRepository, accountId: string, had: Vault | undefined, chat: { id: string; name: string; type?: string }, me?: string): Promise<Vault> {
+  const telegram = { chat: chat.id, ...(me ? { me } : {}), ...(chat.type === 'saved_messages' ? { saved: true as const } : {}) };
   let vault = had;
   if (!vault) {
     const created = await repo.createVaultLocal(accountId, { name: chat.name, pin: null, encryption: null });
     vault = await repo.updateVaultLocal(created.id, { chat: { telegram } });
-  } else if (vault.chat?.telegram?.me !== telegram.me) vault = await repo.updateVaultLocal(vault.id, { chat: { ...vault.chat, telegram } });
+  } else if (vault.chat?.telegram?.me !== telegram.me || !!vault.chat?.telegram?.saved !== !!telegram.saved) vault = await repo.updateVaultLocal(vault.id, { chat: { ...vault.chat, telegram } });
   // Into the Telegram folder, made if there's none, so the chats from Telegram are together in a tab of their own.
   const folders = withTelegramFolder(((await repo.getMeta(CHAT_FOLDERS_KEY)) as ChatFolder[] | undefined) ?? [], vault.id);
   if (folders) await repo.setChatFoldersLocal(folders);

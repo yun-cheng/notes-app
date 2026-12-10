@@ -1,5 +1,5 @@
 import { displayTitle, pinLine } from './content';
-import { isChatSpace } from './chatSettings';
+import { isChatSpace, isSavedMessages } from './chatSettings';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
 
@@ -128,7 +128,7 @@ export function computeVaultActivity(
     // One's own pin says You, as in the chat.
     const text = last.type === 'note' && last.service === 'pinned' && last.author?.id === accountId ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
     let preview = text;
-    if (isChatSpace(v) && last.author && !(last.type === 'note' && last.service)) {
+    if (isChatSpace(v) && !isSavedMessages(v) && last.author && !(last.type === 'note' && last.service)) {
       const prefix = last.author.id === accountId ? 'You' : last.author.name;
       preview = `${prefix}: ${text}`;
     }

@@ -41,7 +41,8 @@ export interface VaultChatSettings {
    * again into the same space, and which of its senders the one who imported it is. It shows as a chat, even with no
    * one else in it.
    */
-  telegram?: { chat: string; me?: string };
+  /** The Telegram chat it was brought in from; `saved` for Saved Messages, the chat with oneself. */
+  telegram?: { chat: string; me?: string; saved?: true };
 }
 
 /** How long a done todo is left before it's archived, as a space's settings offer it. */
@@ -128,13 +129,24 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     const t = obj.telegram as Record<string, unknown>;
     if (typeof t !== 'object' || typeof t.chat !== 'string' || !/^-?\d{1,20}$/.test(t.chat)) return undefined;
     if (t.me !== undefined && (typeof t.me !== 'string' || !/^(user|chat|channel)\d{1,20}$/.test(t.me))) return undefined;
-    out.telegram = { chat: t.chat, ...(t.me ? { me: t.me as string } : {}) };
+    if (t.saved !== undefined && t.saved !== true) return undefined;
+    out.telegram = { chat: t.chat, ...(t.me ? { me: t.me as string } : {}), ...(t.saved ? { saved: true as const } : {}) };
   }
 
   return Object.keys(out).length ? out : null;
 }
 
 /** Whether a space shows as a chat: shared with others, or a Telegram chat imported into it. */
+/**
+ * Whether a space is one's Telegram Saved Messages, the chat with oneself: marked so, or (one linked before the mark)
+ * the chat whose ID is one's own, its `me` being `user` and that ID. Everything in it is one's own, so it reads as a
+ * feed, not two sides.
+ */
+export const isSavedMessages = (v: { chat?: VaultChatSettings | null }): boolean => {
+  const t = v.chat?.telegram;
+  return !!t && (!!t.saved || t.me === `user${t.chat}`);
+};
+
 export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram;
 
 export const isVaultAdmin = (role: VaultRole | undefined): boolean => role === undefined || role === 'owner' || role === 'admin';

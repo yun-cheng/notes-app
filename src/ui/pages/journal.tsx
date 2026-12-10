@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
-import { canPinWithRole, canPostWithRole, isChatSpace } from '../../domain/chatSettings';
+import { canPinWithRole, canPostWithRole, isChatSpace, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
@@ -201,7 +201,8 @@ function JournalStream() {
       document.querySelector<HTMLElement>('.composer__prose')?.focus();
     });
   }, [replyStateId, index, location.pathname, location.search, location.state, navigate]);
-  const chatRoom = !!vault && isChatSpace(vault) && (filter.sort ?? 'written') === 'written' && !filter.board;
+  // Saved Messages is one's own alone: a feed down one side, as Telegram shows it, not a chat of two sides.
+  const chatRoom = !!vault && isChatSpace(vault) && !isSavedMessages(vault) && (filter.sort ?? 'written') === 'written' && !filter.board;
   const liveSharedVaultId = vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld ? vault.id : null;
   // Mark a shared vault read up to its newest visible entry while it is open.
   useEffect(() => {

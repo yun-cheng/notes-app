@@ -49,7 +49,9 @@ function publicFile(token: string) {
       const size = typeof node.attrs.size === 'number' ? ` · ${fileSize(node.attrs.size)}` : '';
       const href = `/api/public/${encodeURIComponent(token)}/files/${encodeURIComponent(String(node.attrs.id))}`;
       if (isVideo({ mime: String(node.attrs.mime ?? '') })) {
-        const { poster, width, height } = node.attrs as { poster: string | null; width: number | null; height: number | null };
+        const poster = typeof node.attrs.poster === 'string' && node.attrs.poster ? node.attrs.poster : null;
+        const width = typeof node.attrs.width === 'number' && Number.isFinite(node.attrs.width) && node.attrs.width > 0 ? node.attrs.width : null;
+        const height = typeof node.attrs.height === 'number' && Number.isFinite(node.attrs.height) && node.attrs.height > 0 ? node.attrs.height : null;
         return [
           'figure',
           { class: 'public-video' },
@@ -96,7 +98,16 @@ export function PublicPage() {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    fetchPublicCard(token).then(setCard, () => setFailed(true));
+    let live = true;
+    setCard(undefined);
+    setFailed(false);
+    fetchPublicCard(token).then(
+      (got) => live && setCard(got),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
   }, [token]);
 
   useEffect(() => {
@@ -124,11 +135,11 @@ export function PublicPage() {
                 {card.due ? ` · due ${formatDay(card.due)}${card.due_time ? `, ${formatTime(card.due_time)}` : ''}` : ''}
               </p>
             )}
-            <Body content={card.content} token={token} />
+            <Body key={token} content={card.content} token={token} />
             {(card.pages ?? []).map((page, i) => (
               <section key={i} className="public__page" aria-label={`Page ${i + 2}`}>
                 <h2>Page {i + 2}</h2>
-                <Body content={page} token={token} />
+                <Body key={`${token}:${i}`} content={page} token={token} />
               </section>
             ))}
             <p className="public__foot">Shared read only. Updated {new Date(card.updated_at).toLocaleDateString()}.</p>

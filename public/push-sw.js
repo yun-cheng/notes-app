@@ -1,6 +1,15 @@
 // Due-date reminders and shared-vault chat notifications, pushed by the server (server/reminders.ts, server/chatNotify.ts)
 // and shown even while the app is closed. Loaded into the service worker that vite-plugin-pwa builds (`workbox.importScripts`).
 
+function safeUrl(raw) {
+  try {
+    const resolved = new URL(typeof raw === 'string' && raw ? raw : '/', self.location.origin);
+    return resolved.origin === self.location.origin ? resolved : new URL('/', self.location.origin);
+  } catch {
+    return new URL('/', self.location.origin);
+  }
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -8,7 +17,8 @@ self.addEventListener('push', (event) => {
   } catch {
     data = { title: event.data ? event.data.text() : 'Notification' };
   }
-  const targetUrl = data.url || '/';
+  const wanted = safeUrl(data.url);
+  const targetUrl = wanted.pathname + wanted.search + wanted.hash;
   const isChat = typeof data.tag === 'string' && data.tag.startsWith('chat:');
   event.waitUntil(
     (async () => {
@@ -16,7 +26,6 @@ self.addEventListener('push', (event) => {
       // shows its own "updated in the background" one instead: a silent one is shown and closed at once.
       if (isChat) {
         const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        const wanted = new URL(targetUrl, self.location.origin);
         const focusedHere = windows.some((w) => {
           if (!w.focused) return false;
           const u = new URL(w.url);
@@ -44,7 +53,7 @@ self.addEventListener('push', (event) => {
 // A press on a notification opens the entry or vault: in a window of the app that's already open, or a new one.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = new URL(event.notification.data?.url || '/', self.location.origin).href;
+  const url = safeUrl(event.notification.data?.url).href;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
       const open = windows.find((w) => new URL(w.url).origin === self.location.origin);

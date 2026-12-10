@@ -20,7 +20,7 @@ async function pairing(c: Context<AppEnv>, pair: unknown, now: number) {
 }
 
 /** Routes the app calls before it has a session. */
-export function pairingPublicRoutes(app: Hono<AppEnv>, sendSession: (c: Context<AppEnv>, token: string) => Promise<void>, now: () => number) {
+export function pairingPublicRoutes(app: Hono<AppEnv>, sendSession: (c: Context<AppEnv>, token: string, userId: string) => Promise<void>, now: () => number) {
   app.post('/auth/pair/start', async (c) => {
     const pair = randomToken();
     const code = shortCode();
@@ -47,7 +47,7 @@ export function pairingPublicRoutes(app: Hono<AppEnv>, sendSession: (c: Context<
     const session = await createSession(c.env.DB, account.id, at);
     const info: SessionInfo = { user: account, vaults: await listVaults(c.env.DB, account.id) };
     if (body?.token === true) return c.json({ ...info, token: session });
-    await sendSession(c, session);
+    await sendSession(c, session, account.id);
     return c.json(info);
   });
 }
@@ -61,9 +61,13 @@ export function pairingSessionRoutes(app: Hono<AppEnv>, now: () => number) {
 
   app.post('/auth/pair/approve', async (c) => {
     const body = await c.req.json<{ pair?: unknown }>().catch(() => null);
-    const row = await pairing(c, body?.pair, now());
+    const at = now();
+    const row = await pairing(c, body?.pair, at);
     if (!row || row.user_id) return c.json({ error: 'expired' }, 404);
-    await c.env.DB.prepare(`UPDATE device_pairings SET user_id = ? WHERE pair_hash = ?`).bind(c.get('user').id, row.pair_hash).run();
+    const approved = await c.env.DB.prepare(`UPDATE device_pairings SET user_id = ? WHERE pair_hash = ? AND user_id IS NULL AND expires_at > ? RETURNING pair_hash`)
+      .bind(c.get('user').id, row.pair_hash, at)
+      .first<{ pair_hash: string }>();
+    if (!approved) return c.json({ error: 'expired' }, 404);
     return c.json({ ok: true });
   });
 }

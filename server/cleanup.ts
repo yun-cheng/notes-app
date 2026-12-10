@@ -17,6 +17,13 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM oauth_codes WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM oauth_tokens WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM oauth_grants WHERE refresh_expires_at < ?`).bind(now),
+    db
+      .prepare(
+        `DELETE FROM oauth_clients WHERE created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM oauth_codes c WHERE c.client_id = oauth_clients.id)
+         AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.id)`,
+      )
+      .bind(now - 86_400_000),
     db.prepare(`DELETE FROM drive_states WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM device_pairings WHERE expires_at < ?`).bind(now),
     // A reminder sent more than a week ago won't be due again.

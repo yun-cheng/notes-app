@@ -57,6 +57,7 @@ describe('deleting an account', () => {
       const id = table.startsWith('cards') ? ann.vault : ann.user.id;
       expect((await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).bind(id).first<{ n: number }>())?.n, table).toBe(0);
     }
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM settings_changes WHERE user_id = ? OR vault_id = ?`).bind(ann.user.id, ann.vault).first<{ n: number }>())?.n).toBe(0);
     expect((await db.prepare(`SELECT COUNT(*) AS n FROM public_links`).first<{ n: number }>())?.n).toBe(0);
   });
 

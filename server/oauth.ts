@@ -141,15 +141,16 @@ export async function refreshTokens(db: Database, input: { refreshToken: string;
     .first<{ id: string; client_id: string; refresh_expires_at: number }>();
   if (!grant || grant.refresh_expires_at < now || grant.client_id !== input.clientId) throw new OAuthError('invalid_grant', 'The refresh token is not valid');
   const refresh = randomToken();
+  const rotated = await db
+    .prepare(`UPDATE oauth_grants SET refresh_hash = ?, refresh_expires_at = ? WHERE id = ? AND refresh_hash = ? RETURNING id`)
+    .bind(await hashToken(refresh), now + REFRESH_TTL, grant.id, hash)
+    .first<{ id: string }>();
+  if (!rotated) throw new OAuthError('invalid_grant', 'The refresh token was already used');
   const access = await issueAccess(db, grant.id, now);
-  const [rotated] = await db.batch<{ id: string }>([
-    db
-      .prepare(`UPDATE oauth_grants SET refresh_hash = ?, refresh_expires_at = ? WHERE id = ? AND refresh_hash = ? RETURNING id`)
-      .bind(await hashToken(refresh), now + REFRESH_TTL, grant.id, hash),
+  await db.batch([
     access.statement,
     db.prepare(`DELETE FROM oauth_tokens WHERE grant_id = ? AND expires_at < ?`).bind(grant.id, now),
   ]);
-  if (!rotated.results.length) throw new OAuthError('invalid_grant', 'The refresh token was already used');
   return { access_token: access.token, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000, refresh_token: refresh };
 }
 

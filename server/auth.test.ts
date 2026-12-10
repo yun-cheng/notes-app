@@ -116,9 +116,10 @@ describe('sessions', () => {
     const accounts = async (cookie: string) => ((await (await call('/api/auth/accounts', {}, cookie)).json()) as SignedInAccounts).accounts.map((a) => a.name);
     expect(await accounts(both.cookie)).toEqual(['bob', 'ann']);
 
-    // Signing in to an account again replaces its session rather than listing it twice.
+    // Signing in to an account again replaces and revokes its previous session rather than listing it twice.
     const again = await signIn('ann', both.cookie);
     expect(await accounts(again.cookie)).toEqual(['ann', 'bob']);
+    expect((await call('/api/me', {}, ann.cookie)).status).toBe(401);
 
     // Signing out of one leaves the other signed in.
     const out = await call('/api/auth/logout', { method: 'POST', headers: { 'X-Account': again.user.id } }, again.cookie);
@@ -127,13 +128,21 @@ describe('sessions', () => {
     expect(await accounts(left)).toEqual(['bob']);
     expect((await call('/api/me', { headers: { 'X-Account': again.user.id } }, left)).status).toBe(401);
   });
-  it('forgets an ended session from the cookie', async () => {
+  it('forgets an ended session from the cookie, deduplicates tokens, and caps oversized cookies', async () => {
     const { call, signIn } = setup();
     const ann = await signIn('ann');
+    const tok = ann.cookie.split('=')[1];
     const cookie = `${ann.cookie}.ended-token`;
     const res = await call('/api/auth/accounts', {}, cookie);
     expect(((await res.json()) as SignedInAccounts).accounts.map((a) => a.name)).toEqual(['ann']);
     expect(res.headers.get('set-cookie')!.split(';')[0]).toBe(ann.cookie);
+
+    // Duplicates are collapsed and huge dot-separated cookies stay within D1's bind limit.
+    const dup = await call('/api/auth/accounts', {}, `session=${tok}.${tok}`);
+    expect(((await dup.json()) as SignedInAccounts).accounts.map((a) => a.name)).toEqual(['ann']);
+    expect(dup.headers.get('set-cookie')!.split(';')[0]).toBe(ann.cookie);
+    const huge = `session=${tok}.${Array.from({ length: 150 }, (_, i) => `fake${i}`).join('.')}`;
+    expect((await call('/api/me', {}, huge)).status).toBe(200);
   });
   it('marks responses uncacheable', async () => {
     const { call } = setup();

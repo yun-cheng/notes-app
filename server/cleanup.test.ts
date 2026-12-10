@@ -16,6 +16,6 @@ describe('removing expired rows', () => {
     expect((await t.call('/api/me', {}, ann.cookie)).status).toBe(200);
 
     await removeExpired(t.db, 1_000_000 + (SESSION_DAYS + 400) * DAY);
-    expect([count('sessions'), count('oauth_tokens'), count('oauth_grants')]).toEqual([0, 0, 0]);
+    expect([count('sessions'), count('oauth_tokens'), count('oauth_grants'), count('oauth_clients')]).toEqual([0, 0, 0, 0]);
   });
 });

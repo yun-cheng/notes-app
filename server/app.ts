@@ -60,12 +60,12 @@ const COOKIE = 'session';
 const ACCOUNT_HEADER = 'X-Account';
 const MAX_ACCOUNTS = 5;
 
-const cookieTokens = (c: Context<Env>) => (getCookie(c, COOKIE) ?? '').split('.').filter(Boolean);
+const rawCookieTokens = (c: Context<Env>) => (getCookie(c, COOKIE) ?? '').split('.').filter(Boolean);
 
 /** The native apps send their session as a bearer token; browsers send the cookie. */
 function bearerToken(c: Context<Env>): string | undefined {
-  const header = c.req.header('Authorization');
-  return header?.startsWith('Bearer ') ? header.slice(7).trim() || undefined : undefined;
+  const match = c.req.header('Authorization')?.match(/^Bearer\s+(.+)$/i);
+  return match?.[1].trim() || undefined;
 }
 
 export function createApp({
@@ -87,18 +87,20 @@ export function createApp({
       maxAge: SESSION_DAYS * 86_400,
     });
   };
-  /** The browser's live sessions; the cookie is rewritten without any that ended. */
+  /** The browser's live sessions; the cookie is rewritten without any that ended, duplicated, or exceeded the limit. */
   const browserSessions = async (c: Context<Env>) => {
-    const tokens = cookieTokens(c);
+    const raw = rawCookieTokens(c);
+    const tokens = [...new Set(raw)].slice(0, MAX_ACCOUNTS);
     const live = await resolveSessions(c.env.DB, tokens, now());
-    if (live.length < tokens.length) writeSessions(c, live.map((s) => s.token));
+    if (live.length < raw.length) writeSessions(c, live.map((s) => s.token));
     return live;
   };
-  /** Adds a new sign-in at the front, replacing any earlier session for the same account. */
-  const sendSessionCookie = async (c: Context<Env>, token: string) => {
-    const [added] = await resolveSessions(c.env.DB, [token], now());
-    const others = (await browserSessions(c)).filter((s) => s.token !== token && s.user.id !== added?.user.id);
-    await Promise.all(others.slice(MAX_ACCOUNTS - 1).map((s) => deleteSession(c.env.DB, s.token)));
+  /** Adds a new sign-in at the front, replacing and revoking any earlier session for the same account. */
+  const sendSessionCookie = async (c: Context<Env>, token: string, userId: string) => {
+    const existing = await browserSessions(c);
+    const replaced = existing.filter((s) => s.token !== token && s.user.id === userId);
+    const others = existing.filter((s) => s.token !== token && s.user.id !== userId);
+    await Promise.all([...replaced, ...others.slice(MAX_ACCOUNTS - 1)].map((s) => deleteSession(c.env.DB, s.token)));
     writeSessions(c, [token, ...others.map((s) => s.token)]);
   };
   /**
@@ -130,7 +132,7 @@ export function createApp({
       const session = await createSession(c.env.DB, user.id, at);
       const info: SessionInfo = { user, vaults: await listVaults(c.env.DB, user.id) };
       if (body.token === true) return c.json({ ...info, token: session });
-      await sendSessionCookie(c, session);
+      await sendSessionCookie(c, session, user.id);
       return c.json<SessionInfo>(info);
     } catch (err) {
       if (err instanceof InvalidGoogleToken) return c.json({ error: 'Google sign-in failed' }, 401);

@@ -12,6 +12,7 @@ import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
 import { TelegramEarlier } from '../TelegramEarlier';
 import { useHoldPlace } from '../useHoldPlace';
+import { useTelegramOnScreen } from '../useTelegramOnScreen';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
@@ -370,6 +371,7 @@ function JournalStream() {
               sort={filter.sort ?? 'written'}
               chatRoom={chatRoom}
               jumpTo={pendingJump}
+              telegramChat={vault?.chat?.telegram?.chat}
               telegramVault={vault?.chat?.telegram && !words && !isFiltered({ ...filter, vaultId: undefined }) ? vault.id : undefined}
               empty={
                 words
@@ -451,6 +453,7 @@ export function Stream({
   chatRoom = false,
   jumpTo = null,
   telegramVault,
+  telegramChat,
 }: {
   items: StreamItem[];
   empty: string;
@@ -460,6 +463,8 @@ export function Stream({
   jumpTo?: { id: string; n: number } | null;
   /** A space linked to Telegram, whose earlier messages may come as it's scrolled to the top (`TelegramEarlier`). */
   telegramVault?: string;
+  /** A space from Telegram: its chat, whose photos and files on screen are brought in first (`useTelegramOnScreen`). */
+  telegramChat?: string;
 }) {
   const today = useToday();
   const chat = sort === 'written';
@@ -514,6 +519,7 @@ export function Stream({
   const box = useBoxSelect(root, selection);
   const { shown, first, before, after, reveal } = useShownItems(items, chat, reach, 'entries', back?.at, chat);
   useHoldPlace(root, chat, !after);
+  useTelegramOnScreen(root, telegramChat, index.byId);
   const jumpedRef = useRef<number>(0);
   useLayoutEffect(() => {
     if (!jumpTo || jumpTo.n === jumpedRef.current) return;

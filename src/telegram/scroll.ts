@@ -63,3 +63,25 @@ export function onEarlierAsked(accountId: string, handler: (vaultId: string) => 
   };
   return () => channel.close();
 }
+
+const filesName = (accountId: string) => `telegram:files:${accountId}`;
+
+/**
+ * The messages of a chat on screen and near it, nearest the middle first: their photos and files are brought in before
+ * the rest (`fillFiles`), as Telegram's own apps load what's being looked at first.
+ */
+export function wantFiles(accountId: string, chat: string, ids: number[]): void {
+  const channel = new BroadcastChannel(filesName(accountId));
+  channel.postMessage({ type: 'want', chat, ids });
+  channel.close();
+}
+
+/** Hears which messages' files are wanted first, from this tab or another. */
+export function onFilesWanted(accountId: string, handler: (chat: string, ids: number[]) => void): () => void {
+  const channel = new BroadcastChannel(filesName(accountId));
+  channel.onmessage = (e: MessageEvent<{ type?: string; chat?: unknown; ids?: unknown }>) => {
+    const { type, chat, ids } = e.data ?? {};
+    if (type === 'want' && typeof chat === 'string' && Array.isArray(ids)) handler(chat, ids.filter((id): id is number => Number.isInteger(id)).slice(0, 200));
+  };
+  return () => channel.close();
+}

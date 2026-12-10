@@ -8,7 +8,8 @@ import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLi
 import { telegramKeys } from './keys';
 import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
 import { linksChanged, onLinkAsked, onLinksChanged, type LinkAnswer } from './spaceLink';
-import { onEarlierAsked, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
+import { nextFiles } from './fileOrder';
+import { onEarlierAsked, onFilesWanted, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
 import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
 
 /**
@@ -323,19 +324,19 @@ export async function unlinkChat(repo: CardRepository, chatId: string): Promise<
   await setLinked(repo, (l) => delete l[chatId]);
 }
 
-/** How many photos and files to ask Telegram for at once. */
-const FILES_AT_ONCE = 20;
+/** The messages on screen and near it, nearest the middle first, whose files come before the rest (`wantFiles`). */
+let wanted: { chat: string; ids: number[]; at: number; n: number } | null = null;
 
 /**
- * Brings in the photos and files left to come after the words, newest first, a few at a time, until there are none,
- * then waits for more. Stops with `signal`; what's left goes on next time.
+ * Brings in the photos and files left to come after the words, a few at a time, until there are none, then waits
+ * for more: those of the messages on screen first, nearest the middle first, changing course as soon as the screen
+ * does; otherwise the newest first. Stops with `signal`; what's left goes on next time.
  */
 async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signal: AbortSignal, onError?: (err: unknown) => void): Promise<void> {
   let sinceUpload = 0;
   while (!signal.aborted) {
     const coming = await comingFiles(deps.repo);
-    // The chat with the newest still to come first, so what's most likely looked at comes first.
-    const next = Object.entries(coming).sort(([, a], [, b]) => (b.ids[0] ?? 0) - (a.ids[0] ?? 0))[0];
+    const next = nextFiles(coming, wanted, Date.now());
     if (!next) {
       await new Promise<void>((wake) => {
         const done = () => (wakers.delete(done), clearTimeout(timer), wake());
@@ -345,8 +346,11 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
       });
       continue;
     }
-    const [chatId, { peer, name, vault: vaultId, ids }] = next;
-    const batch = ids.slice(0, FILES_AT_ONCE);
+    const { chat: chatId, ids: batch } = next;
+    const { peer, name, vault: vaultId } = coming[chatId];
+    // Asked for as the screen was: once it changes, what's on it now comes next, after the one being brought in.
+    const asked = wanted?.n;
+    const tried: number[] = [];
     const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
     try {
       if (vault) {
@@ -354,13 +358,20 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
         const chat: TelegramChat = { id: chatId, name, type: 'personal_chat', messages: [], folder: '' };
         const { read, files, batchOf } = readLive(client, chat, messages, me, deps.account);
         const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
+        // In the order asked, nearest the middle of the screen first.
+        const order = new Map(batch.map((id, i) => [id, i]));
+        read.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
         for (const m of read) {
           if (signal.aborted) return;
+          if (wanted?.n !== asked) break;
           // One that can't be had (gone from Telegram since) keeps saying it's in Telegram.
           const filled = await fillFile(saving, m, batchOf).catch(() => false);
+          tried.push(m.id);
           if (filled && ++sinceUpload % 10 === 0) await deps.photos.upload();
         }
-      }
+        // Those Telegram no longer has are done with too.
+        for (const id of batch) if (!messages.some((m) => m.id === id)) tried.push(id);
+      } else tried.push(...batch);
     } catch (err) {
       onError?.(err);
       // Offline, or Telegram asks to wait: try again in a while rather than drop them.
@@ -368,7 +379,7 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
       continue;
     }
     if (signal.aborted) return;
-    await setComing(deps.repo, (c) => c[chatId] && (c[chatId].ids = c[chatId].ids.filter((id) => !batch.includes(id))));
+    await setComing(deps.repo, (c) => c[chatId] && (c[chatId].ids = c[chatId].ids.filter((id) => !tried.includes(id))));
     void deps.photos.upload();
     deps.sync();
   }
@@ -505,6 +516,10 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     });
   };
   const unhearEarlier = onEarlierAsked(deps.accountId, (vaultId) => void earlier(vaultId));
+  const unhearWanted = onFilesWanted(deps.accountId, (chat, ids) => {
+    wanted = { chat, ids, at: Date.now(), n: (wanted?.n ?? 0) + 1 };
+    wakeFiles();
+  });
 
   // A space's settings asking for its chat to be linked again, or brought in another way (`spaceLink.ts`).
   const unhearLinks = onLinkAsked(deps.accountId, async (ask): Promise<LinkAnswer> => {
@@ -532,6 +547,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     writing?.stop();
     writing = null;
     unhearEarlier();
+    unhearWanted();
     unhearLinks();
     unhearChanges();
     publishScroll(deps.accountId, {});

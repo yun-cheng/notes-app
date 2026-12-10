@@ -27,6 +27,8 @@ import { AiAppsSection } from './ai';
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
 import { PhotoLibraryImport } from '../PhotoLibraryImport';
+import { useTelegramStatus } from '../../telegram/status';
+import { TelegramConnect } from '../TelegramConnect';
 import { TelegramImport } from '../TelegramImport';
 
 /**
@@ -284,6 +286,32 @@ function DeleteSettings() {
 }
 
 /** Storage, backups, export, import, and Google Drive for photos and files. */
+/** Telegram live: this device signed in to the person's Telegram, keeping the chats they link up to date. */
+function TelegramSection() {
+  const { accountId } = useCards();
+  const status = useTelegramStatus(accountId);
+  const [open, setOpen] = useState(false);
+  return (
+    <Section title="Telegram">
+      <p className="prose-note">
+        {status.kind === 'on'
+          ? `Connected as ${status.name}${status.phone ? ` (+${status.phone})` : ''}. Linked chats are kept up to date while the app is open.`
+          : status.kind === 'starting'
+            ? 'Connecting to Telegram…'
+            : status.kind === 'problem'
+              ? status.message
+              : 'Connect your Telegram account to bring in your chats with people and groups, with their whole history, and keep them up to date as messages come in. This device talks to Telegram itself; nothing goes through this app’s server.'}
+      </p>
+      <div className="button-row">
+        <button type="button" className={status.kind === 'on' ? 'btn' : 'btn btn--primary'} onClick={() => setOpen(true)}>
+          {status.kind === 'on' || status.kind === 'starting' ? 'Choose chats' : 'Connect Telegram'}
+        </button>
+      </div>
+      {open && <TelegramConnect onClose={() => setOpen(false)} />}
+    </Section>
+  );
+}
+
 function DataSettings() {
   const { index, repo, locked } = useCards();
   const today = useToday();
@@ -367,6 +395,7 @@ function DataSettings() {
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => void restore(e)} />
         </div>
       </Section>
+      <TelegramSection />
       <Section title="Import">
         <p className="prose-note">
           Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Import a photo library from a Google Takeout ZIP, an iCloud Photos export, or a local folder — keeping dates taken, places, captions, favorites and Live Photos. Or bring in Telegram chats, with their whole history, from Telegram Desktop's export.

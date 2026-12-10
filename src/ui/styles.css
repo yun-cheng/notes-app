@@ -3078,6 +3078,29 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
 .telegram-import__chat--done .btn { grid-row: span 2; grid-column: 2; }
 .telegram-import__me { display: flex; align-items: center; gap: 8px; width: 100%; padding-left: 26px; font-size: 13px; color: var(--muted); }
 .telegram-import__me select { min-width: 0; flex: 1; max-width: 280px; }
+.telegram-connect .telegram-import__facts { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Connecting to Telegram live: a QR code to scan, or a phone number, a code and a password. */
+.telegram-connect__signin { align-items: center; }
+.telegram-connect__signin > * { align-self: stretch; }
+.telegram-connect__qr-box { position: relative; align-self: center !important; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+/* Black on white in dark mode too: some phones' scanners read no other way round. */
+.telegram-connect__qr { display: block; width: 220px; height: 220px; padding: 8px; border-radius: 12px; background: #fff; color: #000; border: 1px solid var(--line); }
+.telegram-connect__qr--waiting { background: var(--sunken); animation: telegram-qr-wait 1.2s ease-in-out infinite alternate; }
+@keyframes telegram-qr-wait { from { opacity: 0.5; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .telegram-connect__qr--waiting { animation: none; } }
+.telegram-connect__scanned { margin: 0; font-size: 13px; color: var(--accent); }
+.telegram-connect__problem { margin: 0; font-size: 13px; color: var(--alert); }
+.telegram-connect__who { margin: 0; font-size: 14px; color: var(--muted); }
+.telegram-connect__who strong { color: var(--text); }
+.telegram-connect .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.telegram-connect .field .pin-box { flex: none; }
+.telegram-connect__code { font: 20px/1 var(--mono); letter-spacing: 0.3em; }
+.telegram-connect__linked { grid-template-columns: 16px 1fr; cursor: default; color: var(--accent); }
+.telegram-connect__linked .telegram-import__name { color: var(--text); }
+.telegram-connect__row-actions { display: flex; gap: 4px; }
+.dups-progress__fill--busy { animation: telegram-busy 1.4s ease-in-out infinite; }
+@keyframes telegram-busy { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) { .dups-progress__fill--busy { animation: none; } }
 .photo-import__actions {
   display: flex;
   align-items: center;

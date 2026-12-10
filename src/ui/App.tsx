@@ -9,6 +9,7 @@ import { missingFromFilter } from '../domain/stream';
 import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
 import { useQuickNotes } from './quickNotes';
 import { useAutoArchive } from './autoArchive';
+import { useTelegramLive } from './useTelegramLive';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
 import { Icon } from './Icon';
@@ -90,6 +91,7 @@ function SessionBanner() {
 function Layout() {
   useQuickNotes();
   useAutoArchive();
+  useTelegramLive();
   useTabTitle();
   const toast = useToast();
   const [commands, setCommands] = useState(false);

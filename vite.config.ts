@@ -300,8 +300,9 @@ export default defineConfig(({ command }) => ({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-        // Keep the lazy-loaded face recognition library and HEIC decoder (its WASM isn't kept either) out of the initial PWA precache.
-        globIgnores: ['**/face-api*', '**/models/**', '**/libheif*', '**/heic.worker*'],
+        // Keep the lazy-loaded face recognition library, HEIC decoder (its WASM isn't kept either) and Telegram's library
+        // (only for someone who connects Telegram, `telegramLive.ts`) out of the initial PWA precache.
+        globIgnores: ['**/face-api*', '**/models/**', '**/libheif*', '**/heic.worker*', '**/telegramLive-*.js'],
         // The app's page is kept as /, not /index.html: Cloudflare redirects /index.html to /, and a page load answered
         // by a redirect fails (ERR_FAILED), which is what fetching it afresh did if the kept copy was ever missing.
         manifestTransforms: [async (entries) => ({ manifest: entries.map((e) => (e.url === 'index.html' ? { ...e, url: '/' } : e)), warnings: [] })],
@@ -316,6 +317,8 @@ export default defineConfig(({ command }) => ({
   ],
   // As modules, so the HEIC worker loads its decoder only when there's one to decode.
   worker: { format: 'es' },
+  // Telegram's library finds its WebAssembly next to its own file, which pre-bundling in development would move.
+  optimizeDeps: { exclude: ['@mtcute/wasm'] },
   // Google sign-in allows this origin, so the port is fixed.
   server: { port: 5191, strictPort: true, proxy: { '/api': 'http://localhost:8788' } },
   preview: { proxy: { '/api': 'http://localhost:8788' } },

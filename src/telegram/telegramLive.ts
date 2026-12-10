@@ -7,6 +7,7 @@ import { LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
 import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFiles } from './saveMessages';
+import { onEarlierAsked, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
 import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
 
 /**
@@ -50,6 +51,11 @@ export interface LinkedChat {
   last: number;
   /** When it was linked: entries written in its space before then weren't for Telegram, and aren't sent. */
   since?: number;
+  /** All of it, or as it's scrolled to (`scroll.ts`); all, for one linked before there was a choice. */
+  mode?: LinkMode;
+  /** As it's scrolled to: the earliest message brought in, to go on back from, and whether that's its first. */
+  oldest?: number;
+  complete?: boolean;
 }
 
 /** The chats linked on this device, by their ID as the export writes it (`exportChatId`). */
@@ -189,7 +195,12 @@ export async function linkChat(
   me: User,
   live: LiveChat | (LinkedChat & { chat: TelegramChat }),
   deps: LinkDeps,
-  { onProgress, signal, action }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action?: { current: string } } = {},
+  {
+    onProgress,
+    signal,
+    action,
+    mode: asked,
+  }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action?: { current: string }; mode?: LinkMode } = {},
 ): Promise<{ vault: Vault; saved: number }> {
   const { chat, peer } = live;
   if (!canBringIn(chat)) throw new Error('CHAT_KIND_LATER');
@@ -198,18 +209,31 @@ export async function linkChat(
   // A new space, or one newly in the Telegram folder, to the other devices.
   deps.sync();
   const linked = await linkedChats(deps.repo);
-  const after = linked[chat.id]?.last ?? 0;
-  const since = linked[chat.id]?.since ?? Date.now();
-  await setLinked(deps.repo, (l) => (l[chat.id] = { peer, name: chat.name, vault: vault.id, last: after, since }));
+  const prev = linked[chat.id];
+  const after = prev?.last ?? 0;
+  const since = prev?.since ?? Date.now();
+  const mode = asked ?? prev?.mode ?? 'all';
+  // As it's scrolled to, the first time: its latest page. All of it, after only some was: all of it, what's in
+  // already let be. Otherwise: what's newer than the newest brought in (all of it, the first time).
+  const firstPage = mode === 'scroll' && !prev;
+  const rest = mode === 'all' && prev?.mode === 'scroll' && !prev.complete;
+  await setLinked(deps.repo, (l) => (l[chat.id] = { ...prev, peer, name: chat.name, vault: vault.id, last: after, since, mode }));
 
   const messages: Message[] = [];
-  for await (const m of client.iterHistory(peer, { minId: after })) {
-    if (signal?.aborted) break;
-    messages.push(m);
-    if (messages.length % 100 === 0) onProgress?.({ stage: 'fetching', done: messages.length, total: 0 });
-  }
+  if (firstPage) messages.push(...(await client.getHistory(peer, { limit: SCROLL_PAGE })));
+  else
+    for await (const m of client.iterHistory(peer, rest ? {} : { minId: after })) {
+      if (signal?.aborted) break;
+      messages.push(m);
+      if (messages.length % 100 === 0) onProgress?.({ stage: 'fetching', done: messages.length, total: 0 });
+    }
+  if (firstPage) {
+    const oldest = messages.reduce((min, m) => Math.min(min, m.id), Infinity);
+    await setLinked(deps.repo, (l) => l[chat.id] && Object.assign(l[chat.id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: messages.length < SCROLL_PAGE }));
+  } else if (mode === 'all' && !signal?.aborted) await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].complete = true));
   // The words first, so the whole chat is there in moments; its photos and files come after, newest first.
   const saved = await saveLive(client, me, chat, vault, messages, deps, { onProgress, signal, action: action ?? { current: '' }, later: { peer } });
+  wakeScroll();
   return { vault, saved };
 }
 
@@ -277,9 +301,32 @@ async function saveLive(
   return saved;
 }
 
+/**
+ * Changes how a linked chat comes in. To all of it, what's not in yet is brought in (as `linkChat`); to as it's
+ * scrolled to, what's in stays, and earlier messages come as they're scrolled to (none, if it was all in).
+ */
+export async function setLinkMode(client: TelegramClient, me: User, chatId: string, mode: LinkMode, deps: LinkDeps, opts: Parameters<typeof linkChat>[4] = {}): Promise<number> {
+  const link = (await linkedChats(deps.repo))[chatId];
+  if (!link || (link.mode ?? 'all') === mode) return 0;
+  if (mode === 'scroll') {
+    await setLinked(deps.repo, (l) => l[chatId] && Object.assign(l[chatId], { mode, complete: l[chatId].complete ?? true }));
+    wakeScroll();
+    return 0;
+  }
+  const chat: TelegramChat = { id: chatId, name: link.name, type: 'personal_chat', messages: [], folder: '' };
+  const { saved } = await linkChat(client, me, { ...link, chat }, deps, { ...opts, mode });
+  wakeScroll();
+  return saved;
+}
+
+/** Tells the running `follow` that a chat's mode changed, so the spaces show it. */
+const scrollWakers = new Set<() => void>();
+const wakeScroll = () => scrollWakers.forEach((wake) => wake());
+
 /** Stops keeping a chat up to date. Its space stays, with everything that came in. */
 export async function unlinkChat(repo: CardRepository, chatId: string): Promise<void> {
   await setLinked(repo, (l) => delete l[chatId]);
+  wakeScroll();
 }
 
 /** How many photos and files to ask Telegram for at once. */
@@ -432,6 +479,41 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     return Object.fromEntries(Object.entries(linked).map(([id, l]) => [id, { peer: l.peer, vault: l.vault, since: l.since! }]));
   };
   writing = startWriteBack(client, deps, links, (_chat, m) => applyEdit(m));
+
+  // Chats linked as they're scrolled to: each space says whether there's more, and asks for a page as it's reached.
+  const loading = new Set<string>();
+  const publish = async () => {
+    const linked = await linkedChats(deps.repo);
+    const state: ScrollState = {};
+    for (const l of Object.values(linked)) if (l.mode === 'scroll') state[l.vault] = { complete: !!l.complete, loading: loading.has(l.vault) };
+    publishScroll(deps.accountId, state);
+  };
+  const earlier = async (vaultId: string) => {
+    const linked = await linkedChats(deps.repo);
+    const found = Object.entries(linked).find(([, l]) => l.vault === vaultId && l.mode === 'scroll' && !l.complete);
+    const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
+    if (!found || !vault || loading.has(vaultId)) return;
+    const [id, link] = found;
+    loading.add(vaultId);
+    void publish();
+    later(async () => {
+      try {
+        const page = [...(await client.getHistory(link.peer, { limit: SCROLL_PAGE, ...(link.oldest ? { offset: { id: link.oldest, date: 0 } } : {}) }))];
+        await saveLive(client, me, chatOf(id, link), vault, page, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
+        const oldest = page.reduce((min, m) => Math.min(min, m.id), link.oldest ?? Infinity);
+        await setLinked(deps.repo, (l) => l[id] && Object.assign(l[id], { oldest, complete: page.length < SCROLL_PAGE }));
+      } catch (err) {
+        onError?.(err);
+      } finally {
+        loading.delete(vaultId);
+        await publish();
+      }
+    });
+  };
+  const unhearEarlier = onEarlierAsked(deps.accountId, (vaultId) => void earlier(vaultId));
+  const republish = () => void publish();
+  scrollWakers.add(republish);
+  void publish();
   const filling = new AbortController();
   void fillFiles(client, me, deps, filling.signal, onError);
 
@@ -440,6 +522,9 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     filling.abort();
     writing?.stop();
     writing = null;
+    unhearEarlier();
+    scrollWakers.delete(republish);
+    publishScroll(deps.accountId, {});
     client.onNewMessage.remove(onNew);
     client.onEditMessage.remove(onEdit);
     client.onDeleteMessage.remove(onDelete);

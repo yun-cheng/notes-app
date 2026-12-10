@@ -12,6 +12,7 @@ import { telegramKeys } from '../telegram/keys';
 import type { Linked, LinkProgress, LiveChat } from '../telegram/telegramLive';
 import { setStatus, setTelegramOn } from '../telegram/status';
 import { useBackToClose } from './backStack';
+import { SCROLL_PAGE, type LinkMode } from '../telegram/scroll';
 import { ChatKindTabs, ChatListTools } from './ChatListTools';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
@@ -108,6 +109,8 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   const [coming, setComing] = useState<Record<string, number>>({});
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<ChatOrder>('latest');
+  /** How the chats picked come in: all of each, or as it's scrolled to. */
+  const [mode, setMode] = useState<LinkMode>('all');
   const [kind, setKind] = useState<ChatKind>('all');
 
   const live = useRef<Live | null>(null);
@@ -312,7 +315,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
       if (abort.signal.aborted) break;
       setProgress({ chat: c.chat.name, at: i + 1, of: chosen.length });
       try {
-        const { saved } = await live.current!.linkChat(client.current!, me, c, deps, { signal: abort.signal, action, onProgress: (p) => setProgress({ chat: c.chat.name, at: i + 1, of: chosen.length, p }) });
+        const { saved } = await live.current!.linkChat(client.current!, me, c, deps, { signal: abort.signal, action, mode, onProgress: (p) => setProgress({ chat: c.chat.name, at: i + 1, of: chosen.length, p }) });
         got[c.chat.id] = saved;
         total += saved;
       } catch (err) {
@@ -325,6 +328,26 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     }
     setResults((cur) => ({ ...cur, ...got }));
     setPicked(new Set());
+    setLinked(await live.current!.linkedChats(repo));
+    setStage('chats');
+  };
+
+  /** Changes how a linked chat comes in; to all of it, what's not in yet comes, as linking brings it. */
+  const changeMode = async (c: LiveChat, to: LinkMode) => {
+    if (!me) return;
+    const abort = new AbortController();
+    linking.current = abort;
+    const deps = { repo, photos, accountId, account: author ?? { id: accountId, name: 'You' }, vaults: () => vaults, sync: () => void engine.sync() };
+    if (to === 'all') {
+      setStage('linking');
+      setProgress({ chat: c.chat.name, at: 1, of: 1 });
+    }
+    try {
+      const saved = await live.current!.setLinkMode(client.current!, me, c.chat.id, to, deps, { signal: abort.signal, action: { current: '' }, onProgress: (p) => setProgress({ chat: c.chat.name, at: 1, of: 1, p }) });
+      if (saved) setResults((cur) => ({ ...cur, [c.chat.id]: (cur[c.chat.id] ?? 0) + saved }));
+    } catch (err) {
+      setProblem(`${c.chat.name}: ${problemText(err)}`);
+    }
     setLinked(await live.current!.linkedChats(repo));
     setStage('chats');
   };
@@ -566,7 +589,10 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                           <div className="telegram-import__pick telegram-connect__linked">
                             <Icon name="check" size={16} />
                             <span className="telegram-import__name">{c.chat.name}</span>
-                            <span className="telegram-import__facts">Linked{facts ? ` · ${facts}` : ''}</span>
+                            <span className="telegram-import__facts">
+                              Linked · {linked[c.chat.id].mode === 'scroll' ? (linked[c.chat.id].complete ? 'as you scroll, all in' : 'as you scroll') : 'everything'}
+                              {facts ? ` · ${facts}` : ''}
+                            </span>
                           </div>
                         ) : (
                           <label className="telegram-import__pick">
@@ -581,6 +607,15 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                         )}
                         {isLinked && (
                           <span className="telegram-connect__row-actions">
+                            <select
+                              className="telegram-import__order"
+                              aria-label={`How ${c.chat.name} comes in`}
+                              value={linked[c.chat.id].mode ?? 'all'}
+                              onChange={(e) => void changeMode(c, e.target.value as LinkMode)}
+                            >
+                              <option value="all">Everything</option>
+                              <option value="scroll">As I scroll</option>
+                            </select>
                             {space && (
                               <button type="button" className="btn btn--quiet" onClick={() => open(space)}>
                                 Open
@@ -596,8 +631,22 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                   })}
                 </ul>
                 {!chats.length && !problem && <p className="prose-note">No chats yet.</p>}
+                {picked.size > 0 && (
+                  <label className="telegram-connect__mode">
+                    <span>Bring in</span>
+                    <select className="telegram-import__order" value={mode} onChange={(e) => setMode(e.target.value as LinkMode)}>
+                      <option value="all">Everything</option>
+                      <option value="scroll">As I scroll</option>
+                    </select>
+                    <span className="prose-note">
+                      {mode === 'all'
+                        ? 'The whole history: search, Photos and the Map find all of it.'
+                        : `The latest ${SCROLL_PAGE} messages, then earlier ones as you scroll up to them, kept once in. For big chats; search finds only what’s in.`}
+                    </span>
+                  </label>
+                )}
                 <p className="prose-note">
-                  Each linked chat comes into a space of its own with its whole history: its words in moments, then its photos, videos, voice messages and files behind them, newest first, while the app is open. New messages, edits and deletions come in while the app is open, and what came meanwhile when it opens. Your messages show on the right, as yours. Saved Messages comes in too, as a space of your notes to yourself. Channels and bots come later; sending from here comes next.
+                  Each linked chat comes into a space of its own: everything, its words in moments and then its photos, videos, voice messages and files behind them, newest first, while the app is open; or as you scroll. New messages, edits and deletions come in while the app is open, and what came meanwhile when it opens. Your messages show on the right, as yours. Saved Messages comes in too, as a space of your notes to yourself. Channels and bots come later; sending from here comes next.
                 </p>
               </>
             )}

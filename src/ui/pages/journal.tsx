@@ -10,6 +10,7 @@ import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
 import { useShownItems } from '../useShownItems';
+import { TelegramEarlier } from '../TelegramEarlier';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
@@ -368,6 +369,7 @@ function JournalStream() {
               sort={filter.sort ?? 'written'}
               chatRoom={chatRoom}
               jumpTo={pendingJump}
+              telegramVault={vault?.chat?.telegram && !words && !isFiltered({ ...filter, vaultId: undefined }) ? vault.id : undefined}
               empty={
                 words
                   ? `Nothing here has “${words}” in it.`
@@ -447,6 +449,7 @@ export function Stream({
   place: view,
   chatRoom = false,
   jumpTo = null,
+  telegramVault,
 }: {
   items: StreamItem[];
   empty: string;
@@ -454,6 +457,8 @@ export function Stream({
   place: string;
   chatRoom?: boolean;
   jumpTo?: { id: string; n: number } | null;
+  /** A space linked to Telegram, whose earlier messages may come as it's scrolled to the top (`TelegramEarlier`). */
+  telegramVault?: string;
 }) {
   const today = useToday();
   const chat = sort === 'written';
@@ -562,6 +567,8 @@ export function Stream({
   return (
     <div ref={root} className={`stream${chat ? '' : ' stream--top'}${chatRoom ? ' stream--chat' : ''}${selection?.selecting ? ' stream--selecting' : ''}`}>
       {items.length === 0 && <Empty>{empty}</Empty>}
+      {/* At the top of what's drawn, in the order it was written: asks for earlier messages before they're reached. */}
+      {chat && telegramVault && <TelegramEarlier vaultId={telegramVault} hiddenAbove={first} />}
       {before}
       {days.map(({ day, items: dayItems }) => (
         <section key={`day:${day}`} className="stream__group" aria-label={label(day)}>

@@ -176,7 +176,8 @@ export async function linkChat(
   const { chat, peer } = live;
   const had = deps.vaults().find((v) => v.chat?.telegram?.chat === chat.id && !v.withheld);
   const vault = await chatSpace(deps.repo, deps.accountId, had, chat, `user${me.id}`);
-  if (!had) deps.sync();
+  // A new space, or one newly in the Telegram folder, to the other devices.
+  deps.sync();
   const linked = await linkedChats(deps.repo);
   const after = linked[chat.id]?.last ?? 0;
   await setLinked(deps.repo, (l) => (l[chat.id] = { peer, name: chat.name, vault: vault.id, last: after }));

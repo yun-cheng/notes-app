@@ -16,7 +16,22 @@ export const BUILTIN_PERSONAL = 'personal';
 
 const MAX_FOLDERS = 20;
 const MAX_FOLDER_NAME = 40;
+const MAX_FOLDER_SPACES = 200;
 const FOLDER_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The folder Telegram's chats go into, made the first time one comes in (the owner's ask, 2026-12-10). */
+export const TELEGRAM_FOLDER = 'telegram';
+
+/**
+ * The folders with a space put in the Telegram one, which is made, last of the tabs, if there's none; null if it's in
+ * it already, or there's no room for it (as many folders, or spaces in one, as are kept).
+ */
+export function withTelegramFolder(folders: readonly ChatFolder[], vaultId: string): ChatFolder[] | null {
+  const had = folders.find((f) => f.id === TELEGRAM_FOLDER);
+  if (!had) return folders.length < MAX_FOLDERS ? [...folders, { id: TELEGRAM_FOLDER, name: 'Telegram', vaultIds: [vaultId] }] : null;
+  if (had.vaultIds.includes(vaultId) || had.vaultIds.length >= MAX_FOLDER_SPACES) return null;
+  return folders.map((f) => (f === had ? { ...f, vaultIds: [...f.vaultIds, vaultId] } : f));
+}
 
 /** Validates and normalizes an array of chat folders from API input or storage; returns undefined if invalid. */
 export function parseChatFolders(raw: unknown): ChatFolder[] | undefined {
@@ -31,7 +46,7 @@ export function parseChatFolders(raw: unknown): ChatFolder[] | undefined {
     if (typeof obj.name !== 'string') return undefined;
     const name = obj.name.trim();
     if (!name || name.length > MAX_FOLDER_NAME) return undefined;
-    if (!Array.isArray(obj.vaultIds) || obj.vaultIds.length > 200) return undefined;
+    if (!Array.isArray(obj.vaultIds) || obj.vaultIds.length > MAX_FOLDER_SPACES) return undefined;
     const vaultIds: string[] = [];
     for (const vid of obj.vaultIds) {
       if (typeof vid !== 'string' || !vid || vid.length > 80) return undefined;

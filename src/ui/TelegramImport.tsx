@@ -219,9 +219,9 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
         continue;
       }
       try {
-        const made = !vault;
         vault = await chatSpace(repo, accountId, vault, chat, me[chat.id] || undefined);
-        if (made) void engine.sync();
+        // A new space, or one newly in the Telegram folder, to the other devices.
+        void engine.sync();
       } catch {
         result.problem = 'Couldn’t make a space for it.';
         done += messages.filter((m) => !m.service).length;

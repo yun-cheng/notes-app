@@ -1,3 +1,4 @@
+import { withTelegramFolder, type ChatFolder } from '../domain/chatFolders';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
 import { telegramCardId, type TelegramMedia, type TelegramMessage } from '../domain/telegramImport';
@@ -6,6 +7,7 @@ import { voiceName } from '../domain/voice';
 import { probeAudio } from '../photos/audio';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
+import { CHAT_FOLDERS_KEY } from '../storage/vaultOps';
 
 /**
  * Saving Telegram's messages as entries (since 2026-12-10), the same for a chat brought in from Telegram Desktop's
@@ -190,10 +192,13 @@ export async function savePin(s: Saving, target: number, at: number): Promise<vo
  */
 export async function chatSpace(repo: CardRepository, accountId: string, had: Vault | undefined, chat: { id: string; name: string }, me?: string): Promise<Vault> {
   const telegram = { chat: chat.id, ...(me ? { me } : {}) };
-  if (!had) {
+  let vault = had;
+  if (!vault) {
     const created = await repo.createVaultLocal(accountId, { name: chat.name, pin: null, encryption: null });
-    return repo.updateVaultLocal(created.id, { chat: { telegram } });
-  }
-  if (had.chat?.telegram?.me !== telegram.me) return repo.updateVaultLocal(had.id, { chat: { ...had.chat, telegram } });
-  return had;
+    vault = await repo.updateVaultLocal(created.id, { chat: { telegram } });
+  } else if (vault.chat?.telegram?.me !== telegram.me) vault = await repo.updateVaultLocal(vault.id, { chat: { ...vault.chat, telegram } });
+  // Into the Telegram folder, made if there's none, so the chats from Telegram are together in a tab of their own.
+  const folders = withTelegramFolder(((await repo.getMeta(CHAT_FOLDERS_KEY)) as ChatFolder[] | undefined) ?? [], vault.id);
+  if (folders) await repo.setChatFoldersLocal(folders);
+  return vault;
 }

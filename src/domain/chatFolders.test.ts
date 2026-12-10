@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  withTelegramFolder,
   BUILTIN_ALL,
   BUILTIN_PERSONAL,
   BUILTIN_SHARED,
@@ -83,5 +84,21 @@ describe('chatFolders', () => {
     expect(filterVaultsByFolder(sorted, BUILTIN_PERSONAL, folders).map((v) => v.id)).toEqual(['v-personal']);
     expect(filterVaultsByFolder(sorted, 'custom-1', folders).map((v) => v.id)).toEqual(['v-family']);
     expect(formatChatTime(now - 24 * 60 * 60_000, now)).toBe('Yesterday');
+  });
+});
+
+describe('withTelegramFolder', () => {
+  it('makes the Telegram folder last of the tabs, then adds each chat once', () => {
+    const mine = { id: 'f1', name: 'Home', vaultIds: ['v1'] };
+    const made = withTelegramFolder([mine], 'tg1')!;
+    expect(made).toEqual([mine, { id: 'telegram', name: 'Telegram', vaultIds: ['tg1'] }]);
+    expect(withTelegramFolder(made, 'tg2')![1].vaultIds).toEqual(['tg1', 'tg2']);
+    expect(withTelegramFolder(made, 'tg1')).toBeNull();
+  });
+
+  it('keeps a name the person gave it, and leaves it be with no room', () => {
+    expect(withTelegramFolder([{ id: 'telegram', name: 'TG', vaultIds: [] }], 'tg1')).toEqual([{ id: 'telegram', name: 'TG', vaultIds: ['tg1'] }]);
+    const full = Array.from({ length: 20 }, (_, i) => ({ id: `f${i}`, name: `F${i}`, vaultIds: [] }));
+    expect(withTelegramFolder(full, 'tg1')).toBeNull();
   });
 });

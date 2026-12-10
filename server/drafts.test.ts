@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { removeExpired } from './cleanup';
 import type { ServerDraft } from '../src/sync/protocol';
-import { DRAFT_DAYS, MAX_DRAFT_BYTES } from './drafts';
+import { DRAFT_DAYS, MAX_DRAFT_BYTES, MAX_DRAFTS } from './drafts';
 import { DAY, setup } from './testHarness';
 
 const doc = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
@@ -75,5 +75,13 @@ describe('drafts that follow an account between devices', () => {
     expect((await get(ann.cookie)).drafts).toHaveLength(1);
     await removeExpired(db, 1_000_000 + (DRAFT_DAYS + 1) * DAY);
     expect((await get(ann.cookie)).drafts).toHaveLength(0);
+  });
+
+  it('allows updating an existing draft when already at MAX_DRAFTS, while rejecting new ones', async () => {
+    const { ann, put, db } = await withAccounts();
+    const stmt = db.prepare(`INSERT INTO drafts (user_id, kind, key, body, updated_at) VALUES (?, 'comment', ?, '"x"', 1)`);
+    await db.batch(Array.from({ length: MAX_DRAFTS }, (_, i) => stmt.bind(ann.user.id, `k-${i}`)));
+    expect((await put(ann.cookie, [{ kind: 'comment', key: 'k-0', value: 'updated' }])).status).toBe(200);
+    expect((await put(ann.cookie, [{ kind: 'comment', key: 'brand-new', value: 'over limit' }])).status).toBe(413);
   });
 });

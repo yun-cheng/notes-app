@@ -60,6 +60,11 @@ export async function openCommentCounts(db: Database, userId: string): Promise<C
 
 /** Comments on a card. Anyone who can see it reads them; viewers of its vault and those shared with comment access or more may write. */
 export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush) {
+  const notifyCard = async (db: Database, cardId: string) => {
+    const cardRow = await db.prepare(`SELECT vault_id FROM cards WHERE id = ?`).bind(cardId).first<{ vault_id: string }>();
+    if (cardRow) await notifyVaultMembers(db, [cardRow.vault_id], [cardId]).catch(() => undefined);
+  };
+
   app.get('/cards/:id/comments', async (c) => {
     const cardId = c.req.param('id');
     if (!(await cardAccess(c.env.DB, c.get('user').id, cardId))) return c.json({ error: 'Card not found' }, 404);
@@ -78,8 +83,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     await c.env.DB.prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
       .bind(crypto.randomUUID(), cardId, me, text, at)
       .run();
-    const cardRow = await c.env.DB.prepare(`SELECT vault_id FROM cards WHERE id = ?`).bind(cardId).first<{ vault_id: string }>();
-    if (cardRow) await notifyVaultMembers(c.env.DB, [cardRow.vault_id], [cardId]).catch(() => undefined);
+    await notifyCard(c.env.DB, cardId);
     const pushWork = notifyNewComment(c.env.DB, c.env, c.get('user'), cardId, text, at, sendPush).catch((err) => console.error('Comment push failed', err));
     if (sendPush) {
       await pushWork;
@@ -101,6 +105,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     await c.env.DB.prepare(`UPDATE comments SET resolved_at = ? WHERE id = ? AND card_id = ?`)
       .bind(body.resolved ? now() : null, c.req.param('comment'), cardId)
       .run();
+    await notifyCard(c.env.DB, cardId);
     return c.json({ comments: await listComments(c.env.DB, cardId) });
   });
 
@@ -114,6 +119,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
       ? c.env.DB.prepare(`DELETE FROM comments WHERE id = ? AND card_id = ?`).bind(c.req.param('comment'), cardId)
       : c.env.DB.prepare(`DELETE FROM comments WHERE id = ? AND card_id = ? AND author_id = ?`).bind(c.req.param('comment'), cardId, me);
     await sql.run();
+    await notifyCard(c.env.DB, cardId);
     return c.json({ comments: await listComments(c.env.DB, cardId) });
   });
 
@@ -141,7 +147,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     // Only a comment stored the other way round is stored again: written out in an encrypted vault, sealed in one that
     // isn't. One already as the vault keeps it can't be rewritten here, so this isn't a way to change others' words.
     const update = c.env.DB.prepare(
-      `UPDATE comments SET body = ? WHERE id = ? AND card_id IN (SELECT id FROM cards WHERE vault_id = ?) AND (body LIKE 'e1:%') = ${vault.encrypted ? 0 : 1}`,
+      `UPDATE comments SET body = ? WHERE id = ? AND card_id IN (SELECT id FROM cards WHERE vault_id = ?) AND (body GLOB 'e1:*') = ${vault.encrypted ? 0 : 1}`,
     );
     if (list.length) await c.env.DB.batch(list.map((k) => update.bind(k.body as string, k.id as string, vaultId)));
     return c.json({ ok: true });

@@ -218,4 +218,16 @@ describe('photo vision indexing on the server', () => {
     expect((await list(ben.cookie)).items).toEqual([]);
     expect((await analyze(ben.cookie, 'photo-shared-2', ann.vault)).status).toBe(403);
   });
+
+  it('bumps photo_versions when removeExpired purges orphaned photo_vision rows', async () => {
+    const { ai } = fakeAi();
+    const { ann, analyze, call, db } = await signedIn(ai);
+    expect((await analyze(ann.cookie, 'photo-orphan-1', ann.vault)).status).toBe(200);
+    const before = (await (await call('/api/photo-vision', {}, ann.cookie)).json()) as { version: string; items: VisionRow[] };
+    expect(before.items.map((i) => i.photo_id)).toEqual(['photo-orphan-1']);
+    await removeExpired(db, 1_000_000 + 8 * DAY);
+    const after = (await (await call(`/api/photo-vision?version=${before.version}`, {}, ann.cookie)).json()) as { unchanged?: boolean; items?: VisionRow[] };
+    expect(after.unchanged).toBeUndefined();
+    expect(after.items).toEqual([]);
+  });
 });

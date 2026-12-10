@@ -40,10 +40,12 @@ export function isPublicWebUrl(raw: string): boolean {
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
+const fromCode = (m: string, cp: number) => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m);
+
 function decode(text: string): string {
   return text
-    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h: string) => fromCode(m, parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (m, d: string) => fromCode(m, Number(d)))
     .replace(/&([a-z]+);/gi, (m, name: string) => ENTITIES[name.toLowerCase()] ?? m);
 }
 
@@ -159,13 +161,15 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     if (hit) return c.json((await hit.json()) as LinkPreview);
 
     let preview: LinkPreview = { url };
+    let cacheable = true;
     try {
       const page = await fetchPage(url, fetcher);
       if (page) preview = { ...parsePreview(page.html, page.url), url };
     } catch {
-      // Unreachable or too slow: the card shows just the address.
+      // Unreachable or too slow: the card shows just the address, without poisoning the 24h cache.
+      cacheable = false;
     }
-    await cache?.put(key, new Response(JSON.stringify(preview), { headers: { 'content-type': 'application/json', 'cache-control': `max-age=${CACHE_SECONDS}` } }));
+    if (cacheable) await cache?.put(key, new Response(JSON.stringify(preview), { headers: { 'content-type': 'application/json', 'cache-control': `max-age=${CACHE_SECONDS}` } }));
     return c.json(preview);
   });
 }
@@ -190,7 +194,13 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
       if (!image) return c.json({ error: 'There’s no picture this app can keep at that address.' }, 422);
       const { bytes, more } = await readUpTo(image.res, MAX_IMAGE_BYTES);
       if (more) return c.json({ error: 'That picture is larger than 10 MB.' }, 413);
-      return new Response(bytes, { headers: { 'content-type': image.res.headers.get('content-type')!.split(';')[0].trim(), 'cache-control': 'no-store' } });
+      return new Response(bytes, {
+        headers: {
+          'content-type': image.res.headers.get('content-type')!.split(';')[0].trim(),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      });
     } catch {
       return c.json({ error: 'That picture’s site couldn’t be reached.' }, 502);
     }

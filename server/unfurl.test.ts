@@ -45,9 +45,9 @@ describe('reading a page for its preview', () => {
       site: 'Example',
     });
   });
-  it('falls back to the title tag, and drops images that aren’t https', () => {
-    const preview = parsePreview('<title>Only &#39;this&#39;</title><meta property="og:image" content="http://insecure.example/x.png">', 'https://a.example/');
-    expect(preview).toEqual({ url: 'https://a.example/', title: "Only 'this'", description: undefined, image: undefined, site: undefined });
+  it('falls back to the title tag, drops non-https images, and tolerates out-of-range numeric entities', () => {
+    const preview = parsePreview('<title>Only &#39;this&#39; &#99999999; &#x110000;</title><meta property="og:image" content="http://insecure.example/x.png">', 'https://a.example/');
+    expect(preview).toEqual({ url: 'https://a.example/', title: "Only 'this' &#99999999; &#x110000;", description: undefined, image: undefined, site: undefined });
   });
 });
 
@@ -118,6 +118,7 @@ describe('fetching a pasted picture', () => {
     const res = await fetchImage(call, cookie, 'https://cdn.example/short');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(png);
     expect((await fetchImage(call, cookie, 'https://evil.example/')).status).toBe(422);
   });

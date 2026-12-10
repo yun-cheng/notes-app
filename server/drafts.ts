@@ -49,9 +49,17 @@ export function draftRoutes(app: Hono<AppEnv>, now: () => number) {
     if (bodies.some((b) => b !== null && new TextEncoder().encode(b).length > MAX_DRAFT_BYTES)) return c.json({ error: 'That draft is too long to keep' }, 413);
     const user = c.get('user').id;
     const db = c.env.DB;
-    if (bodies.some((b) => b !== null)) {
-      const count = await db.prepare(`SELECT COUNT(*) AS n FROM drafts WHERE user_id = ? AND body IS NOT NULL`).bind(user).first<{ n: number }>();
-      if ((count?.n ?? 0) + bodies.filter((b) => b !== null).length > MAX_DRAFTS) return c.json({ error: 'Too many drafts kept' }, 413);
+    const nonNull = changes.filter((_, i) => bodies[i] !== null);
+    if (nonNull.length) {
+      const unique = new Set(nonNull.map((d) => JSON.stringify([d.kind, d.key])));
+      const [total, existing] = await Promise.all([
+        db.prepare(`SELECT COUNT(*) AS n FROM drafts WHERE user_id = ? AND body IS NOT NULL`).bind(user).first<{ n: number }>(),
+        db
+          .prepare(`SELECT COUNT(*) AS n FROM drafts WHERE user_id = ? AND body IS NOT NULL AND json_array(kind, key) IN (SELECT value FROM json_each(?))`)
+          .bind(user, JSON.stringify([...unique]))
+          .first<{ n: number }>(),
+      ]);
+      if ((total?.n ?? 0) + unique.size - (existing?.n ?? 0) > MAX_DRAFTS) return c.json({ error: 'Too many drafts kept' }, 413);
     }
     // Each its own moment, so a device asking `since` one of them gets the rest.
     const start = now();

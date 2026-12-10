@@ -1379,6 +1379,7 @@ export const TOOLS: Tool[] = [
 
       if (templateId) {
         const tpl = visibleCard(w.scope, templateId);
+        if (tpl.deleted) throw new ToolError(`"${displayTitle(tpl)}" is in the Trash.`);
         if (!isTemplate(tpl)) throw new ToolError(`"${displayTitle(tpl)}" is not a template.`);
         const copy = fromTemplate(tpl, serverToday(w));
         const mergedTags = settleTags([...copy.tags, ...extraTagIds], w.scope.index.tagGroups.groupOf);
@@ -1457,12 +1458,14 @@ export const TOOLS: Tool[] = [
       const start = date(args, 'start', true);
       const waiting = bool(args, 'waiting');
       const color = colorArg(args, 'color');
+      const title = str(args, 'title', { max: 300 })!.trim();
+      if (!title) throw new ToolError('"title" cannot be empty.');
       const created: Card[] = [];
       const todo: TodoCard = {
         id: crypto.randomUUID(),
         vaultId: vault.id,
         type: 'todo',
-        title: str(args, 'title', { max: 300 })!.trim(),
+        title,
         content: fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)),
         tags: tagIds(w, names(args, 'tags') ?? [], vault, created),
         status: 'open',
@@ -1491,6 +1494,7 @@ export const TOOLS: Tool[] = [
     run: async (args, w) => {
       const card = visibleCard(w.scope, str(args, 'id'));
       if (card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo.`);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
       requireWrite(w.scope, card);
       const done = args.done !== false;
       const groups = w.scope.index.tagGroups.groups;
@@ -1592,7 +1596,9 @@ export const TOOLS: Tool[] = [
       const existingDocs = [card.content, ...cardPages(card)];
 
       if (title !== undefined) {
-        next.title = title.trim();
+        const trimmed = title.trim();
+        if (next.type === 'tag' && !trimmed) throw new ToolError('A tag needs a name.');
+        next.title = trimmed;
         changes.push('title');
       }
 

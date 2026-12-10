@@ -639,9 +639,34 @@ describe('MCP server', () => {
     expect(deltaSearchRows).toBeLessThan(10);
   });
   it('validates arguments', async () => {
-    const { tool } = await world();
+    const { tool, call, push, ann } = await world();
     expect(await tool('list_todos', { due_after: 'yesterday' })).toEqual({ text: '"due_after" must be a date like 2026-11-10.', error: true });
     expect((await tool('complete_todo', { id: 'note-1' })).text).toBe('"Tokyo plan" is not a todo.');
+    expect((await tool('add_todo', { title: '   ' })).error).toBe(true);
+    expect((await tool('edit_card', { id: 'tag-1', title: '   ' })).error).toBe(true);
+
+    // Trashed todos and templates are refused.
+    await push(ann.cookie, [
+      rec(ann.vault, 'trashed-todo', { deleted: true, payload: payload({ type: 'todo', title: 'Old task', status: 'open', due: null, completedAt: null }) }),
+      rec(ann.vault, 'trashed-tpl', { deleted: true, payload: payload({ type: 'note', title: 'Old tpl', template: true }) }),
+    ]);
+    expect((await tool('complete_todo', { id: 'trashed-todo' })).error).toBe(true);
+    expect((await tool('create_note', { from_template: 'trashed-tpl' })).error).toBe(true);
+
+    // JSON primitives and non-object params return JSON-RPC errors instead of HTTP 500.
+    const ai = await connectAi(call, ann.cookie, 'Probe');
+    for (const raw of ['42', '"hello"', 'true']) {
+      const res = await call('/api/mcp', { method: 'POST', body: raw, headers: { authorization: `Bearer ${ai.access_token}` } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ error: { code: -32600 } });
+    }
+    const badParams = await call('/api/mcp', {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: [] }),
+      headers: { authorization: `Bearer ${ai.access_token}` },
+    });
+    expect(badParams.status).toBe(200);
+    expect(await badParams.json()).toMatchObject({ error: { code: -32602 } });
   });
 
   it('matches tags accurately on cold search_cards even when many untagged cards link to the tag, and stays under D1 bind limits for 100-card stacks', async () => {

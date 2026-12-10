@@ -1,4 +1,6 @@
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { albumLayout, aloneShape } from '../domain/photoLayout';
+import { MediaAlbum } from './MediaAlbum';
 import { count as plural } from '../domain/plural';
 import { useLocation, useNavigate } from 'react-router';
 import { linkTitle, resolveTags } from '../domain/cardIndex';
@@ -885,13 +887,13 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
   const menu = useEntryMenu(card, { open: openSheet, reply: chat ? () => chat.reply(card) : undefined });
   const selected = selection?.has(card.id) ?? false;
   const video = coming.kind === 'video';
-  const ratio = coming.width && coming.height ? coming.width / coming.height : video ? 16 / 9 : 1;
-  // As a photo shows (`MediaPhoto`), its shape kept within limits; a video's still at its own.
-  const shape = { aspectRatio: String(video ? ratio : Math.max(0.55, Math.min(2.2, ratio))) };
+  // As it will show (`aloneStyles`), so nothing moves when it comes.
+  const alone = aloneStyles(coming.width && coming.height ? coming.width / coming.height : video ? 16 / 9 : 1, coming.look);
   const what = video ? 'Video' : 'Photo';
   return (
     <div
       className={`bubble bubble--media bubble--media-visual${coming.look ? ` bubble--${coming.look}` : ''}${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+      style={alone.bubble}
       role="article"
       tabIndex={0}
       aria-current={selected || undefined}
@@ -902,7 +904,8 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
       </div>
       <button
         type="button"
-        className={`media-bubble__frame media-bubble__frame--coming${video ? ' media-bubble__frame--video' : ''}`}
+        className={`media-bubble__frame media-bubble__frame--coming${video ? ' media-bubble__frame--video' : ''}${alone.frame ? ' media-bubble__frame--shaped' : ''}`}
+        style={alone.frame}
         aria-label={`${what} coming from Telegram${caption ? `: ${caption}` : ''}`}
         aria-busy="true"
         onClick={(e) => {
@@ -910,7 +913,7 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
           else openSheet();
         }}
       >
-        <span className="media-bubble__coming" style={shape}>
+        <span className="media-bubble__coming">
           {coming.thumb && <img className="media-bubble__blur" src={coming.thumb} alt="" draggable={false} />}
           <span className="media-bubble__spinner" />
         </span>
@@ -928,16 +931,26 @@ function ComingBubble({ card, at, mine, grouped, coming, caption }: { card: Note
   );
 }
 
-function MediaPhoto({ id, ratio }: { id: string; ratio?: number }) {
+/** A photo alone, filling its frame, which has its shape (`aloneShape`). */
+function MediaPhoto({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 1200);
-  const clamped = ratio ? Math.max(0.55, Math.min(2.2, ratio)) : undefined;
   return url ? (
-    <img src={url} alt="" loading="lazy" draggable={false} style={clamped ? { aspectRatio: String(clamped) } : undefined} />
+    <img src={url} alt="" loading="lazy" draggable={false} />
   ) : (
-    <span className="media-bubble__empty" style={clamped ? { aspectRatio: String(clamped) } : undefined}>
+    <span className="media-bubble__empty">
       <Icon name="image" size={24} />
     </span>
   );
+}
+
+/**
+ * A photo or video alone, whole at its own shape (`aloneShape`): its bubble as wide as that makes it, its frame of
+ * that shape. A round video and a sticker keep their own.
+ */
+function aloneStyles(ratio: number | undefined, look: string | undefined): { bubble?: CSSProperties; frame?: CSSProperties } {
+  if (look === 'round' || look === 'sticker') return {};
+  const shape = aloneShape(ratio);
+  return { bubble: { '--media-w': `${shape.width}px` } as CSSProperties, frame: shape.ratio ? { aspectRatio: String(shape.ratio) } : undefined };
 }
 
 /**
@@ -979,6 +992,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
     // A sticker stands on its own without a bubble; a round video message is a circle; both, and a GIF, play on
     // their own while on screen, silent and looped, as in Telegram.
     const look = item.look;
+    const alone = aloneStyles(item.ratio, look);
     const onActivate = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
       if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
         selection?.toggle(card.id, e.shiftKey);
@@ -989,6 +1003,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
     return (
       <div
         className={`bubble bubble--media bubble--media-visual${look ? ` bubble--${look}` : ''}${mine ? ' bubble--mine' : ''}${colorClass(card)}${selected ? ' is-selected' : ''}`}
+        style={alone.bubble}
         role="article"
         tabIndex={0}
         aria-current={selected || undefined}
@@ -1010,13 +1025,14 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
         </div>
         <button
           type="button"
-          className={`media-bubble__frame${isVid ? ' media-bubble__frame--video' : ''}`}
+          className={`media-bubble__frame${isVid ? ' media-bubble__frame--video' : ''}${alone.frame ? ' media-bubble__frame--shaped' : ''}`}
+          style={alone.frame}
           aria-label={caption || (isVid ? `Play ${payload.file.name}` : 'Open photo')}
           onClick={onActivate}
           onPointerEnter={(e) => e.pointerType === 'mouse' && !isVid && liveMotion(item.facts) && setHover(true)}
           onPointerLeave={() => setHover(false)}
         >
-          {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} ratio={item.ratio} />}
+          {isVid ? <VideoStill file={payload.file} lazy /> : <MediaPhoto id={displayPhotoId(item.id, item.facts)} />}
           {isVid && look && <InlineLoop file={payload.file} />}
           {!isVid && isStickerAnimation(item.facts?.motion) && <AnimatedSticker file={item.facts!.motion!} />}
           {!isVid && liveMotion(item.facts) && <HoverPlay file={liveMotion(item.facts)!} on={hover} />}
@@ -1172,11 +1188,12 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
 
   const visible = entries.slice(0, MAX_COLLAGE);
   const extra = entries.length - MAX_COLLAGE;
-  const layoutCount = Math.min(entries.length, MAX_COLLAGE);
+  const albumWidth = albumLayout(visible.map((entry) => entry.media.ratio)).width;
 
   return (
     <div
       className={`bubble bubble--media bubble--media-visual bubble--media-batch${mine ? ' bubble--mine' : ''}${colorClass(lead)}${selected ? ' is-selected' : ''}`}
+      style={{ '--media-w': `${albumWidth}px` } as CSSProperties}
       role="article"
       tabIndex={0}
       aria-current={selected || undefined}
@@ -1199,38 +1216,44 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
       <div className="media-bubble__top">
         <BubbleTop card={lead} mine={mine} grouped={grouped} />
       </div>
-      <div className={`media-collage media-collage--${layoutCount}`}>
-        {visible.map((entry, i) => (
-          <button
-            key={entry.card.id}
-            type="button"
-            className={`media-collage__tile${entry.video ? ' is-video' : ''}${selection?.has(entry.card.id) ? ' is-selected' : ''}`}
-            data-entry-id={entry.card.id}
-            title={mediaCaption(entry.card) || undefined}
-            aria-label={entry.video ? `Play video ${i + 1} of ${entries.length}` : `Open photo ${i + 1} of ${entries.length}`}
-            onClick={(e) => {
-              if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
-                selection?.toggle(entry.card.id, e.shiftKey);
-                return;
-              }
-              setViewing(i);
-            }}
-            onContextMenu={(e) => {
-              e.stopPropagation();
-              setMenuCard(entry.card);
-              menu.onContextMenu(e);
-            }}
-            onPointerEnter={(e) => e.pointerType === 'mouse' && !entry.video && liveMotion(entry.media.facts) && setHoverId(entry.card.id)}
-            onPointerLeave={() => setHoverId((cur) => (cur === entry.card.id ? null : cur))}
-          >
-            {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={displayPhotoId(entry.media.id, entry.media.facts)} />}
-            {!entry.video && liveMotion(entry.media.facts) && <HoverPlay file={liveMotion(entry.media.facts)!} on={hoverId === entry.card.id} />}
-            {!entry.video && liveMotion(entry.media.facts) && !(i === MAX_COLLAGE - 1 && extra > 0) && <LiveBadge />}
-            {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
-            {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
-          </button>
-        ))}
-      </div>
+      <MediaAlbum
+        className="media-album"
+        ratios={visible.map((entry) => entry.media.ratio)}
+        tile={(i, style) => {
+          const entry = visible[i];
+          return (
+              <button
+                key={entry.card.id}
+                type="button"
+                style={style}
+                className={`media-collage__tile${entry.video ? ' is-video' : ''}${selection?.has(entry.card.id) ? ' is-selected' : ''}`}
+                data-entry-id={entry.card.id}
+                title={mediaCaption(entry.card) || undefined}
+                aria-label={entry.video ? `Play video ${i + 1} of ${entries.length}` : `Open photo ${i + 1} of ${entries.length}`}
+                onClick={(e) => {
+                  if (trashed || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey) {
+                    selection?.toggle(entry.card.id, e.shiftKey);
+                    return;
+                  }
+                  setViewing(i);
+                }}
+                onContextMenu={(e) => {
+                  e.stopPropagation();
+                  setMenuCard(entry.card);
+                  menu.onContextMenu(e);
+                }}
+                onPointerEnter={(e) => e.pointerType === 'mouse' && !entry.video && liveMotion(entry.media.facts) && setHoverId(entry.card.id)}
+                onPointerLeave={() => setHoverId((cur) => (cur === entry.card.id ? null : cur))}
+              >
+                {entry.video ? <VideoStill file={entry.video} lazy /> : <CollageThumb id={displayPhotoId(entry.media.id, entry.media.facts)} />}
+                {!entry.video && liveMotion(entry.media.facts) && <HoverPlay file={liveMotion(entry.media.facts)!} on={hoverId === entry.card.id} />}
+                {!entry.video && liveMotion(entry.media.facts) && !(i === MAX_COLLAGE - 1 && extra > 0) && <LiveBadge />}
+                {entry.video && !(i === MAX_COLLAGE - 1 && extra > 0) && <VideoMark duration={entry.video.duration} />}
+                {i === MAX_COLLAGE - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
+              </button>
+          );
+        }}
+      />
       <div className="media-bubble__foot">
         {caption && (
           <p className="media-bubble__caption" onDoubleClick={() => openLead(true)}>

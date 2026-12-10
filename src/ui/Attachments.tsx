@@ -1,4 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { shownRatio } from '../domain/photoLayout';
+import { MediaAlbum } from './MediaAlbum';
 import { useLocation, useNavigate } from 'react-router';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
@@ -90,20 +92,13 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card }: { card: Car
   const shown = photos.slice(0, MAX_PHOTOS);
   const extra = photos.length - MAX_PHOTOS;
   const one = photos.length === 1 ? photos[0] : null;
-
-  return (
-    <>
-      {prefs.photos === 'off' ? (
-        <button type="button" className="attachments__count" onClick={() => setViewing(0)}>
-          <Icon name={photos.every((m) => m.video) ? 'video' : 'image'} size={16} />
-          {mediaCount(photos)}
-        </button>
-      ) : (
-        <div className={`attached-photos${prefs.photos === 'large' ? ' attached-photos--large' : ''}${one ? '' : ` media-collage media-collage--${shown.length}`}`}>
-          {shown.map(({ id, video, facts, ratio }, i) => (
+  const photoTile = (i: number, style: CSSProperties | undefined) => {
+    const { id, video, facts, ratio } = shown[i];
+    return (
             <button
               key={id}
               type="button"
+              style={style}
               className={one ? `media-bubble__frame${video ? ' media-bubble__frame--video' : ''}` : `media-collage__tile${video ? ' is-video' : ''}`}
               data-photo-id={id}
               aria-label={`Open ${video ? 'video' : 'photo'} ${i + 1} of ${photos.length}`}
@@ -130,8 +125,20 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card }: { card: Car
               {video && !(i === MAX_PHOTOS - 1 && extra > 0) && <VideoMark duration={video.duration} />}
               {i === MAX_PHOTOS - 1 && extra > 0 && <span className="thumb__more">+{extra}</span>}
             </button>
-          ))}
-        </div>
+    );
+  };
+
+  return (
+    <>
+      {prefs.photos === 'off' ? (
+        <button type="button" className="attachments__count" onClick={() => setViewing(0)}>
+          <Icon name={photos.every((m) => m.video) ? 'video' : 'image'} size={16} />
+          {mediaCount(photos)}
+        </button>
+      ) : one ? (
+        <div className={`attached-photos${prefs.photos === 'large' ? ' attached-photos--large' : ''}`}>{photoTile(0, undefined)}</div>
+      ) : (
+        <MediaAlbum className={`attached-photos${prefs.photos === 'large' ? ' attached-photos--large' : ''}`} ratios={shown.map((m) => m.ratio)} tile={photoTile} />
       )}
       {viewing !== null && (
         <PhotoViewer
@@ -197,9 +204,10 @@ export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card 
 });
 
 function Thumb({ id, ratio }: { id: string; ratio?: number }) {
-  // As wide as its bubble, at most about 560 points on a sharp screen; alone, at its own shape within limits.
+  // As wide as its bubble, at most about 560 points on a sharp screen; alone, whole at its own shape, smaller when
+  // tall rather than cut (only an extreme one is, `shownRatio`).
   const { url } = usePhotoUrl(id, 1200);
-  const shape = ratio ? { aspectRatio: String(Math.max(0.55, Math.min(2.2, ratio))) } : undefined;
+  const shape = ratio ? { aspectRatio: String(shownRatio(ratio)) } : undefined;
   return url ? <img src={url} alt="" loading="lazy" draggable={false} style={shape} /> : <span className="thumb__empty" style={shape}><Icon name="image" size={18} /></span>;
 }
 

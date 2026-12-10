@@ -2377,7 +2377,8 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble--media-visual {
   gap: 0;
   padding: 0;
-  width: min(100%, 420px);
+  /* As wide as its photo, video or album shows whole at (`photoLayout.ts`), at most 420px. */
+  width: min(100%, var(--media-w, 420px));
 }
 .media-bubble__top:empty { display: none; }
 .media-bubble__top:not(:empty) { padding: 8px 12px 6px; }
@@ -2401,8 +2402,10 @@ body:has(.viewer) .context-menu { z-index: 70; }
   display: block;
   width: 100%;
   max-height: 440px;
-  object-fit: cover;
+  object-fit: contain;
 }
+/* At its own shape (`aloneShape`), filling it: cut only when its shape is extreme. */
+.media-bubble__frame--shaped > :is(img, .video-still, .media-bubble__empty, .media-bubble__coming) { width: 100%; height: 100%; max-height: none; min-height: 0; object-fit: cover; }
 .media-bubble__frame--video img,
 .media-bubble__frame--video .video-still {
   display: block;
@@ -2423,9 +2426,8 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble--round .media-bubble__top:not(:empty), .bubble--round /* A photo or video from Telegram still to come (since 2026-12-10): its shape, as big as it will be, with Telegram's tiny
    picture of it blurred and a spinner over it. */
 .media-bubble__frame--coming { cursor: default; }
-.media-bubble__coming { position: relative; display: grid; place-items: center; width: 100%; max-height: 440px; overflow: hidden; }
-.media-bubble__frame--video .media-bubble__coming { max-height: 360px; }
-.bubble--round .media-bubble__coming { height: 100%; max-height: none; }
+.media-bubble__coming { position: relative; display: grid; place-items: center; width: 100%; min-height: 180px; overflow: hidden; }
+.bubble--round .media-bubble__coming { height: 100%; }
 .media-bubble__blur { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: cover; filter: blur(14px); transform: scale(1.15); }
 .media-bubble__frame .media-bubble__blur { max-height: none; }
 .media-bubble__spinner {
@@ -2495,17 +2497,19 @@ body:has(.viewer) .context-menu { z-index: 70; }
 
 /* Grouped pure photo/video collage bubble (2 to 6 visible tiles, +N on overflow). */
 .media-collage {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
   overflow: hidden;
   background: var(--bg);
 }
+/* An album's row (`MediaAlbum`): its photos side by side at one height, each at its own shape, so none is cut. */
+.media-collage__row { display: flex; gap: 2px; min-height: 0; }
 .media-collage__tile {
   position: relative;
   display: block;
-  width: 100%;
+  min-width: 0;
   height: 100%;
-  min-height: 110px;
   padding: 0;
   border: 0;
   background: var(--sunken);
@@ -2518,37 +2522,12 @@ body:has(.viewer) .context-menu { z-index: 70; }
   outline-offset: -3px;
 }
 .media-collage__tile img,
-.media-collage__tile .video-still {
+.media-collage__tile .video-still,
+.media-collage__tile .thumb__empty {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-.media-collage--2 {
-  grid-template-columns: 1fr 1fr;
-  height: 220px;
-}
-.media-collage--3 {
-  grid-template-columns: 1.35fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  height: 280px;
-}
-.media-collage--3 .media-collage__tile:first-child { grid-row: 1 / span 2; }
-.media-collage--4 {
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  height: 300px;
-}
-.media-collage--5 {
-  grid-template-columns: repeat(6, 1fr);
-  grid-template-rows: 170px 120px;
-}
-.media-collage--5 .media-collage__tile:nth-child(1),
-.media-collage--5 .media-collage__tile:nth-child(2) { grid-column: span 3; }
-.media-collage--5 .media-collage__tile:nth-child(n+3) { grid-column: span 2; }
-.media-collage--6 {
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: 145px 145px;
 }
 
 /*
@@ -2568,8 +2547,6 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .board__card .bubble:has(.attached-photos) { width: 100%; }
 /* Within a column, where a card is about 270px wide, photos take less height. */
 .board__card .attached-photos > .media-bubble__frame img { max-height: 200px; }
-.board__card .attached-photos.media-collage { height: 170px; }
-.board__card .attached-photos:is(.media-collage--5, .media-collage--6) { grid-template-rows: 1fr 1fr; }
 .attached-photos { overflow: hidden; }
 .bubble > .attached-photos { width: 0; min-width: calc(100% + 24px); margin: 2px -12px 4px; }
 /* A bubble with pages has room at its sides for their edges: its photos still reach its own. */
@@ -2577,8 +2554,6 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble > .attached-photos:first-child { margin-top: -7px; border-top-left-radius: inherit; border-top-right-radius: inherit; }
 .bubble > .attached-photos:last-child { margin-bottom: 0; }
 .bubble__body > .attached-photos { width: 0; min-width: 100%; margin: 4px 0 2px; border-radius: 10px; overflow: hidden; }
-.attached-photos--large.media-collage--2 { height: 280px; }
-.attached-photos--large.media-collage--4 { height: 380px; }
 /* One photo is whole: in a bubble wider than it is at its height, with bands at its sides. */
 .attached-photos > .media-bubble__frame img, .attached-photos > .media-bubble__frame .thumb__empty { width: 100%; height: auto; max-height: 440px; object-fit: contain; }
 .attached-photos--large > .media-bubble__frame img { max-height: 560px; }

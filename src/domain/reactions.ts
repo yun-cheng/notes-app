@@ -20,13 +20,15 @@ export interface ReactionCount {
 const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 const PICTOGRAPH = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]️?⃣/u;
 
+/** Text as the characters a person sees: a family, a flag or a thumb with a skin tone is one. */
+export const graphemes = (text: string): string[] => (segmenter ? [...segmenter.segment(text)].map((s) => s.segment) : [...text]);
+
 /**
  * The emoji in what was typed or pasted, one per character as seen (a family or a flag is one), in order and without
  * repeats; anything that isn't an emoji is left out.
  */
 export function emojisIn(text: string): string[] {
-  const parts = segmenter ? [...segmenter.segment(text)].map((s) => s.segment) : [...text];
-  return [...new Set(parts.filter((part) => PICTOGRAPH.test(part)))];
+  return [...new Set(graphemes(text).filter((part) => PICTOGRAPH.test(part)))];
 }
 
 /** Whether `text` is one emoji and nothing else. */

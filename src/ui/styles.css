@@ -2421,6 +2421,14 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .bubble--round .media-bubble__frame .video-still { width: 100%; height: 100%; max-height: none; }
 .bubble--round .video-mark { top: auto; right: auto; bottom: 8%; left: 50%; transform: translateX(-50%); }
 .bubble--round .media-bubble__top:not(:empty), .bubble--round .media-bubble__foot { padding-inline: 4px; }
+/* One to three emoji alone (since 2026-12-10): large, without a bubble, as in Telegram; fewer are larger. */
+.bubble.bubble--emoji:not(.is-selected) { background: transparent; border-color: transparent; box-shadow: none; }
+.bubble.bubble--emoji { padding-inline: 4px; }
+.bubble__emoji { margin: 0; font-size: calc(56px * var(--entry-scale, 1)); line-height: 1.15; letter-spacing: 0.04em; white-space: nowrap; }
+.bubble--emoji-2 .bubble__emoji { font-size: calc(46px * var(--entry-scale, 1)); }
+.bubble--emoji-3 .bubble__emoji { font-size: calc(38px * var(--entry-scale, 1)); }
+.bubble--emoji.bubble--mine .bubble__emoji { align-self: flex-end; }
+.bubble--emoji .bubble__end time { padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); }
 /* A sticker (since 2026-12-10): on its own, without a bubble, at a sticker's size. */
 .bubble--sticker { width: min(100%, 180px); }
 .bubble--sticker .media-bubble__frame { background: transparent; }

@@ -43,6 +43,7 @@ import { openStacks } from './useStacking';
 import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
 import { UseTemplate } from './EntrySheet';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
+import { bigEmojiOf } from '../domain/bigEmoji';
 import { senderColor } from '../domain/senderColor';
 
 /** The circle at the right of an entry (or grouped media batch) that picks it: shown while picking. */
@@ -752,6 +753,18 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
 
 function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
   const { text, pager, menu, title, translated, selected, handlers } = useBubble(note, note.title.trim());
+  // One to three emoji alone are drawn large with no bubble, as in Telegram.
+  const big = useMemo(() => bigEmojiOf(note), [note]);
+  if (big)
+    return (
+      <div className={`bubble bubble--emoji bubble--emoji-${big.count}${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+        <BubbleTop card={note} mine={mine} grouped={grouped} />
+        <p className="bubble__emoji">{big.text}</p>
+        <BubbleMeta card={note} at={at} fold={NO_FOLD} pager={ONE_PAGE} />
+        <BubbleCopy card={note} />
+        {menu.view}
+      </div>
+    );
   return (
     <div className={`bubble${mine ? ' bubble--mine' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />

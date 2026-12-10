@@ -893,6 +893,10 @@ export async function seed() {
   });
   // A minute after the one before, so the two are grouped as a chat app's run of messages (since 2026-12-09).
   note('demo-family-reply-2', ago(8), lines('Could you get milk as well?'), [], '', family.id, { author: demoAuthor });
+  note('demo-family-emoji', ago(4), lines('🙏🏽😊'), [], '', family.id, {
+    author: demoAuthor,
+    replyTo: { id: 'demo-sam-family-2', authorName: SAM.name, preview: 'Sounds great — grabbing bread on the way too.' },
+  });
   // Pure media entries (since 2026-12-06): a 3-photo collage batch in Family, pure voice & file in Personal,
   // and pure photo/video entries in Camera roll (which opens on Photos layout by default).
   const coastSunset = photo('coast-sunset', 'Sunset along the coast');
@@ -1089,6 +1093,15 @@ export async function seed() {
         createdAt: ago(6),
         author: samAuthor,
         content: lines('Sounds great — grabbing bread on the way too.'),
+      }),
+      // One to three emoji alone show large with no bubble, as in Telegram (since 2026-12-10).
+      samDraft('demo-sam-family-emoji', family.id, ago(5), {
+        type: 'note',
+        title: '',
+        tags: [],
+        createdAt: ago(5),
+        author: samAuthor,
+        content: lines('🎉'),
       }),
       samDraft('demo-sam-recipe', samPersonal, at(4, 18, 0), {
         type: 'note',

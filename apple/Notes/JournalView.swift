@@ -262,7 +262,6 @@ struct JournalView: View {
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
         let hideSender = oneOnOne
-        let authorNames = model.allAuthorNames()
         let pickableVisibleIds = visible.filter { !SpaceEvents.isEventLine($0.card.id) }.map(\.card.id)
         let pickableAllIds = all.filter { !SpaceEvents.isEventLine($0.card.id) }.map(\.card.id)
         let visibleGroups = groups(visible)
@@ -365,11 +364,11 @@ struct JournalView: View {
                                                 PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? pickableVisibleIds : nil) }) {
                                                     VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
                                                         if MediaEntry.isPureMedia(item.card) {
-                                                            MediaBubbleView(card: item.card, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }, authorNames: authorNames)
+                                                            MediaBubbleView(card: item.card, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                         } else if let big = BigEmoji.of(item.card), TranslatedText.shown(item.card) == nil {
-                                                            BigEmojiBubbleView(card: item.card, match: big, mine: mine, grouped: grouped, hideSender: hideSender, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }, authorNames: authorNames)
+                                                            BigEmojiBubbleView(card: item.card, match: big, mine: mine, grouped: grouped, hideSender: hideSender, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                         } else {
-                                                            BubbleView(card: item.card, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }, authorNames: authorNames)
+                                                            BubbleView(card: item.card, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                         }
                                                         if item.card.isStack, model.openStacks.contains(item.card.id) {
                                                             StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
@@ -401,7 +400,7 @@ struct JournalView: View {
                                                     items: batchItems, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom,
                                                     highlightedId: highlightedEntry, picked: picked,
                                                     onPick: { cid in clickPick(cid, range: nil) },
-                                                    picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }, authorNames: authorNames
+                                                    picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
                                                 )
                                             }
                                                 .padding(.top, grouped ? -5 : 0)

@@ -387,21 +387,15 @@ final class AppModel {
         }
     }
 
-    @ObservationIgnored private var allAuthorNamesMemo: (version: Int, names: [String: String])?
+    @ObservationIgnored private var authorNamesMemo: (version: Int, byVault: [String: [String: String]]) = (-1, [:])
 
-    /// Cached `author.id -> author.name` across all visible spaces, invalidated when `indexVersion` changes.
-    func allAuthorNames() -> [String: String] {
-        if let memo = allAuthorNamesMemo, memo.version == indexVersion { return memo.names }
-        let names = ChatDisplay.authorNamesById(index.live)
-        allAuthorNamesMemo = (indexVersion, names)
+    /// `author.id -> author.name` for everyone who has written in `vaultId`, cached until `indexVersion` changes.
+    func authorNames(in vaultId: String) -> [String: String] {
+        if authorNamesMemo.version != indexVersion { authorNamesMemo = (indexVersion, [:]) }
+        if let names = authorNamesMemo.byVault[vaultId] { return names }
+        let names = ChatDisplay.authorNamesById(index.live.filter { $0.vaultId == vaultId || sharedInto[$0.id]?.contains(vaultId) == true })
+        authorNamesMemo.byVault[vaultId] = names
         return names
-    }
-
-    /// Maps `author.id -> author.name` for everyone who has written in `vaultId` (or across visible spaces).
-    func authorNames(in vaultId: String?) -> [String: String] {
-        guard let vid = vaultId else { return allAuthorNames() }
-        let subset = index.live.filter { $0.vaultId == vid || sharedInto[$0.id]?.contains(vid) == true }
-        return ChatDisplay.authorNamesById(subset)
     }
 
     private static func formatChatTime(_ ms: Int64, now: Date, nowMs: Int64) -> String {
@@ -610,7 +604,7 @@ final class AppModel {
         openVaults = []
         openStacks = []
         spaceEventsByVault = [:]
-        allAuthorNamesMemo = nil
+        authorNamesMemo = (-1, [:])
         photoCardIndexMemo = nil
         rawPhotoPlaces = []
         Attachments.shared.forgetTempFiles()
@@ -735,7 +729,7 @@ final class AppModel {
         openVaults = []
         openStacks = []
         spaceEventsByVault = [:]
-        allAuthorNamesMemo = nil
+        authorNamesMemo = (-1, [:])
         photoCardIndexMemo = nil
         rawPhotoPlaces = []
         photoPlaces = [:]

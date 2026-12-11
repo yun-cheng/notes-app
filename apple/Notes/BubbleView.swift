@@ -27,7 +27,6 @@ struct BubbleView: View {
     /// Every entry picked with it, for the menu of several, as the web's; and how to stop picking.
     var selection: [String] = []
     var stopPicking: () -> Void = {}
-    var authorNames: [String: String] = [:]
     @State private var page = 0
     @State private var unfolded = false
     @State private var revealed = false
@@ -140,7 +139,7 @@ struct BubbleView: View {
                     .padding(.top, 4)
                 }
                 BubbleTags(card: card)
-                BubbleMeta(card: card, page: page, pages: pages.count, fold: fold, authorNames: authorNames)
+                BubbleMeta(card: card, page: page, pages: pages.count, fold: fold)
             }
             .font(Theme.bodyFont)
             .padding(.leading, pages.count > 1 ? (card.type == .todo ? 22 : 24) : 12)
@@ -345,7 +344,6 @@ struct MediaBubbleView: View {
     var picking = false
     var selection: [String] = []
     var stopPicking: () -> Void = {}
-    var authorNames: [String: String] = [:]
     @State private var unfolded = false
     @State private var hovering = false
 
@@ -433,7 +431,7 @@ struct MediaBubbleView: View {
                         Text(caption).font(Theme.bodyFont).foregroundStyle(Theme.text)
                     }
                     BubbleTags(card: card)
-                    BubbleMeta(card: card, page: 0, pages: 1, fold: fold, authorNames: authorNames)
+                    BubbleMeta(card: card, page: 0, pages: 1, fold: fold)
                 }
                 .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
             }
@@ -500,7 +498,7 @@ struct MediaBubbleView: View {
                     model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
                 }
                 .modifier(PickOnCommandClick(onPick: onPick))
-            CompactPillMeta(card: card, authorNames: authorNames)
+            CompactPillMeta(card: card)
         }
         .streamPlace(card.id, part: "bubble")
         #if os(macOS)
@@ -548,7 +546,7 @@ struct MediaBubbleView: View {
                     model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
                 }
                 .modifier(PickOnCommandClick(onPick: onPick))
-            CompactPillMeta(card: card, authorNames: authorNames)
+            CompactPillMeta(card: card)
         }
         .streamPlace(card.id, part: "bubble")
         #if os(macOS)
@@ -590,7 +588,6 @@ struct BigEmojiBubbleView: View {
     var picking = false
     var selection: [String] = []
     var stopPicking: () -> Void = {}
-    var authorNames: [String: String] = [:]
 
     private var fontSize: CGFloat {
         switch match.count {
@@ -616,7 +613,7 @@ struct BigEmojiBubbleView: View {
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 2))
                     }
                 }
-            CompactPillMeta(card: card, authorNames: authorNames)
+            CompactPillMeta(card: card)
         }
         .streamPlace(card.id, part: "bubble")
         #if os(macOS)
@@ -643,11 +640,10 @@ struct BigEmojiBubbleView: View {
 private struct CompactPillMeta: View {
     @Environment(AppModel.self) private var model
     let card: Card
-    var authorNames: [String: String] = [:]
 
     var body: some View {
         HStack(spacing: 6) {
-            Reactions(card: card, authorNames: authorNames)
+            Reactions(card: card)
             HStack(spacing: 4) {
                 if model.unsynced.contains(card.id) { SyncMark() }
                 if card.editedAt != nil { Text("edited").italic() }
@@ -678,7 +674,6 @@ struct MediaBatchBubbleView: View {
     var picking = false
     var selection: [String] = []
     var stopPicking: () -> Void = {}
-    var authorNames: [String: String] = [:]
     @State private var unfolded = false
     @State private var hovering = false
 
@@ -756,7 +751,7 @@ struct MediaBatchBubbleView: View {
                         }
                     }
                     BubbleTags(card: lead)
-                    BubbleMeta(card: lead, page: 0, pages: 1, fold: fold, authorNames: authorNames)
+                    BubbleMeta(card: lead, page: 0, pages: 1, fold: fold)
                 }
                 .padding(.horizontal, 12).padding(.top, firstCaption.isEmpty ? 4 : 6).padding(.bottom, 6)
             }
@@ -1461,7 +1456,6 @@ struct BubbleMeta: View {
     let page: Int
     let pages: Int
     let fold: BubbleFold
-    var authorNames: [String: String] = [:]
 
     var body: some View {
         FlowLayout(spacing: 6, fills: true) {
@@ -1477,7 +1471,7 @@ struct BubbleMeta: View {
                 .help(expanded ? "Close the stack" : "Open the stack")
             }
             if card.viewOnly { Image(systemName: "eye").foregroundStyle(Theme.accent).help("View only").accessibilityLabel("View only") }
-            Reactions(card: card, authorNames: authorNames)
+            Reactions(card: card)
             // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet (one
             // that has some shows their count instead).
             if !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
@@ -1638,14 +1632,13 @@ struct Reactions: View {
     @Environment(AppModel.self) private var model
     let card: Card
     var large = false
-    var authorNames: [String: String] = [:]
     @State private var picking = false
     @State private var inspectingEmoji: String? = nil
 
     var body: some View {
         // The payload's object keeps no order, so they go by emoji, the same on every redraw.
         let reactions = card.reactions.filter { !$0.value.isEmpty }.keys.sorted()
-        let names = reactions.isEmpty ? [:] : (authorNames.isEmpty ? model.allAuthorNames() : authorNames)
+        let names = reactions.isEmpty ? [:] : model.authorNames(in: card.vaultId)
         ForEach(reactions, id: \.self) { emoji in
             let by = card.reactions[emoji] ?? []
             let mine = by.contains(model.accountId)

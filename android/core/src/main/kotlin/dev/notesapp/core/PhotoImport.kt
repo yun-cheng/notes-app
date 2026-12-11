@@ -250,34 +250,30 @@ object PhotoImport {
                     }
                 }
             }
+            fun resolveMeta(path: String): TakeoutMeta? {
+                val parsed = matchTakeoutSidecar(path, metaByLowerPath, metaByDirTitle)
+                if (parsed != null) withSidecar++
+                val album = albumFromPath(path)
+                return when {
+                    parsed != null -> parsed.copy(album = album ?: parsed.album)
+                    album != null -> TakeoutMeta(album = album)
+                    else -> null
+                }
+            }
             val consumedVideos = HashSet<String>()
             for ((entry, payload) in photoList) {
                 val stem = stemOf(entry.name).lowercase()
                 val companion = videosByStem[stem]?.firstOrNull { it.first.path !in consumedVideos }
                 if (companion != null) consumedVideos.add(companion.first.path)
 
-                val parsed = matchTakeoutSidecar(entry.path, metaByLowerPath, metaByDirTitle)
-                val album = albumFromPath(entry.path)
-                val meta = when {
-                    parsed != null -> parsed.copy(album = album ?: parsed.album)
-                    album != null -> TakeoutMeta(album = album)
-                    else -> null
-                }
-                if (parsed != null) withSidecar++
+                val meta = resolveMeta(entry.path)
                 photos++
                 if (companion != null) livePhotos++
                 out.add(ImportPlanItem(entry.path, "photo", entry, payload, companion?.first, companion?.second, meta))
             }
             for ((entry, payload) in videoList) {
                 if (entry.path in consumedVideos) continue
-                val parsed = matchTakeoutSidecar(entry.path, metaByLowerPath, metaByDirTitle)
-                val album = albumFromPath(entry.path)
-                val meta = when {
-                    parsed != null -> parsed.copy(album = album ?: parsed.album)
-                    album != null -> TakeoutMeta(album = album)
-                    else -> null
-                }
-                if (parsed != null) withSidecar++
+                val meta = resolveMeta(entry.path)
                 videos++
                 out.add(ImportPlanItem(entry.path, "video", entry, payload, null, null, meta))
             }

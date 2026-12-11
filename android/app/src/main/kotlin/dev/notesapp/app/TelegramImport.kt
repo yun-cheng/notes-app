@@ -248,20 +248,8 @@ object TelegramStorage {
         }.getOrNull()
     }
 
-    private suspend fun probeAudioDuration(context: Context, bytes: ByteArray, ext: String): Double? = withContext(Dispatchers.IO) {
-        val f = File(context.cacheDir, "tg-audio-${System.nanoTime()}.$ext")
-        val r = MediaMetadataRetriever()
-        try {
-            f.writeBytes(bytes)
-            r.setDataSource(f.path)
-            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()?.div(1000.0)?.takeIf { it.isFinite() && it > 0.0 }
-        } catch (_: Exception) {
-            null
-        } finally {
-            runCatching { r.release() }
-            f.delete()
-        }
-    }
+    private suspend fun probeAudioDuration(context: Context, bytes: ByteArray, ext: String): Double? =
+        Attachments.probeDuration(bytes, ext)
 
     private suspend fun saveAnimatedSticker(s: Saving, media: TelegramMedia): Pair<JsonObject, String>? {
         val animPath = media.animation ?: return null

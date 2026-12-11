@@ -44,7 +44,6 @@ data class PersonSummary(
     val name: String,
     val hidden: Boolean,
     val avatar: String,
-    val faceCount: Int,
     val photoIds: List<String>,
 )
 
@@ -87,21 +86,6 @@ object PhotoPeople {
             sum += d * d
         }
         return sqrt(sum).toFloat()
-    }
-
-    private fun centroidOf(vectors: List<FloatArray>): FloatArray? {
-        if (vectors.isEmpty()) return null
-        val dim = vectors[0].size
-        val out = FloatArray(dim)
-        var count = 0
-        for (v in vectors) {
-            if (v.size != dim) continue
-            for (i in 0 until dim) out[i] += v[i]
-            count++
-        }
-        if (count == 0) return null
-        for (i in 0 until dim) out[i] /= count.toFloat()
-        return out
     }
 
     /**
@@ -249,7 +233,7 @@ object PhotoPeople {
             if (faces.isEmpty()) continue
             val cover = faces.firstOrNull { it.id == p.coverFaceId } ?: faces[0]
             val photoIds = faces.map { it.photoId }.distinct()
-            out.add(PersonSummary(p.id, p.name, p.hidden, cover.avatar, faces.size, photoIds))
+            out.add(PersonSummary(p.id, p.name, p.hidden, cover.avatar, photoIds))
         }
         out.sortWith(
             compareByDescending<PersonSummary> { it.name.isNotBlank() }

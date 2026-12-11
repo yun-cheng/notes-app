@@ -262,17 +262,6 @@ fun AttachedFiles(card: Card) {
     }
 }
 
-/**
- * An entry's photos, videos, voice messages, files and web links, kept for legacy standalone callers.
- */
-@Composable
-fun EntryAttachments(card: Card) {
-    Column(Modifier.widthIn(max = 420.dp).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        AttachedPhotos(card, 420.dp, edgeToEdge = false)
-        AttachedFiles(card)
-    }
-}
-
 /** An entry's links as cards, as under its bubble, for the open entry, whose photos and files are in its text. */
 @Composable
 fun EntryLinks(card: Card) {

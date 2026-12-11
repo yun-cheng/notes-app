@@ -88,7 +88,6 @@ object UrlConnectionTransport : Transport {
 @Serializable data class LinkPreview(val url: String, val title: String? = null, val description: String? = null, val image: String? = null, val site: String? = null)
 
 @Serializable data class VaultComment(val id: String, val card_id: String, val body: String)
-@Serializable data class DriveStatus(val configured: Boolean, val connected: Boolean, val email: String? = null)
 @Serializable data class DriveStorage(val used: Long, val limit: Long? = null, val drive: Long? = null)
 @Serializable data class DriveStorageStatus(
     val configured: Boolean,
@@ -132,43 +131,35 @@ data class VaultChanges(
         "pinned_at" to (if (clearPinnedAt) JsonNull else pinned_at?.let(::j)),
     )
 
-    fun merging(other: VaultChanges): VaultChanges = VaultChanges(
-        id = other.id ?: id,
-        name = other.name ?: name,
-        pin = when {
-            other.clearPin -> null
-            other.pin != null -> other.pin
-            else -> pin
-        },
-        clearPin = if (other.pin != null) false else (other.clearPin || clearPin),
-        hidden = other.hidden ?: hidden,
-        ai_access = other.ai_access ?: ai_access,
-        encryption = when {
-            other.clearEncryption -> null
-            other.encryption != null -> other.encryption
-            else -> encryption
-        },
-        clearEncryption = if (other.encryption != null) false else (other.clearEncryption || clearEncryption),
-        members_need_pin = other.members_need_pin ?: members_need_pin,
-        notify = when {
-            other.clearNotify -> null
-            other.notify != null -> other.notify
-            else -> notify
-        },
-        clearNotify = if (other.notify != null) false else (other.clearNotify || clearNotify),
-        chat = when {
-            other.clearChat -> null
-            other.chat != null -> other.chat
-            else -> chat
-        },
-        clearChat = if (other.chat != null) false else (other.clearChat || clearChat),
-        pinned_at = when {
-            other.clearPinnedAt -> null
-            other.pinned_at != null -> other.pinned_at
-            else -> pinned_at
-        },
-        clearPinnedAt = if (other.pinned_at != null) false else (other.clearPinnedAt || clearPinnedAt),
-    )
+    private fun <T> mergeClearable(cur: T?, curClear: Boolean, next: T?, nextClear: Boolean): Pair<T?, Boolean> {
+        val value = when {
+            nextClear -> null
+            next != null -> next
+            else -> cur
+        }
+        val cleared = if (next != null) false else (nextClear || curClear)
+        return value to cleared
+    }
+
+    fun merging(other: VaultChanges): VaultChanges {
+        val (nextPin, nextClearPin) = mergeClearable(pin, clearPin, other.pin, other.clearPin)
+        val (nextEnc, nextClearEnc) = mergeClearable(encryption, clearEncryption, other.encryption, other.clearEncryption)
+        val (nextNotify, nextClearNotify) = mergeClearable(notify, clearNotify, other.notify, other.clearNotify)
+        val (nextChat, nextClearChat) = mergeClearable(chat, clearChat, other.chat, other.clearChat)
+        val (nextPinned, nextClearPinned) = mergeClearable(pinned_at, clearPinnedAt, other.pinned_at, other.clearPinnedAt)
+        return VaultChanges(
+            id = other.id ?: id,
+            name = other.name ?: name,
+            pin = nextPin, clearPin = nextClearPin,
+            hidden = other.hidden ?: hidden,
+            ai_access = other.ai_access ?: ai_access,
+            encryption = nextEnc, clearEncryption = nextClearEnc,
+            members_need_pin = other.members_need_pin ?: members_need_pin,
+            notify = nextNotify, clearNotify = nextClearNotify,
+            chat = nextChat, clearChat = nextClearChat,
+            pinned_at = nextPinned, clearPinnedAt = nextClearPinned,
+        )
+    }
 }
 
 /** The notes server over HTTPS, signed in with a bearer token, as the Swift app's `ServerAPI` and the web's `http.ts`. */

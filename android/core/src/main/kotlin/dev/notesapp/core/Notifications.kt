@@ -58,7 +58,6 @@ data class VaultNotify(
     /** Preferred IANA time zone for evaluating `quiet`. */
     val timeZone: String? = null,
 ) {
-    val effectiveMode: String get() = mode ?: "all"
     fun effectiveMode(defaultMode: String = "all"): String = mode ?: defaultMode
 
     val isDefault: Boolean

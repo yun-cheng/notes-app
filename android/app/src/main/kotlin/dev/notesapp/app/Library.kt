@@ -327,12 +327,8 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             for (uri in uris) {
                 runCatching {
                     val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    } ?: "File"
-                    val size = resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
-                        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
-                    }
+                    val (queriedName, size) = resolver.queryOpenableMeta(uri)
+                    val name = queriedName ?: "File"
                     val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
                     if (size != null && size > limit) {
                         throw Attachments.AddError("$name is ${Attachments.size(size)}. ${if (mime.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(limit.toLong())}.")

@@ -259,7 +259,6 @@ object Doc {
 
     private fun shortened(line: String) = if (line.length > 80) line.take(79).trimEnd() + "…" else line
     // Each pattern is made once: making one is slow, and these run for every entry.
-    private val spaces = Regex("\\s+")
     private val marker = Regex("""^(• |\d+\. )""")
     private val picture = Regex("""(?i).*\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|svg)""")
     private val bulletLineRx = Regex("[-•*] (.*)")

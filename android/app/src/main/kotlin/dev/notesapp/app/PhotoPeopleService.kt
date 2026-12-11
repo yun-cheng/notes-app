@@ -126,15 +126,7 @@ object PhotoPeopleStore {
 
     private fun writeFile(accountId: String, next: PeopleData) {
         val f = storeFile(accountId) ?: return
-        runCatching {
-            val tmp = File(f.parentFile, "${f.name}.tmp")
-            val encoded = json.encodeToString(PeopleData.serializer(), next)
-            tmp.writeText(encoded)
-            if (!tmp.renameTo(f)) {
-                f.writeText(encoded)
-                tmp.delete()
-            }
-        }
+        runCatching { f.writeTextAtomic(json.encodeToString(PeopleData.serializer(), next)) }
     }
 
     private fun persist(next: PeopleData) {

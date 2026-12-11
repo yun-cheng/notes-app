@@ -93,20 +93,14 @@ object VaultOps {
             else -> vault.pinned_at
         }
         val name = if (vault.isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
-        if (!vault.isOwner) {
-            val enc: JsonElement? = when {
-                changes.clearEncryption -> null
-                changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
-                !hasPin -> null
-                else -> vault.encryption
-            }
-            return vault.copy(name = name, lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = enc, notify = notify, chat = chat, pinned_at = pinnedAt)
-        }
         val encryption: JsonElement? = when {
             changes.clearEncryption -> null
             changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
             !hasPin -> null
             else -> vault.encryption
+        }
+        if (!vault.isOwner) {
+            return vault.copy(name = name, lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = encryption, notify = notify, chat = chat, pinned_at = pinnedAt)
         }
         val hasEnc = encryption != null
         val membersNeedPin = when {

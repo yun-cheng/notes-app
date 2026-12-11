@@ -458,18 +458,6 @@ private fun savePage(model: AppModel, id: String, page: Int, doc: kotlinx.serial
     }
 }
 
-/** A todo's due date, time, start and repeat, and Waiting. */
-@Composable
-fun TodoDates(card: Card) {
-    val model = LocalModel.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        DueLabel(card)
-        if (card.due == null && !(card.waiting && !card.isDone)) Text("No due date", color = Theme.muted, fontSize = 14.sp)
-        Spacer(Modifier.weight(1f))
-        if (model.canEdit(card)) TextButton(onClick = { model.panel = EntryPanel.Due(card.id) }) { Text("Change…") }
-    }
-}
-
 /** What links here, as the web's: "Linked from (2)", each entry named with a line of its text, opening it. */
 @Composable
 fun Backlinks(card: Card) {
@@ -643,9 +631,6 @@ fun markdownHtml(md: String): String {
     }
 }
 
-/** Whether Copy gives plain words rather than Markdown: a setting on each device, as on the web. */
-fun copyPlain(model: AppModel) = Settings.copyStyle == "plain"
-
 /** One entry's own preview style; what it leaves out follows the device's setting. */
 private fun setPreview(model: AppModel, card: Card, key: String, value: String) = model.update(card.id) { c ->
     var preview = c.payload["preview"].obj ?: JsonObject(emptyMap())
@@ -797,10 +782,7 @@ fun DuePicker(id: String) {
             SwitchRow("At a time", card.dueTime != null) { on -> set { it.withDueTime(if (on) "09:00" else null) } }
             card.dueTime?.let { time ->
                 Row(Modifier.fillMaxWidth().clickable {
-                    val parts = time.split(":")
-                    val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
-                    val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                    TimePickerDialog(context, { _, h, m -> set { c -> c.withDueTime("%02d:%02d".format(java.util.Locale.US, h, m)) } }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                    showTimeKeyPicker(context, time) { hhmm -> set { c -> c.withDueTime(hhmm) } }
                 }.padding(horizontal = 20.dp, vertical = 13.dp)) {
                     Text("Time", Modifier.weight(1f), color = Theme.text)
                     Text(TimeKey.format(time), color = Theme.accent, fontWeight = FontWeight.SemiBold)

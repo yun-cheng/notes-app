@@ -336,7 +336,7 @@ object MarkdownImport {
     private fun baseName(path: String) = path.substringAfterLast('/').replace(mdExtRx, "")
 
     /** Files as entries, one per file, titled by front matter, a first heading or the file's name. */
-    fun entries(files: List<Pair<String, String>>, today: String, now: Long = System.currentTimeMillis()): List<Entry> {
+    fun entries(files: List<Pair<String, String>>, now: Long = System.currentTimeMillis()): List<Entry> {
         data class P(val path: String, val fields: Map<String, List<String>>, val named: String?, val title: String, val text: String, val id: String)
         val parsed = files.map { (name, text) ->
             val (fields, body) = splitFrontMatter(text)

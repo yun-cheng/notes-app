@@ -1415,6 +1415,15 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
         }
     }
 
+    suspend fun completeSignIn(c: TelegramMtProtoClient): Boolean {
+        val who = c.getSelf(model.scope) ?: return false
+        me = who
+        TelegramLiveService.onSignedIn(model, c, who)
+        stage = TgConnectStage.Chats
+        loadChats(who)
+        return true
+    }
+
     fun startQr() {
         cancelJobs()
         stage = TgConnectStage.Qr
@@ -1440,24 +1449,12 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                             val tok = res.bytes("token") ?: break
                             val migrated = c.importLoginToken(model.scope, dc, tok)
                             if (migrated.name == "auth.loginTokenSuccess") {
-                                val who = c.getSelf(model.scope)
-                                if (who != null) {
-                                    me = who
-                                    TelegramLiveService.onSignedIn(model, c, who)
-                                    stage = TgConnectStage.Chats
-                                    loadChats(who)
-                                }
+                                completeSignIn(c)
                                 break
                             }
                         }
                         "auth.loginTokenSuccess" -> {
-                            val who = c.getSelf(model.scope)
-                            if (who != null) {
-                                me = who
-                                TelegramLiveService.onSignedIn(model, c, who)
-                                stage = TgConnectStage.Chats
-                                loadChats(who)
-                            }
+                            completeSignIn(c)
                             break
                         }
                         else -> break
@@ -1495,15 +1492,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                 startQr()
                 return@LaunchedEffect
             }
-            val who = c.getSelf(model.scope)
-            if (who != null) {
-                me = who
-                TelegramLiveService.onSignedIn(model, c, who)
-                stage = TgConnectStage.Chats
-                loadChats(who)
-            } else {
-                startQr()
-            }
+            if (!completeSignIn(c)) startQr()
         } catch (e: TelegramRpcException) {
             if (e.rpcMessage in setOf("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN")) {
                 startQr()
@@ -1632,13 +1621,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                             code = ""
                                             stage = TgConnectStage.Code
                                         } else {
-                                            val who = c.getSelf(model.scope)
-                                            if (who != null) {
-                                                me = who
-                                                TelegramLiveService.onSignedIn(model, c, who)
-                                                stage = TgConnectStage.Chats
-                                                loadChats(who)
-                                            }
+                                            completeSignIn(c)
                                         }
                                     } catch (e: Exception) {
                                         problem = TelegramLiveService.describeRpcError(e)
@@ -1672,13 +1655,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                     val c = TelegramLiveService.ensureClient(model)
                                     try {
                                         c.signIn(model.scope, phone.trim(), codeHash, code.trim())
-                                        val who = c.getSelf(model.scope)
-                                        if (who != null) {
-                                            me = who
-                                            TelegramLiveService.onSignedIn(model, c, who)
-                                            stage = TgConnectStage.Chats
-                                            loadChats(who)
-                                        }
+                                        completeSignIn(c)
                                     } catch (e: TelegramRpcException) {
                                         if (e.rpcMessage == "SESSION_PASSWORD_NEEDED") {
                                             hint = runCatching { c.getPassword(model.scope).str("hint") }.getOrNull().orEmpty()
@@ -1724,13 +1701,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                     try {
                                         val c = TelegramLiveService.ensureClient(model)
                                         c.checkPassword(model.scope, entered)
-                                        val who = c.getSelf(model.scope)
-                                        if (who != null) {
-                                            me = who
-                                            TelegramLiveService.onSignedIn(model, c, who)
-                                            stage = TgConnectStage.Chats
-                                            loadChats(who)
-                                        }
+                                        completeSignIn(c)
                                     } catch (e: Exception) {
                                         problem = TelegramLiveService.describeRpcError(e)
                                     } finally {

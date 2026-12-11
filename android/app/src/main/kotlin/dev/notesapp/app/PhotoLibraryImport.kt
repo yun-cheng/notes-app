@@ -86,7 +86,6 @@ private const val MAX_JSON_BYTES = 1024 * 1024
 
 private sealed class ImportPayload {
     data class ContentUri(val uri: Uri) : ImportPayload()
-    data class ZipEntry(val zipUri: Uri, val entryName: String) : ImportPayload()
     data class TempFile(val file: File) : ImportPayload()
 }
 
@@ -494,17 +493,9 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
 }
 
 private fun queryMeta(context: Context, uri: Uri): Pair<String, Long> {
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-    var size = 0L
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-        if (c.moveToFirst()) {
-            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
-            if (nIdx >= 0) c.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
-            if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
-        }
-    }
-    return name to size
+    val (name, size) = context.contentResolver.queryOpenableMeta(uri)
+    val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    return (name?.takeIf { it.isNotBlank() } ?: fallback) to (size ?: 0L)
 }
 
 private fun unpackZip(
@@ -535,15 +526,7 @@ private fun unpackZip(
                 val base = PhotoImport.baseName(norm)
                 val ext = PhotoImport.extOf(base)
                 if (ext == "json") {
-                    val buf = ByteArrayOutputStream()
-                    val chunk = ByteArray(8192)
-                    var n: Int
-                    var total = 0
-                    while (zis.read(chunk).also { n = it } > 0) {
-                        total += n
-                        if (total <= MAX_JSON_BYTES) buf.write(chunk, 0, n)
-                    }
-                    if (total <= MAX_JSON_BYTES) jsonFiles[norm] = buf.toString("UTF-8")
+                    zis.readBounded(MAX_JSON_BYTES)?.let { jsonFiles[norm] = it.toString(Charsets.UTF_8) }
                 } else {
                     val mime = PhotoImport.mimeForName(base)
                     if (PhotoImport.isPictureName(base, mime) || PhotoImport.isVideoName(base, mime)) {
@@ -592,16 +575,7 @@ private fun collectFromUris(context: Context, uris: List<Uri>, extractDir: File)
             PhotoImport.extOf(name) == "json" -> {
                 if (size <= MAX_JSON_BYTES) {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val buf = ByteArrayOutputStream()
-                        val chunk = ByteArray(8192)
-                        var n: Int
-                        var total = 0
-                        while (stream.read(chunk).also { n = it } > 0) {
-                            total += n
-                            if (total > MAX_JSON_BYTES) break
-                            buf.write(chunk, 0, n)
-                        }
-                        if (total <= MAX_JSON_BYTES) jsonFiles[PhotoImport.normPath(name)] = buf.toString("UTF-8")
+                        stream.readBounded(MAX_JSON_BYTES)?.let { jsonFiles[PhotoImport.normPath(name)] = it.toString(Charsets.UTF_8) }
                     }
                 }
             }
@@ -651,16 +625,7 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
                     PhotoImport.extOf(name) == "json" -> {
                         if (size <= MAX_JSON_BYTES) {
                             context.contentResolver.openInputStream(docUri)?.use { stream ->
-                                val buf = ByteArrayOutputStream()
-                                val chunk = ByteArray(8192)
-                                var n: Int
-                                var total = 0
-                                while (stream.read(chunk).also { n = it } > 0) {
-                                    total += n
-                                    if (total > MAX_JSON_BYTES) break
-                                    buf.write(chunk, 0, n)
-                                }
-                                if (total <= MAX_JSON_BYTES) jsonFiles[relPath] = buf.toString("UTF-8")
+                                stream.readBounded(MAX_JSON_BYTES)?.let { jsonFiles[relPath] = it.toString(Charsets.UTF_8) }
                             }
                         }
                     }
@@ -681,5 +646,4 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
 private fun readPayload(context: Context, payload: ImportPayload): ByteArray? = when (payload) {
     is ImportPayload.ContentUri -> context.contentResolver.openInputStream(payload.uri)?.use { it.readBytes() }
     is ImportPayload.TempFile -> if (payload.file.exists()) payload.file.readBytes() else null
-    is ImportPayload.ZipEntry -> null
 }

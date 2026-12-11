@@ -171,21 +171,17 @@ object PhotoInfo {
     private val TAKEN_PARTS = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?([+-]\d{2}:\d{2}|Z)?$""")
     private val ZONE_RX = Regex("""^([+-])(\d{2}):(\d{2})$""")
 
-    fun exposureLabel(seconds: Double): String {
-        if (seconds >= 1.0) {
-            val r = (seconds * 10).roundToInt() / 10.0
-            return if (r % 1.0 == 0.0) "${r.toInt()} s" else "$r s"
-        }
-        return "1/${(1.0 / seconds).roundToInt()} s"
+    private fun round1(v: Double): String {
+        val r = (v * 10).roundToInt() / 10.0
+        return if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"
     }
+
+    fun exposureLabel(seconds: Double): String =
+        if (seconds >= 1.0) "${round1(seconds)} s" else "1/${(1.0 / seconds).roundToInt()} s"
 
     fun megapixels(width: Int, height: Int): String {
         val mp = (width.toLong() * height.toLong()) / 1_000_000.0
-        if (mp < 100) {
-            val r = (mp * 10).roundToInt() / 10.0
-            return if (r % 1.0 == 0.0) "${r.toInt()} MP" else "$r MP"
-        }
-        return "${mp.roundToInt()} MP"
+        return if (mp < 100) "${round1(mp)} MP" else "${mp.roundToInt()} MP"
     }
 
     fun cameraName(camera: PhotoCamera): String? {
@@ -199,15 +195,11 @@ object PhotoInfo {
 
     fun exposureLine(camera: PhotoCamera): String {
         val parts = mutableListOf<String>()
-        camera.f?.let { f ->
-            val r = (f * 10).roundToInt() / 10.0
-            parts.add("ƒ/${if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"}")
-        }
+        camera.f?.let { parts.add("ƒ/${round1(it)}") }
         camera.exposure?.let { parts.add(exposureLabel(it)) }
         camera.iso?.let { parts.add("ISO $it") }
         camera.focal?.let { focal ->
-            val r = (focal * 10).roundToInt() / 10.0
-            val s = if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"
+            val s = round1(focal)
             if (camera.focal35 != null && camera.focal35 != focal.roundToInt()) parts.add("$s mm (${camera.focal35} mm)")
             else parts.add("$s mm")
         }

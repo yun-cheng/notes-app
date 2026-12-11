@@ -697,13 +697,10 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Opens an account's database and starts syncing it. */
-    private suspend fun open(account: Account, token: String, initialVaults: List<Vault>? = null) {
-        val oldSync = sync
-        sync = null
+    /** Stops live services, clears per-account caches, and resets in-memory session state. */
+    private fun resetSessionState() {
         live?.stop()
         live = null
-        oldSync?.stop()
-        repo.onChange = null
         TelegramLiveService.stop()
         VoicePlayback.reset()
         Transcriber.clear()
@@ -723,6 +720,7 @@ class AppModel(private val context: Context, val site: String) {
         replyingTo = null
         lastSaved = null
         trail = emptyList()
+        vaultSeen = emptyMap()
         knownCardIds.clear()
         knownCardsSeeded = false
         lastChatNotifiedAt.clear()
@@ -742,12 +740,20 @@ class AppModel(private val context: Context, val site: String) {
         searchJob?.cancel()
         searchedIndex = null
         readySearch = null
+        page = Page.Journal()
+    }
+
+    private suspend fun open(account: Account, token: String, initialVaults: List<Vault>? = null) {
+        val oldSync = sync
+        sync = null
+        resetSessionState()
+        oldSync?.stop()
+        repo.onChange = null
         repo.keyring.forgetAll()
         repo = openRepo(account.id)
         if (initialVaults != null) repo.applyAccess(initialVaults, emptyList())
         repo.onChange = { scope.launch { changed(); TelegramLiveService.notifyCardsChanged() } }
         tokens.current = account.id
-        page = Page.Journal()
         begin(account, token)
     }
 
@@ -845,51 +851,10 @@ class AppModel(private val context: Context, val site: String) {
         val engine = sync
         // Its photos and files on this device: what its cards hold, read before they go.
         val held = cards.flatMap { c -> (listOf(c.content) + c.morePages).flatMap { p -> Doc.photoIds(p) + Doc.files(p).flatMap { f -> listOfNotNull(f.id, f.poster) } } }.toSet()
-        live?.stop()
-        live = null
-        TelegramLiveService.stop()
-        VoicePlayback.reset()
-        Transcriber.clear()
-        Attachments.clearOpenCache()
-        Attachments.evictBitmaps()
-        clearStickerCache()
-        PhotoShapes.clear()
-        AttachmentKeeper.trash.value = emptyList()
-        spaceEventsCache.clear()
-        account = null
-        loaded = false
-        preview = null
-        openEntry = null
-        panel = null
-        replyingTo = null
-        lastSaved = null
-        trail = emptyList()
-        vaultSeen = emptyMap()
-        knownCardIds.clear()
-        knownCardsSeeded = false
-        lastChatNotifiedAt.clear()
         sync = null
-        cards = emptyList()
-        indexed = null
-        index = CardIndex()
-        searchJob?.cancel()
-        searchedIndex = null
-        readySearch = null
+        account = null
         vaults = emptyList()
-        openVaults = emptySet()
-        openStacks = emptySet()
-        rawPhotoPlaces = emptyList()
-        photoPlaces = emptyMap()
-        placePatches = emptyMap()
-        photoVision = emptyMap()
-        photoVisionVectors = emptyMap()
-        looks.forget()
-        placeRecords = emptyMap()
-        forgetPhotoText()
-        visionQueryCache.clear()
-        visionStopRequested = true
-        visionProgress = VisionScanProgress()
-        page = Page.Journal()
+        resetSessionState()
         Reminders.cancelAll(context)
         scope.launch {
             // A sync still running, or one about to start, would open the database again after it's deleted.
@@ -1249,8 +1214,6 @@ class AppModel(private val context: Context, val site: String) {
         val v = vault(card.vaultId) ?: return false
         return v.role != "viewer"
     }
-
-    fun title(id: String, fallback: String) = index.linkTitle(id, fallback)
 
     /** The names of the vaults an entry is in: its own, then those it's shared into. */
     fun vaultNames(card: Card) = (listOf(card.vaultId) + (sharedInto[card.id] ?: emptyList())).mapNotNull { vault(it)?.name }

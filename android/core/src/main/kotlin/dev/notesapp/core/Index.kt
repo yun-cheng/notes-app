@@ -204,31 +204,18 @@ class CardIndex private constructor(
             if (old?.type == CardType.tag || cur?.type == CardType.tag) tagsChanged = true
             if (old?.isStack == true || cur?.isStack == true) stacksChanged = true
 
-            if (wasLive && nowLive && old!!.updatedAt == cur!!.updatedAt) {
-                val idx = nextLive.indexOfFirst { it.id == id }
-                if (idx >= 0) nextLive[idx] = cur
-            } else {
-                if (wasLive) { val idx = nextLive.indexOfFirst { it.id == id }; if (idx >= 0) nextLive.removeAt(idx) }
-                if (nowLive) insertUpdatedDesc(nextLive, cur!!)
+            fun syncList(list: ArrayList<Card>, was: Boolean, now: Boolean) {
+                if (was && now && old!!.updatedAt == cur!!.updatedAt) {
+                    val idx = list.indexOfFirst { it.id == id }
+                    if (idx >= 0) list[idx] = cur
+                } else {
+                    if (was) { val idx = list.indexOfFirst { it.id == id }; if (idx >= 0) list.removeAt(idx) }
+                    if (now) insertUpdatedDesc(list, cur!!)
+                }
             }
-
-            val wasTodo = old != null && isActiveTodo(old)
-            val nowTodo = cur != null && isActiveTodo(cur)
-            if (wasTodo && nowTodo && old!!.updatedAt == cur!!.updatedAt) {
-                val idx = nextTodos.indexOfFirst { it.id == id }
-                if (idx >= 0) nextTodos[idx] = cur
-            } else {
-                if (wasTodo) { val idx = nextTodos.indexOfFirst { it.id == id }; if (idx >= 0) nextTodos.removeAt(idx) }
-                if (nowTodo) insertUpdatedDesc(nextTodos, cur!!)
-            }
-
-            if (wasTrash && nowTrash && old!!.updatedAt == cur!!.updatedAt) {
-                val idx = nextTrash.indexOfFirst { it.id == id }
-                if (idx >= 0) nextTrash[idx] = cur
-            } else {
-                if (wasTrash) { val idx = nextTrash.indexOfFirst { it.id == id }; if (idx >= 0) nextTrash.removeAt(idx) }
-                if (nowTrash) insertUpdatedDesc(nextTrash, cur!!)
-            }
+            syncList(nextLive, wasLive, nowLive)
+            syncList(nextTodos, old != null && isActiveTodo(old), cur != null && isActiveTodo(cur))
+            syncList(nextTrash, wasTrash, nowTrash)
 
             if (wasLive) {
                 val targets = LinkedHashSet<String>().apply { addAll(old!!.tags); addAll(linkedIds(old)) }

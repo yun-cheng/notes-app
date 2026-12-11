@@ -181,14 +181,11 @@ val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Un
  * space or a view, fills the screen with an arrow back to the list; Tags and spaces is in a sheet on the pages that
  * have it.
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneFrame() {
     val model = LocalModel.current
-    var filtersOpen by remember { mutableStateOf(false) }
-    // As the web's on a phone: no sidebar, but Tags and spaces in the title bar, opening its pages, groups, tags and
-    // spaces in a sheet.
-    val openDrawer: (() -> Unit)? = { filtersOpen = true }
+    // Non-null marker telling pages they're in narrow/phone layout.
+    val openDrawer: (() -> Unit) = {}
     val page = model.page
     val filter = (page as? Page.Journal)?.filter
     // The list of spaces shows for the bare journal: no stream mixes every space.
@@ -196,9 +193,6 @@ fun PhoneFrame() {
     // Back (the arrow or the system's) goes to the page this one was opened from, or the list of spaces.
     val home = { model.back() }
     BackHandler(!onList, home)
-    if (filtersOpen) androidx.compose.material3.ModalBottomSheet({ filtersOpen = false }, containerColor = Theme.bg, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Sidebar(onPick = { filtersOpen = false }, phone = true)
-    }
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         if (onList) SpacesHome()
         else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { PageView(page, openDrawer) }
@@ -742,14 +736,6 @@ private fun ChatVaultRow(
 }
 
 @Composable
-private fun TagRow(tag: Card, selected: Boolean, onClick: () -> Unit) {
-    val model = LocalModel.current
-    // Every entry it's on, archived and templates too, as the web counts.
-    val count = model.index.backlinks[tag.id]?.count { it.kind == dev.notesapp.core.Backlink.Kind.tag } ?: 0
-    SideRow(tag.displayTitle, Icons.Outlined.Label, selected, count, tint = tag.color?.let { Theme.tint(it) }, onClick = onClick)
-}
-
-@Composable
 fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = null, badge: Int? = null, quiet: Boolean = false, tint: Color? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (selected) Theme.accentSoft else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
@@ -835,20 +821,6 @@ object WebImages {
         return false
     }
 
-    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val n = stream.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > maxBytes) return null
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
-
     suspend fun load(url: String): ImageBitmap? {
         if (!isAllowedUrl(url)) return null
         cache.get(url)?.let { return it }
@@ -878,13 +850,8 @@ object WebImages {
                     c.instanceFollowRedirects = true
                     if (c.responseCode !in 200..299) return@withContext null
                     if (c.contentLengthLong > MAX_BYTES) return@withContext null
-                    val bytes = c.inputStream.use { readBounded(it, MAX_BYTES) } ?: return@withContext null
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-                    var sample = 1
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= EDGE) sample *= 2
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                    val bytes = c.inputStream.use { it.readBounded(MAX_BYTES) } ?: return@withContext null
+                    Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
                 } catch (_: Exception) {
                     null
                 } finally {

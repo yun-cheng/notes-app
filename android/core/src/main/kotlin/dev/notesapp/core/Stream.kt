@@ -461,40 +461,7 @@ class CardSearch private constructor(
                 type == Character.ENCLOSING_MARK.toInt()
         }
 
-        /** Splits on punctuation without regex overhead, treating each CJK character as its own term. */
-        fun tokenize(text: String): List<String> {
-            val tokens = ArrayList<String>()
-            val run = StringBuilder()
-            var i = 0
-            val len = text.length
-            while (i < len) {
-                val cp = text.codePointAt(i)
-                val step = Character.charCount(cp)
-                if (isWordCodePoint(cp)) {
-                    if (isCJK(cp)) {
-                        if (run.isNotEmpty()) { tokens.add(run.toString()); run.setLength(0) }
-                        tokens.add(text.substring(i, i + step))
-                    } else {
-                        run.appendCodePoint(cp)
-                    }
-                } else if (run.isNotEmpty()) {
-                    tokens.add(run.toString())
-                    run.setLength(0)
-                }
-                i += step
-            }
-            if (run.isNotEmpty()) tokens.add(run.toString())
-            return tokens
-        }
-
-        private fun termsOf(text: String): Set<String> {
-            if (text.isEmpty()) return emptySet()
-            val out = HashSet<String>()
-            addTerms(text, out)
-            return out
-        }
-
-        private fun addTerms(text: String, out: HashSet<String>) {
+        private fun addTokens(text: String, lowercase: Boolean, out: MutableCollection<String>) {
             val run = StringBuilder()
             var i = 0
             val len = text.length
@@ -506,7 +473,7 @@ class CardSearch private constructor(
                         if (run.isNotEmpty()) { out.add(run.toString()); run.setLength(0) }
                         out.add(text.substring(i, i + step))
                     } else {
-                        run.appendCodePoint(Character.toLowerCase(cp))
+                        run.appendCodePoint(if (lowercase) Character.toLowerCase(cp) else cp)
                     }
                 } else if (run.isNotEmpty()) {
                     out.add(run.toString())
@@ -516,6 +483,16 @@ class CardSearch private constructor(
             }
             if (run.isNotEmpty()) out.add(run.toString())
         }
+
+        /** Splits on punctuation without regex overhead, treating each CJK character as its own term. */
+        fun tokenize(text: String): List<String> = ArrayList<String>().also { addTokens(text, lowercase = false, it) }
+
+        private fun termsOf(text: String): Set<String> {
+            if (text.isEmpty()) return emptySet()
+            return HashSet<String>().also { addTokens(text, lowercase = true, it) }
+        }
+
+        private fun addTerms(text: String, out: HashSet<String>) = addTokens(text, lowercase = true, out)
 
         private fun distance(a: String, b: String, limit: Int): Int {
             if (kotlin.math.abs(a.length - b.length) > limit) return limit + 1

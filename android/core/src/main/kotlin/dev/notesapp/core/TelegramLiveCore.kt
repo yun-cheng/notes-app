@@ -374,7 +374,6 @@ object TelegramTl {
     }
 
     fun ctorByName(name: String): CtorDef = byName[name] ?: error("Unknown TL constructor: $name")
-    fun ctorById(id: Int): CtorDef? = byId[id]
 
     class Writer {
         private val out = ByteArrayOutputStream(256)
@@ -498,7 +497,6 @@ object TelegramTl {
     class Reader(private val data: ByteArray, offset: Int = 0, private val depth: Int = 0) {
         private val buf = ByteBuffer.wrap(data, offset, data.size - offset).order(ByteOrder.LITTLE_ENDIAN)
 
-        val remaining: Int get() = buf.remaining()
         val position: Int get() = buf.position()
 
         fun readInt(): Int = buf.int

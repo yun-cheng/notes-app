@@ -362,10 +362,13 @@ class Repository(
     suspend fun hasUnsent(): Boolean = pendingVaultOps().isNotEmpty() ||
         locked { store.listDirty().any { it.seq != 0L || VaultCrypto.isEncrypted(it.payload) || !decode(it).isBlank } }
 
+    private val pendingOpsSer = ListSerializer(PendingVaultOp.serializer())
+    private fun readPendingOps(): List<PendingVaultOp> = meta(VaultOps.PENDING_KEY, pendingOpsSer) ?: emptyList()
+    private fun writePendingOps(ops: List<PendingVaultOp>) = setMeta(VaultOps.PENDING_KEY, pendingOpsSer, ops)
+    private fun enqueueVaultOp(op: PendingVaultOp) = writePendingOps(VaultOps.enqueue(readPendingOps(), op))
+
     /** Pending offline vault creates/updates queued for `SyncEngine` to replay before pushing cards. */
-    suspend fun pendingVaultOps(): List<PendingVaultOp> = locked {
-        meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
-    }
+    suspend fun pendingVaultOps(): List<PendingVaultOp> = locked { readPendingOps() }
 
     /** Creates a vault locally right away and queues it for sync. */
     suspend fun createVaultLocal(ownerId: String, asked: VaultChanges): Vault = locked {
@@ -375,8 +378,7 @@ class Repository(
         val vault = VaultOps.newLocalVault(id, ownerId, changes, now(), defaultAi)
         store.putVaults(listOf(vault))
         keyring.setVaults(store.listVaults())
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
-        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("create", id, changes)))
+        enqueueVaultOp(PendingVaultOp("create", id, changes))
         onChange?.invoke()
         vault
     }
@@ -388,8 +390,7 @@ class Repository(
         val updated = VaultOps.apply(changes, current, defaultAi)
         store.putVaults(listOf(updated))
         keyring.setVaults(store.listVaults())
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
-        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("update", id, changes)))
+        enqueueVaultOp(PendingVaultOp("update", id, changes))
         onChange?.invoke()
         updated
     }
@@ -401,8 +402,7 @@ class Repository(
         }
         if (changed.isNotEmpty()) store.putVaults(changed)
         store.setMeta(VaultOps.DEFAULT_AI_KEY, access)
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
-        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("ai_default", ai_access = access)))
+        enqueueVaultOp(PendingVaultOp("ai_default", ai_access = access))
         onChange?.invoke()
         store.listVaults()
     }
@@ -413,15 +413,13 @@ class Repository(
 
     suspend fun setChatFoldersLocal(folders: List<ChatFolder>): List<ChatFolder> = locked {
         setMeta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer()), folders)
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
-        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), VaultOps.enqueue(ops, PendingVaultOp("folders", folders = folders)))
+        enqueueVaultOp(PendingVaultOp("folders", folders = folders))
         onChange?.invoke()
         folders
     }
 
     suspend fun putChatFolders(folders: List<ChatFolder>) = locked {
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
-        if (ops.any { it.op == "folders" }) return@locked
+        if (readPendingOps().any { it.op == "folders" }) return@locked
         if ((meta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer())) ?: emptyList()) != folders) {
             setMeta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer()), folders)
             onChange?.invoke()
@@ -430,7 +428,7 @@ class Repository(
 
     /** Removes a flushed vault op, preserving any newer edits merged while it was in flight. */
     suspend fun finishVaultOp(sent: PendingVaultOp) = locked {
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        val ops = readPendingOps()
         val next = mutableListOf<PendingVaultOp>()
         for (item in ops) {
             if (sent.op == "ai_default" && item.op == "ai_default") {
@@ -463,14 +461,14 @@ class Repository(
                 next.add(item)
             }
         }
-        setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), next)
+        writePendingOps(next)
     }
 
     /** Drops any queued offline create/update ops for a space that was just deleted on the server. */
     suspend fun dropPendingVaultOps(id: String) = locked {
-        val ops = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: return@locked
+        val ops = readPendingOps()
         val kept = ops.filterNot { (it.op == "create" || it.op == "update") && it.id == id }
-        if (kept.size != ops.size) setMeta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer()), kept)
+        if (kept.size != ops.size) writePendingOps(kept)
     }
 
     /** The cards changed here that the server doesn't have yet, which their bubbles mark with a clock. */
@@ -493,7 +491,7 @@ class Repository(
         if ((meta("vaultShares", ListSerializer(VaultShare.serializer())) ?: emptyList()) != vaultShares) setMeta("vaultShares", ListSerializer(VaultShare.serializer()), vaultShares)
         val known = store.listVaults()
         val knownShared = meta("shared", ListSerializer(SharedCard.serializer())) ?: emptyList()
-        val pendingOps = meta(VaultOps.PENDING_KEY, ListSerializer(PendingVaultOp.serializer())) ?: emptyList()
+        val pendingOps = readPendingOps()
         val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
         val effectiveVaults = VaultOps.overlay(vaults, known, pendingOps, defaultAi)
         val vaultIds = effectiveVaults.filterNot { it.isWithheld }.map { it.id }.toSet()
@@ -532,11 +530,7 @@ class Repository(
         val toDelete = if (rescuedIds.isEmpty()) gone else gone.filter { it !in rescuedIds }
         if (toDelete.isNotEmpty()) { store.deleteCards(toDelete); mirrorRemove(toDelete) }
         if (rescueTarget != null) {
-            for (card in rescued) {
-                var f = jobj("type" to j("note"), "title" to j("${card.displayTitle} (rescued copy)"), "content" to card.content, "tags" to jstrings(card.tags), "createdAt" to j(card.createdAt))
-                if (card.type == CardType.todo) f = f.with("type", j("todo")).with("status", card.payload["status"] ?: j("open")).with("due", card.payload["due"] ?: JsonNull).with("completedAt", card.payload["completedAt"] ?: JsonNull)
-                write(newCard(null, rescueTarget, card.createdAt, f))
-            }
+            for (card in rescued) saveCopy(card, rescueTarget, "rescued copy")
         }
         val deletedSet = toDelete.toSet()
         store.deleteChanges(store.listChanges().filter { it.cardId in deletedSet || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
@@ -604,9 +598,13 @@ class Repository(
         val vaults = vaultList.associateBy { it.id }
         val targetVault = vaults[loser.vaultId]?.takeIf { !it.isWithheld && it.role != "viewer" && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
             ?: if (keyring.isEncrypted(loser.vaultId)) return@locked else writableFallbackVaultId(vaultList) ?: return@locked
-        var f = jobj("type" to j("note"), "title" to j("${loser.displayTitle} (conflict copy)"), "content" to loser.content, "tags" to jstrings(loser.tags), "createdAt" to j(loser.createdAt))
-        if (loser.type == CardType.todo) f = f.with("type", j("todo")).with("status", loser.payload["status"] ?: j("open")).with("due", loser.payload["due"] ?: JsonNull).with("completedAt", loser.payload["completedAt"] ?: JsonNull)
-        write(newCard(null, targetVault, loser.createdAt, f))
+        saveCopy(loser, targetVault, "conflict copy")
+    }
+
+    private suspend fun saveCopy(card: Card, targetVault: String, suffix: String) {
+        var f = jobj("type" to j("note"), "title" to j("${card.displayTitle} ($suffix)"), "content" to card.content, "tags" to jstrings(card.tags), "createdAt" to j(card.createdAt))
+        if (card.type == CardType.todo) f = f.with("type", j("todo")).with("status", card.payload["status"] ?: j("open")).with("due", card.payload["due"] ?: JsonNull).with("completedAt", card.payload["completedAt"] ?: JsonNull)
+        write(newCard(null, targetVault, card.createdAt, f))
     }
 
     suspend fun metaString(key: String) = locked { store.getMeta(key) }
@@ -642,8 +640,6 @@ class Repository(
         onChange?.invoke()
         Triple(added, updated, skipped)
     }
-
-    @Suppress("unused") private val keepSerializers = MapSerializer(String.serializer(), String.serializer())
 }
 
 /** How many cards to read before `allCards` reads them on every core at once, and on how many. */

@@ -237,10 +237,7 @@ object SettingsChanges {
     data class Description(val what: String, val from: String? = null, val to: String? = null)
 
     private val aiLabels = mapOf("default" to "Default", "off" to "Off", "read" to "Read", "write" to "Read and write")
-    private val layoutLabels = mapOf(
-        "list" to "List", "photos" to "Photos", "files" to "Files", "map" to "Map",
-        "board" to "Board", "calendar" to "Calendar", "timeline" to "Timeline", "links" to "Links",
-    )
+    private val layoutLabels = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.toMap()
 
     private fun truthy(v: JsonElement?): Boolean {
         if (v == null || v.isNull) return false

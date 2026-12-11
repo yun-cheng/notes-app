@@ -178,14 +178,12 @@ object StickerFile {
         plain ?: return null
         val text = plain.toString(Charsets.UTF_8)
         val obj = parseJson(text) as? JsonObject ?: return null
-        val w = obj["w"].double?.takeIf { it.isFinite() && it > 0.0 } ?: return null
-        val h = obj["h"].double?.takeIf { it.isFinite() && it > 0.0 } ?: return null
-        val fr = obj["fr"].double?.takeIf { it.isFinite() } ?: return null
+        obj["w"].double?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        obj["h"].double?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        obj["fr"].double?.takeIf { it.isFinite() } ?: return null
         val ip = obj["ip"].double?.takeIf { it.isFinite() } ?: return null
-        val op = obj["op"].double?.takeIf { it.isFinite() && it > ip } ?: return null
+        obj["op"].double?.takeIf { it.isFinite() && it > ip } ?: return null
         if (obj["layers"] !is JsonArray) return null
-        // Touch validated fields so compiler knows they were verified.
-        if (w <= 0 || h <= 0 || fr.isNaN() || op <= ip) return null
         return text
     }
 }

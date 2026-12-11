@@ -98,20 +98,13 @@ object Attachments {
         get() = synchronized(queueLock) {
             queue ?: runCatching { json.decodeFromString(ListSerializer(Pending.serializer()), queueFile.readText()) }.getOrDefault(emptyList()).also { queue = it }
         }
-        set(v) = synchronized(queueLock) {
-            queue = v
-            val tmp = File(folder, "pending.json.tmp")
-            tmp.writeText(json.encodeToString(ListSerializer(Pending.serializer()), v))
-            if (!tmp.renameTo(queueFile)) queueFile.writeText(tmp.readText()).also { tmp.delete() }
-        }
+        set(v) { updatePending { v } }
 
     private fun updatePending(transform: (List<Pending>) -> List<Pending>): List<Pending> = synchronized(queueLock) {
         val cur = queue ?: runCatching { json.decodeFromString(ListSerializer(Pending.serializer()), queueFile.readText()) }.getOrDefault(emptyList())
         val next = transform(cur)
         queue = next
-        val tmp = File(folder, "pending.json.tmp")
-        tmp.writeText(json.encodeToString(ListSerializer(Pending.serializer()), next))
-        if (!tmp.renameTo(queueFile)) queueFile.writeText(tmp.readText()).also { tmp.delete() }
+        queueFile.writeTextAtomic(json.encodeToString(ListSerializer(Pending.serializer()), next))
         next
     }
 
@@ -409,8 +402,9 @@ object Attachments {
         return JsonObject(m)
     }
 
-    private suspend fun videoDuration(data: ByteArray): Double? = withContext(Dispatchers.IO) {
-        val f = File(cache, "motion-${newId()}")
+    suspend fun probeDuration(data: ByteArray, ext: String = ""): Double? = withContext(Dispatchers.IO) {
+        val suffix = if (ext.isNotEmpty()) ".$ext" else ""
+        val f = File(cache, "probe-${newId()}$suffix")
         val r = MediaMetadataRetriever()
         try {
             f.writeBytes(data)
@@ -423,6 +417,8 @@ object Attachments {
             f.delete()
         }
     }
+
+    private suspend fun videoDuration(data: ByteArray): Double? = probeDuration(data)
 
     /**
      * Keeps a photo for an entry in `vaultId` and queues its upload (plus its full-res original when different, up to 200 MB,
@@ -925,4 +921,40 @@ object AttachmentKeeper {
         }
     }
 }
+
+/** Writes `text` via a sibling `.tmp` file and renames it into place so interrupted writes never leave truncated JSON. */
+internal fun File.writeTextAtomic(text: String) {
+    val tmp = File(parentFile, "$name.tmp")
+    tmp.writeText(text)
+    if (!tmp.renameTo(this)) {
+        writeText(text)
+        tmp.delete()
+    }
+}
+
+/** Reads at most `maxBytes` from this stream, returning `null` if the stream exceeds the cap. */
+internal fun java.io.InputStream.readBounded(maxBytes: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    var total = 0
+    while (true) {
+        val n = read(buf)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
+
+/** Queries `DISPLAY_NAME` and `SIZE` for a content URI in a single cursor call. */
+internal fun android.content.ContentResolver.queryOpenableMeta(uri: Uri): Pair<String?, Long?> =
+    query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+        if (!c.moveToFirst()) return@use null to null
+        val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+        val sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+        val name = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx) else null
+        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else null
+        name to size
+    } ?: (null to null)
 

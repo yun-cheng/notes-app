@@ -42,9 +42,8 @@ object Reminders {
         if (card.type != CardType.todo || card.isDone || card.waiting || card.archived || card.template) return null
         val day = DateKey.parse(card.due) ?: return null
         val time = card.dueTime ?: at(c)
-        val parts = time.split(":").mapNotNull { it.toIntOrNull() }
-        if (parts.size != 2 || parts[0] !in 0..23 || parts[1] !in 0..59) return null
-        var ms = day.atTime(LocalTime.of(parts[0], parts[1])).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val (hour, minute) = parseHourMinute(time) ?: return null
+        var ms = day.atTime(LocalTime.of(hour, minute)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         if (card.dueTime != null) ms -= lead(c) * 60_000L
         return ms
     }

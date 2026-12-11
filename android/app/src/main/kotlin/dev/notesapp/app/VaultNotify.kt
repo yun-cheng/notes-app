@@ -137,22 +137,14 @@ fun VaultNotifyControls(vault: Vault) {
         }
         if (quiet != null) {
             FormRow("From", TimeKey.format(quiet.start), Modifier.clickable {
-                val p = quiet.start.split(":")
-                val hour = p.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 22
-                val minute = p.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                TimePickerDialog(context, { _, h, m ->
-                    val hhmm = "%02d:%02d".format(java.util.Locale.US, h, m)
+                showTimeKeyPicker(context, quiet.start, defaultHour = 22) { hhmm ->
                     save(current.copy(quiet = quiet.copy(start = hhmm), timeZone = ZoneId.systemDefault().id))
-                }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                }
             })
             FormRow("To", TimeKey.format(quiet.end), Modifier.clickable {
-                val p = quiet.end.split(":")
-                val hour = p.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 8
-                val minute = p.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                TimePickerDialog(context, { _, h, m ->
-                    val hhmm = "%02d:%02d".format(java.util.Locale.US, h, m)
+                showTimeKeyPicker(context, quiet.end, defaultHour = 8) { hhmm ->
                     save(current.copy(quiet = quiet.copy(end = hhmm), timeZone = ZoneId.systemDefault().id))
-                }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                }
             })
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

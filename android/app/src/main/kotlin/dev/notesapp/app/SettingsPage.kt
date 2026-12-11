@@ -101,29 +101,11 @@ fun SettingsPage(
         if (Feedback.openPage && !tab) { Feedback.openPage = false; route = SettingsRoute.Feedback }
     }
     var deleting by remember { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val data = pendingExport
-        pendingExport = null
-        if (uri != null && data != null) model.scope.launch {
-            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
-                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
-        }
-    }
-    var exporting by remember { mutableStateOf(false) }
+    val exportDoc = rememberDocumentExporter()
     fun exportMarkdown() {
-        if (exporting) return
-        exporting = true
         val index = model.index
-        model.scope.launch {
-            try {
-                pendingExport = withContext(Dispatchers.Default) { Backup.zip(Backup.markdownFiles(index)) }
-                save.launch("notes-markdown-${DateKey.today()}.zip")
-            } catch (_: Exception) {
-                model.say("Couldn't prepare the export.")
-            } finally {
-                exporting = false
-            }
+        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+            Backup.zip(Backup.markdownFiles(index))
         }
     }
 
@@ -324,10 +306,11 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index); close() }
                 }
                 FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickableRow {
-                    val parts = remindAt.split(":")
-                    val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
-                    val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                    TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(java.util.Locale.US, h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                    showTimeKeyPicker(context, remindAt) { hhmm ->
+                        remindAt = hhmm
+                        Reminders.set(context, at = remindAt)
+                        Reminders.reschedule(context, model.index)
+                    }
                 })
             }
             FormSection("Shared spaces", "The default for every shared space. A space can have its own instead, from its settings.") {
@@ -704,66 +687,29 @@ private fun SettingsDataPage(back: () -> Unit) {
         offline = false
         try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
     }
-    var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val data = pendingExport
-        pendingExport = null
-        if (uri != null && data != null) model.scope.launch {
-            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
-                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
-        }
-    }
-    var exporting by remember { mutableStateOf(false) }
-    fun readBounded(uri: Uri, maxBytes: Int): ByteArray? = context.contentResolver.openInputStream(uri)?.use { stream ->
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val n = stream.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > maxBytes) throw IllegalArgumentException("That file is too large to import (limit ${maxBytes / (1024 * 1024)} MB).")
-            out.write(buf, 0, n)
-        }
-        out.toByteArray()
+    val exportDoc = rememberDocumentExporter()
+    fun readUriBounded(uri: Uri, maxBytes: Int): ByteArray? = context.contentResolver.openInputStream(uri)?.use { stream ->
+        stream.readBounded(maxBytes) ?: throw IllegalArgumentException("That file is too large to import (limit ${maxBytes / (1024 * 1024)} MB).")
     }
     fun exportBackup() {
-        if (exporting) return
-        exporting = true
         val locked = model.lockedVaults
         val vaults = model.vaults.filter { it.id !in locked }
         val cards = model.cards.filter { it.vaultId !in locked && !it.sealed }
-        model.scope.launch {
-            try {
-                pendingExport = withContext(Dispatchers.Default) { Backup.make(vaults, cards).toByteArray() }
-                save.launch("notes-backup-${DateKey.today()}.json")
-            } catch (_: Exception) {
-                model.say("Couldn't prepare the backup.")
-            } finally {
-                exporting = false
-            }
+        exportDoc("notes-backup-${DateKey.today()}.json", "Couldn't prepare the backup.") {
+            Backup.make(vaults, cards).toByteArray()
         }
     }
     fun exportMarkdown() {
-        if (exporting) return
-        exporting = true
         val index = model.index
-        model.scope.launch {
-            try {
-                pendingExport = withContext(Dispatchers.Default) { Backup.zip(Backup.markdownFiles(index)) }
-                save.launch("notes-markdown-${DateKey.today()}.zip")
-            } catch (_: Exception) {
-                model.say("Couldn't prepare the export.")
-            } finally {
-                exporting = false
-            }
+        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+            Backup.zip(Backup.markdownFiles(index))
         }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         model.scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) { readBounded(uri, 100 * 1024 * 1024) }
+                val bytes = withContext(Dispatchers.IO) { readUriBounded(uri, 100 * 1024 * 1024) }
                     ?: throw IllegalArgumentException("Couldn't open that file.")
                 val text = bytes.decodeToString()
                 val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
@@ -779,15 +725,12 @@ private fun SettingsDataPage(back: () -> Unit) {
             try {
                 val files = withContext(Dispatchers.IO) {
                     uris.flatMap { uri ->
-                        val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                            val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                            if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-                        } ?: "Untitled.md"
-                        val bytes = readBounded(uri, 50 * 1024 * 1024) ?: return@flatMap emptyList()
+                        val name = context.contentResolver.queryOpenableMeta(uri).first ?: "Untitled.md"
+                        val bytes = readUriBounded(uri, 50 * 1024 * 1024) ?: return@flatMap emptyList()
                         if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
                     }
                 }
-                val r = model.save(MarkdownImport.entries(files, model.today), SaveOptions())
+                val r = model.save(MarkdownImport.entries(files), SaveOptions())
                 if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
             } catch (e: Exception) {
                 model.say(e.message ?: "Those files couldn't be imported.")
@@ -875,6 +818,37 @@ private fun SettingsDataPage(back: () -> Unit) {
     if (importingPhotos) PhotoLibraryImportDialog { importingPhotos = false }
     if (importingTelegram) TelegramImportDialog { importingTelegram = false }
     if (connectingTelegram) TelegramConnectDialog { connectingTelegram = false }
+}
+
+@Composable
+private fun rememberDocumentExporter(): (filename: String, error: String, build: () -> ByteArray) -> Unit {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<ByteArray?>(null) }
+    var exporting by remember { mutableStateOf(false) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
+        val data = pending
+        pending = null
+        if (uri != null && data != null) model.scope.launch {
+            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
+                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
+        }
+    }
+    return { filename, error, build ->
+        if (!exporting) {
+            exporting = true
+            model.scope.launch {
+                try {
+                    pending = withContext(Dispatchers.Default) { build() }
+                    save.launch(filename)
+                } catch (_: Exception) {
+                    model.say(error)
+                } finally {
+                    exporting = false
+                }
+            }
+        }
+    }
 }
 
 private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))

@@ -54,7 +54,7 @@ struct BubbleView: View {
         #endif
         let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped, groupedAfter: groupedAfter)
 
-        MaxWidth(fraction: widthFraction, limit: 560) {
+        MaxWidth(fraction: widthFraction) {
         BubbleColumn(spacing: 0) {
             if hasTopPhotos {
                 if hasHeader {
@@ -1842,10 +1842,10 @@ struct ReactionPicker: View {
 }
 
 /// Offers its child at most a share of the width, and is as wide as the child then is: a bubble fits its words, up to
-/// 85% of the column, as the web's `max-width: min(85%, 560px)`.
+/// 85% of the column, matching the web's `max-width: 85%`.
 struct MaxWidth: Layout {
     var fraction: CGFloat
-    var limit: CGFloat
+    var limit: CGFloat = .infinity
 
     private func offer(_ proposal: ProposedViewSize) -> ProposedViewSize {
         guard let w = proposal.width, w.isFinite else { return ProposedViewSize(width: limit.isFinite ? limit : nil, height: proposal.height) }
@@ -2029,35 +2029,89 @@ struct ComingMediaPreview: View {
     }
 
     var body: some View {
-        let ratio: Double? = {
-            if let w = coming.width, let h = coming.height, w > 0, h > 0 { return Double(w) / Double(h) }
-            return nil
-        }()
-        let shape = StreamPhotoLayout.aloneShape(ratio)
-        let w = min(CGFloat(shape.width), 280)
-        let h = shape.ratio.map { w / CGFloat($0) } ?? 180
-        ZStack {
-            if let img = previewImage {
-                Image(platform: img)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 10)
+        Group {
+            if coming.look == MediaLook.round.rawValue {
+                ZStack {
+                    mediaBackdrop
+                    loadingPill("Loading video message…")
+                }
+                .frame(width: 220, height: 220)
+                .clipShape(Circle())
+            } else if coming.look == MediaLook.sticker.rawValue {
+                ZStack {
+                    mediaBackdrop
+                    loadingPill("Loading sticker…")
+                }
+                .frame(width: 160, height: 160)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            } else if coming.kind == "photo" || coming.kind == "video" {
+                let ratio: Double? = {
+                    if let w = coming.width, let h = coming.height, w > 0, h > 0 { return Double(w) / Double(h) }
+                    return nil
+                }()
+                let shape = StreamPhotoLayout.aloneShape(ratio)
+                let aspect = CGFloat(max(0.3, shape.ratio ?? 1.2))
+                let label = coming.look == MediaLook.gif.rawValue
+                    ? "Loading GIF…"
+                    : (coming.kind == "video" ? "Loading video…" : "Loading photo…")
+                ZStack {
+                    mediaBackdrop
+                    loadingPill(label)
+                }
+                .aspectRatio(aspect, contentMode: .fit)
+                .frame(maxWidth: CGFloat(shape.width), maxHeight: CGFloat(StreamPhotoLayout.mostTall))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            } else if coming.kind == "voice" || coming.kind == "audio" {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(Theme.accent)
+                    ProgressView().controlSize(.small)
+                    Text(coming.kind == "voice" ? "Loading voice message…" : "Loading audio…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 10))
             } else {
-                Rectangle().fill(Theme.sunken)
+                HStack(spacing: 8) {
+                    Image(systemName: "doc")
+                        .foregroundStyle(Theme.muted)
+                    ProgressView().controlSize(.small)
+                    Text("Loading file…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 10))
             }
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text(coming.kind == "video" ? "Loading video…" : "Loading photo…")
-                    .font(.caption.weight(.medium))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule())
         }
-        .frame(width: w, height: h)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
         .onAppear {
             model.telegram.reportOnScreen(chatId: tg.chat, msgId: tg.id)
         }
+    }
+
+    @ViewBuilder
+    private var mediaBackdrop: some View {
+        if let img = previewImage {
+            Image(platform: img)
+                .resizable()
+                .scaledToFill()
+                .blur(radius: 10)
+        } else {
+            Rectangle().fill(Theme.sunken)
+        }
+    }
+
+    private func loadingPill(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(text)
+                .font(.caption.weight(.medium))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
     }
 }

@@ -338,7 +338,6 @@ class CardSearch private constructor(
     private fun matchingTerms(w: String): Map<String, Double> {
         val scores = HashMap<String, Double>()
         if (postings.containsKey(w)) scores[w] = 1.0
-        // Binary search sorted uniqueTerms for prefix matches.
         var idx = Arrays.binarySearch(uniqueTerms, w)
         if (idx < 0) idx = -idx - 1
         while (idx < uniqueTerms.size && uniqueTerms[idx].startsWith(w)) {

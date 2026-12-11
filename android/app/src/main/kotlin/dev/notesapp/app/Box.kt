@@ -127,7 +127,6 @@ fun JournalBox(filter: StreamFilter) {
     val model = LocalModel.current
     // The web's name for this view's draft, so the box's draft follows the account to its other devices.
     val draftKey = filter.copy(sort = StreamFilter.Sort.Written).journalPath
-    // The vault what's added goes into: the journal's, or the account's own.
     // The space what's added goes into: the journal's, or Quick notes.
     val targetVault = filter.vaultId ?: model.quickNotesVault?.id ?: ""
     // A draft bound for an encrypted vault stays on this device, in memory only.
@@ -139,7 +138,6 @@ fun JournalBox(filter: StreamFilter) {
     fun setText(next: String) {
         textState.edit { replace(0, length, next) }
     }
-    // Whether the cursor's line is a todo.
     val todos = TodoLines.isTodo(text, textState.selection.end.coerceIn(0, text.length))
     var previousText by remember(draftKey) { mutableStateOf(text) }
     var ignoringImageUrl by remember(draftKey) { mutableStateOf<String?>(null) }

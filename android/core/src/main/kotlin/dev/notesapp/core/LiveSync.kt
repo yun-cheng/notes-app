@@ -14,6 +14,9 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** What a stream's `sync` event says is new. */
+data class LiveNews(val seq: Long, val comments: Boolean, val changed: Boolean = false)
+
 /**
  * Live message delivery via Server-Sent Events (`/api/sync/events`).
  * Runs while the app is in the foreground, triggering an immediate sync whenever another member writes
@@ -21,9 +24,6 @@ import java.net.URL
  * `onSync` is given what's new (the newest seq the server has for the account, and whether a comment came) and says
  * whether the sync worked.
  */
-/** What a stream's `sync` event says is new. */
-data class LiveNews(val seq: Long, val comments: Boolean, val changed: Boolean = false)
-
 class LiveSync(
     private val site: String,
     private val token: String,

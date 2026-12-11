@@ -262,7 +262,7 @@ fun AttachedFiles(card: Card) {
     }
 }
 
-/** An entry's links as cards, as under its bubble, for the open entry, whose photos and files are in its text. */
+/** An entry's links as cards, as inside its bubble, for the open entry, whose photos and files are in its text. */
 @Composable
 fun EntryLinks(card: Card) {
     val model = LocalModel.current
@@ -867,7 +867,6 @@ private fun PhotoInfoSheet(
                     TextButton(onClick = dismiss) { Text("Done") }
                 }
 
-                // Caption
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Caption", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                     if (canEdit) {
@@ -889,7 +888,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Date taken
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Date taken", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
@@ -931,7 +929,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // File & Resolution
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (isVideo) "Video" else "Photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                     val orig = liveFacts?.original
@@ -968,7 +965,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Camera & EXIF
                 liveFacts?.camera?.let { camera ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Camera", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
@@ -1133,7 +1129,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Space & entry links
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Where", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                     model.vault(liveCard.vaultId)?.name?.let { Text(it, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text) }
@@ -1143,7 +1138,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Download original / file
                 Button(
                     onClick = {
                         model.scope.launch {
@@ -1517,7 +1511,6 @@ fun MediaSendSheet(
 
                 val current = items.getOrNull(idx)
                 if (current != null) {
-                    // Preview stage
                     Box(
                         Modifier.fillMaxWidth().height(260.dp).background(Color.Black.copy(alpha = 0.08f)),
                         contentAlignment = Alignment.Center,
@@ -1554,7 +1547,6 @@ fun MediaSendSheet(
                         }
                     }
 
-                    // Filmstrip + Add more
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1607,7 +1599,6 @@ fun MediaSendSheet(
 
                     HorizontalDivider(color = Theme.line)
 
-                    // Caption + Send
                     Row(
                         Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.Bottom,

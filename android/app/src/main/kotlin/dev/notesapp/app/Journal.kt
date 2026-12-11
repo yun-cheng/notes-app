@@ -138,8 +138,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         filter.`when` != null -> StreamLabels.`when`(filter.`when`!!, model.today)
         else -> "Journal"
     }
-    // On a phone a space is the whole screen, as a chat is: its title bar goes back to the list of spaces, and has
-    // room for its name rather than Tags and spaces and the account's picture.
+    // On a phone a space fills the screen with a back arrow to the list of spaces.
     val space = openDrawer != null && filter.vaultId != null
     val folderScope = model.folderScope
     // Worked out again only when the cards, the filter or the day change, not on every redraw (a pick, a keystroke).
@@ -306,7 +305,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
         }
         VoiceBar()
-        // Back closes the search, and then stops picking, before it leaves the page.
+        // Back stops picking, then closes search, before leaving the page (Compose BackHandlers run LIFO).
         BackHandler(searching) { searching = false; query = "" }
         BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         when {
@@ -343,9 +342,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
                 LaunchedEffect(typing) { if (typing && chat) list.scrollToFoot(rows) }
                 LaunchedEffect(model.lastSaved) { model.lastSaved?.let { id -> rowOf[id]?.let { list.animateScrollToItem(it) } } }
-                // More are drawn as their button comes into view, as the web's: scrolling goes on into them. Not while
-                // the list opens (drawn from its top for a moment), and, in a chat, keeping the entry at the top where
-                // it is, as they come in above it.
                 val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
                 LaunchedEffect(model.jumpToEntry) {
                     val targetId = model.jumpToEntry?.first ?: return@LaunchedEffect
@@ -385,6 +381,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     } else if (chat) list.scrollToFoot(rows)
                     KeptPlaces.follow(placeKey, list, chat) { it is String && latestRowOf.containsKey(it) }
                 }
+                // More are drawn as their button comes into view, as the web's: scrolling goes on into them. Not while
+                // the list opens (drawn from its top for a moment), and, in a chat, keeping the entry at the top where
+                // it is, as they come in above it.
                 val nearMore by remember(list) { androidx.compose.runtime.derivedStateOf { list.layoutInfo.visibleItemsInfo.any { it.key == MORE_KEY } } }
                 // Again after each is drawn and the place kept, while the button is still in view. Run apart from this
                 // effect, which drawing more starts again: cancelled midway, the place wasn't kept, the button stayed in
@@ -708,7 +707,6 @@ fun MenuCheck(label: String, checked: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** A day's badge over its entries, pinned under the title bar while they scroll past. Pressing it opens the date picker there. */
 /** What a day (or a group sort's tag) is called, on its badge and on the rail. */
 fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): String = when {
     sort is StreamFilter.Sort.Group -> model.card(day)?.displayTitle ?: "No tag"
@@ -716,6 +714,7 @@ fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): String = wh
     else -> DateKey.relativeDay(day, model.today)
 }
 
+/** A day's badge over its entries, pinned under the title bar while they scroll past. Pressing it opens the date picker there. */
 @Composable
 fun DayBadge(day: String, sort: StreamFilter.Sort, pick: (String) -> Unit) {
     val model = LocalModel.current

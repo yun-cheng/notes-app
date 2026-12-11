@@ -59,7 +59,7 @@ object Settings {
 
     fun lastSpaceAs(accountId: String, id: String) { if (lastSpace(accountId) != id) save("lastSpace:$accountId", id) }
 
-    /** Active bottom tab in the sidebar (`vaults`, `views`, or empty for default). */
+    /** Active bottom tab in the sidebar (`vaults`, `views`, `account`, or empty for default). */
     var sidebarTab by mutableStateOf("")
         private set
 
@@ -88,7 +88,7 @@ object Settings {
 
     private fun save(key: String, value: String) { prefs?.edit()?.putString(key, value)?.apply() }
 
-    /** `markdown` pastes back whole; `plain` is just the words. */
+    /** `rich` copies formatted HTML with Markdown fallback; `markdown` pastes back whole; `plain` is just the words. */
     var copyStyle by mutableStateOf("rich")
         private set
     /** `rich` keeps formatting, `markdown` reads as Markdown, `plain` drops formatting. */

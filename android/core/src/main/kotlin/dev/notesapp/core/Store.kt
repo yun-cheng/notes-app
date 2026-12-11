@@ -25,11 +25,11 @@ interface CardStore {
     /** A local write: stored, and marked to be pushed. */
     fun putCards(records: List<CardRecord>)
     fun listDirty(): List<CardRecord>
-    /** Changes from the server; a card with unpushed changes keeps them. */
     /** Stores what the server sent, but not over a change waiting to go up; says how many it stored. */
     fun applyRemote(records: List<CardRecord>): Int
     /** The server's version wins, unless the card changed since `ifUpdatedAt`. */
     fun forceRemote(record: CardRecord, ifUpdatedAt: Long?): Boolean
+    /** Records the server's seq unconditionally, but clears dirty only if no newer local edit landed while the push was in flight. */
     fun markSynced(id: String, updatedAt: Long, seq: Long)
     fun deleteCards(ids: List<String>)
     fun listVaults(): List<Vault>

@@ -285,6 +285,7 @@ object AttachmentSeal {
     @kotlinx.serialization.Serializable
     data class Facts(val mime: String, val size: Int, val name: String? = null, val width: Double? = null, val height: Double? = null, val duration: Double? = null)
 
+    /** PADMÉ length padding (matching `attachmentSeal.ts`) to hide exact attachment sizes; `open()` validates against this exact bucket. */
     fun padded(size: Int): Int {
         if (size < 2) return size
         val msbBit = 31 - Integer.numberOfLeadingZeros(size)
@@ -314,6 +315,7 @@ object AttachmentSeal {
 
     fun sealedVault(d: ByteArray) = readHeader(d)?.vaultId
     private fun factsAAD(id: String, vaultId: String) = "notes-app attachment v1|$id|$vaultId".toByteArray(Charsets.UTF_8)
+    // STREAM chunk nonce: last-chunk flag in byte 11 prevents ciphertext truncation attacks.
     private fun nonce(index: Int, last: Boolean) = ByteArray(12).also { n -> n[0] = (index ushr 24).toByte(); n[1] = (index ushr 16).toByte(); n[2] = (index ushr 8).toByte(); n[3] = index.toByte(); n[11] = if (last) 1 else 0 }
 
     fun open(d: ByteArray, id: String, vaultKey: ByteArray): Pair<ByteArray, Facts>? {

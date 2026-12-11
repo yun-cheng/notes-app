@@ -69,7 +69,7 @@ class MainActivity : FragmentActivity() {
         handle(intent)
     }
 
-    // Anything done in the app keeps its open vaults open for five more minutes, as the web's clicks and keys do.
+    // Any touch or key press resets the open vaults' idle lock timer, as the web's clicks and keys do.
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) model.touchVaults()
         return super.dispatchTouchEvent(ev)

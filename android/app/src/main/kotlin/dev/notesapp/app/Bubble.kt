@@ -181,8 +181,8 @@ private fun Modifier.onRightClick(key: Any, run: () -> Unit) = pointerInput(key)
 /**
  * One entry in the journal, as the web app's bubble: a note's title and text or a todo's checkbox and title, its tags
  * with a todo's dates on their right, and a bottom row of its reactions on the left and its badges, page, More or
- * Less, vault and time on the right. Its pages turn with the arrows along its sides. A tap opens it; a long press opens
- * its menu, or picks it while picking. Its photos, files and links show under it (`EntryAttachments`).
+ * Less, vault and time on the right. Its pages turn with the arrows along its sides. A tap opens it, a long press
+ * picks it, and a right-click opens its menu. Its photos, files and links show inside it (`AttachedPhotos`, `AttachedFiles`).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

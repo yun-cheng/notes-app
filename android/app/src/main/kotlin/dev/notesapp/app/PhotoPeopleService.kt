@@ -295,12 +295,6 @@ object PhotoPeopleStore {
         return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
 
-    /**
-     * Computes a compact L2-normalized 128-dim descriptor from an eye-aligned 96x96 face crop and facial landmarks:
-     * - 64 dims: 4x4 grid of 4-orientation gradient histograms (illumination-invariant structure)
-     * - 48 dims: 4x4 grid of exposure-normalized Y, Cb, Cr spatial averages
-     * - 16 dims: normalized facial landmark geometry ratios (eye spacing, nose/mouth proportions, head aspect)
-     */
     private const val DESCRIPTOR_DIM = 128
     private const val GRID_IMG_SIZE = 48
     private const val GRID_CELLS = 4
@@ -327,6 +321,12 @@ object PhotoPeopleStore {
         for (i in start until start + count) vec[i] *= scale
     }
 
+    /**
+     * Computes a compact L2-normalized 128-dim descriptor from an eye-aligned 96x96 face crop and facial landmarks:
+     * - 64 dims: 4x4 grid of 4-orientation gradient histograms (illumination-invariant structure)
+     * - 48 dims: 4x4 grid of exposure-normalized Y, Cb, Cr spatial averages
+     * - 16 dims: normalized facial landmark geometry ratios (eye spacing, nose/mouth proportions, head aspect)
+     */
     private fun extractDescriptor128(crop96: Bitmap, face: Face): FloatArray {
         val small = Bitmap.createScaledBitmap(crop96, GRID_IMG_SIZE, GRID_IMG_SIZE, true)
         val px = IntArray(GRID_IMG_SIZE * GRID_IMG_SIZE)

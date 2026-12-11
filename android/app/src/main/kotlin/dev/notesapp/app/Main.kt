@@ -176,10 +176,9 @@ private fun SessionBanner() {
 val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
- * The phone's frame, as the web app's there: no tabs. It opens on the list of spaces, its only way around (Spaces,
- * Views and Tags), with Search in its top bar and New note (into Quick notes) floating at its foot. Any other page, a
- * space or a view, fills the screen with an arrow back to the list; Tags and spaces is in a sheet on the pages that
- * have it.
+ * The phone's frame: opens on `SpacesHome` (Spaces, More, and Account tabs, with Search in its top bar and New note
+ * floating at its foot) for the bare journal. Any other page — a space or a view — fills the screen with a back arrow
+ * to `SpacesHome`.
  */
 @Composable
 fun PhoneFrame() {
@@ -498,8 +497,7 @@ fun Sidebar(
                 }
             }
         } else LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
-            // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
-            // and the account are on the list of spaces, the account and settings as its Account tab).
+            // On a phone, New note is the floating button and the account/settings live in the Account tab.
             if (!phone) item {
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Notes", Modifier.weight(1f), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)

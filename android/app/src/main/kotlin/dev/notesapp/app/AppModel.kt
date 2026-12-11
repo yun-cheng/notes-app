@@ -165,10 +165,10 @@ data class UploadState(
     enum class Problem { needsDrive, notConfigured, offline, signedOut, failed }
 }
 
-/** Everything the app's screens read: the account, its vaults and cards, and sync. As the web app's `CardsContext`. */
 /** How many of the newest entries the journal shows at launch while every card is read (`AppModel.preview`). */
 private const val PREVIEW_SIZE = 300
 
+/** Everything the app's screens read: the account, its vaults and cards, and sync. As the web app's `CardsContext`. */
 class AppModel(private val context: Context, val site: String) {
     enum class Phase { loading, signedOut, signedIn }
 
@@ -229,9 +229,9 @@ class AppModel(private val context: Context, val site: String) {
     var chatFolders by mutableStateOf<List<dev.notesapp.core.ChatFolder>>(emptyList()); private set
     var notifyDefault by mutableStateOf("all"); private set
     var shared by mutableStateOf<List<SharedCard>>(emptyList()); private set
-    /** Decoded private photo/video locations (`photo_places`), keyed by photo/video ID. */
     /** Where the Map is to open, from Show on map, until it has. */
     var mapFocus by mutableStateOf<MapFocus?>(null)
+    /** Decoded private photo/video locations (`photo_places`), keyed by photo/video ID. */
     var photoPlaces by mutableStateOf<Map<String, dev.notesapp.core.KnownPhotoPlace>>(emptyMap()); private set
     /** What was taken out of each of this account's photos' and videos' files before they were sealed, by attachment ID. */
     var placePatches: Map<String, dev.notesapp.core.PlacePatch> = emptyMap(); private set
@@ -698,7 +698,6 @@ class AppModel(private val context: Context, val site: String) {
         Repository(s)
     }
 
-    /** Opens an account's database and starts syncing it. */
     /** Stops live services, clears per-account caches, and resets in-memory session state. */
     private fun resetSessionState() {
         live?.stop()
@@ -745,6 +744,7 @@ class AppModel(private val context: Context, val site: String) {
         page = Page.Journal()
     }
 
+    /** Opens an account's database and starts syncing it. */
     private suspend fun open(account: Account, token: String, initialVaults: List<Vault>? = null) {
         val oldSync = sync
         sync = null
@@ -927,14 +927,14 @@ class AppModel(private val context: Context, val site: String) {
         refreshing.first { !it }
     }
 
+    /** One refresh at a time: one asked for while another runs waits for it (reading every card twice took seconds). */
+    private val refreshLock = kotlinx.coroutines.sync.Mutex()
+
     /**
      * Reads the cards and vaults again. Each state is set to an equal value when nothing changed, which redraws
      * nothing, and the index is built off the main thread only when a card or what's locked changed. An older refresh
      * never overwrites a newer one.
      */
-    /** One refresh at a time: one asked for while another runs waits for it (reading every card twice took seconds). */
-    private val refreshLock = kotlinx.coroutines.sync.Mutex()
-
     suspend fun refresh() = refreshLock.withLock { refreshNow() }
 
     private suspend fun refreshNow() {
@@ -1096,10 +1096,10 @@ class AppModel(private val context: Context, val site: String) {
         scope.launch { refresh() }
     }
 
-    /** Vaults with a PIN that this device hasn't opened. Their cards never reach a screen. */
     /** The vaults the app shows: a hidden one stays out until its PIN is entered. */
     val shownVaults: List<Vault> get() = vaults.filter { !it.hidden || it.id in openVaults }
 
+    /** Vaults with a PIN that this device hasn't opened. Their cards never reach a screen. */
     val lockedVaults: Set<String> get() = vaults.filter { it.isPrivate && it.id !in openVaults }.map { it.id }.toSet()
 
     // While every card is read, an entry the journal shows from the preview still opens.
@@ -1147,7 +1147,7 @@ class AppModel(private val context: Context, val site: String) {
     /**
      * Makes the account's Quick notes when it hasn't one, as the web's `useQuickNotes`: the server makes it at sign-in,
      * and for an account from before it, here once a sync has said which spaces it has. Its ID comes from the account,
-     * so the server or another device making it too makes the same one; a space can't be deleted, so it's made once.
+     * so the server or another device making it too makes the same one; Quick notes can't be deleted, so it's made once.
      */
     private fun ensureQuickNotes() {
         val engine = sync ?: return

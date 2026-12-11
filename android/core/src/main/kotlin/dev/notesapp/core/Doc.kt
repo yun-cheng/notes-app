@@ -11,8 +11,7 @@ object Doc {
     /** A document of these blocks; with none, one empty paragraph, as ProseMirror keeps an empty document. */
     fun of(blocks: List<JsonElement>): JsonObject = jobj("type" to j("doc"), "content" to jarr(blocks.ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
 
-    /** A photo as an entry holds it. */
-    /** A photo's block, with its size in pixels when known, so its shape is known before it loads (`photoRatios`). */
+    /** A photo's block, with its size in pixels when known, so its shape is known before it loads (`PhotoShapes.ratios`). */
     fun photoNode(id: String, width: Double? = null, height: Double? = null): JsonObject =
         jobj("type" to j("photo"), "attrs" to if (width != null && height != null && width > 0 && height > 0) jobj("id" to j(id), "width" to j(Math.round(width)), "height" to j(Math.round(height))) else jobj("id" to j(id)))
 

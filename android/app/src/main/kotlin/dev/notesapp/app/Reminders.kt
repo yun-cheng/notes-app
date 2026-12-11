@@ -57,7 +57,6 @@ object Reminders {
         return PendingIntent.getBroadcast(c, id.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** Schedules the soonest reminders again from the todos as they are now, when they changed. */
     /** A notification now, to see that reminders reach this device, as the web's Send a test. */
     fun test(c: Context) {
         channel(c)
@@ -70,6 +69,7 @@ object Reminders {
         runCatching { c.getSystemService(NotificationManager::class.java).notify(1, n) }
     }
 
+    /** Schedules the soonest reminders again from the todos as they are now, when they changed. */
     fun reschedule(c: Context, index: CardIndex) {
         val now = System.currentTimeMillis()
         val soon = if (on(c)) index.todos.mapNotNull { card -> fireAt(c, card)?.let { card to it } }.filter { it.second > now }.sortedBy { it.second }.take(MOST) else emptyList()

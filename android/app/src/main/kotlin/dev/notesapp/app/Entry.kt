@@ -482,8 +482,7 @@ fun Backlinks(card: Card) {
 
 /**
  * An entry's menu, as the web app's: Edit, Tags…, Due date…, Make it a todo or a note, Color, Save as template,
- * Share…, View only, Vaults…, Take out of the stack, Archive and Move to Trash, each only where this account may. A
- * phone's menu is short: the rarer items go one level down, so Archive and Move to Trash stay in reach.
+ * Share…, View only, Vaults…, Take out of the stack, Archive and Move to Trash, each only where this account may.
  */
 @Composable
 fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: () -> Unit, onPick: () -> Unit, inSheet: Boolean = false) {

@@ -316,13 +316,13 @@ fun GroupBlock(group: TagGroup) {
     }
 }
 
+private data class HistoryRow(val group: String, val changes: List<Change>, val at: Long, val by: String? = null)
+
 /**
  * What was changed, newest first, as the web app's History page: on this device, with Undo and Redo for each, and on
  * other devices, by AI apps and by people sharing, each marked with who or what made it and with an Undo of its own.
  * A filter narrows it as it narrows the journal.
  */
-private data class HistoryRow(val group: String, val changes: List<Change>, val at: Long, val by: String? = null)
-
 @Composable
 fun HistoryPage(
     openDrawer: (() -> Unit)?,

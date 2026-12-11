@@ -187,7 +187,7 @@ object TelegramToText {
         return out.sortedWith(compareBy<TelegramEntity> { it.offset }.thenByDescending { it.length })
     }
 
-    /** Stable FNV-1a 64-bit hash (16 hex digits), matching web's `toTelegram.ts`. */
+    /** Stable 64-bit hash (two 32-bit mixers as 16 hex digits), matching web's `toTelegram.ts` — do not replace with standard 64-bit FNV-1a. */
     fun hash(s: String): String {
         var a = 0x811c9dc5.toInt()
         var b = 0x01000193 xor 0x5bd1e995
@@ -909,7 +909,6 @@ object TelegramLiveMapper {
         }
         msg.long("grouped_id")?.let { fields["grouped_id"] = j(it.toString()) }
 
-        // Reactions
         msg.obj("reactions")?.let { rx ->
             val results = rx.objList("results")
             val recent = rx.objList("recent_reactions")
@@ -942,7 +941,6 @@ object TelegramLiveMapper {
             if (list.isNotEmpty()) fields["reactions"] = jarr(list)
         }
 
-        // Media
         var ref: LiveMediaRef? = null
         val media = msg.obj("media")
         val at = "tg/$id"

@@ -203,7 +203,6 @@ fun <T> HeldList(
             androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
-        // Back closes the search before it leaves the page.
         BackHandler(searching) { searching = false; query = "" }
         LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = leadOn, onClear = onClear, lead = lead)
         if (all.isEmpty()) {
@@ -460,7 +459,7 @@ object PhotoLayout {
 
 /**
  * Every photo and video in the journal's entries, as the web app's Photos page: whole, in rows that fill the width
- * under the day each entry was written, a day beside the one before when it fits; a count of them over it; opening full
+ * under the day each was taken, a day beside the one before when it fits; a count of them over it; opening full
  * screen to page through them all; picked to share. A switch shows them all, the photos alone or the videos alone.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -656,7 +655,6 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             }
         }
         BackHandler(searching) { searching = false; query = "" }
-        // Back ends the picking first, as Done does, before it leaves Photos.
         BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         LibraryFilterRow(
             filter, { filter = it },

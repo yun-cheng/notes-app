@@ -96,8 +96,9 @@ fun tagsForAll(tags: List<Card>, vaultIds: List<String>, sharedInto: SharedInto)
 
 data class Backlink(val from: Card, val kind: Kind) { enum class Kind { link, tag } }
 
-/** Everything derived on the device and never synced. Cards in locked vaults go no further than this. */
 /**
+ * Everything derived on the device and never synced. Cards in locked vaults go no further than this.
+ *
  * `partial`: only some of the cards, as the journal's preview at launch (`AppModel.preview`): a link to one not among
  * them is named as the link was written, not taken for one this account can't see.
  */

@@ -250,7 +250,6 @@ fun FilterRow(
                         Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = if (dateSet) Theme.text else Theme.muted)
                     }
                 }
-                // Tag chip
                 val pickedTag = filter.tagId?.let { model.card(it) }
                 val tagGroup = filter.tagId?.let { model.index.tagGroups.groupOf[it] }
                 val tagLabel = when {
@@ -267,7 +266,6 @@ fun FilterRow(
                     emptyText = "No entries shown here have tags.",
                 ) { buildTagItems(model, filter, mode, inView, set) }
 
-                // Space chip on cross-space views
                 if (space) {
                     val pickedVault = filter.vaultId?.let { model.vault(it) }
                     PickMenuChip(
@@ -637,7 +635,6 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
             }
             HorizontalDivider(color = Theme.line)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                // Quick choices row
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -659,7 +656,6 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
                         }
                     }
                 }
-                // Month/Year header
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(
                         Modifier.then(if (view != DatePickerView.Years) Modifier.clip(RoundedCornerShape(8.dp)).clickable {

@@ -199,7 +199,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     }
 }
 
-/** Search over everything, as on the phone's Search tab and the web's Search page: notes, todos and tags, each with its icon. */
+/** Search over everything, as on the web's Search page: notes, todos and tags, each with its icon. */
 @Composable
 fun SearchPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current

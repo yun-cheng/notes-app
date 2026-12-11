@@ -5,9 +5,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Keeping private vaults shut, as the web's `VaultLocks`: every open vault locks after five minutes with no touch or
- * key, and when the phone's owner leaves the app or the screen goes off (`MainActivity`); after five wrong PINs, the
- * next try waits 30 seconds. Before 2026-11-25 the app locked only when asked to.
+ * Keeping private vaults shut, as the web's `VaultLocks`: every open vault locks after the configured idle timeout
+ * (5 minutes by default), and when the phone's owner leaves the app or the screen goes off (`MainActivity`); after
+ * five wrong PINs, the next try waits 30 seconds.
  */
 object VaultGuard {
     /** Configured idle timeout (1, 5 or 15 min), or null when set to "Leaving the app"; `-PvaultIdleSeconds=20` overrides. */

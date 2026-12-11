@@ -318,7 +318,6 @@ object MtProtoCrypto {
         fun sh(data: ByteArray, salt: ByteArray) = sha256(salt, data, salt)
         val pwdBytes = password.toByteArray(Charsets.UTF_8)
         val ph1 = sh(sh(pwdBytes, salt1), salt2)
-        // PBKDF2-HMAC-SHA512, 100,000 iterations, 64-byte output
         val ph2 = pbkdf2HmacSha512(ph1, salt1, 100_000, 64)
         val xBytes = sh(ph2, salt2)
 
@@ -505,6 +504,7 @@ class TelegramMtProtoClient(
         )
     }
 
+    // MTProto 2.0 requires client msg_id to be strictly monotonic and congruent to 0 (mod 4).
     private fun nextMsgId(): Long {
         val nowSec = System.currentTimeMillis() / 1000L + timeOffset
         val ms = System.currentTimeMillis() % 1000L
@@ -515,6 +515,7 @@ class TelegramMtProtoClient(
         return id
     }
 
+    // Content-related messages use an odd seqno (and advance the counter); service messages like acks use even.
     private fun nextSeqNo(contentRelated: Boolean): Int {
         val s = seqNo * 2 + if (contentRelated) 1 else 0
         if (contentRelated) seqNo++
@@ -567,6 +568,7 @@ class TelegramMtProtoClient(
         val lenBytes = ByteArray(4)
         dis.readFully(lenBytes)
         val len = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
+        // In MTProto Intermediate transport, a 4-byte frame always signals a signed transport error code (e.g. -404).
         if (len == 4) {
             val errBytes = ByteArray(4)
             dis.readFully(errBytes)

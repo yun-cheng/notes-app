@@ -404,7 +404,7 @@ public enum PhotoPeople {
             if let s = scannedInVaults { return s.contains(pid) || facePhotos.contains(pid) }
             return facePhotos.contains(pid)
         }
-        return PeopleData(version: data.version, scanned: scanned, faces: faces, people: people)
+        return PeopleData(scanned: scanned, faces: faces, people: people)
     }
 
     /// Returns a copy of `data` with all faces (and orphaned people/scanned photo IDs) from `vaults` evicted.
@@ -414,7 +414,7 @@ public enum PhotoPeople {
         let keptPersonIds = Set(faces.map(\.personId))
         let people = data.people.filter { keptPersonIds.contains($0.id) }
         let scanned = data.scanned.filter { !droppedPhotos.contains($0) }
-        return PeopleData(version: data.version, scanned: scanned, faces: faces, people: people)
+        return PeopleData(scanned: scanned, faces: faces, people: people)
     }
 
     /// Merges a decrypted/unlocked vault partition into `base`, deduplicating faces, people, and scanned IDs.
@@ -430,7 +430,6 @@ public enum PhotoPeople {
         for p in addition.people where personById[p.id] == nil { personById[p.id] = p }
 
         return PeopleData(
-            version: max(base.version, addition.version),
             scanned: scanned,
             faces: Array(faceById.values),
             people: Array(personById.values)

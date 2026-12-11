@@ -877,23 +877,23 @@ private final class TcpFrameSocket: @unchecked Sendable {
         let once = OnceBox()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                let timer = DispatchWorkItem { [weak self] in
-                    if once.claim() {
+                let timeoutTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeoutSeconds))
+                    if !Task.isCancelled, once.claim() {
                         self?.connection.cancel()
                         cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connection timed out"]))
                     }
                 }
-                queue.asyncAfter(deadline: .now() + .seconds(timeoutSeconds), execute: timer)
                 connection.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
-                        timer.cancel()
+                        timeoutTask.cancel()
                         if once.claim() { cont.resume() }
                     case .failed(let err):
-                        timer.cancel()
+                        timeoutTask.cancel()
                         if once.claim() { cont.resume(throwing: err) }
                     case .cancelled:
-                        timer.cancel()
+                        timeoutTask.cancel()
                         if once.claim() {
                             cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection cancelled"]))
                         }

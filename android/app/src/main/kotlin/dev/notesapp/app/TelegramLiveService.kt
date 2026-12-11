@@ -116,6 +116,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -135,6 +137,13 @@ private const val TG_DELETING_KEY = "telegram:deleting"
 private const val TG_DELETE_GRACE_MS = 5_000L
 private const val TG_SETTLE_NEW_MS = 1_500L
 private const val TG_SETTLE_EDIT_MS = 3_000L
+private const val TG_WRITE_IDLE_MS = 30_000L
+private const val TG_WRITE_RETRY_MS = 30_000L
+private const val TG_WRITE_MIN_DELAY_MS = 300L
+private const val TG_RECONNECT_INITIAL_MS = 5_000L
+private const val TG_RECONNECT_MAX_MS = 60_000L
+private const val TG_MEDIA_RETRY_DELAY_MS = 15_000L
+private const val TG_MEDIA_IDLE_POLL_MS = 60_000L
 
 @Serializable
 private data class StoredComingEntry(
@@ -147,7 +156,10 @@ private data class StoredComingEntry(
 )
 
 @Serializable
-private data class KnownSentState(val t: String, val r: String)
+private data class KnownSentState(
+    @SerialName("t") val textKey: String,
+    @SerialName("r") val reactionsKey: String,
+)
 
 data class TelegramScrollStatus(val complete: Boolean, val loading: Boolean)
 
@@ -424,15 +436,28 @@ object TelegramLiveService {
         updateBridge()
     }
 
+    private suspend fun <V> readMetaMap(repo: Repository, key: String, serializer: KSerializer<Map<String, V>>): MutableMap<String, V> {
+        val raw = repo.metaString(key) ?: return mutableMapOf()
+        return runCatching { json.decodeFromString(serializer, raw).toMutableMap() }.getOrElse { mutableMapOf() }
+    }
+
+    private suspend fun <V> updateMetaMap(
+        repo: Repository,
+        key: String,
+        serializer: KSerializer<Map<String, V>>,
+        mutate: (MutableMap<String, V>) -> Unit,
+    ) {
+        val map = readMetaMap(repo, key, serializer)
+        mutate(map)
+        repo.setMetaString(key, json.encodeToString(serializer, map))
+    }
+
     /** Schedules "Delete for everyone" in Telegram after Undo's 5s grace window. */
     suspend fun askToDeleteForEveryone(model: AppModel, cardId: String, chatId: String): Boolean {
         val link = TelegramLocalLinks.get(model.repo, chatId) ?: return false
         if (link.vaultId.isEmpty()) return false
         writeStateLock.withLock {
-            val raw = model.repo.metaString(TG_DELETING_KEY)
-            val map = (raw?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-            map[cardId] = System.currentTimeMillis()
-            model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, map))
+            updateMetaMap(model.repo, TG_DELETING_KEY, longMapSer) { it[cardId] = System.currentTimeMillis() }
         }
         wakeWriteBack()
         return true
@@ -788,7 +813,7 @@ object TelegramLiveService {
                 val reconnectModel = boundModel ?: model
                 if (connectJob?.isActive != true) {
                     connectJob = reconnectModel.scope.launch {
-                        var backoffMs = 5_000L
+                        var backoffMs = TG_RECONNECT_INITIAL_MS
                         while (isActive && activeAccountId == reconnectModel.accountId) {
                             delay(backoffMs)
                             try {
@@ -802,7 +827,7 @@ object TelegramLiveService {
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
-                                backoffMs = minOf(backoffMs * 2L, 60_000L)
+                                backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
                             }
                         }
                     }
@@ -843,7 +868,7 @@ object TelegramLiveService {
                             }
                             if (pick == null) {
                                 try {
-                                    kotlinx.coroutines.withTimeoutOrNull(60_000) { wakeFilesCh.receive() }
+                                    kotlinx.coroutines.withTimeoutOrNull(TG_MEDIA_IDLE_POLL_MS) { wakeFilesCh.receive() }
                                 } catch (_: CancellationException) {
                                     break
                                 }
@@ -887,12 +912,12 @@ object TelegramLiveService {
                                     }
                                 } else {
                                     // Vault is currently locked or withheld; wait before retrying.
-                                    delay(15_000)
+                                    delay(TG_MEDIA_RETRY_DELAY_MS)
                                 }
                             } catch (_: CancellationException) {
                                 break
                             } catch (_: Exception) {
-                                delay(15_000)
+                                delay(TG_MEDIA_RETRY_DELAY_MS)
                             } finally {
                                 busyLock.withLock { busy.remove(key) }
                             }
@@ -905,9 +930,9 @@ object TelegramLiveService {
         // 3. Write-back loop (new messages, edits, reactions, Delete for everyone)
         writeBackJob = model.scope.launch {
             while (isActive) {
-                val nextDelay = runCatching { writeBackPass(model, c, user) }.getOrDefault(30_000L)
+                val nextDelay = runCatching { writeBackPass(model, c, user) }.getOrDefault(TG_WRITE_IDLE_MS)
                 try {
-                    kotlinx.coroutines.withTimeoutOrNull(nextDelay.coerceIn(300L, 30_000L)) { wakeWriteCh.receive() }
+                    kotlinx.coroutines.withTimeoutOrNull(nextDelay.coerceIn(TG_WRITE_MIN_DELAY_MS, TG_WRITE_IDLE_MS)) { wakeWriteCh.receive() }
                 } catch (_: CancellationException) {
                     break
                 }
@@ -1081,9 +1106,7 @@ object TelegramLiveService {
             val reacted = TelegramToText.myReactions(updated.reactions, model.accountId)
             val state = KnownSentState(TelegramToText.textKey(words), reacted.joinToString(" "))
             writeStateLock.withLock {
-                val known = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                known[cardId] = state
-                model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, known))
+                updateMetaMap(model.repo, TG_KNOWN_KEY, knownSer) { it[cardId] = state }
             }
         }
         model.refresh()
@@ -1094,7 +1117,7 @@ object TelegramLiveService {
 
     private suspend fun writeBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
         val rawLinks = TelegramLocalLinks.all(model.repo)
-        if (rawLinks.isEmpty()) return 30_000L
+        if (rawLinks.isEmpty()) return TG_WRITE_IDLE_MS
         val allCards = model.index.byId
         val accountId = model.accountId
         val writableVaultIds = rawLinks.values.map { it.vaultId }.filter { isWritableVault(model, model.vault(it)) }.toSet()
@@ -1108,16 +1131,16 @@ object TelegramLiveService {
             val byVault = links.values.associateBy { it.vaultId }
             val (known, unsent, deleting) = writeStateLock.withLock {
                 Triple(
-                    (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
-                    (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
-                    (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+                    readMetaMap(model.repo, TG_KNOWN_KEY, knownSer),
+                    readMetaMap(model.repo, TG_UNSENT_KEY, stringMapSer),
+                    readMetaMap(model.repo, TG_DELETING_KEY, longMapSer),
                 )
             }
 
             val knownUpdates = mutableMapOf<String, KnownSentState>()
             val unsentUpdates = mutableMapOf<String, String>()
             val deletingRemovals = mutableSetOf<String>()
-            var soonest = 30_000L
+            var soonest = TG_WRITE_IDLE_MS
             var needsRefresh = false
 
             for (card in allCards.values) {
@@ -1152,7 +1175,7 @@ object TelegramLiveService {
                         deletingRemovals.add(card.id)
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
-                            retryAt[card.id] = now + 30_000L
+                            retryAt[card.id] = now + TG_WRITE_RETRY_MS
                         } else {
                             deletingRemovals.add(card.id)
                             sayOnMain(describeRpcError(e))
@@ -1191,7 +1214,7 @@ object TelegramLiveService {
                         }
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
-                            retryAt[card.id] = now + 30_000L
+                            retryAt[card.id] = now + TG_WRITE_RETRY_MS
                         } else {
                             unsentUpdates[card.id] = (e as? TelegramRpcException)?.rpcMessage ?: "refused"
                             sayOnMain("Not sent to Telegram. ${describeRpcError(e)}")
@@ -1217,13 +1240,13 @@ object TelegramLiveService {
                     continue
                 }
                 var nextKnown = prevState
-                if (prevState.t != currentState.t) {
+                if (prevState.textKey != currentState.textKey) {
                     if (mine && words.text.isNotEmpty()) {
                         try {
                             c.editMessage(model.scope, peerType, peerId, accessHash, tg.id.toInt(), words)
                         } catch (e: Exception) {
                             if (isRetryableRpc(e)) {
-                                retryAt[card.id] = now + 30_000L
+                                retryAt[card.id] = now + TG_WRITE_RETRY_MS
                                 continue
                             }
                             if ((e as? TelegramRpcException)?.rpcMessage != "MESSAGE_NOT_MODIFIED") {
@@ -1231,20 +1254,20 @@ object TelegramLiveService {
                             }
                         }
                     }
-                    nextKnown = nextKnown.copy(t = currentState.t)
+                    nextKnown = nextKnown.copy(textKey = currentState.textKey)
                     knownUpdates[card.id] = nextKnown
                 }
-                if (prevState.r != currentState.r) {
+                if (prevState.reactionsKey != currentState.reactionsKey) {
                     try {
                         c.sendReaction(model.scope, peerType, peerId, accessHash, tg.id.toInt(), reacted)
-                        knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
+                        knownUpdates[card.id] = nextKnown.copy(reactionsKey = currentState.reactionsKey)
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
-                            retryAt[card.id] = now + 30_000L
+                            retryAt[card.id] = now + TG_WRITE_RETRY_MS
                             continue
                         }
                         sayOnMain(describeRpcError(e))
-                        knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
+                        knownUpdates[card.id] = nextKnown.copy(reactionsKey = currentState.reactionsKey)
                     }
                 }
             }
@@ -1252,19 +1275,15 @@ object TelegramLiveService {
             if (knownUpdates.isNotEmpty() || unsentUpdates.isNotEmpty() || deletingRemovals.isNotEmpty()) {
                 writeStateLock.withLock {
                     if (knownUpdates.isNotEmpty()) {
-                        val cur = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                        cur.putAll(knownUpdates)
-                        model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, cur))
+                        updateMetaMap(model.repo, TG_KNOWN_KEY, knownSer) { it.putAll(knownUpdates) }
                     }
                     if (unsentUpdates.isNotEmpty()) {
-                        val cur = (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                        cur.putAll(unsentUpdates)
-                        model.repo.setMetaString(TG_UNSENT_KEY, json.encodeToString(stringMapSer, cur))
+                        updateMetaMap(model.repo, TG_UNSENT_KEY, stringMapSer) { it.putAll(unsentUpdates) }
                     }
                     if (deletingRemovals.isNotEmpty()) {
-                        val cur = (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                        for (id in deletingRemovals) cur.remove(id)
-                        model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, cur))
+                        updateMetaMap(model.repo, TG_DELETING_KEY, longMapSer) { cur ->
+                            for (id in deletingRemovals) cur.remove(id)
+                        }
                     }
                 }
             }

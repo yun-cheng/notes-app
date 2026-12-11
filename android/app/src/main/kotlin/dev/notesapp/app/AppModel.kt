@@ -44,6 +44,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
+private const val VISION_FLUSH_INTERVAL_NS = 5_000_000_000L
+
 /** How a space or list is laid out, matching the web's `LayoutMenu`. */
 enum class SpaceLayout(val label: String, val isHeld: Boolean = false) {
     List("List"),
@@ -334,11 +336,11 @@ class AppModel(private val context: Context, val site: String) {
     fun togglePin(card: Card, pin: Boolean) {
         val group = repo.action()
         val at = if (pin) System.currentTimeMillis() else null
-        val shared = (vault(card.vaultId)?.members ?: 1) > 1
+        val isSharedSpace = (vault(card.vaultId)?.members ?: 1) > 1
         val author = account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
         perform { r ->
             r.update(card.id, group = group) { it.withPinnedAt(at) }
-            if (pin && shared) {
+            if (pin && isSharedSpace) {
                 val reply = dev.notesapp.core.CardReply(
                     id = card.id,
                     authorName = card.author?.name,
@@ -417,8 +419,8 @@ class AppModel(private val context: Context, val site: String) {
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
                     else {
                         val text = last.displayTitle
-                        val shared = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
-                        val preview = if (shared && !last.isService && last.author != null) {
+                        val showAuthorPrefix = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
+                        val preview = if (showAuthorPrefix && !last.isService && last.author != null) {
                             val prefix = if (last.author!!.id == accountId) "You" else last.author!!.name
                             "$prefix: $text"
                         } else text
@@ -622,8 +624,8 @@ class AppModel(private val context: Context, val site: String) {
     fun reorderStack(stack: Card, moving: String, to: Int) {
         if (!canEdit(stack)) return
         val list = stack.stack ?: emptyList()
-        val shown = index.stackEntries(stack).map { it.id }
-        val next = dev.notesapp.core.moveInStack(list, shown, moving, to)
+        val visibleEntryIds = index.stackEntries(stack).map { it.id }
+        val next = dev.notesapp.core.moveInStack(list, visibleEntryIds, moving, to)
         if (next == list) return
         update(stack.id) { it.withStack(next) }
     }
@@ -1244,20 +1246,20 @@ class AppModel(private val context: Context, val site: String) {
      * it moves into Done, or out of it, as dragging it there does.
      */
     fun setDone(card: Card, done: Boolean) {
-        val today = today
+        val currentDay = today
         val groups = index.tagGroups.groups
         perform { repo ->
             val at = System.currentTimeMillis()
             val updated = repo.update(card.id) { c ->
                 if (done) {
-                    val next = c.complete(today, at)
+                    val next = c.complete(currentDay, at)
                     if (c.repeat == null) next.withTags(Board.tagsForStatus(next.tags, groups, true)) else next
                 } else {
                     val next = c.reopen()
                     next.withTags(Board.tagsForStatus(next.tags, groups, false))
                 }
             }
-            if (done && updated?.repeat != null) updated.due?.let { say("Next due ${DateKey.relativeDayInSentence(it, today)}", undoable = true) }
+            if (done && updated?.repeat != null) updated.due?.let { say("Next due ${DateKey.relativeDayInSentence(it, currentDay)}", undoable = true) }
         }
     }
 
@@ -1776,7 +1778,7 @@ class AppModel(private val context: Context, val site: String) {
         scope.launch {
             var done = 0
             val read = mutableListOf<dev.notesapp.core.PhotoVisionRow>()
-            var shown = System.nanoTime()
+            var lastFlushedNs = System.nanoTime()
             val from = repo
             for (item in missing) {
                 if (repo !== from) return@launch
@@ -1792,9 +1794,9 @@ class AppModel(private val context: Context, val site: String) {
                     when (val res = api.analyzePhotoVision(item.id, item.vaultId, prepared, "image/jpeg", false)) {
                         is dev.notesapp.core.VisionAnalyzeResult.Ok -> {
                             read.add(res.row)
-                            if (System.nanoTime() - shown > 5_000_000_000) {
+                            if (System.nanoTime() - lastFlushedNs > VISION_FLUSH_INTERVAL_NS) {
                                 takeVision(read, from)
-                                shown = System.nanoTime()
+                                lastFlushedNs = System.nanoTime()
                             }
                         }
                         is dev.notesapp.core.VisionAnalyzeResult.Limited -> {

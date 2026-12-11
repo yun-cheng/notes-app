@@ -196,12 +196,35 @@ fun JournalBox(filter: StreamFilter) {
         }
     }
 
+    fun currentReply(): Pair<Card?, CardReply?> {
+        val target = model.replyingTo
+        return target to target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+    }
+
+    fun clearDraftAfterSend(
+        expectedText: String?,
+        sentLocation: CardLocation?,
+        replyTarget: Card?,
+        sentAttachmentIds: Set<String> = emptySet(),
+    ) {
+        if (expectedText == null || textState.text.toString() == expectedText) {
+            previousText = start
+            pastedBox = null
+            setText(start)
+            Drafts.set("journal", draftKey, null)
+        }
+        if (location == sentLocation) location = null
+        if (model.replyingTo?.id == replyTarget?.id) model.replyingTo = null
+        if (sentAttachmentIds.isNotEmpty()) {
+            attached.removeAll { it["attrs"]["id"].str in sentAttachmentIds }
+        }
+    }
+
     fun sendStagedMedia(drafts: List<StagedMediaDraft>) {
         if (drafts.isEmpty() || sendingStaged) return
         sendingStaged = true
         sendProgress = 0 to drafts.size
-        val target = model.replyingTo
-        val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+        val (target, reply) = currentReply()
         val loc = location
         model.scope.launch {
             try {
@@ -222,9 +245,7 @@ fun JournalBox(filter: StreamFilter) {
                         toastPrefix = "Sent",
                     )
                     if (ids.isNotEmpty()) {
-                        previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null)
-                        if (location == loc) location = null
-                        if (model.replyingTo?.id == target?.id) model.replyingTo = null
+                        clearDraftAfterSend(expectedText = null, sentLocation = loc, replyTarget = target)
                         stagedMedia = emptyList()
                         // Not waited for: the box is free again meanwhile.
                         val vault = targetVault
@@ -324,8 +345,7 @@ fun JournalBox(filter: StreamFilter) {
             val kind = dev.notesapp.core.MediaEntry.detectPureMediaKind(Doc.of(added))
             val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
             if (kind != null && cap != null) {
-                val target = model.replyingTo
-                val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+                val (target, reply) = currentReply()
                 sending = true
                 model.scope.launch {
                     try {
@@ -338,11 +358,7 @@ fun JournalBox(filter: StreamFilter) {
                             toastPrefix = "Sent",
                         )
                         if (ids.isNotEmpty()) {
-                            if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
-                            if (location == loc) location = null
-                            if (model.replyingTo?.id == target?.id) model.replyingTo = null
-                            val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
-                            attached.removeAll { it["attrs"]["id"].str in sent }
+                            clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
                         }
                     } finally {
                         sending = false
@@ -377,19 +393,14 @@ fun JournalBox(filter: StreamFilter) {
                 else Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList()),
             )
         }
-        val target = model.replyingTo
-        val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+        val (target, reply) = currentReply()
         val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
         sending = true
         model.scope.launch {
             try {
                 when (val r = model.save(entries, opts)) {
                     is SaveResult.Saved -> {
-                        if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
-                        if (location == loc) location = null
-                        if (model.replyingTo?.id == target?.id) model.replyingTo = null
-                        val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
-                        attached.removeAll { it["attrs"]["id"].str in sent }
+                        clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
                         model.caughtUp()
                         model.lastSaved = r.ids.lastOrNull()
                     }

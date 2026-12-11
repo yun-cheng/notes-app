@@ -426,6 +426,19 @@ class TelegramMtProtoClient(
     private val onSessionChanged: suspend (TelegramSessionState) -> Unit = {},
 ) {
     companion object {
+        private const val AUTH_KEY_BYTES = 256
+        private const val OUTER_HEADER_BYTES = 24
+        private const val INNER_HEADER_BYTES = 32
+        private const val MIN_PAD_BYTES = 12
+        private const val AES_BLOCK_BYTES = 16
+        private const val BAD_MSG_TIME_TOO_LOW = 16
+        private const val BAD_MSG_TIME_TOO_HIGH = 17
+        private const val BAD_SERVER_SALT_CODE = 48
+        private const val PING_INTERVAL_MS = 45_000L
+        private const val PING_DISCONNECT_DELAY_SEC = 75
+        private const val RPC_TIMEOUT_MS = 30_000L
+        private const val DOWNLOAD_CHUNK_BYTES = 512 * 1024
+
         val PRODUCTION_DCS = mapOf(
             1 to ("149.154.175.50" to 443),
             2 to ("149.154.167.50" to 443),
@@ -466,7 +479,7 @@ class TelegramMtProtoClient(
 
     fun loadSession(state: TelegramSessionState) {
         dcId = state.dcId.takeIf { it in 1..5 } ?: 2
-        authKey = state.authKeyBase64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }?.takeIf { it.size == 256 }
+        authKey = state.authKeyBase64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }?.takeIf { it.size == AUTH_KEY_BYTES }
         authKeyId = authKey?.let { MtProtoCrypto.authKeyId(it) } ?: 0L
         serverSalt = state.serverSalt
         timeOffset = state.timeOffset
@@ -722,10 +735,10 @@ class TelegramMtProtoClient(
         }
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                delay(45_000)
+                delay(PING_INTERVAL_MS)
                 runCatching {
                     val pingId = ByteBuffer.wrap(MtProtoCrypto.randomBytes(8)).long
-                    sendEncrypted(TlObject("mt_ping_delay_disconnect", mapOf("ping_id" to pingId, "disconnect_delay" to 75)), contentRelated = false)
+                    sendEncrypted(TlObject("mt_ping_delay_disconnect", mapOf("ping_id" to pingId, "disconnect_delay" to PING_DISCONNECT_DELAY_SEC)), contentRelated = false)
                 }
             }
         }
@@ -786,12 +799,12 @@ class TelegramMtProtoClient(
                 serverSalt = tl.long("new_server_salt") ?: serverSalt
                 val badId = tl.long("bad_msg_id") ?: return
                 onSessionChanged(snapshotSession())
-                synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(48, "BAD_SERVER_SALT"))
+                synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(BAD_SERVER_SALT_CODE, "BAD_SERVER_SALT"))
             }
             "mt_bad_msg_notification" -> {
                 val badId = tl.long("bad_msg_id") ?: return
                 val code = tl.int("error_code") ?: 0
-                if ((code == 16 || code == 17) && frameMsgId != 0L) {
+                if ((code == BAD_MSG_TIME_TOO_LOW || code == BAD_MSG_TIME_TOO_HIGH) && frameMsgId != 0L) {
                     val serverSec = frameMsgId ushr 32
                     timeOffset = serverSec - (System.currentTimeMillis() / 1000L)
                     lastMsgId = 0L
@@ -818,9 +831,9 @@ class TelegramMtProtoClient(
         val body = TelegramTl.encode(obj)
         val msgId = nextMsgId()
         val seq = nextSeqNo(contentRelated)
-        val rawLen = 32 + body.size
-        var pad = (16 - (rawLen % 16)) % 16
-        if (pad < 12) pad += 16
+        val rawLen = INNER_HEADER_BYTES + body.size
+        var pad = (AES_BLOCK_BYTES - (rawLen % AES_BLOCK_BYTES)) % AES_BLOCK_BYTES
+        if (pad < MIN_PAD_BYTES) pad += AES_BLOCK_BYTES
         val plain = ByteArray(rawLen + pad)
         ByteBuffer.wrap(plain).order(ByteOrder.LITTLE_ENDIAN)
             .putLong(serverSalt)
@@ -833,10 +846,10 @@ class TelegramMtProtoClient(
         val msgKey = MtProtoCrypto.mtp2MsgKey(key, plain, fromClient = true)
         val (aesKey, aesIv) = MtProtoCrypto.mtp2KeyIv(key, msgKey, fromClient = true)
         val enc = AesIge.encrypt(plain, aesKey, aesIv)
-        val packet = ByteArray(24 + enc.size)
+        val packet = ByteArray(OUTER_HEADER_BYTES + enc.size)
         ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).putLong(authKeyId)
         System.arraycopy(msgKey, 0, packet, 8, 16)
-        System.arraycopy(enc, 0, packet, 24, enc.size)
+        System.arraycopy(enc, 0, packet, OUTER_HEADER_BYTES, enc.size)
         beforeWrite?.invoke(msgId)
         try {
             withContext(Dispatchers.IO) { writeFrameRaw(packet) }
@@ -882,7 +895,7 @@ class TelegramMtProtoClient(
                     registeredId = mid
                     synchronized(pending) { pending[mid] = deferred }
                 }
-                val res = withTimeout(30_000) { deferred.await() }
+                val res = withTimeout(RPC_TIMEOUT_MS) { deferred.await() }
                 layerInitialized = true
                 return res
             } catch (e: TelegramRpcException) {
@@ -1053,12 +1066,12 @@ class TelegramMtProtoClient(
                         val t = TelegramLiveMapper.exportChatType("user", uid, selfId, isBot = u.bool("bot"))
                         val n = if (t == "saved_messages") "Saved Messages"
                         else listOfNotNull(u.str("first_name"), u.str("last_name")).filter { it.isNotBlank() }.joinToString(" ").ifEmpty { "Deleted Account" }
-                        Tuple5("user", uid, u.long("access_hash") ?: 0L, n, t)
+                        DialogPeer("user", uid, u.long("access_hash") ?: 0L, n, t)
                     }
                     "peerChat" -> {
                         val cid = peer.long("chat_id") ?: continue
                         val c = chats[cid] ?: continue
-                        Tuple5("chat", cid, 0L, c.str("title") ?: "Group", "private_group")
+                        DialogPeer("chat", cid, 0L, c.str("title") ?: "Group", "private_group")
                     }
                     "peerChannel" -> {
                         val cid = peer.long("channel_id") ?: continue
@@ -1069,11 +1082,11 @@ class TelegramMtProtoClient(
                             isBroadcast = c.bool("broadcast"),
                             hasUsername = !c.str("username").isNullOrEmpty(),
                         )
-                        Tuple5("channel", cid, c.long("access_hash") ?: 0L, c.str("title") ?: "Channel", t)
+                        DialogPeer("channel", cid, c.long("access_hash") ?: 0L, c.str("title") ?: "Channel", t)
                     }
                     else -> continue
                 }
-                val expId = TelegramLiveMapper.exportChatId(pType, pId)
+                val expId = pId.toString()
                 if (!seen.add(expId)) continue
                 out.add(TelegramLiveChat(TelegramChat(expId, title, chatType, emptyList()), pType, pId, hash, lastAt, preview, unread))
             }
@@ -1094,7 +1107,7 @@ class TelegramMtProtoClient(
         return out
     }
 
-    private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+    private data class DialogPeer(val peerType: String, val peerId: Long, val accessHash: Long, val title: String, val chatType: String)
 
     data class HistoryPage(val messages: List<TlObject>, val peers: TelegramLiveMapper.PeerNames)
 
@@ -1163,7 +1176,7 @@ class TelegramMtProtoClient(
     }
 
     suspend fun downloadFile(scope: CoroutineScope, ref: LiveMediaRef, maxBytes: Long = TelegramLiveMapper.MOST_LIVE_FILE_BYTES): ByteArray? {
-        val chunk = 512 * 1024
+        val chunk = DOWNLOAD_CHUNK_BYTES
         for (attempt in 0..1) {
             val out = ByteArrayOutputStream()
             var offset = 0L

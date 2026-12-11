@@ -40,24 +40,29 @@ object VaultCrypto {
     fun isEncrypted(payload: String) = payload.startsWith(PREFIX)
     private fun aad(cardId: String, vaultId: String) = "$cardId|$vaultId".toByteArray(Charsets.UTF_8)
 
+    private const val GCM_IV_BYTES = 12
+    private const val GCM_TAG_BYTES = 16
+    private const val GCM_TAG_BITS = 128
+    private const val GCM_MIN_SEALED_BYTES = GCM_IV_BYTES + GCM_TAG_BYTES
+
     /** AES-GCM: IV, then ciphertext and tag. */
-    fun sealBytes(key: ByteArray, plain: ByteArray, aad: ByteArray?, iv: ByteArray = random(12)): ByteArray {
+    fun sealBytes(key: ByteArray, plain: ByteArray, aad: ByteArray?, iv: ByteArray = random(GCM_IV_BYTES)): ByteArray {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
         if (aad != null) c.updateAAD(aad)
         return iv + c.doFinal(plain)
     }
 
     fun openBytes(key: ByteArray, sealed: ByteArray, aad: ByteArray?): ByteArray? = runCatching {
-        if (sealed.size < 28) return null
+        if (sealed.size < GCM_MIN_SEALED_BYTES) return null
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, sealed, 0, 12))
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, sealed, 0, GCM_IV_BYTES))
         if (aad != null) c.updateAAD(aad)
-        c.doFinal(sealed, 12, sealed.size - 12)
+        c.doFinal(sealed, GCM_IV_BYTES, sealed.size - GCM_IV_BYTES)
     }.getOrNull()
 
     fun seal(key: ByteArray, plain: ByteArray, aad: ByteArray) = b64(sealBytes(key, plain, aad))
-    fun open(key: ByteArray, sealed: String, aad: ByteArray) = unb64(sealed)?.takeIf { it.size >= 28 }?.let { openBytes(key, it, aad) }
+    fun open(key: ByteArray, sealed: String, aad: ByteArray) = unb64(sealed)?.takeIf { it.size >= GCM_MIN_SEALED_BYTES }?.let { openBytes(key, it, aad) }
 
     fun encryptPayload(key: ByteArray, text: String, cardId: String, vaultId: String) = PREFIX + seal(key, text.toByteArray(Charsets.UTF_8), aad(cardId, vaultId))
     fun decryptPayload(key: ByteArray, data: String, cardId: String, vaultId: String): String? {
@@ -190,15 +195,22 @@ object VaultKeys {
     private val ecSpec = ECGenParameterSpec("secp256r1")
     private fun ecParams() = (KeyPairGenerator.getInstance("EC").apply { initialize(ecSpec) }.generateKeyPair().public as ECPublicKey).params
 
+    private const val P256_COORD_BYTES = 32
+    private const val P256_UNCOMPRESSED_PREFIX = 0x04.toByte()
+    private const val P256_RAW_KEY_BYTES = 1 + P256_COORD_BYTES * 2
+
     /** An uncompressed point, as WebCrypto's `raw` export of a P-256 public key: 0x04, X, Y. */
     private fun raw(pub: ECPublicKey): ByteArray {
-        fun fixed(n: BigInteger) = n.toByteArray().let { b -> if (b.size > 32) b.copyOfRange(b.size - 32, b.size) else ByteArray(32 - b.size) + b }
-        return byteArrayOf(4) + fixed(pub.w.affineX) + fixed(pub.w.affineY)
+        fun fixed(n: BigInteger) = n.toByteArray().let { b ->
+            if (b.size > P256_COORD_BYTES) b.copyOfRange(b.size - P256_COORD_BYTES, b.size)
+            else ByteArray(P256_COORD_BYTES - b.size) + b
+        }
+        return byteArrayOf(P256_UNCOMPRESSED_PREFIX) + fixed(pub.w.affineX) + fixed(pub.w.affineY)
     }
 
     private fun fromRaw(bytes: ByteArray): ECPublicKey {
-        val x = BigInteger(1, bytes.copyOfRange(1, 33))
-        val y = BigInteger(1, bytes.copyOfRange(33, 65))
+        val x = BigInteger(1, bytes.copyOfRange(1, 1 + P256_COORD_BYTES))
+        val y = BigInteger(1, bytes.copyOfRange(1 + P256_COORD_BYTES, P256_RAW_KEY_BYTES))
         return KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(ECPoint(x, y), ecParams())) as ECPublicKey
     }
 
@@ -238,9 +250,9 @@ object VaultKeys {
         val kek = pinKey(pin, member["kdf"]) ?: return null
         val privateBytes = VaultCrypto.open(kek, member["wrapped"].str ?: return null, memberAAD) ?: return null
         val private = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(privateBytes))
-        val ephemeral = grant.copyOfRange(0, 65)
+        val ephemeral = grant.copyOfRange(0, P256_RAW_KEY_BYTES)
         val key = hkdf(agree(private, fromRaw(ephemeral)), ephemeral, grantInfo + publicBytes)
-        VaultCrypto.openBytes(key, grant.copyOfRange(65, grant.size), grantAAD(vaultId))
+        VaultCrypto.openBytes(key, grant.copyOfRange(P256_RAW_KEY_BYTES, grant.size), grantAAD(vaultId))
     }.getOrNull()
 
     fun changeMemberPin(vaultKey: ByteArray, newPin: String, vaultId: String, kdf: Kdf = Kdf()): JsonObject {
@@ -275,9 +287,9 @@ object AttachmentSeal {
 
     fun padded(size: Int): Int {
         if (size < 2) return size
-        val e = 31 - Integer.numberOfLeadingZeros(size)
-        val s = (31 - Integer.numberOfLeadingZeros(e)) + 1
-        val step = 1 shl (e - s)
+        val msbBit = 31 - Integer.numberOfLeadingZeros(size)
+        val bucketBits = (31 - Integer.numberOfLeadingZeros(msbBit)) + 1
+        val step = 1 shl (msbBit - bucketBits)
         return (size + step - 1) / step * step
     }
 

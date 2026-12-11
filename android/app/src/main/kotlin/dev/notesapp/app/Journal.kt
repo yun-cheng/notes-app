@@ -100,6 +100,14 @@ import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.Check
 
 private const val PAGE_SIZE = 150
+private const val SCROLL_TO_FOOT_PX = 100_000f
+private const val BUBBLE_GROUP_WINDOW_MS = 5 * 60_000L
+
+private suspend fun androidx.compose.foundation.lazy.LazyListState.scrollToFoot(rowCount: Int) {
+    if (rowCount <= 0) return
+    scrollToItem(rowCount - 1)
+    scrollBy(SCROLL_TO_FOOT_PX)
+}
 
 /**
  * The journal: every note and todo as compact bubbles like a chat, under day badges, with a box to write the next one,
@@ -133,11 +141,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     // On a phone a space is the whole screen, as a chat is: its title bar goes back to the list of spaces, and has
     // room for its name rather than Tags and spaces and the account's picture.
     val space = openDrawer != null && filter.vaultId != null
-    val scope = model.folderScope
+    val folderScope = model.folderScope
     // Worked out again only when the cards, the filter or the day change, not on every redraw (a pick, a keystroke).
     // Until every card is read, the newest few hundred (`AppModel.preview`); what needs them all waits for the rest.
     val partial = !model.loaded
-    val baseAll = remember(model.shown, filter, scope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
+    val baseAll = remember(model.shown, filter, folderScope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
     val searchHits = if (searching && query.isNotBlank()) remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) {
         model.searchFor(query).map { it.card.id }.toSet()
     } else null
@@ -309,7 +317,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             filter.board != null -> Box(Modifier.weight(1f)) { BoardView(filter, filter.board!!) }
             else -> {
                 val list = rememberLazyListState()
-                val scope = rememberCoroutineScope()
+                val listScope = rememberCoroutineScope()
                 val groups = remember(visible) { dayGroups(visible) }
                 val dayUnits = remember(groups) { groups.map { (day, items) -> day to dev.notesapp.core.MediaEntry.groupBatches(items) } }
                 // Rows in the list, in order, for scrolling to an entry: a header and its units (mapping every batched card ID too).
@@ -333,7 +341,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val rows = (if (chat && all.size > visible.size) 1 else 0) + dayUnits.sumOf { 1 + it.second.size }
                 // Opening the keyboard to write keeps the newest entries in view, as a chat does.
                 val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
-                LaunchedEffect(typing) { if (typing && chat && rows > 0) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) } }
+                LaunchedEffect(typing) { if (typing && chat) list.scrollToFoot(rows) }
                 LaunchedEffect(model.lastSaved) { model.lastSaved?.let { id -> rowOf[id]?.let { list.animateScrollToItem(it) } } }
                 // More are drawn as their button comes into view, as the web's: scrolling goes on into them. Not while
                 // the list opens (drawn from its top for a moment), and, in a chat, keeping the entry at the top where
@@ -374,7 +382,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             androidx.compose.runtime.snapshotFlow { latestRowOf[kept.key] }.first { it != null }
                         }
                         if (row != null) KeptPlaces.goTo(list, row, kept)
-                    } else if (chat) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) }
+                    } else if (chat) list.scrollToFoot(rows)
                     KeptPlaces.follow(placeKey, list, chat) { it is String && latestRowOf.containsKey(it) }
                 }
                 val nearMore by remember(list) { androidx.compose.runtime.derivedStateOf { list.layoutInfo.visibleItemsInfo.any { it.key == MORE_KEY } } }
@@ -385,7 +393,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 LaunchedEffect(nearMore, settled, loadingMore) {
                     if (!nearMore || !settled || loadingMore) return@LaunchedEffect
                     loadingMore = true
-                    scope.launch {
+                    listScope.launch {
                         try {
                             val keep = list.layoutInfo.visibleItemsInfo.firstOrNull { (it.key as? String)?.let(latestRowOf::containsKey) == true }
                             val before = list.layoutInfo.totalItemsCount
@@ -428,8 +436,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 LaunchedEffect(rows, dayUnits) {
                     if (!chat || !settled || loadingMore || rows <= 0) return@LaunchedEffect
                     if (anchorAtFoot) {
-                        list.scrollToItem(rows - 1)
-                        list.scrollBy(100_000f)
+                        list.scrollToFoot(rows)
                     } else {
                         val k = anchorKey ?: return@LaunchedEffect
                         val newRow = latestRowOf[k] ?: return@LaunchedEffect
@@ -511,10 +518,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                 val mine = chatRoom && !service && lead.card.author?.id == model.accountId
                                 val grouped = chat && prev != null && !service && !prev.card.isService &&
                                     prev.card.author?.id == lead.card.author?.id &&
-                                    kotlin.math.abs(lead.at - prev.at) <= 5 * 60_000L
+                                    kotlin.math.abs(lead.at - prev.at) <= BUBBLE_GROUP_WINDOW_MS
                                 val groupedNext = chat && next != null && !service && !next.card.isService &&
                                     next.card.author?.id == tail.card.author?.id &&
-                                    kotlin.math.abs(next.at - tail.at) <= 5 * 60_000L
+                                    kotlin.math.abs(next.at - tail.at) <= BUBBLE_GROUP_WINDOW_MS
                                 androidx.compose.runtime.CompositionLocalProvider(LocalOneOnOne provides oneOnOne) {
                                     Column(
                                         Modifier
@@ -609,19 +616,18 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         }
                     }
                     if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp).zIndex(11f)) {
-                        scope.launch { if (chat) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) } else list.scrollToItem(0) }
+                        listScope.launch { if (chat) list.scrollToFoot(rows) else list.scrollToItem(0) }
                     }
                 }
-                val activeVault = filter.vaultId?.let { model.vault(it) }
                 if (picked.isNotEmpty()) BatchBar(picked, all.map { it.card.id }) { picked = it }
                 else if (model.viewOnly) ViewOnlyBar()
-                else if (activeVault != null && !activeVault.canPost) {
+                else if (openVault != null && !openVault.canPost) {
                     Box(
                         Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (activeVault.chat?.onlyAdminsPost == true && activeVault.role != "viewer") "Only admins can post in this space." else "You have view-only access to this space.",
+                            if (openVault.chat?.onlyAdminsPost == true && openVault.role != "viewer") "Only admins can post in this space." else "You have view-only access to this space.",
                             fontSize = 13.sp,
                             color = Theme.muted,
                         )

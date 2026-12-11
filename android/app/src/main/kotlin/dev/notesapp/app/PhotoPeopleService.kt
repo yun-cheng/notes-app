@@ -301,15 +301,41 @@ object PhotoPeopleStore {
      * - 48 dims: 4x4 grid of exposure-normalized Y, Cb, Cr spatial averages
      * - 16 dims: normalized facial landmark geometry ratios (eye spacing, nose/mouth proportions, head aspect)
      */
+    private const val DESCRIPTOR_DIM = 128
+    private const val GRID_IMG_SIZE = 48
+    private const val GRID_CELLS = 4
+    private const val CELL_SIZE = GRID_IMG_SIZE / GRID_CELLS
+    private const val CELL_PIXELS = (CELL_SIZE * CELL_SIZE).toFloat()
+    private const val HOG_OFFSET = 0
+    private const val HOG_DIM = 64
+    private const val HOG_WEIGHT = 0.72f
+    private const val COLOR_OFFSET = 64
+    private const val COLOR_DIM = 48
+    private const val COLOR_WEIGHT = 0.48f
+    private const val GEO_OFFSET = 112
+    private const val GEO_DIM = 16
+    private const val GEO_WEIGHT = 0.50f
+
+    private fun l2NormalizeSlice(vec: FloatArray, start: Int, count: Int, weight: Float = 1f, zeroIfSmall: Boolean = false) {
+        var normSq = 0f
+        for (i in start until start + count) normSq += vec[i] * vec[i]
+        val scale = if (zeroIfSmall) {
+            if (normSq > 1e-6f) weight / sqrt(normSq) else 0f
+        } else {
+            weight / sqrt(normSq).coerceAtLeast(1e-5f)
+        }
+        for (i in start until start + count) vec[i] *= scale
+    }
+
     private fun extractDescriptor128(crop96: Bitmap, face: Face): FloatArray {
-        val small = Bitmap.createScaledBitmap(crop96, 48, 48, true)
-        val px = IntArray(48 * 48)
-        small.getPixels(px, 0, 48, 0, 0, 48, 48)
+        val small = Bitmap.createScaledBitmap(crop96, GRID_IMG_SIZE, GRID_IMG_SIZE, true)
+        val px = IntArray(GRID_IMG_SIZE * GRID_IMG_SIZE)
+        small.getPixels(px, 0, GRID_IMG_SIZE, 0, 0, GRID_IMG_SIZE, GRID_IMG_SIZE)
         small.recycle()
 
-        val luma = FloatArray(48 * 48)
-        val cb = FloatArray(48 * 48)
-        val cr = FloatArray(48 * 48)
+        val luma = FloatArray(px.size)
+        val cb = FloatArray(px.size)
+        val cr = FloatArray(px.size)
         var meanY = 0f
         for (i in px.indices) {
             val c = px[i]
@@ -327,15 +353,15 @@ object PhotoPeopleStore {
         for (y in luma) { val d = y - meanY; varY += d * d }
         val stdY = sqrt(varY / px.size).coerceAtLeast(0.05f)
 
-        val vec = FloatArray(128)
+        val vec = FloatArray(DESCRIPTOR_DIM)
         // 64 dims: 4x4 grid x 4 orientation bins (0, 45, 90, 135 deg)
-        for (cy in 0 until 4) {
-            for (cx in 0 until 4) {
-                val base = (cy * 4 + cx) * 4
-                for (y in (cy * 12 + 1) until ((cy + 1) * 12 - 1)) {
-                    for (x in (cx * 12 + 1) until ((cx + 1) * 12 - 1)) {
-                        val gx = luma[y * 48 + x + 1] - luma[y * 48 + x - 1]
-                        val gy = luma[(y + 1) * 48 + x] - luma[(y - 1) * 48 + x]
+        for (cy in 0 until GRID_CELLS) {
+            for (cx in 0 until GRID_CELLS) {
+                val base = HOG_OFFSET + (cy * GRID_CELLS + cx) * 4
+                for (y in (cy * CELL_SIZE + 1) until ((cy + 1) * CELL_SIZE - 1)) {
+                    for (x in (cx * CELL_SIZE + 1) until ((cx + 1) * CELL_SIZE - 1)) {
+                        val gx = luma[y * GRID_IMG_SIZE + x + 1] - luma[y * GRID_IMG_SIZE + x - 1]
+                        val gy = luma[(y + 1) * GRID_IMG_SIZE + x] - luma[(y - 1) * GRID_IMG_SIZE + x]
                         val mag = hypot(gx.toDouble(), gy.toDouble()).toFloat()
                         var angle = atan2(gy.toDouble(), gx.toDouble())
                         if (angle < 0) angle += PI
@@ -345,34 +371,27 @@ object PhotoPeopleStore {
                 }
             }
         }
-        // Normalize HOG block
-        var hogNorm = 0f
-        for (i in 0 until 64) hogNorm += vec[i] * vec[i]
-        val hogScale = 1f / sqrt(hogNorm).coerceAtLeast(1e-5f)
-        for (i in 0 until 64) vec[i] *= hogScale * 0.72f
+        l2NormalizeSlice(vec, HOG_OFFSET, HOG_DIM, HOG_WEIGHT)
 
         // 48 dims: 4x4 grid x (normalized Y, Cb, Cr)
-        for (cy in 0 until 4) {
-            for (cx in 0 until 4) {
-                val base = 64 + (cy * 4 + cx) * 3
+        for (cy in 0 until GRID_CELLS) {
+            for (cx in 0 until GRID_CELLS) {
+                val base = COLOR_OFFSET + (cy * GRID_CELLS + cx) * 3
                 var sy = 0f; var scb = 0f; var scr = 0f
-                for (y in (cy * 12) until ((cy + 1) * 12)) {
-                    for (x in (cx * 12) until ((cx + 1) * 12)) {
-                        val idx = y * 48 + x
+                for (y in (cy * CELL_SIZE) until ((cy + 1) * CELL_SIZE)) {
+                    for (x in (cx * CELL_SIZE) until ((cx + 1) * CELL_SIZE)) {
+                        val idx = y * GRID_IMG_SIZE + x
                         sy += (luma[idx] - meanY) / stdY
                         scb += cb[idx]
                         scr += cr[idx]
                     }
                 }
-                vec[base] = sy / 144f
-                vec[base + 1] = scb / 144f
-                vec[base + 2] = scr / 144f
+                vec[base] = sy / CELL_PIXELS
+                vec[base + 1] = scb / CELL_PIXELS
+                vec[base + 2] = scr / CELL_PIXELS
             }
         }
-        var colNorm = 0f
-        for (i in 64 until 112) colNorm += vec[i] * vec[i]
-        val colScale = 1f / sqrt(colNorm).coerceAtLeast(1e-5f)
-        for (i in 64 until 112) vec[i] *= colScale * 0.48f
+        l2NormalizeSlice(vec, COLOR_OFFSET, COLOR_DIM, COLOR_WEIGHT)
 
         // 16 dims: normalized facial landmark geometry ratios
         val box = face.boundingBox
@@ -387,49 +406,40 @@ object PhotoPeopleStore {
         val mb = lm(FaceLandmark.MOUTH_BOTTOM)
         val lc = lm(FaceLandmark.LEFT_CHEEK)
         val rc = lm(FaceLandmark.RIGHT_CHEEK)
-        val geo = FloatArray(16)
-        geo[0] = bw / bh
+        vec[GEO_OFFSET] = bw / bh
         if (le != null && re != null) {
             val eyeDist = hypot((re.x - le.x).toDouble(), (re.y - le.y).toDouble()).toFloat().coerceAtLeast(1f)
             val eyeMidX = (le.x + re.x) / 2f
             val eyeMidY = (le.y + re.y) / 2f
-            geo[1] = eyeDist / bw
-            geo[2] = (eyeMidY - box.top) / bh
+            vec[GEO_OFFSET + 1] = eyeDist / bw
+            vec[GEO_OFFSET + 2] = (eyeMidY - box.top) / bh
             if (nose != null) {
-                geo[3] = (nose.y - eyeMidY) / eyeDist
-                geo[4] = (nose.x - eyeMidX) / eyeDist
-                geo[5] = hypot((nose.x - le.x).toDouble(), (nose.y - le.y).toDouble()).toFloat() / eyeDist
-                geo[6] = hypot((nose.x - re.x).toDouble(), (nose.y - re.y).toDouble()).toFloat() / eyeDist
+                vec[GEO_OFFSET + 3] = (nose.y - eyeMidY) / eyeDist
+                vec[GEO_OFFSET + 4] = (nose.x - eyeMidX) / eyeDist
+                vec[GEO_OFFSET + 5] = hypot((nose.x - le.x).toDouble(), (nose.y - le.y).toDouble()).toFloat() / eyeDist
+                vec[GEO_OFFSET + 6] = hypot((nose.x - re.x).toDouble(), (nose.y - re.y).toDouble()).toFloat() / eyeDist
             }
             if (ml != null && mr != null) {
                 val mouthW = hypot((mr.x - ml.x).toDouble(), (mr.y - ml.y).toDouble()).toFloat()
                 val mouthMidY = (ml.y + mr.y) / 2f
-                geo[7] = mouthW / eyeDist
-                geo[8] = (mouthMidY - eyeMidY) / eyeDist
-                if (nose != null) geo[9] = (mouthMidY - nose.y) / eyeDist
+                vec[GEO_OFFSET + 7] = mouthW / eyeDist
+                vec[GEO_OFFSET + 8] = (mouthMidY - eyeMidY) / eyeDist
+                if (nose != null) vec[GEO_OFFSET + 9] = (mouthMidY - nose.y) / eyeDist
             }
             if (mb != null) {
-                geo[10] = (mb.y - eyeMidY) / eyeDist
-                if (nose != null) geo[11] = (mb.y - nose.y) / eyeDist
+                vec[GEO_OFFSET + 10] = (mb.y - eyeMidY) / eyeDist
+                if (nose != null) vec[GEO_OFFSET + 11] = (mb.y - nose.y) / eyeDist
             }
             if (lc != null && rc != null) {
                 val cheekW = hypot((rc.x - lc.x).toDouble(), (rc.y - lc.y).toDouble()).toFloat()
-                geo[12] = cheekW / eyeDist
-                geo[13] = ((lc.y + rc.y) / 2f - eyeMidY) / eyeDist
+                vec[GEO_OFFSET + 12] = cheekW / eyeDist
+                vec[GEO_OFFSET + 13] = ((lc.y + rc.y) / 2f - eyeMidY) / eyeDist
             }
-            geo[14] = (le.x - box.left) / bw
-            geo[15] = (box.right - re.x) / bw
+            vec[GEO_OFFSET + 14] = (le.x - box.left) / bw
+            vec[GEO_OFFSET + 15] = (box.right - re.x) / bw
         }
-        var geoNorm = 0f
-        for (g in geo) geoNorm += g * g
-        val geoScale = if (geoNorm > 1e-6f) 1f / sqrt(geoNorm) else 0f
-        for (i in 0 until 16) vec[112 + i] = geo[i] * geoScale * 0.50f
-
-        // Final L2 normalize to unit sphere
-        var totalNorm = 0f
-        for (v in vec) totalNorm += v * v
-        val inv = 1f / sqrt(totalNorm).coerceAtLeast(1e-5f)
-        for (i in vec.indices) vec[i] *= inv
+        l2NormalizeSlice(vec, GEO_OFFSET, GEO_DIM, GEO_WEIGHT, zeroIfSmall = true)
+        l2NormalizeSlice(vec, 0, DESCRIPTOR_DIM)
         return vec
     }
 }

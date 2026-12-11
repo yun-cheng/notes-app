@@ -665,16 +665,24 @@ object TelegramLiveMapper {
         ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
     }
 
+    private const val STRIPPED_PHOTO_TYPE = 1
+    private const val STRIPPED_HEADER_BYTES = 3
+    private const val JPEG_SOF0_HEIGHT_OFFSET = 164
+    private const val JPEG_SOF0_WIDTH_OFFSET = 166
+    private const val JPEG_EOI_HI = 0xff.toByte()
+    private const val JPEG_EOI_LO = 0xd9.toByte()
+
     /** Reconstructs a full JPEG from Telegram's stripped photo thumbnail bytes (`photoStrippedSize`). */
     fun strippedPhotoToJpg(stripped: ByteArray): ByteArray? {
-        if (stripped.size < 3 || stripped[0].toInt() != 1) return null
-        val out = ByteArray(JPEG_HEADER.size + (stripped.size - 3) + 2)
+        if (stripped.size < STRIPPED_HEADER_BYTES || stripped[0].toInt() != STRIPPED_PHOTO_TYPE) return null
+        val payloadLen = stripped.size - STRIPPED_HEADER_BYTES
+        val out = ByteArray(JPEG_HEADER.size + payloadLen + 2)
         System.arraycopy(JPEG_HEADER, 0, out, 0, JPEG_HEADER.size)
-        System.arraycopy(stripped, 3, out, JPEG_HEADER.size, stripped.size - 3)
-        out[164] = stripped[1]
-        out[166] = stripped[2]
-        out[out.size - 2] = 0xff.toByte()
-        out[out.size - 1] = 0xd9.toByte()
+        System.arraycopy(stripped, STRIPPED_HEADER_BYTES, out, JPEG_HEADER.size, payloadLen)
+        out[JPEG_SOF0_HEIGHT_OFFSET] = stripped[1]
+        out[JPEG_SOF0_WIDTH_OFFSET] = stripped[2]
+        out[out.size - 2] = JPEG_EOI_HI
+        out[out.size - 1] = JPEG_EOI_LO
         return out
     }
 
@@ -683,9 +691,6 @@ object TelegramLiveMapper {
         val jpg = strippedPhotoToJpg(stripped) ?: return null
         return "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpg)
     }
-
-    /** Export chat ID matching web's `exportChatId`: positive ID as-is, negative group/channel unmarked. */
-    fun exportChatId(peerType: String, peerId: Long): String = peerId.toString()
 
     fun exportChatType(peerType: String, peerId: Long, selfId: Long, isBot: Boolean = false, isMegagroup: Boolean = false, isBroadcast: Boolean = false, hasUsername: Boolean = false): String = when (peerType) {
         "user" -> when {

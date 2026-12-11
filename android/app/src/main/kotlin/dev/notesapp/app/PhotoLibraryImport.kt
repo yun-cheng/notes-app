@@ -498,14 +498,15 @@ private fun queryMeta(context: Context, uri: Uri): Pair<String, Long> {
     return (name?.takeIf { it.isNotBlank() } ?: fallback) to (size ?: 0L)
 }
 
+private class ZipUnpackBudget(var entries: Int = 0, var bytes: Long = 0L)
+
 private fun unpackZip(
     context: Context,
     zipUri: Uri,
     extractDir: File,
     media: MutableList<Pair<ImportSourceEntry, ImportPayload>>,
     jsonFiles: MutableMap<String, String>,
-    sharedCount: IntArray,
-    sharedUnpacked: LongArray,
+    budget: ZipUnpackBudget,
 ): Int {
     var skipped = 0
     context.contentResolver.openInputStream(zipUri)?.use { raw ->
@@ -516,7 +517,7 @@ private fun unpackZip(
                     zis.closeEntry()
                     continue
                 }
-                val count = ++sharedCount[0]
+                val count = ++budget.entries
                 if (count > PhotoImport.MAX_ZIP_ENTRIES) throw IllegalStateException("ZIP archive has too many files (max ${PhotoImport.MAX_ZIP_ENTRIES}).")
                 val norm = PhotoImport.normPath(entry.name)
                 if (PhotoImport.isJunkPath(norm) || norm.split('/').any { it == ".." || it == "." }) {
@@ -538,9 +539,9 @@ private fun unpackZip(
                             var n: Int
                             while (zis.read(chunk).also { n = it } > 0) {
                                 total += n
-                                sharedUnpacked[0] += n
+                                budget.bytes += n
                                 if (total > MAX_ZIP_ENTRY_BYTES) throw IllegalStateException("A file in this ZIP is too large to unpack.")
-                                if (sharedUnpacked[0] > MAX_ZIP_TOTAL_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
+                                if (budget.bytes > MAX_ZIP_TOTAL_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
                                 out.write(chunk, 0, n)
                             }
                         }
@@ -564,14 +565,13 @@ private fun collectFromUris(context: Context, uris: List<Uri>, extractDir: File)
     val media = mutableListOf<Pair<ImportSourceEntry, ImportPayload>>()
     val jsonFiles = mutableMapOf<String, String>()
     var skipped = 0
-    val zipCount = IntArray(1)
-    val zipBytes = LongArray(1)
+    val budget = ZipUnpackBudget()
     for (uri in uris) {
         val (name, size) = queryMeta(context, uri)
         val mime = context.contentResolver.getType(uri) ?: PhotoImport.mimeForName(name)
         if (PhotoImport.isJunkPath(name)) continue
         when {
-            PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, uri, extractDir, media, jsonFiles, zipCount, zipBytes)
+            PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, uri, extractDir, media, jsonFiles, budget)
             PhotoImport.extOf(name) == "json" -> {
                 if (size <= MAX_JSON_BYTES) {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -592,8 +592,7 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
     val media = mutableListOf<Pair<ImportSourceEntry, ImportPayload>>()
     val jsonFiles = mutableMapOf<String, String>()
     var skipped = 0
-    val zipCount = IntArray(1)
-    val zipBytes = LongArray(1)
+    val budget = ZipUnpackBudget()
 
     fun walk(docId: String, prefix: String) {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
@@ -621,7 +620,7 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
                 if (PhotoImport.isJunkPath(relPath)) continue
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
                 when {
-                    PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, docUri, extractDir, media, jsonFiles, zipCount, zipBytes)
+                    PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, docUri, extractDir, media, jsonFiles, budget)
                     PhotoImport.extOf(name) == "json" -> {
                         if (size <= MAX_JSON_BYTES) {
                             context.contentResolver.openInputStream(docUri)?.use { stream ->

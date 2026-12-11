@@ -91,14 +91,14 @@ struct Wave5Tests {
                 ],
             ],
         ])
-        card.reactions = ["👍": ["me", "other"], "🔥": ["other"]]
+        card.setReactions(["👍": ["me", "other"], "🔥": ["other"]])
         let tgText = TelegramToText.fromCard(card)
         #expect(tgText.text == "Hi bold")
         #expect(tgText.entities.count == 1)
         #expect(tgText.entities[0].type == "messageEntityBold")
         #expect(tgText.entities[0].offset == 3)
         #expect(tgText.entities[0].length == 4)
-        #expect(TelegramToText.myReactions(card.reactions ?? [:], me: "me") == ["👍"])
+        #expect(TelegramToText.myReactions(card.reactions, me: "me") == ["👍"])
         #expect(TelegramToText.hash("hello").count == 16)
 
         let coming: [String: ComingChatQueue] = [

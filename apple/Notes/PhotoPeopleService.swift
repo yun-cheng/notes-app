@@ -31,6 +31,8 @@ final class PhotoPeopleService {
     @ObservationIgnored private var storageTask: Task<Void, Never>?
     @ObservationIgnored private var storageGen: UInt64 = 0
     @ObservationIgnored private var loadedPrivateVaults: Set<String> = []
+    /// Private vaults whose People file is being read; they count as loaded only once that read succeeds.
+    @ObservationIgnored private var loadingPrivateVaults: Set<String> = []
     @ObservationIgnored private var scannedByVault: [String: Set<String>] = [:]
 
     private static func safeKey(_ s: String) -> String {
@@ -70,6 +72,23 @@ final class PhotoPeopleService {
         return try? AES.GCM.open(box, using: key, authenticating: aad)
     }
 
+    /// Reads a private vault's People file. `exists` is false only when there is no file at all.
+    nonisolated private static func readVaultFile(at url: URL, vaultId: String, key: SymmetricKey?) -> (exists: Bool, data: PeopleData?) {
+        guard let raw = try? Data(contentsOf: url) else {
+            return (FileManager.default.fileExists(atPath: url.path), nil)
+        }
+        let decoder = JSONDecoder()
+        if let plain = openVaultData(raw, vaultId: vaultId, key: key),
+           let decoded = try? decoder.decode(PeopleData.self, from: plain) {
+            return (true, decoded)
+        }
+        // Encryption may have been turned on after this file was saved as plain JSON.
+        if key != nil, let decoded = try? decoder.decode(PeopleData.self, from: raw) {
+            return (true, decoded)
+        }
+        return (true, nil)
+    }
+
     func load(accountId: String) {
         stopScan()
         AvatarCache.clear()
@@ -77,6 +96,7 @@ final class PhotoPeopleService {
         let gen = storageGen
         self.accountId = accountId
         self.loadedPrivateVaults = []
+        self.loadingPrivateVaults = []
         self.scannedByVault = [:]
         data = .empty
         version += 1
@@ -93,7 +113,9 @@ final class PhotoPeopleService {
             if let decoded {
                 // Keep only open-space faces in base memory; private vaults load on unlock.
                 let privateIds = Set((boundModel?.vaults.filter(\.isPrivate) ?? []).map(\.id))
-                self.data = privateIds.isEmpty ? decoded : PhotoPeople.excluding(decoded, vaults: privateIds)
+                let openPart = privateIds.isEmpty ? decoded : PhotoPeople.excluding(decoded, vaults: privateIds)
+                // A vault opened while this file was read has already merged its faces; keep them.
+                self.data = PhotoPeople.merging(self.data, with: openPart)
                 self.version += 1
             }
         }
@@ -101,29 +123,33 @@ final class PhotoPeopleService {
 
     func onVaultUnlocked(_ vaultId: String, model: AppModel) {
         self.boundModel = model
-        guard !accountId.isEmpty, let vault = model.vault(vaultId), vault.isPrivate, !loadedPrivateVaults.contains(vaultId) else { return }
-        loadedPrivateVaults.insert(vaultId)
+        guard !accountId.isEmpty, let vault = model.vault(vaultId), vault.isPrivate,
+              !loadedPrivateVaults.contains(vaultId), !loadingPrivateVaults.contains(vaultId) else { return }
+        loadingPrivateVaults.insert(vaultId)
         let url = vaultStorageURL(for: accountId, vaultId: vaultId)
         let key = vault.isEncrypted ? model.repo.keyring.key(vaultId) : nil
         let targetAccount = accountId
         let gen = storageGen
         Task {
-            let loaded: PeopleData? = await Task.detached(priority: .utility) {
-                guard let raw = try? Data(contentsOf: url),
-                      let plain = Self.openVaultData(raw, vaultId: vaultId, key: key) else { return nil }
-                return try? JSONDecoder().decode(PeopleData.self, from: plain)
+            let read = await Task.detached(priority: .utility) {
+                Self.readVaultFile(at: url, vaultId: vaultId, key: key)
             }.value
-            guard self.accountId == targetAccount, self.storageGen == gen, self.loadedPrivateVaults.contains(vaultId) else { return }
-            if let loaded {
-                self.scannedByVault[vaultId] = Set(loaded.scanned)
+            guard self.accountId == targetAccount, self.storageGen == gen, self.loadingPrivateVaults.remove(vaultId) != nil else { return }
+            if let loaded = read.data {
+                self.loadedPrivateVaults.insert(vaultId)
+                self.scannedByVault[vaultId, default: []].formUnion(loaded.scanned)
                 self.data = PhotoPeople.merging(self.data, with: loaded)
                 self.version += 1
+            } else if !read.exists {
+                self.loadedPrivateVaults.insert(vaultId)
             }
+            // A file that exists but can't be read stays unloaded, so persist never overwrites it.
         }
     }
 
     func onVaultLocked(_ vaultId: String) {
         loadedPrivateVaults.remove(vaultId)
+        loadingPrivateVaults.remove(vaultId)
         let droppedPhotos = scannedByVault.removeValue(forKey: vaultId) ?? []
         data = PhotoPeople.excluding(data, vaults: [vaultId], photoIdsToDrop: droppedPhotos)
         AvatarCache.clear()
@@ -136,6 +162,7 @@ final class PhotoPeopleService {
         var droppedPhotos = Set<String>()
         for vid in toDrop { droppedPhotos.formUnion(scannedByVault.removeValue(forKey: vid) ?? []) }
         loadedPrivateVaults.removeAll()
+        loadingPrivateVaults.removeAll()
         if !toDrop.isEmpty {
             data = PhotoPeople.excluding(data, vaults: toDrop, photoIdsToDrop: droppedPhotos)
         }
@@ -148,6 +175,7 @@ final class PhotoPeopleService {
         storageGen &+= 1
         accountId = ""
         loadedPrivateVaults = []
+        loadingPrivateVaults = []
         scannedByVault = [:]
         data = .empty
         AvatarCache.clear()
@@ -170,6 +198,15 @@ final class PhotoPeopleService {
         }
     }
 
+    /// Drops a deleted space's faces and removes its People file from this device.
+    func forgetVault(_ vaultId: String) {
+        onVaultLocked(vaultId)
+        guard !accountId.isEmpty else { return }
+        let url = vaultStorageURL(for: accountId, vaultId: vaultId)
+        enqueueStorage { _ = try? FileManager.default.removeItem(at: url) }
+        persist()
+    }
+
     private func enqueueStorage(_ work: @escaping @Sendable () async -> Void) {
         let prev = storageTask
         storageTask = Task.detached(priority: .utility) {
@@ -182,6 +219,13 @@ final class PhotoPeopleService {
         version += 1
         guard !accountId.isEmpty else { return }
         let m = model ?? boundModel
+        // A vault that is no longer private folds back into the open file, and its old vault file goes.
+        let demoted = loadedPrivateVaults.filter { vid in m?.vault(vid)?.isPrivate == false }
+        for vid in demoted {
+            loadedPrivateVaults.remove(vid)
+            scannedByVault.removeValue(forKey: vid)
+        }
+        let demotedURLs = demoted.map { vaultStorageURL(for: accountId, vaultId: $0) }
         let gen = storageGen
         let snapshot = data
         let openURL = openStorageURL(for: accountId)
@@ -207,6 +251,7 @@ final class PhotoPeopleService {
             let encoder = JSONEncoder()
             if let encoded = try? encoder.encode(openData) {
                 Self.writeProtected(encoded, to: openURL)
+                for u in demotedURLs { try? FileManager.default.removeItem(at: u) }
             }
             for item in payloads {
                 if let plain = try? encoder.encode(item.data),
@@ -222,15 +267,24 @@ final class PhotoPeopleService {
         storageGen &+= 1
         data = .empty
         scannedByVault = [:]
+        // Every vault file is deleted below, so a vault that is open now starts again from an empty file.
+        loadedPrivateVaults.formUnion(loadingPrivateVaults)
+        loadingPrivateVaults = []
         AvatarCache.clear()
         let acct = accountId
         if !acct.isEmpty {
             let openURL = openStorageURL(for: acct)
-            let unlockedPrivateURLs = loadedPrivateVaults.map { vaultStorageURL(for: acct, vaultId: $0) }
+            let prefix = "people-\(Self.safeKey(acct))-vault-"
+            let folder = AppBuild.folder
             enqueueStorage {
                 let fm = FileManager.default
                 try? fm.removeItem(at: openURL)
-                for u in unlockedPrivateURLs { try? fm.removeItem(at: u) }
+                // Locked vaults' files go too, or their faces come back on the next unlock.
+                if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                    for f in files where f.lastPathComponent.hasPrefix(prefix) {
+                        try? fm.removeItem(at: f)
+                    }
+                }
             }
         }
         version += 1
@@ -277,6 +331,13 @@ final class PhotoPeopleService {
         scanning = false
     }
 
+    /// Whether faces from this vault may be added now: it's open and readable, and a private vault's People file has loaded.
+    private func canScan(_ vaultId: String, model: AppModel) -> Bool {
+        if model.lockedVaults.contains(vaultId) || model.vault(vaultId)?.isWithheld == true { return false }
+        if model.vault(vaultId)?.isPrivate == true, !loadedPrivateVaults.contains(vaultId) { return false }
+        return true
+    }
+
     /// Scans all readable photos across unlocked spaces (including unlocked encrypted spaces) on-device using Apple Vision.
     func scanPhotos(model: AppModel) {
         self.boundModel = model
@@ -285,7 +346,7 @@ final class PhotoPeopleService {
         var targets: [(photoId: String, displayId: String, vaultId: String)] = []
         var seen = Set<String>()
         for card in model.index.live where card.isEntry && !card.deleted {
-            guard !model.lockedVaults.contains(card.vaultId), model.vault(card.vaultId)?.isWithheld != true else { continue }
+            guard canScan(card.vaultId, model: model) else { continue }
             for page in [card.content] + card.morePages {
                 let facts = Doc.mediaFacts(page)
                 for m in Doc.media(page) {
@@ -323,7 +384,7 @@ final class PhotoPeopleService {
             }
             for item in targets {
                 if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
-                if model.lockedVaults.contains(item.vaultId) || model.vault(item.vaultId)?.isWithheld == true {
+                if !self.canScan(item.vaultId, model: model) {
                     self.scanDone += 1
                     continue
                 }
@@ -334,12 +395,11 @@ final class PhotoPeopleService {
                         }
                     }.value
                     if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
-                    if model.lockedVaults.contains(item.vaultId) || model.vault(item.vaultId)?.isWithheld == true {
+                    if !self.canScan(item.vaultId, model: model) {
                         self.scanDone += 1
                         continue
                     }
                     if model.vault(item.vaultId)?.isPrivate == true {
-                        self.loadedPrivateVaults.insert(item.vaultId)
                         self.scannedByVault[item.vaultId, default: []].insert(item.photoId)
                     }
                     self.data = PhotoPeople.assignFacesToPeople(

@@ -325,6 +325,13 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                     val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                         if (c.moveToFirst()) c.getString(0) else null
                     } ?: "File"
+                    val size = resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+                    }
+                    val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
+                    if (size != null && size > limit) {
+                        throw Attachments.AddError("$name is ${Attachments.size(size)}. ${if (mime.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(limit.toLong())}.")
+                    }
                     val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         resolver.openInputStream(uri)?.use { it.readBytes() }
                     } ?: return@runCatching
@@ -370,6 +377,11 @@ object PhotoShapes {
     fun keep(id: String, ratio: Float) {
         if (kotlin.math.abs((ratios[id] ?: 0f) - ratio) < 0.01f) return
         ratios[id] = ratio
+        version++
+    }
+
+    fun clear() {
+        ratios.clear()
         version++
     }
 }
@@ -466,7 +478,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             model.pendingPhotosQuery = null
         }
     }
-    androidx.compose.runtime.LaunchedEffect(query) {
+    androidx.compose.runtime.LaunchedEffect(query, filter.vaultId, filter.across) {
         val trimmed = query.trim()
         if (trimmed.length < 2) {
             semanticHits = emptySet()

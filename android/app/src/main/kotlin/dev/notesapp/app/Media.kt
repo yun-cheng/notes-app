@@ -348,6 +348,10 @@ fun GifBadge(modifier: Modifier = Modifier) {
 
 private val stickerJsonCache = android.util.LruCache<String, String>(64)
 
+fun clearStickerCache() {
+    stickerJsonCache.evictAll()
+}
+
 /**
  * Plays a Telegram `.tgs` (gzipped Lottie JSON) animated sticker silently in a loop over its still preview while on
  * screen, respecting Android's reduced-motion setting.
@@ -401,11 +405,14 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
     }
     val path = videoFile?.absolutePath ?: return
     var player by remember(path) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var surface by remember(path) { mutableStateOf<android.view.Surface?>(null) }
     androidx.compose.runtime.DisposableEffect(path) {
         onDispose {
             runCatching { player?.stop() }
             runCatching { player?.release() }
             player = null
+            runCatching { surface?.release() }
+            surface = null
         }
     }
     androidx.compose.ui.viewinterop.AndroidView(
@@ -415,10 +422,14 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
                 isOpaque = false
                 surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                        runCatching { player?.release() }
+                        runCatching { surface?.release() }
+                        val s = android.view.Surface(st)
                         val mp = android.media.MediaPlayer()
+                        surface = s
                         player = mp
                         runCatching {
-                            mp.setSurface(android.view.Surface(st))
+                            mp.setSurface(s)
                             mp.setDataSource(path)
                             mp.isLooping = true
                             mp.setVolume(0f, 0f)
@@ -426,7 +437,9 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
                             mp.prepareAsync()
                         }.onFailure {
                             runCatching { mp.release() }
+                            runCatching { s.release() }
                             if (player === mp) player = null
+                            if (surface === s) surface = null
                         }
                     }
                     override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
@@ -434,6 +447,8 @@ fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
                         runCatching { player?.stop() }
                         runCatching { player?.release() }
                         player = null
+                        runCatching { surface?.release() }
+                        surface = null
                         return true
                     }
                     override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
@@ -981,7 +996,7 @@ private fun PhotoInfoSheet(
                 // Where it was taken: this account's own record, or what its uploader shares.
                 val known = model.photoPlaces[media.id]
                 val place = model.placeOfPhoto(media.id, liveFacts)
-                val canPlace = canEdit && known?.mine ?: true
+                val canPlace = canEdit && (known?.mine != false)
                 var placing by remember { mutableStateOf(false) }
                 if (place != null || canPlace) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
@@ -1243,7 +1258,24 @@ private fun MediaPage(
                 val file by produceState<File?>(null, media.id) { value = Attachments.fileFor(media.file.id, media.file.name, model) }
                 val f = file
                 if (f == null) CircularProgressIndicator(color = Color.White)
-                else AndroidView({ c -> VideoView(c).apply { setMediaController(MediaController(c).also { it.setAnchorView(this) }); setVideoPath(f.path); start() } }, Modifier.fillMaxSize(), onRelease = { it.stopPlayback() })
+                else AndroidView(
+                    factory = { c ->
+                        VideoView(c).apply {
+                            setMediaController(MediaController(c).also { it.setAnchorView(this) })
+                            setVideoPath(f.path)
+                            if (isCurrent) start()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { vv ->
+                        if (isCurrent) {
+                            if (!vv.isPlaying) vv.start()
+                        } else {
+                            if (vv.isPlaying) vv.pause()
+                        }
+                    },
+                    onRelease = { it.stopPlayback() },
+                )
             }
         }
     }
@@ -1644,6 +1676,7 @@ fun PhotoEditorDialog(
             previewBitmap = sourceBitmap
             return@LaunchedEffect
         }
+        kotlinx.coroutines.delay(80)
         val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             Attachments.renderEditedPhoto(raw, edit, maxEdge = 900)?.first
         }

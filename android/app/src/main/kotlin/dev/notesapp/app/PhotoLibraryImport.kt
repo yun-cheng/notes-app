@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,9 @@ import java.util.zip.ZipInputStream
 
 private const val NEW_SPACE_ID = "__new__"
 private const val UNDO_LOG_LIMIT = 500
+private const val MAX_ZIP_ENTRY_BYTES = 1024L * 1024L * 1024L
+private const val MAX_ZIP_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L
+private const val MAX_JSON_BYTES = 1024 * 1024
 
 private sealed class ImportPayload {
     data class ContentUri(val uri: Uri) : ImportPayload()
@@ -140,6 +144,8 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
         tempDir?.let { dir -> runCatching { dir.deleteRecursively() } }
         tempDir = null
     }
+
+    DisposableEffect(Unit) { onDispose { cleanupTemp() } }
 
     fun closeSafe() {
         if (stage == ImportStage.Importing) {
@@ -321,8 +327,12 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
                         model.repo.setMetaString(unnamedKey, json.encodeToString(mapSer, unnamed))
                     }
                     imported++
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     failed++
+                    if (e.message?.contains("ENOSPC", ignoreCase = true) == true || e.message?.contains("No space", ignoreCase = true) == true) {
+                        model.say("This device is out of space. Import again once there’s room: it continues from here.")
+                        cancelled = true
+                    }
                 }
                 doneCount = idx + 1
                 if (imported > 0 && imported % 10 == 0 && !cancelled) {
@@ -506,6 +516,7 @@ private fun unpackZip(
 ): Int {
     var skipped = 0
     var count = 0
+    var totalUnpacked = 0L
     context.contentResolver.openInputStream(zipUri)?.use { raw ->
         ZipInputStream(raw.buffered()).use { zis ->
             while (true) {
@@ -517,7 +528,7 @@ private fun unpackZip(
                 count++
                 if (count > PhotoImport.MAX_ZIP_ENTRIES) throw IllegalStateException("ZIP archive has too many files (max ${PhotoImport.MAX_ZIP_ENTRIES}).")
                 val norm = PhotoImport.normPath(entry.name)
-                if (PhotoImport.isJunkPath(norm)) {
+                if (PhotoImport.isJunkPath(norm) || norm.split('/').any { it == ".." || it == "." }) {
                     zis.closeEntry()
                     continue
                 }
@@ -530,19 +541,23 @@ private fun unpackZip(
                     var total = 0
                     while (zis.read(chunk).also { n = it } > 0) {
                         total += n
-                        if (total <= 1024 * 1024) buf.write(chunk, 0, n)
+                        if (total <= MAX_JSON_BYTES) buf.write(chunk, 0, n)
                     }
-                    if (total <= 1024 * 1024) jsonFiles[norm] = buf.toString("UTF-8")
+                    if (total <= MAX_JSON_BYTES) jsonFiles[norm] = buf.toString("UTF-8")
                 } else {
                     val mime = PhotoImport.mimeForName(base)
                     if (PhotoImport.isPictureName(base, mime) || PhotoImport.isVideoName(base, mime)) {
-                        val outFile = File(extractDir, "z_${count}_${base.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+                        val safeBase = base.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "media" }
+                        val outFile = File(extractDir, "z_${count}_$safeBase")
                         var total = 0L
                         outFile.outputStream().buffered().use { out ->
                             val chunk = ByteArray(16384)
                             var n: Int
                             while (zis.read(chunk).also { n = it } > 0) {
                                 total += n
+                                totalUnpacked += n
+                                if (total > MAX_ZIP_ENTRY_BYTES) throw IllegalStateException("A file in this ZIP is too large to unpack.")
+                                if (totalUnpacked > MAX_ZIP_TOTAL_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
                                 out.write(chunk, 0, n)
                             }
                         }
@@ -573,7 +588,20 @@ private fun collectFromUris(context: Context, uris: List<Uri>, extractDir: File)
         when {
             PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, uri, extractDir, media, jsonFiles)
             PhotoImport.extOf(name) == "json" -> {
-                context.contentResolver.openInputStream(uri)?.use { jsonFiles[PhotoImport.normPath(name)] = it.readBytes().toString(Charsets.UTF_8) }
+                if (size <= MAX_JSON_BYTES) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val buf = ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        var n: Int
+                        var total = 0
+                        while (stream.read(chunk).also { n = it } > 0) {
+                            total += n
+                            if (total > MAX_JSON_BYTES) break
+                            buf.write(chunk, 0, n)
+                        }
+                        if (total <= MAX_JSON_BYTES) jsonFiles[PhotoImport.normPath(name)] = buf.toString("UTF-8")
+                    }
+                }
             }
             PhotoImport.isPictureName(name, mime) || PhotoImport.isVideoName(name, mime) -> {
                 media.add(ImportSourceEntry(PhotoImport.normPath(name), name, size, PhotoImport.mimeForName(name, mime)) to ImportPayload.ContentUri(uri))

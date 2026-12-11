@@ -72,6 +72,7 @@ object Attachments {
     private lateinit var folder: File
     private lateinit var cache: File
     private val loading = mutableMapOf<String, CompletableDeferred<ByteArray?>>()
+    private val queueLock = Any()
     private var uploading: kotlinx.coroutines.Job? = null
     private var again = false
 
@@ -85,38 +86,72 @@ object Attachments {
         cache = context.cacheDir
     }
 
-    private fun file(id: String) = File(folder, id.replace("/", "_"))
+    private fun safeName(s: String, fallback: String = "file"): String =
+        s.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.').take(120).ifEmpty { fallback }
+
+    private fun file(id: String) = File(folder, safeName(id, "att"))
     private val queueFile get() = File(folder, "pending.json")
 
-    /** What waits to go up: read from its file once, then kept in memory and written back as it changes. */
+    /** What waits to go up: read from its file once, then kept in memory and written back atomically as it changes. */
     private var queue: List<Pending>? = null
     var pending: List<Pending>
-        get() = queue ?: runCatching { json.decodeFromString(ListSerializer(Pending.serializer()), queueFile.readText()) }.getOrDefault(emptyList()).also { queue = it }
-        set(v) {
-            queue = v
-            queueFile.writeText(json.encodeToString(ListSerializer(Pending.serializer()), v))
+        get() = synchronized(queueLock) {
+            queue ?: runCatching { json.decodeFromString(ListSerializer(Pending.serializer()), queueFile.readText()) }.getOrDefault(emptyList()).also { queue = it }
         }
+        set(v) = synchronized(queueLock) {
+            queue = v
+            val tmp = File(folder, "pending.json.tmp")
+            tmp.writeText(json.encodeToString(ListSerializer(Pending.serializer()), v))
+            if (!tmp.renameTo(queueFile)) queueFile.writeText(tmp.readText()).also { tmp.delete() }
+        }
+
+    private fun updatePending(transform: (List<Pending>) -> List<Pending>): List<Pending> = synchronized(queueLock) {
+        val cur = queue ?: runCatching { json.decodeFromString(ListSerializer(Pending.serializer()), queueFile.readText()) }.getOrDefault(emptyList())
+        val next = transform(cur)
+        queue = next
+        val tmp = File(folder, "pending.json.tmp")
+        tmp.writeText(json.encodeToString(ListSerializer(Pending.serializer()), next))
+        if (!tmp.renameTo(queueFile)) queueFile.writeText(tmp.readText()).also { tmp.delete() }
+        next
+    }
+
+    /** Removes decrypted temp copies in `cache/open` (called on vault lock and sign-out). */
+    fun clearOpenCache() {
+        if (::cache.isInitialized) runCatching { File(cache, "open").deleteRecursively() }
+    }
 
     /** Deletes an account's photos and files from this device as it signs out, with any still waiting to go up. */
     fun forget(accountId: String, ids: Set<String>) {
         val leaving = pending.filter { it.account == accountId }
         for (id in ids + leaving.map { it.id }) file(id).delete()
-        pending = pending.filter { it.account != accountId }
+        updatePending { it.filter { item -> item.account != accountId } }
         bitmaps.evictAll()
+        clearOpenCache()
+        clearStickerCache()
+        PhotoShapes.clear()
+        VoicePlayback.reset()
+        Transcriber.clear()
     }
 
     /** The bytes as stored: from this device, or fetched once from the server. */
     suspend fun stored(id: String, api: ServerApi): ByteArray? {
         val f = file(id)
         withContext(Dispatchers.IO) { if (f.exists()) f.readBytes() else null }?.let { return it }
-        loading[id]?.let { return it.await() }
-        val waiting = CompletableDeferred<ByteArray?>()
-        loading[id] = waiting
-        val data = runCatching { api.attachment(id) }.getOrNull()
-        if (data != null) withContext(Dispatchers.IO) { f.writeBytes(data) }
-        waiting.complete(data)
-        loading.remove(id)
-        return data
+        val (waiting, owner) = synchronized(loading) {
+            val existing = loading[id]
+            if (existing != null) existing to false
+            else CompletableDeferred<ByteArray?>().also { loading[id] = it } to true
+        }
+        if (!owner) return waiting.await()
+        return try {
+            val data = runCatching { api.attachment(id) }.getOrNull()
+            if (data != null) withContext(Dispatchers.IO) { f.writeBytes(data) }
+            waiting.complete(data)
+            data
+        } finally {
+            synchronized(loading) { loading.remove(id) }
+            if (!waiting.isCompleted) waiting.complete(null)
+        }
     }
 
     /** The photo's or file's own bytes: opened with its vault's key when sealed. Null while that key isn't open. */
@@ -133,8 +168,8 @@ object Attachments {
     suspend fun fileFor(id: String, name: String, model: AppModel): File? {
         val data = data(id, model) ?: return null
         return withContext(Dispatchers.IO) {
-            val dir = File(cache, "open/$id").apply { mkdirs() }
-            File(dir, name.ifEmpty { "file" }.replace("/", "_")).apply { writeBytes(data) }
+            val dir = File(cache, "open/${safeName(id, "att")}").apply { mkdirs() }
+            File(dir, safeName(name, "file")).apply { writeBytes(data) }
         }
     }
 
@@ -204,52 +239,60 @@ object Attachments {
      */
     fun renderEditedPhoto(raw: ByteArray, edit: dev.notesapp.core.PhotoEdit, maxEdge: Int = 2048): Pair<ByteArray, Pair<Double, Double>>? {
         val src = decodeScaled(raw, maxOf(maxEdge, 2400), software = true) ?: return null
-        val m = android.graphics.Matrix()
-        edit.rotate?.let { m.postRotate(it.toFloat()) }
-        if (edit.flipH) m.postScale(-1f, 1f)
-        val oriented = if (!m.isIdentity) Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true) else src
-        val crop = edit.crop?.normalized()
-        val cropped = if (crop != null) {
-            val cx = (crop.x * oriented.width).toInt().coerceIn(0, maxOf(0, oriented.width - 1))
-            val cy = (crop.y * oriented.height).toInt().coerceIn(0, maxOf(0, oriented.height - 1))
-            val cw = (crop.w * oriented.width).toInt().coerceIn(1, maxOf(1, oriented.width - cx))
-            val ch = (crop.h * oriented.height).toInt().coerceIn(1, maxOf(1, oriented.height - cy))
-            Bitmap.createBitmap(oriented, cx, cy, cw, ch)
-        } else oriented
-        val longest = maxOf(cropped.width, cropped.height)
-        val scaled = if (longest > maxEdge && longest > 0) {
-            val s = maxEdge.toFloat() / longest
-            Bitmap.createScaledBitmap(cropped, maxOf(1, (cropped.width * s).toInt()), maxOf(1, (cropped.height * s).toInt()), true)
-        } else cropped
-        val finalBmp = if (edit.brightness != 0 || edit.contrast != 0 || edit.saturation != 0 || edit.warmth != 0) {
-            val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(out)
-            val cm = android.graphics.ColorMatrix()
-            if (edit.saturation != 0) {
-                val sat = android.graphics.ColorMatrix().apply { setSaturation((1f + edit.saturation * 0.01f).coerceAtLeast(0f)) }
-                cm.postConcat(sat)
-            }
-            val c = 1f + edit.contrast * 0.006f
-            val t = (-0.5f * c + 0.5f) * 255f + edit.brightness * 1.4f
-            val rScale = c * (1f + edit.warmth * 0.0025f)
-            val bScale = c * (1f - edit.warmth * 0.0025f)
-            cm.postConcat(
-                android.graphics.ColorMatrix(
-                    floatArrayOf(
-                        rScale, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, bScale, 0f, t,
-                        0f, 0f, 0f, 1f, 0f,
+        var oriented = src
+        var cropped = src
+        var scaled = src
+        var finalBmp = src
+        try {
+            val m = android.graphics.Matrix()
+            edit.rotate?.let { m.postRotate(it.toFloat()) }
+            if (edit.flipH) m.postScale(-1f, 1f)
+            oriented = if (!m.isIdentity) Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true) else src
+            val crop = edit.crop?.normalized()
+            cropped = if (crop != null) {
+                val cx = (crop.x * oriented.width).toInt().coerceIn(0, maxOf(0, oriented.width - 1))
+                val cy = (crop.y * oriented.height).toInt().coerceIn(0, maxOf(0, oriented.height - 1))
+                val cw = (crop.w * oriented.width).toInt().coerceIn(1, maxOf(1, oriented.width - cx))
+                val ch = (crop.h * oriented.height).toInt().coerceIn(1, maxOf(1, oriented.height - cy))
+                Bitmap.createBitmap(oriented, cx, cy, cw, ch)
+            } else oriented
+            val longest = maxOf(cropped.width, cropped.height)
+            scaled = if (longest > maxEdge && longest > 0) {
+                val s = maxEdge.toFloat() / longest
+                Bitmap.createScaledBitmap(cropped, maxOf(1, (cropped.width * s).toInt()), maxOf(1, (cropped.height * s).toInt()), true)
+            } else cropped
+            finalBmp = if (edit.brightness != 0 || edit.contrast != 0 || edit.saturation != 0 || edit.warmth != 0) {
+                val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(out)
+                val cm = android.graphics.ColorMatrix()
+                if (edit.saturation != 0) {
+                    val sat = android.graphics.ColorMatrix().apply { setSaturation((1f + edit.saturation * 0.01f).coerceAtLeast(0f)) }
+                    cm.postConcat(sat)
+                }
+                val c = 1f + edit.contrast * 0.006f
+                val t = (-0.5f * c + 0.5f) * 255f + edit.brightness * 1.4f
+                val rScale = c * (1f + edit.warmth * 0.0025f)
+                val bScale = c * (1f - edit.warmth * 0.0025f)
+                cm.postConcat(
+                    android.graphics.ColorMatrix(
+                        floatArrayOf(
+                            rScale, 0f, 0f, 0f, t,
+                            0f, c, 0f, 0f, t,
+                            0f, 0f, bScale, 0f, t,
+                            0f, 0f, 0f, 1f, 0f,
+                        ),
                     ),
-                ),
-            )
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = android.graphics.ColorMatrixColorFilter(cm)
-            }
-            canvas.drawBitmap(scaled, 0f, 0f, paint)
-            out
-        } else scaled
-        return finalBmp.jpeg(88) to (finalBmp.width.toDouble() to finalBmp.height.toDouble())
+                )
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+                }
+                canvas.drawBitmap(scaled, 0f, 0f, paint)
+                out
+            } else scaled
+            return finalBmp.jpeg(88) to (finalBmp.width.toDouble() to finalBmp.height.toDouble())
+        } finally {
+            setOf(src, oriented, cropped, scaled, finalBmp).forEach { if (!it.isRecycled) it.recycle() }
+        }
     }
 
     /** The address another app opens one of this app's files by. */
@@ -552,8 +595,13 @@ object Attachments {
             val frame = r.getFrameAtTime((minOf(0.5, (duration ?: 0.0) / 2) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             val poster = frame?.let { b ->
                 val scale = minOf(1.0, 1280.0 / maxOf(b.width, b.height))
-                val s = if (scale < 1) Bitmap.createScaledBitmap(b, (b.width * scale).toInt(), (b.height * scale).toInt(), true) else b
-                s.jpeg(82)
+                val s = if (scale < 1) Bitmap.createScaledBitmap(b, maxOf(1, (b.width * scale).toInt()), maxOf(1, (b.height * scale).toInt()), true) else b
+                try {
+                    s.jpeg(82)
+                } finally {
+                    if (s !== b && !s.isRecycled) s.recycle()
+                    if (!b.isRecycled) b.recycle()
+                }
             }
             VideoFacts(poster, w, h, duration?.takeIf { it.isFinite() && it > 0 }, taken, place)
         } catch (_: Exception) {
@@ -607,7 +655,7 @@ object Attachments {
             val stored = key?.let { AttachmentSeal.seal(data, id, vaultId, it, facts) } ?: data
             withContext(Dispatchers.IO) { f.writeBytes(stored) }
         }
-        pending = pending + item
+        updatePending { it + item }
         model.uploads = model.uploads.copy(waiting = waiting(model))
         model.scope.launch { upload(model) }
     }
@@ -651,7 +699,7 @@ object Attachments {
             if (item.vaultId in noDrive) continue
             if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) { problem = UploadState.Problem.failed; continue }
             val f = file(item.id)
-            if (!f.exists()) { pending = pending.filter { it.id != item.id }; continue }
+            if (!f.exists()) { updatePending { it.filter { p -> p.id != item.id } }; continue }
             val result = try {
                 val data = withContext(Dispatchers.IO) { f.readBytes() }
                 model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
@@ -665,7 +713,7 @@ object Attachments {
             when (result) {
                 ServerApi.UploadResult.Ok -> {
                     refused.remove(item.id)
-                    pending = pending.filter { it.id != item.id }
+                    updatePending { it.filter { p -> p.id != item.id } }
                     model.uploads = model.uploads.copy(waiting = waiting(model))
                     if (item.dropAfterUpload) f.delete()
                 }
@@ -725,13 +773,16 @@ object Attachments {
     suspend fun bitmap(id: String, model: AppModel, edge: Int): Bitmap? {
         val key = "$id@$edge"
         bitmaps.get(key)?.let { return it }
-        decoding[key]?.let { return it.await() }
-        val waiting = CompletableDeferred<Bitmap?>()
-        decoding[key] = waiting
+        val (waiting, owner) = synchronized(decoding) {
+            val existing = decoding[key]
+            if (existing != null) existing to false
+            else CompletableDeferred<Bitmap?>().also { decoding[key] = it } to true
+        }
+        if (!owner) return waiting.await()
         try {
             return decode(id, model, edge, key).also { waiting.complete(it) }
         } finally {
-            decoding.remove(key)
+            synchronized(decoding) { decoding.remove(key) }
             if (!waiting.isCompleted) waiting.complete(null)
         }
     }

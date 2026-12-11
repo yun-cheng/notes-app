@@ -106,6 +106,7 @@ object PhotoPeopleStore {
     fun switchAccount(accountId: String) {
         if (activeAccount == accountId) return
         stopScan()
+        avatarCache.evictAll()
         activeAccount = accountId
         val f = storeFile(accountId)
         data = if (f != null && f.exists()) {
@@ -118,6 +119,7 @@ object PhotoPeopleStore {
         if (activeAccount == accountId) {
             stopScan()
             data = PhotoPeople.EMPTY
+            avatarCache.evictAll()
         }
         storeFile(accountId)?.delete()
     }
@@ -125,7 +127,15 @@ object PhotoPeopleStore {
     private fun persist(next: PeopleData) {
         data = next
         val f = storeFile(activeAccount) ?: return
-        runCatching { f.writeText(json.encodeToString(PeopleData.serializer(), next)) }
+        runCatching {
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            val encoded = json.encodeToString(PeopleData.serializer(), next)
+            tmp.writeText(encoded)
+            if (!tmp.renameTo(f)) {
+                f.writeText(encoded)
+                tmp.delete()
+            }
+        }
     }
 
     fun rename(personId: String, name: String) = persist(PhotoPeople.renamePerson(data, personId, name))
@@ -173,7 +183,7 @@ object PhotoPeopleStore {
                         val detected = withContext(Dispatchers.Default) {
                             detectAndDescribe(detector, bmp, item)
                         }
-                        if (activeAccount == accountAtStart) {
+                        if (detected != null && activeAccount == accountAtStart) {
                             persist(PhotoPeople.assignFacesToPeople(data, detected, listOf(item.photoId)))
                         }
                     }
@@ -201,20 +211,20 @@ object PhotoPeopleStore {
         return bmp.asImageBitmap().also { avatarCache.put(dataUrl, it) }
     }
 
-    private suspend fun detectFaces(detector: com.google.mlkit.vision.face.FaceDetector, bitmap: Bitmap): List<Face> =
+    private suspend fun detectFaces(detector: com.google.mlkit.vision.face.FaceDetector, bitmap: Bitmap): List<Face>? =
         suspendCancellableCoroutine { cont ->
             val img = InputImage.fromBitmap(bitmap, 0)
             detector.process(img)
                 .addOnSuccessListener { list -> if (cont.isActive) cont.resume(list) }
-                .addOnFailureListener { if (cont.isActive) cont.resume(emptyList()) }
+                .addOnFailureListener { if (cont.isActive) cont.resume(null) }
         }
 
     private suspend fun detectAndDescribe(
         detector: com.google.mlkit.vision.face.FaceDetector,
         bitmap: Bitmap,
         item: ScannablePhoto,
-    ): List<NewDetectedFace> {
-        val faces = detectFaces(detector, bitmap)
+    ): List<NewDetectedFace>? {
+        val faces = detectFaces(detector, bitmap) ?: return null
         if (faces.isEmpty()) return emptyList()
         val w = bitmap.width.toFloat().coerceAtLeast(1f)
         val h = bitmap.height.toFloat().coerceAtLeast(1f)

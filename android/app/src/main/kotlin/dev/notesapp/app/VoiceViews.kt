@@ -251,6 +251,14 @@ object VoicePlayback {
     /** Stops it and closes the bar. */
     fun stop() { release(); item = null; playing = false; time = 0.0 }
 
+    /** Clears per-account playback state when switching or signing out of an account. */
+    fun reset() {
+        stop()
+        levels.clear()
+        curves.clear()
+        model = null
+    }
+
     fun setVolume(v: Float) { Settings.setVoice(v, false); player?.let(::applyOutputGain) }
 
     /** Mutes them, or brings them back: at half volume, from none. */
@@ -574,6 +582,9 @@ fun VoiceRecordingBar(recording: VoiceRecording) {
     LaunchedEffect(started) {
         while (recording.isRecording) { recording.sample(); now = System.currentTimeMillis(); delay(100) }
     }
+    DisposableEffect(recording) {
+        onDispose { if (recording.isRecording) recording.finish(false) }
+    }
     val dim by rememberInfiniteTransition(label = "recording").animateFloat(
         1f, 0.3f, infiniteRepeatable(tween(600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dot",
     )
@@ -725,45 +736,61 @@ class Recorder {
         /** Samples as an AAC sound in an MP4 file, as the other apps record voice messages. */
         fun m4a(samples: FloatArray, dir: File): ByteArray? = runCatching {
             val file = File(dir, "voice-${System.nanoTime()}.m4a")
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, Voice.RATE, 1).apply {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 48_000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
-            }
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            codec.start()
-            val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            var track = -1
-            var at = 0
-            var inputDone = false
-            val info = MediaCodec.BufferInfo()
-            while (true) {
-                if (!inputDone) {
-                    val i = codec.dequeueInputBuffer(10_000)
-                    if (i >= 0) {
-                        val buf = codec.getInputBuffer(i)!!
-                        buf.clear()
-                        val n = minOf(buf.capacity() / 2, samples.size - at)
-                        for (k in 0 until n) buf.putShort((samples[at + k].coerceIn(-1f, 1f) * 32767).toInt().toShort())
-                        val time = at * 1_000_000L / Voice.RATE
-                        at += n
-                        if (at >= samples.size) { codec.queueInputBuffer(i, 0, n * 2, time, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
-                        else codec.queueInputBuffer(i, 0, n * 2, time, 0)
+            var codec: MediaCodec? = null
+            var muxer: MediaMuxer? = null
+            var muxerStarted = false
+            try {
+                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, Voice.RATE, 1).apply {
+                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 48_000)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+                }
+                codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+                muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                var track = -1
+                var at = 0
+                var inputDone = false
+                val info = MediaCodec.BufferInfo()
+                while (true) {
+                    if (!inputDone) {
+                        val i = codec.dequeueInputBuffer(10_000)
+                        if (i >= 0) {
+                            val buf = codec.getInputBuffer(i)!!
+                            buf.clear()
+                            val n = minOf(buf.capacity() / 2, samples.size - at)
+                            for (k in 0 until n) buf.putShort((samples[at + k].coerceIn(-1f, 1f) * 32767).toInt().toShort())
+                            val time = at * 1_000_000L / Voice.RATE
+                            at += n
+                            if (at >= samples.size) { codec.queueInputBuffer(i, 0, n * 2, time, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                            else codec.queueInputBuffer(i, 0, n * 2, time, 0)
+                        }
+                    }
+                    val o = codec.dequeueOutputBuffer(info, 10_000)
+                    if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { track = muxer.addTrack(codec.outputFormat); muxer.start(); muxerStarted = true }
+                    else if (o >= 0) {
+                        val buf = codec.getOutputBuffer(o)!!
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                        if (info.size > 0 && track >= 0) muxer.writeSampleData(track, buf, info)
+                        codec.releaseOutputBuffer(o, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                     }
                 }
-                val o = codec.dequeueOutputBuffer(info, 10_000)
-                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { track = muxer.addTrack(codec.outputFormat); muxer.start() }
-                else if (o >= 0) {
-                    val buf = codec.getOutputBuffer(o)!!
-                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                    if (info.size > 0 && track >= 0) muxer.writeSampleData(track, buf, info)
-                    codec.releaseOutputBuffer(o, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
-                }
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+                codec = null
+                if (muxerStarted) { runCatching { muxer.stop() }; muxerStarted = false }
+                runCatching { muxer.release() }
+                muxer = null
+                file.readBytes()
+            } finally {
+                runCatching { codec?.stop() }
+                runCatching { codec?.release() }
+                if (muxerStarted) runCatching { muxer?.stop() }
+                runCatching { muxer?.release() }
+                file.delete()
             }
-            codec.stop(); codec.release(); muxer.stop(); muxer.release()
-            file.readBytes().also { file.delete() }
         }.getOrNull()
     }
 }
@@ -778,57 +805,71 @@ object Transcriber {
     /** Voice messages being transcribed now, by file ID. */
     val working = androidx.compose.runtime.mutableStateListOf<String>()
 
+    fun clear() {
+        done.clear()
+        working.clear()
+    }
+
     /** A sound file as 16 kHz mono samples, as the model hears it: decoded, its channels mixed, its rate changed. */
     suspend fun samples(file: java.io.File): FloatArray? = withContext(Dispatchers.Default) {
         runCatching {
-            val extractor = android.media.MediaExtractor().apply { setDataSource(file.path) }
-            val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return@runCatching null
-            extractor.selectTrack(track)
-            val format = extractor.getTrackFormat(track)
-            val codec = android.media.MediaCodec.createDecoderByType(format.getString(android.media.MediaFormat.KEY_MIME)!!)
-            codec.configure(format, null, null, 0)
-            codec.start()
-            var rate = format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
-            var channels = format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
-            val pcm = java.io.ByteArrayOutputStream()
-            val info = android.media.MediaCodec.BufferInfo()
-            var inputDone = false
-            while (true) {
-                if (!inputDone) {
-                    val i = codec.dequeueInputBuffer(10_000)
-                    if (i >= 0) {
-                        val n = extractor.readSampleData(codec.getInputBuffer(i)!!, 0)
-                        if (n < 0) { codec.queueInputBuffer(i, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
-                        else { codec.queueInputBuffer(i, 0, n, extractor.sampleTime, 0); extractor.advance() }
+            val extractor = android.media.MediaExtractor()
+            var codec: android.media.MediaCodec? = null
+            try {
+                extractor.setDataSource(file.path)
+                val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return@runCatching null
+                extractor.selectTrack(track)
+                val format = extractor.getTrackFormat(track)
+                codec = android.media.MediaCodec.createDecoderByType(format.getString(android.media.MediaFormat.KEY_MIME)!!)
+                codec.configure(format, null, null, 0)
+                codec.start()
+                var rate = format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                var channels = format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                val pcm = java.io.ByteArrayOutputStream()
+                val info = android.media.MediaCodec.BufferInfo()
+                var inputDone = false
+                while (true) {
+                    if (!inputDone) {
+                        val i = codec.dequeueInputBuffer(10_000)
+                        if (i >= 0) {
+                            val n = extractor.readSampleData(codec.getInputBuffer(i)!!, 0)
+                            if (n < 0) { codec.queueInputBuffer(i, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                            else { codec.queueInputBuffer(i, 0, n, extractor.sampleTime, 0); extractor.advance() }
+                        }
+                    }
+                    val o = codec.dequeueOutputBuffer(info, 10_000)
+                    if (o == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        rate = codec.outputFormat.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                        channels = codec.outputFormat.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                    } else if (o >= 0) {
+                        val buf = codec.getOutputBuffer(o)!!
+                        val bytes = ByteArray(info.size)
+                        buf.position(info.offset); buf.get(bytes)
+                        pcm.write(bytes)
+                        codec.releaseOutputBuffer(o, false)
+                        if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                     }
                 }
-                val o = codec.dequeueOutputBuffer(info, 10_000)
-                if (o == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    rate = codec.outputFormat.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
-                    channels = codec.outputFormat.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
-                } else if (o >= 0) {
-                    val buf = codec.getOutputBuffer(o)!!
-                    val bytes = ByteArray(info.size)
-                    buf.position(info.offset); buf.get(bytes)
-                    pcm.write(bytes)
-                    codec.releaseOutputBuffer(o, false)
-                    if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                val raw = pcm.toByteArray()
+                if (channels <= 0 || rate <= 0) return@runCatching null
+                val frames = raw.size / 2 / channels
+                if (frames <= 0) return@runCatching FloatArray(0)
+                val mono = FloatArray(frames) { f ->
+                    var sum = 0f
+                    for (c in 0 until channels) { val k = (f * channels + c) * 2; sum += ((raw[k].toInt() and 0xff) or (raw[k + 1].toInt() shl 8)).toShort() / 32768f }
+                    sum / channels
                 }
-            }
-            codec.stop(); codec.release(); extractor.release()
-            val raw = pcm.toByteArray()
-            val frames = raw.size / 2 / channels
-            val mono = FloatArray(frames) { f ->
-                var sum = 0f
-                for (c in 0 until channels) { val k = (f * channels + c) * 2; sum += ((raw[k].toInt() and 0xff) or (raw[k + 1].toInt() shl 8)).toShort() / 32768f }
-                sum / channels
-            }
-            if (rate == Voice.RATE) mono
-            else FloatArray((mono.size.toLong() * Voice.RATE / rate).toInt()) { i ->
-                val at = i.toDouble() * rate / Voice.RATE
-                val a = at.toInt().coerceAtMost(mono.size - 1)
-                val b = (a + 1).coerceAtMost(mono.size - 1)
-                (mono[a] + (mono[b] - mono[a]) * (at - a)).toFloat()
+                if (rate == Voice.RATE) mono
+                else FloatArray((mono.size.toLong() * Voice.RATE / rate).toInt()) { i ->
+                    val at = i.toDouble() * rate / Voice.RATE
+                    val a = at.toInt().coerceAtMost(mono.size - 1)
+                    val b = (a + 1).coerceAtMost(mono.size - 1)
+                    (mono[a] + (mono[b] - mono[a]) * (at - a)).toFloat()
+                }
+            } finally {
+                runCatching { codec?.stop() }
+                runCatching { codec?.release() }
+                runCatching { extractor.release() }
             }
         }.getOrNull()
     }

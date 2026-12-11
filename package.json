@@ -17,7 +17,9 @@
     "dev:api": "wrangler dev --port 8788 --var OWNER_EMAILS:demo@demo.test",
     "db:migrate:local": "wrangler d1 migrations apply notes-app --local",
     "db:migrate:remote": "wrangler d1 migrations apply notes-app --remote",
-    "demo": "node scripts/demo.mjs"
+    "demo": "node scripts/demo.mjs",
+    "screenshots:web": "node scripts/screenshots/capture-web.mjs",
+    "screenshots:gallery": "node scripts/screenshots/build-gallery.mjs"
   },
   "dependencies": {
     "@mtcute/core": "0.32.9",

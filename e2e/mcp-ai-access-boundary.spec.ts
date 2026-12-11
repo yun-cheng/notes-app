@@ -1,0 +1,236 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+import { signInDemo, watchPageErrors } from './helpers';
+
+const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
+
+function pkceChallenge(verifier: string): string {
+  return createHash('sha256').update(verifier).digest('base64url');
+}
+
+test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + Disconnect revokes token', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  await signInDemo(page);
+
+  const stamp = Date.now();
+  const openVaultName = `E2E AI Open ${stamp}`;
+  const secretVaultName = `E2E AI Secret ${stamp}`;
+  const clientName = `E2E AI Client ${stamp}`;
+  const openMarker = `e2eaiopen${stamp}`;
+  const secretMarker = `e2eaisecret${stamp}`;
+  const aiWrittenMarker = `e2eaiwritten${stamp}`;
+  let openVaultId: string | null = null;
+  let secretVaultId: string | null = null;
+
+  try {
+    // 1. Create an unencrypted space (defaults to AI off or account default) and an encrypted space via UI.
+    await page.goto('/vaults/new');
+    await page.getByLabel('Space name').fill(openVaultName);
+    await page.getByRole('button', { name: 'Create space' }).click();
+    await expect(page.getByText(`Created “${openVaultName}”`)).toBeVisible();
+
+    await page.goto('/vaults/new');
+    await page.getByLabel('Space name').fill(secretVaultName);
+    await page.getByLabel('PIN', { exact: true }).fill('7373');
+    await expect(page.getByLabel('Encrypt end to end')).toBeChecked();
+    await page.getByRole('button', { name: 'Create space' }).click();
+    const recoveryDialog = page.getByRole('alertdialog', { name: 'Your recovery key' });
+    await expect(recoveryDialog).toBeVisible({ timeout: 15_000 });
+    await recoveryDialog.getByLabel("I've saved my recovery key").check();
+    await recoveryDialog.getByRole('button', { name: 'Done' }).click();
+
+    await expect
+      .poll(
+        async () => {
+          const ids = await page.evaluate(
+            async ({ openName, secretName }) => {
+              const me = (await (await fetch('/api/me')).json()) as { vaults: { id: string; name: string }[] };
+              return {
+                open: me.vaults.find((v) => v.name === openName)?.id ?? null,
+                secret: me.vaults.find((v) => v.name === secretName)?.id ?? null,
+              };
+            },
+            { openName: openVaultName, secretName: secretVaultName },
+          );
+          openVaultId = ids.open;
+          secretVaultId = ids.secret;
+          return !!(openVaultId && secretVaultId);
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+
+    // Ensure openVault starts with AI access explicitly set to "off".
+    await page.goto(`/vault/${encodeURIComponent(openVaultId!)}`);
+    await page.getByLabel(`AI access for ${openVaultName}`).selectOption('off');
+
+    // Write a note into the open space and into the encrypted space.
+    await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(openVaultId!)}"]`).click();
+    await page.locator('.ProseMirror').first().click();
+    await page.keyboard.type(`Open note ${openMarker}`);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.bubble__lines', { hasText: openMarker })).toBeVisible();
+
+    await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(secretVaultId!)}"]`).click();
+    const pinInput = page.locator('.pin-input');
+    await expect(pinInput).toBeVisible({ timeout: 15_000 });
+    await pinInput.fill('7373');
+    await pinInput.press('Enter');
+    await expect(page.locator('.ProseMirror').first()).toBeVisible({ timeout: 15_000 });
+    await page.locator('.ProseMirror').first().click();
+    await page.keyboard.type(`Secret note ${secretMarker}`);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.bubble__lines', { hasText: secretMarker })).toBeVisible();
+
+    // Wait for both cards to sync to the server.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            async ({ openVid, secretVid }) => {
+              const res = await fetch('/api/sync/events?since=999999999&timeout=50');
+              const text = await res.text();
+              const match = /data:\s*(\{[^\n]+\})/.exec(text);
+              const latest = match ? ((JSON.parse(match[1]) as { seq?: number }).seq ?? 0) : 0;
+              const since = Math.max(0, latest - 50);
+              const pull = (await (await fetch(`/api/sync/pull?since=${since}`)).json()) as {
+                records: { vault_id: string; deleted: boolean }[];
+              };
+              const hasOpen = pull.records.some((r) => !r.deleted && r.vault_id === openVid);
+              const hasSecret = pull.records.some((r) => !r.deleted && r.vault_id === secretVid);
+              return hasOpen && hasSecret;
+            },
+            { openVid: openVaultId!, secretVid: secretVaultId! },
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+
+    // 2. Register an OAuth 2.1 client and approve it through the real /oauth/authorize consent UI.
+    const reg = await page.evaluate(
+      async ({ name, redirect }) => {
+        const r = await fetch('/api/oauth/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ client_name: name, redirect_uris: [redirect] }),
+        });
+        return (await r.json()) as { client_id: string };
+      },
+      { name: clientName, redirect: REDIRECT },
+    );
+    const verifier = `v${'0'.repeat(30)}${randomUUID()}`;
+    const challenge = pkceChallenge(verifier);
+    let capturedRedirect = '';
+    await page.route(`${REDIRECT}*`, async (route) => {
+      capturedRedirect = route.request().url();
+      await route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' });
+    });
+
+    const authParams = new URLSearchParams({
+      response_type: 'code',
+      client_id: reg.client_id,
+      redirect_uri: REDIRECT,
+      state: 'e2e-state',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    });
+    await page.goto(`/oauth/authorize?${authParams.toString()}`);
+    await expect(page.getByRole('heading', { name: `Connect ${clientName}?` })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Allow' }).click();
+    await expect.poll(() => capturedRedirect, { timeout: 15_000 }).toContain('code=');
+    await page.unroute(`${REDIRECT}*`);
+
+    const code = new URL(capturedRedirect).searchParams.get('code')!;
+    const tokenRes = await page.request.post('/api/oauth/token', {
+      form: {
+        grant_type: 'authorization_code',
+        code,
+        client_id: reg.client_id,
+        redirect_uri: REDIRECT,
+        code_verifier: verifier,
+      },
+    });
+    expect(tokenRes.status()).toBe(200);
+    const { access_token: token } = (await tokenRes.json()) as { access_token: string };
+    expect(token).toBeTruthy();
+
+    const mcpCall = async (tool: string, args: Record<string, unknown>) => {
+      const res = await page.request.post('/api/mcp', {
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } },
+      });
+      return { status: res.status(), body: (await res.json()) as { result?: { content?: { text?: string }[]; isError?: boolean }; error?: unknown } };
+    };
+
+    // 3. With AI access OFF on openVault and E2EE on secretVault, neither space leaks via MCP.
+    const searchOff = await mcpCall('search_cards', { query: openMarker });
+    expect(searchOff.status).toBe(200);
+    expect(searchOff.body.result?.content?.[0]?.text ?? '').toContain('Nothing matches');
+
+    const searchSecret = await mcpCall('search_cards', { query: secretMarker });
+    expect(searchSecret.status).toBe(200);
+    expect(searchSecret.body.result?.content?.[0]?.text ?? '').toContain('Nothing matches');
+
+    const writeOff = await mcpCall('create_note', { vault: openVaultId!, markdown: aiWrittenMarker });
+    expect(writeOff.body.result?.isError).toBe(true);
+
+    // 4. Switch openVault to AI "read" via Space settings UI -> search finds openMarker, write still refused, E2EE still hidden.
+    await page.goto(`/vault/${encodeURIComponent(openVaultId!)}`);
+    await page.getByLabel(`AI access for ${openVaultName}`).selectOption('read');
+    await expect
+      .poll(
+        async () => {
+          const r = await mcpCall('search_cards', { query: openMarker });
+          return JSON.stringify(r.body).includes(openMarker);
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+
+    const writeReadOnly = await mcpCall('create_note', { vault: openVaultId!, markdown: aiWrittenMarker });
+    expect(writeReadOnly.body.result?.isError).toBe(true);
+
+    const searchSecretStillHidden = await mcpCall('search_cards', { query: secretMarker });
+    expect(searchSecretStillHidden.body.result?.content?.[0]?.text ?? '').toContain('Nothing matches');
+
+    // 5. Switch openVault to AI "write" -> create_note succeeds and the note appears in the browser UI.
+    await page.getByLabel(`AI access for ${openVaultName}`).selectOption('write');
+    await expect
+      .poll(
+        async () => {
+          const r = await mcpCall('create_note', { vault: openVaultId!, markdown: `Written by AI ${aiWrittenMarker}` });
+          return !r.body.result?.isError;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+
+    await page.goto(`/journal?vault=${encodeURIComponent(openVaultId!)}`);
+    await expect(page.locator('.bubble__lines', { hasText: aiWrittenMarker })).toBeVisible({ timeout: 15_000 });
+
+    // 6. Disconnect the AI app in Settings -> Privacy and security and verify the token is immediately rejected (401).
+    await page.goto('/settings/privacy');
+    const appRow = page.locator('.row', { hasText: clientName });
+    await expect(appRow).toBeVisible({ timeout: 15_000 });
+    await appRow.getByRole('button', { name: 'Disconnect' }).click();
+    await expect(appRow).toHaveCount(0, { timeout: 15_000 });
+
+    const afterRevoke = await page.request.post('/api/mcp', {
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      data: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    });
+    expect(afterRevoke.status()).toBe(401);
+  } finally {
+    await page.goto('/vaults/spaces').catch(() => {});
+    for (const vid of [openVaultId, secretVaultId]) {
+      if (!vid) continue;
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vid)
+        .catch(() => {});
+    }
+  }
+
+  guard.assertClean();
+});

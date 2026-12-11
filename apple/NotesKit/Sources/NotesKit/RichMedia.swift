@@ -71,7 +71,6 @@ public enum BigEmoji {
             s.properties.isEmojiPresentation || s.value == variationSelector16 || s.properties.isEmojiModifier
         })
         guard drawn else { return false }
-        // Reject ASCII/digit/letter/punctuation scalars outside keycaps.
         for s in scalars {
             let v = s.value
             if v < asciiUpperBound { return false }
@@ -94,7 +93,6 @@ public enum BigEmoji {
         return count
     }
 
-    /// Returns `{ text, count }` if `card` should render as a frameless big-emoji message, else `nil`.
     public static func of(_ card: Card) -> Match? {
         guard card.type == .note,
               !card.isService,
@@ -120,21 +118,18 @@ public enum BigEmoji {
     }
 }
 
-/// Validates and decompresses Telegram `.tgs` animated stickers (gzipped Lottie JSON) with a strict output cap,
-/// matching the web's `stickerFile.ts`.
+/// Validates and decompresses `.tgs` animated stickers (gzipped Lottie JSON) with a strict output cap, matching `stickerFile.ts`.
 public enum StickerFile {
     public static let animationMime = "application/x-tgsticker"
     public static let mostStickerBytes = 4 * 1024 * 1024
 
     private static let gzipMagicByte0: UInt8 = 0x1F
     private static let gzipMagicByte1: UInt8 = 0x8B
-    /// Maximum zlib sliding window bits (2^15 = 32 KiB), matching zlib's `MAX_WBITS`.
     private static let maxWindowBits: Int32 = 15
-    /// Adding 32 to `windowBits` enables automatic zlib/gzip header detection in `inflateInit2_`.
+    // +32 tells zlib inflateInit2_ to auto-detect gzip or zlib headers.
     private static let gzipOrZlibWindowBits: Int32 = maxWindowBits + 32
-    /// Adding 16 to `windowBits` writes a gzip wrapper instead of a raw zlib header in `deflateInit2_`.
+    // +16 tells zlib deflateInit2_ to write a gzip wrapper instead of a zlib header.
     private static let gzipWindowBits: Int32 = maxWindowBits + 16
-    /// Default zlib deflate memory level (`DEF_MEM_LEVEL`).
     private static let defaultMemLevel: Int32 = 8
     private static let streamChunkSize = 16 * 1024
 
@@ -178,7 +173,6 @@ public enum StickerFile {
         return ok ? output : nil
     }
 
-    /// Compresses bytes with gzip (useful for tests and `.tgs` fixtures).
     public static func gzip(_ data: Data) -> Data? {
         guard data.count <= Int(UInt32.max) else { return nil }
         var stream = z_stream()
@@ -219,7 +213,7 @@ public enum StickerFile {
         return ok ? output : nil
     }
 
-    /// Returns validated Lottie JSON bytes from raw `.tgs` (gzip) or plain Lottie JSON bytes, or `nil` if invalid/oversized.
+    /// Decompresses (if gzipped) and validates Lottie JSON bytes, returning `nil` if invalid or oversized.
     public static func readLottieData(_ data: Data, maxBytes: Int = mostStickerBytes) -> Data? {
         let plain: Data?
         if isGzip(data) {
@@ -245,7 +239,6 @@ public enum StickerFile {
         return plain
     }
 
-    /// Returns validated Lottie JSON text from raw `.tgs` (gzip) or plain Lottie JSON bytes, or `nil` if invalid/oversized.
     public static func readLottieJSON(_ data: Data, maxBytes: Int = mostStickerBytes) -> String? {
         guard let plain = readLottieData(data, maxBytes: maxBytes) else { return nil }
         return String(data: plain, encoding: .utf8)

@@ -1,9 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Bulk photo/video library import planner matching the web's `photoImport.ts`:
-/// Google Takeout sidecar `.json` parsing & naming quirks, Apple Live Photo `.MOV` pairing,
-/// timezone-aware date taken reconciliation, and resumable item fingerprints.
+/// Bulk photo/video import planner matching the web's `photoImport.ts` (Takeout sidecars, Live Photo pairing, and resume fingerprints).
 public enum PhotoImport {
     public struct TakeoutMeta: Sendable, Hashable {
         public var taken: String?
@@ -141,7 +139,6 @@ public enum PhotoImport {
         mimeByExt[ext.lowercased()]?.hasPrefix("video/") == true
     }
 
-    /// Skips macOS / Windows archive clutter.
     public static func isJunkPath(_ path: String) -> Bool {
         let p = normPath(path)
         if p.isEmpty || p.hasSuffix("/") { return true }
@@ -230,6 +227,7 @@ public enum PhotoImport {
             if let rec = obj[field] as? [String: Any] {
                 let lat = (rec["latitude"] as? NSNumber)?.doubleValue ?? (rec["latitude"] as? String).flatMap(Double.init)
                 let lng = (rec["longitude"] as? NSNumber)?.doubleValue ?? (rec["longitude"] as? String).flatMap(Double.init)
+                // Takeout writes (0, 0) for photos without GPS data.
                 if let lat, let lng, lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180, (abs(lat) > 1e-6 || abs(lng) > 1e-6) {
                     meta.lat = (lat * 1_000_000).rounded() / 1_000_000
                     meta.lng = (lng * 1_000_000).rounded() / 1_000_000
@@ -274,6 +272,7 @@ public enum PhotoImport {
         let dir = dirName(norm).lowercased()
         let lowerName = baseName(norm).lowercased()
 
+        // Takeout truncates sidecar stems to 46 chars and shortens ".supplemental-metadata" to fit.
         let directCandidates = [
             "\(dir)\(lowerName).json",
             "\(dir)\(lowerName).supplemental-metadata.json",
@@ -286,6 +285,7 @@ public enum PhotoImport {
             if let hit = jsonByLowerPath[key] { return hit }
         }
 
+        // For duplicates like "a(1).jpg", Takeout moves "(1)" after the extension ("a.jpg(1).json").
         if let m = lowerName.wholeMatch(of: /^(.+)\((\d+)\)(\.[^.]+)$/) {
             let base = "\(m.1)\(m.3)"
             let num = String(m.2)
@@ -423,6 +423,7 @@ public enum PhotoImport {
                 if hasZone {
                     if offMin <= 2.0 { return file }
                 } else {
+                    // Zoneless EXIF is local wall-clock time; keep it if it matches UTC within a 15-min timezone offset (±14h, ±2m).
                     let mod15 = offMin.truncatingRemainder(dividingBy: 15.0)
                     if offMin <= 14 * 60 + 2 && min(mod15, 15.0 - mod15) <= 2.0 {
                         return file

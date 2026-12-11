@@ -12,13 +12,12 @@ import AppKit
 import UIKit
 #endif
 
-/// On-device People / face clustering service backed by Apple Vision (`VNDetectFaceLandmarksRequest`).
-/// Runs 100% locally (including unlocked encrypted spaces), persists per-account in `AppBuild.folder`,
-/// and never sends faces or descriptors off the device.
+/// On-device face detection and clustering backed by Apple Vision; persisted locally per account and never uploaded.
 @MainActor
 @Observable
 final class PhotoPeopleService {
     @ObservationIgnored private var _data: PeopleData = .empty
+    // Track via `version` so scans can batch SwiftUI updates instead of invalidating on every face.
     var data: PeopleData {
         let _ = version
         return _data
@@ -38,7 +37,7 @@ final class PhotoPeopleService {
     @ObservationIgnored private var dataMutationGen: UInt64 = 0
     @ObservationIgnored private var pendingDemotedURLs: Set<URL> = []
     @ObservationIgnored private var loadedPrivateVaults: Set<String> = []
-    /// Private vaults whose People file is being read; they count as loaded only once that read succeeds.
+    // Private vaults whose file read is in flight; moved to loadedPrivateVaults only on success.
     @ObservationIgnored private var loadingPrivateVaults: Set<String> = []
     @ObservationIgnored private var scannedByVault: [String: Set<String>] = [:]
 
@@ -104,7 +103,7 @@ final class PhotoPeopleService {
         return try? AES.GCM.open(box, using: key, authenticating: aad)
     }
 
-    /// Reads a private vault's People file. `exists` is false only when there is no file at all.
+    /// Reads a private vault's People file, distinguishing a missing file (`exists == false`) from an unreadable one.
     nonisolated private static func readVaultFile(at url: URL, vaultId: String, key: SymmetricKey?) -> (exists: Bool, data: PeopleData?) {
         guard let raw = try? Data(contentsOf: url) else {
             return (FileManager.default.fileExists(atPath: url.path), nil)
@@ -247,7 +246,6 @@ final class PhotoPeopleService {
         deleteStoredFiles(for: accountId)
     }
 
-    /// Drops a deleted space's faces and removes its People file from this device.
     func forgetVault(_ vaultId: String) {
         onVaultLocked(vaultId)
         guard !accountId.isEmpty else { return }
@@ -296,6 +294,7 @@ final class PhotoPeopleService {
         let specs = privateSpecs
         enqueueStorage { [weak self] in
             guard let self else { return }
+            // Skip superseded snapshots when a newer persist or reset has already been queued.
             let stillCurrent = await MainActor.run { self.storageGen == gen && self.persistGen == pGen }
             guard stillCurrent else { return }
             let openData = privateVaults.isEmpty ? snapshot : PhotoPeople.excluding(snapshot, vaults: privateVaults, photoIdsToDrop: privateScanned)
@@ -417,7 +416,7 @@ final class PhotoPeopleService {
         scanning = false
     }
 
-    /// Whether faces from this vault may be added now: it's open and readable, and a private vault's People file has loaded.
+    /// True when the vault is readable and, if private, its People file has finished loading.
     private func canScan(_ vaultId: String, model: AppModel) -> Bool {
         if model.lockedVaults.contains(vaultId) || model.vault(vaultId)?.isWithheld == true { return false }
         if model.vault(vaultId)?.isPrivate == true, !loadedPrivateVaults.contains(vaultId) { return false }
@@ -615,7 +614,6 @@ final class PhotoPeopleService {
         }
     }
 
-    /// Scans all readable photos across unlocked spaces (including unlocked encrypted spaces) on-device using Apple Vision.
     func scanPhotos(model: AppModel) {
         self.boundModel = model
         guard !scanning else { return }
@@ -637,7 +635,6 @@ final class PhotoPeopleService {
         }
     }
 
-    /// On-device Apple Vision face detection + 128-dim L2-normalized appearance & landmark descriptor extraction.
     nonisolated static func detectFaces(in imageData: Data, photoId: String, vaultId: String) -> [UnassignedFace] {
         guard let cg = Attachments.shrink(imageData, pixels: 1024), cg.width > 32, cg.height > 32 else { return [] }
         let request = VNDetectFaceLandmarksRequest()
@@ -729,7 +726,7 @@ final class PhotoPeopleService {
         let cr: [Float]
     }
 
-    /// Computes a deterministic L2-normalized 128-dim descriptor from a 32x32 face crop (4x4 HOG + YCbCr stats + Vision landmarks).
+    /// Deterministic L2-normalized 128-dim descriptor (96 HOG + 16 luminance + 8 Cb/Cr + 8 landmark ratios).
     private nonisolated static func extractDescriptor(crop: CGImage, landmarks: VNFaceLandmarks2D?) -> [Float] {
         let raster = rasterizeYCbCr(from: crop)
         var features = [Float]()
@@ -741,7 +738,6 @@ final class PhotoPeopleService {
         return l2Normalized(features)
     }
 
-    /// Draws the crop into a 32x32 RGBA grid and converts to z-scored luminance plus Cb/Cr maps.
     private nonisolated static func rasterizeYCbCr(from crop: CGImage) -> YCbCrRaster {
         let size = descriptorCropSize
         let pixelCount = size * size
@@ -784,7 +780,6 @@ final class PhotoPeopleService {
         return YCbCrRaster(luminance: luminance, cb: cb, cr: cr)
     }
 
-    /// Appends a 4x4 grid of 6-bin oriented gradient histograms (96 dims).
     private nonisolated static func appendHOGFeatures(from luminance: [Float], into features: inout [Float]) {
         let size = descriptorCropSize
         for cellY in 0..<hogGrid {
@@ -813,7 +808,6 @@ final class PhotoPeopleService {
         }
     }
 
-    /// Appends 4x4 cell normalized luminance means (16 dims -> 112 total).
     private nonisolated static func appendLuminanceMeans(from luminance: [Float], into features: inout [Float]) {
         let size = descriptorCropSize
         let cellArea = Float(hogCellSize * hogCellSize)
@@ -830,7 +824,6 @@ final class PhotoPeopleService {
         }
     }
 
-    /// Appends 2x2 weighted Cb/Cr cell means (8 dims -> 120 total).
     private nonisolated static func appendChromaMeans(cb: [Float], cr: [Float], into features: inout [Float]) {
         let size = descriptorCropSize
         let cellArea = Float(chromaCellSize * chromaCellSize)
@@ -862,7 +855,6 @@ final class PhotoPeopleService {
         return CGPoint(x: sumX / CGFloat(points.count), y: sumY / CGFloat(points.count))
     }
 
-    /// Computes 8 geometric landmark proportions (8 dims -> 128 total).
     private nonisolated static func landmarkGeometry(from landmarks: VNFaceLandmarks2D?) -> [Float] {
         let leftEye = landmarkCenter(landmarks?.leftEye) ?? CGPoint(x: 0.32, y: 0.62)
         let rightEye = landmarkCenter(landmarks?.rightEye) ?? CGPoint(x: 0.68, y: 0.62)
@@ -882,14 +874,12 @@ final class PhotoPeopleService {
         ]
     }
 
-    /// L2-normalizes a feature vector onto the unit sphere.
     private nonisolated static func l2Normalized(_ vector: [Float]) -> [Float] {
         let norm = max(descriptorNormFloor, vector.reduce(0) { $0 + $1 * $1 }.squareRoot())
         return vector.map { $0 / norm }
     }
 }
 
-/// Decodes and caches base64 `data:image/jpeg;base64,...` avatar thumbnails for People circles.
 @MainActor
 private enum AvatarCache {
     static let cache = NSCache<NSString, PlatformImage>()
@@ -936,7 +926,6 @@ struct FaceAvatarView: View {
     }
 }
 
-/// Horizontal People avatar strip at the top of Photos with filter selection, inline Rename, Merge with…, and Hide.
 struct PeopleStripView: View {
     @Environment(AppModel.self) private var model
     let people: [PersonSummary]

@@ -26,7 +26,6 @@ struct EntryMenu: View {
         }
     }
 
-    /// Service/system event lines can only be copied, archived, or moved to Trash (no Edit, Reply, Pin, tags, moving, stacking).
     @ViewBuilder
     private var serviceMenu: some View {
         Button { Clipboard.copy(card.displayTitle); model.say("Copied") } label: { Label("Copy", systemImage: "square.on.square") }
@@ -247,7 +246,7 @@ extension AppModel {
     }
 
     /// Pins entries to the top of their vault, or unpins them, as one action to undo: those already so are left.
-    /// Pinning in a shared space also writes a `service: "pinned"` note in the same undo group so undoing takes both back.
+    /// Pinning in a shared space writes a `service: "pinned"` note in the same undo group so Undo reverts both.
     func pin(_ cards: [Card], _ on: Bool) {
         let targets = cards.filter { ($0.pinnedAt != nil) != on }
         guard !targets.isEmpty else { return }

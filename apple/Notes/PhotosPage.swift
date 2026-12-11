@@ -184,7 +184,7 @@ final class PhotoShelf {
         /// Where photos were taken, and whether the towns are read, for trips.
         var places: [String: KnownPhotoPlace]
         var towns: Bool
-        /// Selected person filter (AND) and query-matched person photo IDs (OR) from on-device People clustering.
+        /// Selected person filter (AND) and search-matched person photo IDs (OR).
         var personId: String?
         var selectedPersonPhotoIds: Set<String>
         var queryPersonPhotoIds: Set<String>

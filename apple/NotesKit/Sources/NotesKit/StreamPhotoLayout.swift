@@ -1,7 +1,6 @@
 import Foundation
 
-/// How photos and videos are sized in the journal stream, matching the web's `photoLayout.ts`:
-/// each shown whole at its own shape (up to 420×440, min 200 wide), and albums arranged in balanced rows.
+/// Sizes single stream photos/videos (up to 420×440, min 200 wide) and balanced album rows, matching the web's `photoLayout.ts`.
 public enum StreamPhotoLayout {
     public static let mostWide: Double = 420
     public static let mostTall: Double = 440
@@ -39,12 +38,10 @@ public enum StreamPhotoLayout {
         }
     }
 
-    /// Clamps an aspect ratio into the displayable `[tallest, widest]` range.
     public static func shownRatio(_ ratio: Double) -> Double {
         max(tallest, min(widest, ratio))
     }
 
-    /// Computes width and clamped aspect ratio for a single photo/video bubble.
     public static func aloneShape(_ ratio: Double?) -> AloneShape {
         guard let ratio, ratio.isFinite, ratio > 0 else { return AloneShape(width: mostWide, ratio: nil) }
         let shown = shownRatio(ratio)

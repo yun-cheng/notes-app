@@ -4,8 +4,7 @@ import UniformTypeIdentifiers
 
 /// Shared disk/ZIP backing file source and directory/archive walker used by photo and Telegram importers.
 enum ImportFileSource: Sendable {
-    /// Matches `Repository.logLimit` (internal in NotesKit): bulk imports stay undoable as one
-    /// action only while total logged writes fit inside the repository's undo log cap.
+    /// Mirrors `Repository.logLimit` (internal in NotesKit); bulk imports are logged for undo only up to this cap.
     static let undoLogLimit = 500
 
     case disk(URL)
@@ -36,9 +35,7 @@ enum ImportFileSource: Sendable {
         path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    /// Walks picked folders, ZIP archives, and standalone files while honoring `Task.isCancelled`.
-    /// When `uniqueRoots` is true, each picked folder or ZIP receives a unique root prefix so colliding
-    /// relative paths across multiple exports remain distinct. Returns an error string if a ZIP cannot be read.
+    /// Walks folders, ZIPs, and files, returning an error if a ZIP fails to open; `uniqueRoots` disambiguates colliding paths.
     static func walk(
         urls: [URL],
         uniqueRoots: Bool = false,
@@ -128,7 +125,6 @@ enum ImportFileSource: Sendable {
     }
 }
 
-/// Manages active security-scoped resource tokens for picked import URLs.
 struct SecurityScopedURLs: Sendable {
     private var active: [URL] = []
 
@@ -145,14 +141,11 @@ struct SecurityScopedURLs: Sendable {
     }
 }
 
-/// Guided 4-stage bulk photo & video library importer matching the web app:
-/// supports Google Takeout ZIPs/folders (`.json` sidecars for dates taken, GPS places, captions & favorites),
-/// iCloud Photos exports (Live Photo `.MOV` pairing), and local folders, resumable across runs and undoable up to 500 items.
+/// 4-stage bulk photo/video importer supporting Google Takeout, iCloud Photos, and local folders.
 struct PhotoLibraryImportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    /// Optional preselected space when opened from an empty Photos page.
     var initialVaultId: String? = nil
 
     enum Stage { case source, review, importing, done }
@@ -255,6 +248,7 @@ struct PhotoLibraryImportSheet: View {
             cancelled = true
             scanTask?.cancel()
             importTask?.cancel()
+            // Running tasks release security-scoped URLs after cancelling so in-flight reads don't lose access.
             if scanTask == nil && importTask == nil {
                 releaseSecurityURLs()
             }
@@ -446,7 +440,6 @@ struct PhotoLibraryImportSheet: View {
 
     // MARK: - Scanning & Importing
 
-    /// The existing space the import goes into, or nil when it's a new space or the picked one can't take it.
     private var resolvedExistingVaultId: String? {
         guard !createNewSpace else { return nil }
         let id = targetVaultId.isEmpty ? writableVaults.first?.id : targetVaultId
@@ -454,6 +447,7 @@ struct PhotoLibraryImportSheet: View {
     }
 
     private var existingCheckKey: ExistingCheckKey {
+        // Subscribe to `index` (`indexVersion` is @ObservationIgnored) so `.task(id:)` re-runs on index updates.
         _ = model.index
         return ExistingCheckKey(
             vaultId: resolvedExistingVaultId,
@@ -564,7 +558,6 @@ struct PhotoLibraryImportSheet: View {
 
         let makeNew = createNewSpace
         let spaceTitle = newSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The same space the Start button and the skip count were based on.
         let chosenVault = resolvedExistingVaultId ?? ""
         let addAlbumTags = tagAlbums
 
@@ -592,7 +585,6 @@ struct PhotoLibraryImportSheet: View {
                 let needed = Set(items.compactMap { $0.meta?.album?.lowercased() })
                 return needed.subtracting(tagIdByLowerName.keys).count
             }()
-            // Undoable as one action only when cards + created tags fit inside Repository's undo log limit.
             let shouldLog = (items.count + newAlbumCount) <= ImportFileSource.undoLogLimit
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
             let author = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }

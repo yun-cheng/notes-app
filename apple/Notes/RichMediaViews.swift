@@ -9,8 +9,7 @@ import AppKit
 import UIKit
 #endif
 
-/// Muted, looping video surface with no playback chrome (for round video messages and GIFs).
-/// Falls back to the video's still poster while loading or when Reduce Motion is enabled.
+/// Chrome-free muted looping video for round videos and GIFs, showing the still poster while loading or under Reduce Motion.
 struct LoopingMutedVideoView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -137,7 +136,6 @@ private struct PlayerLayerSurface: UIViewRepresentable {
 }
 #endif
 
-/// Caches parsed Lottie animations for `.tgs` animated stickers, cleared via `Attachments.shared.forgetTempFiles()`.
 @MainActor
 final class StickerCache {
     static let shared = StickerCache()
@@ -146,6 +144,7 @@ final class StickerCache {
         c.countLimit = 64
         return c
     }()
+    // Prevents in-flight sticker decodes from repopulating the cache after a vault lock or sign-out.
     private(set) var generation: UInt64 = 0
 
     func animation(for id: String) -> LottieAnimation? {
@@ -162,7 +161,7 @@ final class StickerCache {
     }
 }
 
-/// Frameless sticker renderer: draws the still image while loading or with Reduce Motion, and swaps in the looping `.tgs` Lottie animation once ready.
+/// Frameless sticker view that shows the still image until the `.tgs` Lottie animation is ready (or under Reduce Motion).
 struct StickerMediaView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -226,7 +225,6 @@ struct StickerMediaView: View {
     }
 }
 
-/// Balanced aspect-ratio album grid powered by `StreamPhotoLayout.albumLayout`, used inside bubbles and pure media batches.
 struct StreamAlbumGrid: View {
     struct Tile: Identifiable {
         let id: String
@@ -337,7 +335,7 @@ private struct AlbumRowLayout: Layout {
     }
 }
 
-/// Centered system event line (space lifecycle events, pin events, or Telegram imported service lines).
+/// Centered system event line for space lifecycle events, pins, and Telegram service messages.
 struct ServiceLineView: View {
     @Environment(AppModel.self) private var model
     let card: Card

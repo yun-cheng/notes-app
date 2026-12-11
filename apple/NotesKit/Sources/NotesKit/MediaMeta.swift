@@ -80,7 +80,6 @@ public struct PhotoFacts: Sendable, Hashable {
     public var baseHeight: Int?
     /// Where it was taken, in a block from before places were kept apart from the entry (2026-12-05).
     public var place: PhotoPlace?
-    /// Visual look (`round`, `gif`, `sticker`), when set on the media block.
     public var look: MediaLook?
 
     public init(
@@ -104,7 +103,7 @@ public struct PhotoFacts: Sendable, Hashable {
         taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil && place == nil && look == nil
     }
 
-    /// Companion motion video for a Live Photo or Motion Photo (excluding animated sticker attachments).
+    /// Live/Motion Photo clip only; animated stickers reuse `motion` for their `.tgs` file.
     public var livePhotoMotion: PhotoMotion? {
         guard let motion, look != .sticker, motion.mime != StickerFile.animationMime else { return nil }
         return motion

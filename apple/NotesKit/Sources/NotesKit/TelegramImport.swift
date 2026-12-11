@@ -215,8 +215,7 @@ public enum TelegramImport {
         return num(v).flatMap(toInt64)
     }
 
-    /// Converts a Double to Int64 (dropping any fraction), or nil when it's out of range.
-    /// The export is untrusted, so a huge number must not crash the import.
+    /// Bounds-checked `Double` to `Int64` conversion so out-of-range export values return `nil` instead of trapping.
     static func toInt64(_ d: Double) -> Int64? {
         guard d.isFinite, d >= -0x1p63, d < 0x1p63 else { return nil }
         return Int64(d)
@@ -242,6 +241,7 @@ public enum TelegramImport {
         return mimeTable[extOf(path)] ?? "application/octet-stream"
     }
 
+    // Telegram exports omitted media as parenthesized placeholders like "(File not included...)".
     private static func isLeftOut(_ path: String?) -> Bool {
         guard let path, path.count >= 2 else { return false }
         return path.hasPrefix("(") && path.hasSuffix(")")
@@ -488,6 +488,7 @@ public enum TelegramImport {
                 afterBlock = true
                 continue
             }
+            // Telegram puts a separating "\n" in the text run after block entities; drop it to avoid a blank line.
             if afterBlock && t.hasPrefix("\n") { t.removeFirst() }
             afterBlock = false
             let marks = marksOf(e)
@@ -713,6 +714,7 @@ public enum TelegramImport {
         }
 
         let reactions = parseReactions(from: raw["reactions"], resolveAuthor: resolveAuthor)
+        // Ignore cross-chat replies (reply_to_peer_id set), whose message IDs belong to another chat.
         let replyTo = str(raw["reply_to_peer_id"]) == nil ? int64(raw["reply_to_message_id"]) : nil
         let forwarded = str(raw["forwarded_from"]) ?? str(raw["saved_from"])
         let editedAt = num(raw["edited_unixtime"]).flatMap(millis)

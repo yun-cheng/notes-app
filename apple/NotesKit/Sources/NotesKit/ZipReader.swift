@@ -1,7 +1,6 @@
 import Foundation
 import zlib
 
-/// Typed errors thrown while opening or reading a ZIP archive with `ZipReader`.
 public enum ZipError: LocalizedError, Sendable, Equatable {
     case entryExceedsSizeLimit
     case compressedEntryExceedsSizeLimit
@@ -43,8 +42,7 @@ public enum ZipError: LocalizedError, Sendable, Equatable {
     }
 }
 
-/// Streaming, random-access ZIP reader supporting Store (0) and Deflate (8), ZIP64 sizes/offsets,
-/// and strict per-entry output caps so large Takeout/Telegram ZIPs never exhaust memory.
+/// Random-access ZIP/ZIP64 reader (Store and Deflate) with per-entry size caps.
 public final class ZipReader: Sendable {
     public struct Entry: Sendable, Hashable {
         public let path: String
@@ -199,7 +197,6 @@ public final class ZipReader: Sendable {
 
     private static func parseCentralDirectory(source: Source) throws -> [Entry] {
         let location = try locateCentralDirectory(source: source)
-        // Guard against absurdly huge/corrupt central directories (> 128 MB).
         guard location.size <= Format.maxCentralDirectoryBytes else {
             throw ZipError.centralDirectoryExceedsSizeLimit
         }
@@ -234,7 +231,6 @@ public final class ZipReader: Sendable {
         var size = UInt64(u32(tail, eocdOffset + Format.eocdSizeOffset))
         var offset = UInt64(u32(tail, eocdOffset + Format.eocdOffsetField))
 
-        // ZIP64 End of Central Directory Locator (20 bytes before EOCD).
         let locatorOffset = eocdOffset - Format.zip64LocatorSize
         if locatorOffset >= 0 && u32(tail, locatorOffset) == Format.zip64EocdLocatorSignature {
             let zip64EocdOffset = u64(tail, locatorOffset + Format.zip64LocatorEocdOffsetField)
@@ -314,6 +310,7 @@ public final class ZipReader: Sendable {
             let bodyStart = cursor + Format.extraFieldHeaderSize
             let bodyEnd = min(range.upperBound, bodyStart + fieldLength)
             if headerId == Format.zip64ExtraFieldHeaderId {
+                // ZIP64 extra fields omit non-sentinel values and appear in fixed order: uncompressed, compressed, offset.
                 var fieldCursor = bodyStart
                 if uncompressedSize == Format.zip64Sentinel32 && fieldCursor + 8 <= bodyEnd {
                     uncompressedSize = u64(data, fieldCursor)
@@ -332,7 +329,6 @@ public final class ZipReader: Sendable {
         }
     }
 
-    /// Normalizes separators and rejects directory entries and path traversal segments.
     private static func sanitizeEntryPath(_ rawName: String) -> String? {
         let clean = rawName
             .replacingOccurrences(of: "\\", with: "/")

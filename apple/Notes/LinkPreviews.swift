@@ -91,7 +91,7 @@ struct LinkCard: View {
     var compact = false
     var previewing = true
     var address = false
-    /// When rendered inside a bubble: uses a left accent bar and subtle fill instead of an outer bordered card.
+    /// Inside a bubble, draws a left accent bar instead of an outer bordered card.
     var embedded = false
     /// What the server said this time; until then, what was kept from before shows at once, however old.
     @State private var fetched: LinkPreview?

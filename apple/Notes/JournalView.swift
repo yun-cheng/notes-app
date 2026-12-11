@@ -66,6 +66,7 @@ struct JournalView: View {
         if let keep {
             DispatchQueue.main.async {
                 withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
+                // Re-anchor once newly prepended LazyVStack rows settle their heights.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
                 }
@@ -161,7 +162,6 @@ struct JournalView: View {
         return vault.isChatSpace && !vault.isSavedMessages
     }
 
-    /// Whether the currently open space is a 1-on-1 chat, where sender names are omitted.
     private var oneOnOne: Bool {
         guard let vaultId = filter.vaultId, let vault = model.vault(vaultId),
               vault.isChatSpace, !vault.isSavedMessages else { return false }
@@ -455,6 +455,7 @@ struct JournalView: View {
                         try? await Task.sleep(for: .milliseconds(400))
                         if !Task.isCancelled { settled = true }
                     }
+                    // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
                     .onChange(of: all.first?.card.id) { prev, next in
                         if chat, settled, !pinnedToBottom, let anchor = prev, let next, anchor != next {
                             let target = scrollTarget(for: anchor, batchLead: batchLead)
@@ -578,7 +579,6 @@ struct JournalView: View {
             shown = Self.pageSize
             model.page = .journal(f)
         }
-        // Mark the open shared vault read up to its newest entry and load its space events.
         .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
             guard let vault = liveSharedVault else { return }
             await model.loadSpaceEvents(vault.id)
@@ -767,7 +767,6 @@ struct JournalView: View {
     ) -> some View {
         let batchIds = batchItems.map(\.card.id)
         let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
-        // Picks or unpicks the whole album, from its row or a click on the bubble.
         let pickBatch: (_ shift: Bool) -> Void = { shift in
             if shift {
                 clickPick(lead.card.id, range: pickableVisibleIds)
@@ -1165,8 +1164,7 @@ struct ViewOnlyBar: View {
     }
 }
 
-/// An entry's row in the journal: on a computer, pick circles show only while picking, at each entry's right
-/// within its row, so clicking beside a bubble picks it without ever shifting bubble width.
+/// An entry's row in the journal: on macOS, clicking beside a bubble picks it, with trailing pick circles overlaid only while picking so bubble width never shifts.
 struct PickRow<Content: View>: View {
     let picked: Bool
     let picking: Bool
@@ -1229,7 +1227,6 @@ private struct BeforeResize {
     var settle: Task<Void, Never>?
 }
 
-/// Vertical distance to the bottom edge and current content height, used to keep a chat pinned to the newest entry.
 private struct BottomPinMetrics: Equatable, Sendable {
     let distanceFromBottom: CGFloat
     let contentHeight: CGFloat

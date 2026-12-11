@@ -35,11 +35,10 @@ final class AppModel {
         UserDefaults.standard.set(vaultSeen.mapValues { NSNumber(value: $0) }, forKey: "vaultSeen:\(id)")
     }
 
-    /// What the sidebar's counts and previews were worked out from: they're worked out again only when it changes.
+    /// What the sidebar's unread counts were worked out from: they're worked out again only when it changes.
     private struct SidebarKey: Equatable {
         let index: Int, sharedInto: SharedInto, seen: [String: Int64], locked: Set<String>, vaults: [Vault]
     }
-    /// What the sidebar's previews and per-vault author counts were worked out from.
     private struct PreviewsKey: Equatable {
         let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String
     }
@@ -305,9 +304,9 @@ final class AppModel {
     @ObservationIgnored private var photoVisionVectors: [String: [Int8]] = [:]
     /// What photos taken moments apart look like, for stacking a shot retaken.
     let looks = PhotoLooks()
-    /// On-device People / face clustering backed by Apple Vision.
+    /// On-device face clustering via Apple Vision.
     let people = PhotoPeopleService()
-    /// Live Telegram MTProto sync, backfill, 4-way media downloader, and write-back.
+    /// Live Telegram MTProto sync, media downloads, and write-back.
     let telegram = TelegramLiveService()
     /// When a person chip is tapped in Photo Details, PhotosPage consumes this to filter by that person.
     var pendingPhotosPersonId: String? = nil
@@ -374,7 +373,6 @@ final class AppModel {
         }
     }
 
-    /// Hook called right after a space is deleted on the server (unlinks local Telegram metadata if linked).
     func onVaultDeleted(_ vault: Vault) async {
         telegram.unlinkVault(vault.id)
     }
@@ -464,7 +462,6 @@ final class AppModel {
         return (out, othersByVault.mapValues(\.count))
     }
 
-    /// Cached space lifecycle events (`GET /api/vaults/:id/events`) keyed by vault ID.
     private(set) var spaceEventsByVault: [String: [SpaceEvent]] = [:]
 
     func loadSpaceEvents(_ vaultId: String) async {
@@ -1142,8 +1139,7 @@ final class AppModel {
         return shared.first { $0.card_id == card.id }?.role == .edit
     }
 
-    /// Whether this account may bring it back from Trash, as the web's `useCanRestore`: a service line by who may
-    /// trash it, since no one may write one.
+    /// Whether this account may restore `card` from Trash (service lines check `canManage`, since no one can write them).
     func canRestore(_ card: Card) -> Bool {
         card.isService ? canManage(card) : canWrite(card)
     }

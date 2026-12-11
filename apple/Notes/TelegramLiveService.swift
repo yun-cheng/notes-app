@@ -40,8 +40,7 @@ private enum TelegramKeychain {
     }
 }
 
-/// History backfill mode for a linked live Telegram chat.
-/// Wire values (`"scroll"`, `"all"`) match persisted `telegram-live-*.json` files.
+/// Raw values (`"scroll"`, `"all"`) are persisted in `telegram-live-*.json`.
 enum TelegramSyncMode: String, Codable, Sendable, CaseIterable {
     case scroll
     case all
@@ -54,7 +53,6 @@ enum TelegramSyncMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// Account-scoped local link state for a single live Telegram chat.
 struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
     var id: String { "\(peerType):\(peerId)" }
     var chatId: String
@@ -72,8 +70,6 @@ struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
     var linkedAt: Int64? = nil
 }
 
-/// Manages live Telegram MTProto connection, QR/phone/2FA auth, background backfill,
-/// 4-way on-screen-first media downloads, live updates, and local write-back.
 @MainActor
 @Observable
 final class TelegramLiveService {
@@ -125,7 +121,6 @@ final class TelegramLiveService {
     /// Bumped per account on each persist and on forget, so a queued write skips itself once a newer one is queued.
     @ObservationIgnored private var persistGen: [String: Int] = [:]
 
-    /// Most unsent entries per chat sent again on each (re)connect.
     private static let mostUnsentPerChat = 50
 
     var isConfigured: Bool { AppBuild.telegramKeys != nil }
@@ -714,8 +709,7 @@ final class TelegramLiveService {
             self.syncingChatIds.insert(item.chatId)
             defer { self.syncingChatIds.remove(item.chatId) }
 
-            // 1. Catch up from newest downward until reaching prevNewest (handles >50 offline messages).
-            // newestId moves only once this finishes, so an interrupted run fetches the same gap again next time.
+            // Catch up to prevNewest before advancing newestId, so an interrupted run fetches the same gap again.
             var cursor: Int32 = 0
             var seenNewest: Int32 = 0
             for _ in 0..<20 {
@@ -741,7 +735,6 @@ final class TelegramLiveService {
                 self.persist()
             }
 
-            // 2. If mode == .all, continue paging backward until history ends.
             while !Task.isCancelled {
                 guard let current = self.linkedChat(peerType: item.peerType, peerId: item.peerId),
                       !current.unlinked,
@@ -783,8 +776,7 @@ final class TelegramLiveService {
         }
     }
 
-    /// Fetches and ingests one page of history. Moves oldestId back, but leaves newestId to the caller,
-    /// which knows whether everything above the stored newest id has been fetched.
+    /// Advances `oldestId` on each page, but leaves `newestId` to callers that know no gap remains above it.
     private func fetchPage(peerType: String, peerId: Int64, offsetId: Int32, limit: Int32) async -> (count: Int, minId: Int32?, maxId: Int32?)? {
         guard let item = linkedChat(peerType: peerType, peerId: peerId), !item.unlinked, let model = boundModel else { return nil }
         do {
@@ -808,8 +800,7 @@ final class TelegramLiveService {
         }
     }
 
-    /// Fetches the latest few messages after a short live update. Moves newestId forward only when the page
-    /// reaches back to the stored newest id (or holds the whole chat), so it never skips over a gap.
+    /// Advances `newestId` only if the page reaches the stored `newestId` (or covers the whole chat), avoiding gaps.
     private func fetchLatest(_ item: TelegramLinkedChat) async {
         let limit: Int32 = 10
         guard let page = await fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: 0, limit: limit),
@@ -1013,7 +1004,6 @@ final class TelegramLiveService {
         }
     }
 
-    /// Rebuilds coming-media download queues from persisted cards after app restart or reconnect.
     private func rebuildPendingComingQueues() {
         guard let model = boundModel else { return }
         for item in linked where !item.unlinked {
@@ -1395,8 +1385,6 @@ final class TelegramLiveService {
         Task { await sendLocal(card, item: item, model: model) }
     }
 
-    /// Sends my entries written in linked chats since linking that never reached Telegram (written offline,
-    /// or the send failed). Runs on each (re)connect, oldest first, at most `mostUnsentPerChat` per chat.
     private func retryUnsentLocal() {
         guard isConnected, let model = boundModel else { return }
         let me = model.accountId
@@ -1424,8 +1412,6 @@ final class TelegramLiveService {
         }
     }
 
-    /// Sends one local entry to its linked chat and records the Telegram message on it. The random id comes
-    /// from the entry id, so Telegram drops a second send of the same entry.
     private func sendLocal(_ card: Card, item: TelegramLinkedChat, model: AppModel) async {
         guard card.telegram == nil, !card.isService else { return }
         let tgText = TelegramToText.fromCard(card)
@@ -1464,6 +1450,7 @@ final class TelegramLiveService {
             pendingEditTasks.removeValue(forKey: cardId)?.cancel()
             return
         }
+        // Seed from `before` so metadata-only card updates don't send a redundant editMessage.
         if lastSentEditHash[cardId] == nil, let before {
             lastSentEditHash[cardId] = TelegramToText.textKey(TelegramToText.fromCard(before))
         }

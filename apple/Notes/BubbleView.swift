@@ -12,7 +12,6 @@ private enum PhotoPreviewStyle: String, Sendable {
     }
 }
 
-/// Shared sizing constants for stream photo/video bubbles and downloading placeholders.
 private enum StreamMediaSizing {
     static let minAspectRatio: Double = 0.3
     static let defaultAspectRatio: Double = 1.2
@@ -25,8 +24,8 @@ private enum StreamMediaSizing {
 /// One entry in the journal, as the web app's bubble: a note's title and text or a todo's checkbox and title, its tags
 /// with a todo's dates on their right, and a bottom row of its reactions on the left and its badges, page, More or
 /// Less, vault and time on the right. Its pages turn with the arrows along its sides. A double-click (a tap on a phone)
-/// opens it; a right-click opens its menu. Its photos, files and links show under it
-/// (`EntryAttachments`). On a phone a long press picks it, as the web's.
+/// opens it; a right-click opens its menu. Its photos, files and links render inside the bubble. On a phone a long
+/// press picks it, as the web's.
 struct BubbleView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.large.rawValue
@@ -227,7 +226,6 @@ struct BubbleView: View {
     }
 }
 
-/// Renders up to 6 photos/videos inside a bubble using `StreamPhotoLayout` (whole single photo or balanced album rows).
 private struct BubbleEmbeddedMedia: View {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -291,7 +289,6 @@ extension PhotoShapes {
 }
 
 private extension View {
-    /// Tapping media picks the entry while selecting (or with Cmd/Shift held on macOS), otherwise opens the viewer.
     func onMediaTap(picking: Bool, onPick: @escaping () -> Void, open: @escaping () -> Void) -> some View {
         onTapGesture {
             #if os(macOS)
@@ -304,14 +301,13 @@ private extension View {
     }
 }
 
-/// Shared message header (sender name, forwarded label, and quoted reply), matching the web's `BubbleTop`.
+/// Sender, forwarded label, and quoted reply header, matching the web's `BubbleTop`.
 private struct BubbleHeader: View {
     @Environment(AppModel.self) private var model
     let card: Card
     let mine: Bool
     let grouped: Bool
     let hideSender: Bool
-    /// Wraps the header in a padded container when placed directly above edge-to-edge media.
     var padded = false
     var replyMaxWidth: CGFloat? = nil
 
@@ -357,8 +353,6 @@ private struct MacOpenOnDoubleTap: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if enabled {
-            // A double-click opens it on a computer, as on the web, unless picking or with a key held;
-            // a plain click waits to see if it's a double-click, by when modifier keys may be up.
             content.onTapGesture(count: 2) { if !picking && PickKeys.none { open() } }
         } else {
             content
@@ -380,7 +374,6 @@ private struct MacHover: ViewModifier {
 }
 #endif
 
-/// Shared stream placement, macOS/iOS pick & open gestures, optional hover, and entry context menu for stream bubbles.
 private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -404,6 +397,7 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
         placed
             .modifier(MacOpenOnDoubleTap(enabled: opensEntry, picking: picking) { model.openEntry = card.id })
             .onTapGesture { if picking { onPick() } }
+            // Bind Cmd/Shift to high-priority gestures: a plain tap waits for double-click, by when modifiers may be up.
             .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
             .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
             .modifier(MacHover(onHover: onHover))
@@ -447,7 +441,6 @@ private extension BubbleInteraction where ExtraMenu == EmptyView {
     }
 }
 
-/// "Forwarded from ..." label shown over a forwarded message.
 private struct ForwardedHeaderView: View {
     let from: String
 
@@ -510,8 +503,7 @@ struct BubbleLook: ViewModifier {
     }
 }
 
-/// A pure photo, video, voice or file entry rendered as a clean media bubble in the stream,
-/// with whole photo sizing (`StreamPhotoLayout`), circular round videos, muted looping GIFs, and frameless stickers.
+/// A pure photo, video, voice, or file entry in the stream (whole photos, round videos, looping GIFs, and frameless stickers).
 struct MediaBubbleView: View {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -748,7 +740,7 @@ struct MediaBubbleView: View {
     }
 }
 
-/// Frameless 1–3 big emoji message with no bubble, reply quote over it, and compact time pill below.
+/// Frameless 1–3 big emoji message with a compact time pill below.
 struct BigEmojiBubbleView: View {
     let card: Card
     let match: BigEmoji.Match
@@ -801,7 +793,6 @@ struct BigEmojiBubbleView: View {
     }
 }
 
-/// Compact pill timestamp + reactions shown under frameless items (big emoji, stickers, round videos).
 private struct CompactPillMeta: View {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -933,14 +924,12 @@ struct MediaBatchBubbleView: View {
         model.viewer = ViewerRequest(media: allMedia, start: start, vaultId: vaultId, entries: entryMap)
     }
 
-    /// A click on the bubble picks the whole album, or only its first entry when no one said how.
     private func pickBatch(shift: Bool, lead: String) {
         if let onPickBatch { onPickBatch(shift) } else { onPick(lead) }
     }
 }
 
-/// Compact sender avatar + name shown on another member's entry in shared vaults or the unified stream,
-/// tinted in that sender's deterministic color.
+/// Sender avatar and name tinted in the sender's deterministic color.
 private struct SenderHeaderView: View {
     let author: CardAuthor
 
@@ -2014,6 +2003,7 @@ struct MaxWidth: Layout {
 /// offered, it says what it needs.
 struct BubbleColumn: Layout {
     var spacing: CGFloat
+    /// Expands to the proposed width so text/meta under edge-to-edge top media spans the media's width.
     var fillProposal: Bool = false
 
     private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
@@ -2159,7 +2149,7 @@ enum PickKeys {
 }
 #endif
 
-/// Blurred preview box for a Telegram photo or video still downloading in the background.
+/// Placeholder preview for Telegram media still downloading in the background.
 struct ComingMediaPreview: View {
     @Environment(AppModel.self) private var model
     let tg: TelegramSource

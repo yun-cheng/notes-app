@@ -1,7 +1,6 @@
 import Foundation
 
-/// On-device People / face clustering domain model matching the web's `photoPeople.ts`:
-/// runs 100% locally (including unlocked encrypted spaces), never leaves the device, and isolates locked vaults.
+/// Normalized top-left face bounding box (0...1), matching the web's `photoPeople.ts`.
 public struct FaceBox: Codable, Sendable, Hashable {
     public var x: Double
     public var y: Double
@@ -21,7 +20,7 @@ public struct DetectedFace: Codable, Sendable, Hashable, Identifiable {
     public var photoId: String
     public var vaultId: String
     public var box: FaceBox
-    /// Base64-encoded 128-dim Float32 face descriptor (512 bytes).
+    /// Base64-encoded 128-dim little-endian Float32 face descriptor (512 bytes).
     public var descriptor: String
     public var personId: String
     /// Compact 96x96 JPEG data-URL avatar crop so People circles paint immediately offline.
@@ -144,8 +143,7 @@ public enum PhotoPeople {
         return sum.squareRoot()
     }
 
-    /// Assigns newly detected faces to existing People clusters (or creates new clusters) while recording scanned photo IDs.
-    /// Enforces that two distinct faces in the same photo never collapse onto the same person.
+    /// Clusters new faces into people without assigning two faces from the same photo to one person.
     public static func assignFacesToPeople(
         existing: PeopleData,
         newFaces: [UnassignedFace],
@@ -168,8 +166,7 @@ public enum PhotoPeople {
         return pruneEmptyPeople(out)
     }
 
-    /// Incremental clustering state initialized once from existing `PeopleData` so scanning N photos
-    /// assigns faces in O(people * dim) per face instead of re-decoding all stored faces on every photo.
+    /// Incremental centroid index so scanning assigns each face without re-decoding all stored descriptors.
     public struct ClusterState: Sendable {
         private struct CentroidAcc: Sendable {
             var sum: [Float]
@@ -283,7 +280,6 @@ public enum PhotoPeople {
             }
         }
 
-        /// Assigns newly detected faces for `photoId` directly into `data`, matching `assignFacesToPeople` semantics.
         public mutating func assign(
             into data: inout PeopleData,
             faces newFaces: [UnassignedFace],
@@ -295,7 +291,7 @@ public enum PhotoPeople {
             if scanned.insert(photoId).inserted {
                 data.scanned.append(photoId)
             }
-            // Rare rescan path: if `photoId` already had faces, fall back to full assign and rebuild state.
+            // Centroids are append-only, so rescanning an already-indexed photo rebuilds from scratch.
             if photoPeople[photoId] != nil {
                 data = PhotoPeople.assignFacesToPeople(
                     existing: data,
@@ -366,7 +362,7 @@ public enum PhotoPeople {
         return pruneEmptyPeople(PeopleData(scanned: data.scanned, faces: faces, people: people))
     }
 
-    /// Detaches a mis-clustered face ("Not this person") into its own separate person group (or removes if singleton).
+    /// Splits a face into its own person group, or deletes it if it was the person's only face.
     public static func removeFaceFromPerson(
         _ data: PeopleData,
         faceId: String,
@@ -428,7 +424,6 @@ public enum PhotoPeople {
         return out
     }
 
-    /// Visible People groups restricted strictly to faces inside `allowedVaults` (locked vaults never leak).
     public static func visiblePeople(_ data: PeopleData, allowedVaults: Set<String>, includeHidden: Bool = false) -> [PersonSummary] {
         var facesByPerson: [String: [DetectedFace]] = [:]
         for f in data.faces where allowedVaults.contains(f.vaultId) {
@@ -450,7 +445,6 @@ public enum PhotoPeople {
         return qTokens.allSatisfy { q in pTokens.contains { $0.hasPrefix(q) } }
     }
 
-    /// Photo IDs belonging to any named person in `people` matching every token in `query` (prefix match).
     public static func photosMatchingPersonQuery(in people: [PersonSummary], query: String) -> Set<String> {
         let qTokens = tokenize(query)
         guard !qTokens.isEmpty else { return [] }
@@ -461,7 +455,6 @@ public enum PhotoPeople {
         return out
     }
 
-    /// Photo IDs belonging to any named person matching every token in `query` (prefix match).
     public static func photosMatchingPersonQuery(_ data: PeopleData, allowedVaults: Set<String>, query: String) -> Set<String> {
         let qTokens = tokenize(query)
         guard !qTokens.isEmpty else { return [] }
@@ -474,8 +467,7 @@ public enum PhotoPeople {
         return out
     }
 
-    /// Matching named people for a query (for Global Search snippets).
-    /// Matches person name tokens before collecting faces so non-matching queries never scan `data.faces`.
+    /// Matches person names before scanning faces so non-matching queries skip `data.faces`.
     public static func matchingPeople(_ data: PeopleData, allowedVaults: Set<String>, query: String) -> [PersonSummary] {
         let qTokens = tokenize(query)
         guard !qTokens.isEmpty else { return [] }
@@ -489,7 +481,6 @@ public enum PhotoPeople {
         return summarize(matchedRecords, facesByPerson: facesByPerson)
     }
 
-    /// Returns a subset of `data` containing only faces (and referenced people/scanned IDs) belonging to `vaults`.
     public static func subset(_ data: PeopleData, vaults: Set<String>, scannedInVaults: Set<String>? = nil) -> PeopleData {
         let faces = data.faces.filter { vaults.contains($0.vaultId) }
         let personIds = Set(faces.map(\.personId))
@@ -502,7 +493,6 @@ public enum PhotoPeople {
         return PeopleData(scanned: scanned, faces: faces, people: people)
     }
 
-    /// Returns a copy of `data` with all faces (and orphaned people/scanned photo IDs) from `vaults` evicted.
     public static func excluding(_ data: PeopleData, vaults: Set<String>, photoIdsToDrop: Set<String> = []) -> PeopleData {
         let droppedPhotos = Set(data.faces.filter { vaults.contains($0.vaultId) }.map(\.photoId)).union(photoIdsToDrop)
         let faces = data.faces.filter { !vaults.contains($0.vaultId) }
@@ -512,7 +502,6 @@ public enum PhotoPeople {
         return PeopleData(scanned: scanned, faces: faces, people: people)
     }
 
-    /// Merges a decrypted/unlocked vault partition into `base`, deduplicating faces, people, and scanned IDs.
     public static func merging(_ base: PeopleData, with addition: PeopleData) -> PeopleData {
         var scanned = base.scanned
         var scannedSet = Set(scanned)

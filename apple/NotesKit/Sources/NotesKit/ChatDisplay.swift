@@ -25,7 +25,7 @@ public enum SenderColors {
     }
 }
 
-/// Chat grouping, 1-on-1 rules, and reaction attribution helpers matching the web app.
+/// Chat grouping and reaction attribution helpers matching the web app.
 public enum ChatDisplay {
     public static let groupGapMs: Int64 = 5 * 60_000
     private static let namedLimit = 3
@@ -53,7 +53,6 @@ public enum ChatDisplay {
         return a == b
     }
 
-    /// Maps `author.id -> author.name` across entries (for reaction attribution and reply colors).
     public static func authorNamesById(_ cards: [Card]) -> [String: String] {
         var map: [String: String] = [:]
         for card in cards {
@@ -117,7 +116,6 @@ public enum SpaceEvents {
         return "\(who) pinned “\(clipped)”"
     }
 
-    /// Human-readable event line with `You` for self.
     public static func eventLine(_ event: SpaceEvent, me: String, quote: String? = nil) -> String {
         func name(_ p: SpaceEvent.Person?) -> String {
             guard let p else { return "Someone" }

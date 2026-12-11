@@ -129,7 +129,6 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
         return BigNat(limbs: out)
     }
 
-    /// Assumes `lhs >= rhs`.
     public static func - (lhs: BigNat, rhs: BigNat) -> BigNat {
         precondition(lhs >= rhs, "BigNat subtraction underflow")
         var out = lhs.limbs
@@ -251,7 +250,6 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
                 if rhat >= base { break }
             }
 
-            // Multiply & subtract qhat * v from u[j ... j+n]
             var borrow: Int64 = 0
             var mulCarry: UInt64 = 0
             for i in 0..<n {
@@ -353,6 +351,7 @@ public enum AesIge {
                           let outPtr = outRaw.bindMemory(to: UInt8.self).baseAddress else {
                         throw NSError(domain: "AesIge", code: errorCode, userInfo: [NSLocalizedDescriptionKey: "Invalid AES-256-IGE buffer"])
                     }
+                    // AES-IGE IV layout is y_0 (0..<16) || x_0 (16..<32).
                     var xPrev: UnsafePointer<UInt8> = ivPtr.advanced(by: 16)
                     var yPrev: UnsafePointer<UInt8> = ivPtr
                     var block: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -455,7 +454,6 @@ public enum MtProtoCrypto {
         return out
     }
 
-    /// Constant-time equality for cryptographic MACs and hashes.
     public static func constantTimeEquals(_ a: Data, _ b: Data) -> Bool {
         guard a.count == b.count else { return false }
         var diff: UInt8 = 0
@@ -465,7 +463,7 @@ public enum MtProtoCrypto {
         return diff == 0
     }
 
-    /// Deterministic + probabilistic Miller-Rabin primality test for 2048-bit DH/SRP safe primes.
+    /// Miller-Rabin primality test using fixed small-prime witnesses.
     public static func isProbablePrime(_ n: BigNat, rounds: Int = 8) -> Bool {
         if n < BigNat(2) { return false }
         let smallPrimes: [UInt64] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]
@@ -551,7 +549,7 @@ public enum MtProtoCrypto {
         return true
     }
 
-    /// Validates DH public value `v` (`g_a` or `g_b`) lies strictly within `[2^(2048-64), p - 2^(2048-64)]`.
+    /// Enforces MTProto 2.0's safety range on DH public values (`g_a` / `g_b`).
     public static func validateDhValue(_ v: BigNat, p: BigNat) -> Bool {
         guard p.bitLength == 2048 else { return false }
         let bound = BigNat.one.shiftedLeft(bits: 2048 - 64)
@@ -665,14 +663,12 @@ public enum MtProtoCrypto {
         return (key, iv)
     }
 
-    /// MTProto 2.0 `auth_key_id` (last 8 bytes of SHA-1(authKey), little-endian Int64).
     public static func authKeyId(_ authKey: Data) -> Int64 {
         let h = sha1(authKey)
         let v = h.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 12, as: Int64.self) }
         return Int64(littleEndian: v)
     }
 
-    /// MTProto 2.0 AES key and IV from `authKey`, `msgKey`, and direction (`fromClient = true` -> x=0, else x=8).
     public static func mtp2KeyIv(authKey: Data, msgKey: Data, fromClient: Bool) -> (key: Data, iv: Data) {
         let x = fromClient ? 0 : 8
         let ab = authKey.startIndex
@@ -696,7 +692,6 @@ public enum MtProtoCrypto {
         return large.subdata(in: 8..<24)
     }
 
-    /// RFC 2898 PBKDF2-HMAC-SHA512 using raw binary password bytes via CommonCrypto.
     public static func pbkdf2HmacSha512(password: Data, salt: Data, iterations: UInt32, dkLen: Int) throws -> Data {
         var out = Data(count: dkLen)
         let status = password.withUnsafeBytes { pwdPtr in
@@ -1225,6 +1220,7 @@ public actor TelegramMtProtoClient {
     }
 
     private func nextMsgId() -> Int64 {
+        // MTProto client msg_ids must be strictly increasing and divisible by 4.
         let t = Date().timeIntervalSince1970
         let wholeSec = Int64(floor(t)) + timeOffset
         let frac = UInt64(max(0, min(0.999_999_999, t - floor(t))) * Double(1 << 30)) << 2
@@ -1465,6 +1461,7 @@ public actor TelegramMtProtoClient {
         let msgId = nextMsgId()
         let seq = nextSeqNo(contentRelated: contentRelated)
         let unpaddedLen = 32 + body.count
+        // MTProto 2.0 requires 12...1024 bytes of random padding aligned to 16-byte AES blocks.
         var padLen = (16 - (unpaddedLen % 16)) % 16
         if padLen < 12 { padLen += 16 }
         var plain = Data(capacity: unpaddedLen + padLen)
@@ -1663,8 +1660,7 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    /// Starts a new MTProto session on the same connection (new session id, seq_no from 0), as the server asks
-    /// after a bad seq_no. Replies to the old session are dropped by the reader, so its pending calls fail now.
+    /// Resets session id and seq_no after a bad_seq error, failing pending calls since old-session replies are dropped.
     private func startFreshSession() {
         sessionId = Self.randomInt64()
         seqNo = 0
@@ -2144,7 +2140,6 @@ public actor TelegramMtProtoClient {
         return mediaClient
     }
 
-    /// Makes and authorizes a client for another DC by exporting this account's authorization to it.
     private func makeMediaClient(for targetDc: Int) async throws -> TelegramMtProtoClient {
         guard case .object(let exported) = try await invoke(TlObject("auth.exportAuthorization", ["dc_id": .int(Int32(targetDc))])),
               let eid = exported.long("id"), let ebytes = exported.bytes("bytes") else {

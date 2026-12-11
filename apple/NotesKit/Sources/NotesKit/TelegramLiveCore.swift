@@ -200,7 +200,7 @@ public enum TelegramToText {
         }
     }
 
-    /// Stable FNV-1a 64-bit hash (16 lowercase hex chars) matching web's `toTelegram.ts`.
+    /// Stable 64-bit hash over UTF-16 code units (16 hex chars) matching web's `toTelegram.ts`.
     public static func hash(_ s: String) -> String {
         var a: UInt32 = 0x811c9dc5
         var b: UInt32 = 0x01000193 ^ 0x5bd1e995
@@ -266,8 +266,7 @@ public enum TelegramFileOrder {
 
     public static func fileKey(chatId: String, msgId: Int64) -> String { "\(chatId):\(msgId)" }
 
-    /// Picks the next batch of message IDs to download: on-screen messages first, then newest first across chats.
-    /// `coming` holds per-chat pending message IDs maintained in descending order; `pendingByChat` gives O(1) lookup.
+    /// Picks the next batch to download (on-screen first, then newest across chats); requires `coming` sorted descending.
     public static func nextFiles(
         coming: [String: [Int64]],
         want: Want?,
@@ -289,7 +288,6 @@ public enum TelegramFileOrder {
                 return Pick(chatId: want.chatId, ids: onScreen, onScreen: true)
             }
         }
-        // Fallback: pick newest pending messages from the chat with the highest message ID.
         var best: (chatId: String, ids: [Int64], top: Int64)?
         for chatId in coming.keys.sorted() {
             guard let ids = coming[chatId], !ids.isEmpty else { continue }
@@ -455,7 +453,6 @@ public final class TlSchema: Sendable {
         let layer = (root["layer"] as? NSNumber)?.intValue ?? 236
         let rawEntries = (root["entries"] as? [[Any]]) ?? []
 
-        // First pass: map constructor names to IDs so bare types resolve cleanly.
         var ctorIdByName: [String: Int32] = [:]
         for e in rawEntries {
             guard e.count >= 2, let rawId = (e[0] as? NSNumber)?.uint64Value, let name = e[1] as? String else { continue }
@@ -550,7 +547,6 @@ public final class TlSchema: Sendable {
         }
         if !bare { writeInt(def.id, into: &out) }
 
-        // Compute flag masks automatically from present fields.
         var computedFlags: [String: Int32] = [:]
         for arg in def.args {
             guard let ff = arg.flagField else { continue }
@@ -812,7 +808,7 @@ public enum StrippedPhoto {
         return out
     }()
 
-    /// Reconstructs a full JPEG from Telegram's `photoStrippedSize.bytes`.
+    /// Rebuilds Telegram's `photoStrippedSize` (type `0x01`, height, width, scan data) by patching SOF0 offsets 164/166 and appending EOI.
     public static func toJPEG(_ stripped: Data) -> Data? {
         guard stripped.count >= 3, stripped[stripped.startIndex] == 1 else { return nil }
         var out = Data(header)
@@ -895,7 +891,6 @@ public enum TelegramLiveMapper {
         }
     }
 
-    /// Converts live Telegram TL `MessageEntity` objects into export-compatible `text_entities` JSON array.
     public static func exportEntities(text: String, entities: [TlObject]) -> [JSONValue] {
         let u16 = Array(text.utf16)
         let total = u16.count
@@ -1033,7 +1028,6 @@ public enum TelegramLiveMapper {
         return out
     }
 
-    /// Converts TL `messageReactions` into Card reactor lists (`[emoji: [authorId]]`).
     public static func mapCardReactions(
         _ reactionsObj: TlObject,
         selfId: Int64?,
@@ -1061,7 +1055,6 @@ public enum TelegramLiveMapper {
         return next
     }
 
-    /// Converts TL `messageReactions` into export-compatible JSON entries for `mapMessage`.
     public static func exportReactions(
         _ reactionsObj: TlObject,
         names: PeerNames,
@@ -1088,7 +1081,6 @@ public enum TelegramLiveMapper {
         return mapped
     }
 
-    /// Converts a live TL `message` or `messageService` into an export-shaped JSON dictionary + optional `LiveMediaRef`.
     public static func mapMessage(
         _ msg: TlObject,
         chatId: String,

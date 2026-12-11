@@ -271,7 +271,7 @@ struct VoicePlayer: View {
     let vaultId: String
     /// The entry it's in, for Transcribe to write into; nil where it can't be changed.
     var card: Card? = nil
-    /// True when rendered inside a bubble so it omits its redundant outer card border.
+    /// Inside a bubble, omits the outer card border.
     var embedded = false
     @AppStorage("hiddenTranscripts") private var hidden = ""
 
@@ -401,15 +401,14 @@ struct VoicePlayer: View {
         hidden = ids.sorted().joined(separator: ",")
     }
 
-    /// Transcribing is for an entry this account can change, outside an encrypted vault, whose words never reach the server.
-    /// A right-click on a voice message inside a bubble opens its own menu on the Mac, as the web's; on a phone a long
-    /// press there picks the entry, so the menu stays on the `⋯` button.
+    /// Right-clicking a voice message in a bubble opens its menu on macOS; on iOS long-press picks the entry, so the menu stays on `⋯`.
     #if os(macOS)
     private static let rightClickMenu = true
     #else
     private static let rightClickMenu = false
     #endif
 
+    /// Transcribing is for an entry this account can change, outside an encrypted vault, whose words never reach the server.
     private var canTranscribe: Bool {
         guard let card else { return false }
         return model.canEdit(card) && model.vault(vaultId)?.isEncrypted == false

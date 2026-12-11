@@ -137,7 +137,7 @@ public enum ServiceKind: String, Codable, Sendable, Hashable {
     case pinned, created, added, joined, left, removed, renamed
 }
 
-/// Stand-in metadata for a photo or video still downloading from Telegram live sync.
+/// Stand-in metadata for media still downloading from Telegram live sync.
 public struct TelegramComing: Codable, Sendable, Hashable {
     public var kind: String
     public var look: String?
@@ -371,7 +371,6 @@ public struct Card: Identifiable, Sendable, Hashable {
         return false
     }
 
-    /// Specific service event kind when `service` is a known string (`"pinned"`, `"created"`, etc.).
     public var serviceKind: ServiceKind? {
         get { payload["service"]?.stringValue.flatMap(ServiceKind.init(rawValue:)) }
         set {
@@ -379,7 +378,7 @@ public struct Card: Identifiable, Sendable, Hashable {
         }
     }
 
-    /// Sets the generic boolean service flag (e.g. imported Telegram service lines).
+    /// Marks a generic boolean service line, as imported Telegram service messages use.
     public mutating func setServiceFlag(_ on: Bool) {
         if on { payload["service"] = .bool(true) } else { payload.removeValue(forKey: "service") }
     }
@@ -404,7 +403,6 @@ public struct Card: Identifiable, Sendable, Hashable {
         }
     }
 
-    /// Telegram chat & message identity (plus optional `coming` stand-in for pending media).
     public var telegram: TelegramSource? {
         get { TelegramSource(payload["telegram"]) }
         set {

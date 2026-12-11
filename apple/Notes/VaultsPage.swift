@@ -917,7 +917,7 @@ struct LetInSheet: View {
     }
 }
 
-/// Inline danger zone at the foot of a space's settings to delete it for everyone (owner only, never built-in spaces).
+/// Settings section to permanently delete a space and optionally its Google Drive files.
 struct DeleteSpaceSection: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -1039,7 +1039,6 @@ struct DeleteSpaceSection: View {
     }
 }
 
-/// Telegram space settings section (linked/unlinked/not-connected status, Everything vs As I scroll, Unlink / Link again).
 private struct TelegramSpaceSection: View {
     @Environment(AppModel.self) private var model
     let vault: Vault

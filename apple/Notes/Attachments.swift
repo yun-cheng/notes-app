@@ -135,6 +135,7 @@ final class Attachments {
 
     private static let tempMediaDir = URL.temporaryDirectory.appending(path: "notes-media-tmp", directoryHint: .isDirectory)
     private var tempFileCache: [String: URL] = [:]
+    // Bumped by forgetTempFiles() so in-flight writes delete their file instead of leaking decrypted media after lock.
     private var tempGen: UInt64 = 0
 
     /// The bytes in a file of their own, with the name given, for a player or for opening in another app.
@@ -172,7 +173,7 @@ final class Attachments {
         return url
     }
 
-    /// Removes all decrypted temporary media files (called on vault lock, account switch, and sign-out).
+    /// Drops decrypted temporary media files and cached stickers on vault lock, account switch, or sign-out.
     func forgetTempFiles() {
         tempGen &+= 1
         tempFileCache.removeAll()
@@ -180,7 +181,7 @@ final class Attachments {
         try? FileManager.default.removeItem(at: Self.tempMediaDir)
     }
 
-    /// Removes queued pending uploads and cached local files belonging to a deleted vault.
+    /// Drops pending uploads and their staged files for a deleted vault.
     func forget(vault vaultId: String, account accountId: String, model: AppModel) {
         let removed = pending.filter { $0.vaultId == vaultId && $0.account == accountId }
         pending.removeAll { $0.vaultId == vaultId && $0.account == accountId }
@@ -1804,7 +1805,6 @@ struct PhotoInfoPanel: View {
                     }
                 }
 
-                // People (on-device Apple Vision face clusters)
                 let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
                 let detectedPeople = model.people.peopleInPhoto(photoId: media.id, allowedVaults: unlockedVaults)
                 if !detectedPeople.isEmpty {

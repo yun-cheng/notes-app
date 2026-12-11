@@ -1,7 +1,6 @@
 import NotesKit
 import SwiftUI
 
-/// Live Telegram connection & chat linker sheet (QR code + phone/code/2FA sign-in + tabbed chat picker).
 struct TelegramConnectSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss

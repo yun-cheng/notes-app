@@ -36,7 +36,6 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
     public enum Role: String, Codable, Sendable { case owner, admin, editor, viewer }
 
-    /// Telegram link metadata stored in `Vault.ChatSettings.telegram`.
     public struct TelegramMeta: Codable, Sendable, Hashable {
         public var chat: String
         public var me: String?
@@ -63,7 +62,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var archiveDoneDays: Int?
         /// Whether everyone in a shared space sees where photos were taken.
         public var sharePlaces: Bool?
-        /// Telegram chat linkage metadata, when this space holds an imported or live-synced Telegram chat.
+        /// Present when this space holds an imported or live-synced Telegram chat.
         public var telegram: TelegramMeta?
 
         public init(
@@ -192,8 +191,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     /// what's written outside any space goes, as the web's `quickNotesId`.
     public static func quickNotesId(of userId: String) -> String { "notes-\(userId)" }
     public func isQuickNotes(of userId: String) -> Bool { id == Self.quickNotesId(of: userId) }
-    /// Whether this space is one of the built-in spaces every account comes with (Personal, Quick notes, Diary, Reports),
-    /// which can never be deleted.
+    /// One of the four built-in spaces (Personal, Quick notes, Diary, Reports), which can never be deleted.
     public var isBuiltIn: Bool {
         ["vault-", "notes-", "diary-", "reports-"].contains { id == "\($0)\(owner_id)" }
     }
@@ -202,12 +200,10 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         guard let t = chat?.telegram else { return false }
         return t.saved == true || t.me == "user\(t.chat)"
     }
-    /// Whether this space displays as a chat (shared with others, or imported/linked from Telegram).
     public var isChatSpace: Bool {
         (members ?? 1) > 1 || chat?.telegram != nil
     }
-    /// Whether this chat is with one other person, so sender names are omitted over entries, in the pinned bar, and
-    /// before the last-message preview in the chat list.
+    /// True for a 1-on-1 chat, where sender names are omitted on entries, pins, and chat-list previews.
     public func isOneOnOne(others: Int) -> Bool {
         guard isChatSpace && !isSavedMessages else { return false }
         if let personal = chat?.telegram?.personal { return personal }
@@ -268,9 +264,7 @@ public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
     public static let maxFolders = 20
     public static let maxFolderSpaces = 200
 
-    /// Adds `vaultIds` to the Telegram folder (found by its id, so a renamed one still counts), made last of the
-    /// tabs, named "Telegram", if there's none, as the web's `withTelegramFolder`. Spaces past the limit are left out,
-    /// and the folders come back unchanged when there's no room for a new one.
+    /// Adds `vaultIds` to the `"telegram"` folder (matched by id even if renamed), creating it last if absent and within limits, as the web's `withTelegramFolder`.
     public static func withTelegramFolder(_ folders: [ChatFolder], adding vaultIds: [String]) -> [ChatFolder] {
         guard !vaultIds.isEmpty else { return folders }
         var out = folders

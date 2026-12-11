@@ -158,6 +158,7 @@ struct TelegramImportSheet: View {
             cancelled = true
             scanTask?.cancel()
             importTask?.cancel()
+            // Running tasks release security-scoped URLs after cancelling so in-flight reads don't lose access.
             if scanTask == nil && importTask == nil {
                 releaseSecurityURLs()
             }
@@ -477,6 +478,7 @@ struct TelegramImportSheet: View {
         )
     }
 
+    /// Indexes path suffixes so media refs resolve under nested archive roots, rejecting ambiguous hits.
     private nonisolated static func buildSuffixIndex(from files: [String: ImportFileSource]) -> [String: SuffixMatch]? {
         var suffixes: [String: SuffixMatch] = [:]
         suffixes.reserveCapacity(files.count * 2)
@@ -634,7 +636,6 @@ struct TelegramImportSheet: View {
         account: CardAuthor
     ) -> PreparedChat {
         let parsed = TelegramImport.messages(from: chat, me: me, account: account)
-        // Build preview map for reply quotes & pin timestamps.
         var previewByMsgId: [Int64: ReplyPreview] = [:]
         previewByMsgId.reserveCapacity(parsed.count)
         var pinnedAtByMsgId: [Int64: Int64] = [:]
@@ -778,8 +779,7 @@ struct TelegramImportSheet: View {
             let fallbackText = (media.look == .sticker) ? (media.emoji ?? "Sticker") : "📎 \(media.name) (not in the export)"
             return .fallback(fallbackText)
         } catch {
-            // It couldn't be added (too big, not a picture, a locked space, a full disk): leave the message
-            // out rather than save a card that says the file is missing, so a re-import tries again.
+            // Leave the message unsaved on upload failure rather than saving a missing-file placeholder, so re-import retries.
             return .failed
         }
     }

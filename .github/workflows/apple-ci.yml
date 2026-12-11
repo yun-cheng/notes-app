@@ -1,0 +1,54 @@
+# Branch CI for Apple (Mac + iOS Simulator) build & NotesKit test verification on macos-26.
+name: Apple CI
+
+on:
+  push:
+    branches: [online-agent-apple]
+    paths:
+      - 'apple/**'
+      - '.github/workflows/apple-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: apple-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Get XcodeGen
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Test NotesKit
+        working-directory: apple/NotesKit
+        run: swift test
+
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen -q
+
+      - name: Build macOS
+        working-directory: apple
+        run: |
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/build-mac" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES \
+            build
+
+      - name: Build iOS Simulator
+        working-directory: apple
+        run: |
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/build-ios" \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= \
+            build

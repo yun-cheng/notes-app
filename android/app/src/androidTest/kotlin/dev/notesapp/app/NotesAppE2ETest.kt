@@ -9,7 +9,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.notesapp.core.Account
@@ -80,7 +83,14 @@ class NotesAppE2ETest {
         val model1 = startSignedInModel()
         model1.page = Page.Journal(StreamFilter(vaultId = "notes-${server.account.id}"))
 
+        var clearIme: (() -> Unit)? = null
         composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model1) {
                     Root()
@@ -90,10 +100,13 @@ class NotesAppE2ETest {
 
         composeRule.onNode(hasSetTextAction()).performTextInput("[] E2E smoke todo #smoke")
         composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
 
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             model1.index.todos.any { it.title == "E2E smoke todo" } &&
-                composeRule.onAllNodesWithText("E2E smoke todo").fetchSemanticsNodes().isNotEmpty()
+                runCatching {
+                    composeRule.onNodeWithText("E2E smoke todo").performScrollTo().assertIsDisplayed()
+                }.isSuccess
         }
         composeRule.onNodeWithText("E2E smoke todo").assertIsDisplayed()
 

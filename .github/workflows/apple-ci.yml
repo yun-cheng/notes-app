@@ -1,8 +1,13 @@
 name: Apple CI
 
 on:
+  pull_request:
+    paths:
+      - 'apple/**'
+      - '.github/workflows/apple-ci.yml'
+      - '.github/workflows/mac-release.yml'
   push:
-    branches: [online-agent-apple]
+    branches: [main, online-agent-apple]
     paths:
       - 'apple/**'
       - '.github/workflows/apple-ci.yml'

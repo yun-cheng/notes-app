@@ -221,7 +221,9 @@ public enum PhotoImport {
         let creationTime: TimeRecord?
         let geoData: GeoRecord?
         let geoDataExif: GeoRecord?
-        let hasShape: Bool
+        /// True when the JSON has a Takeout media record's keys: a taken or created time, a place, `favorited`, or both
+        /// `title` and `description`.
+        let isMediaRecord: Bool
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -232,7 +234,7 @@ public enum PhotoImport {
             creationTime = try? c.decodeIfPresent(TimeRecord.self, forKey: .creationTime)
             geoData = try? c.decodeIfPresent(GeoRecord.self, forKey: .geoData)
             geoDataExif = try? c.decodeIfPresent(GeoRecord.self, forKey: .geoDataExif)
-            hasShape = c.contains(.photoTakenTime)
+            isMediaRecord = c.contains(.photoTakenTime)
                 || c.contains(.creationTime)
                 || c.contains(.geoData)
                 || c.contains(.geoDataExif)
@@ -251,7 +253,7 @@ public enum PhotoImport {
         let rawTitle = raw.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
 
-        guard raw.hasShape else {
+        guard raw.isMediaRecord else {
             return ParsedSidecar(meta: nil, title: title)
         }
 

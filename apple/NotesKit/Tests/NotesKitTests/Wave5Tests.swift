@@ -478,7 +478,7 @@ struct Wave5Tests {
             "message": .string("hello"),
         ])
         let names = TelegramLiveMapper.PeerNames(users: [100: "Me", 200: "Alice"])
-        let mapped = TelegramLiveMapper.mapMessage(msg, chatId: "user200", peerType: "user", peerId: 200, names: names, selfId: 100)
+        let mapped = TelegramLiveMapper.mapMessage(msg, chatId: "user200", peerType: .user, peerId: 200, names: names, selfId: 100)
         #expect(mapped?.raw["from_id"]?.stringValue == "user100")
         #expect(mapped?.raw["from"]?.stringValue == "Me")
     }

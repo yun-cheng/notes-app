@@ -131,8 +131,8 @@ public actor Repository {
     }
 
     /// The change log keeps 500 changes, trimmed every 50. Typing saves join one change while they come within five
-    /// minutes of each other and half an hour of its start.
-    static let logLimit = 500
+    /// minutes of each other and half an hour of its start. Bulk imports are undoable only up to `logLimit` changes.
+    public static let logLimit = 500
     static let trimEvery = 50
     static let joinGap: Int64 = 5 * 60_000
     static let joinSpan: Int64 = 30 * 60_000
@@ -214,13 +214,13 @@ public actor Repository {
     @discardableResult
     public func createNote(
         id: String? = nil, title: String = "", content: JSONValue = Doc.empty, pages: [JSONValue] = [], stack: [String]? = nil, tags: [String] = [],
-        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, log: Bool = true, notify: Bool = true
+        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, undoable: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "note", "title": .string(title), "content": content, "tags": .array(tags.map(JSONValue.string))]
         if !pages.isEmpty { fields["pages"] = .array(pages) }
         if let stack { fields["stack"] = .array(stack.map(JSONValue.string)) }
         fields.merge(extra) { _, new in new }
-        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: log ? (group ?? action()) : nil, notify: notify)
+        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: undoable ? (group ?? action()) : nil, notify: notify)
     }
 
     @discardableResult
@@ -264,7 +264,7 @@ public actor Repository {
     /// in the account's own vault.
     @discardableResult
     public func createTag(
-        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil, log: Bool = true, notify: Bool = true
+        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil, undoable: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "tag", "title": .string(title), "pinned": false]
         if let members {
@@ -274,19 +274,20 @@ public actor Repository {
         } else if vaultId != nil {
             fields["scope"] = "vault"
         }
-        return try write(newCard(id: id, vaultId: vaultId, fields), group: log ? (group ?? action()) : nil, notify: notify)
+        return try write(newCard(id: id, vaultId: vaultId, fields), group: undoable ? (group ?? action()) : nil, notify: notify)
     }
 
     /// Applies `change` to the card and saves it, unless nothing changed. `typed` marks an edit of its words, which
-    /// joins the one before it in the change log while typing goes on.
+    /// joins the one before it in the change log while typing goes on. With `undoable` false, nothing goes in the
+    /// change log and `group` is ignored.
     @discardableResult
-    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, log: Bool = true, notify: Bool = true, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
+    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, undoable: Bool = true, notify: Bool = true, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
         guard var card = try card(id), !card.sealed else { return nil }
         let before = card
         change(&card)
         guard card != before else { return card }
         card.updatedAt = now()
-        return try write(card, group: log ? (group ?? action()) : nil, typed: typed && group == nil, auto: auto, before: before, notify: notify)
+        return try write(card, group: undoable ? (group ?? action()) : nil, typed: typed && group == nil, auto: auto, before: before, notify: notify)
     }
 
     /// Ticks a todo, or opens it again. A repeating one moves on to its next due date instead. Returns that date.

@@ -395,6 +395,31 @@ public struct TlObject: Sendable, Hashable {
     public func objects(_ k: String) -> [TlObject] { list(k).compactMap(\.objectValue) }
 }
 
+/// Errors from encoding or decoding TL objects against the schema.
+public enum TlSchemaError: LocalizedError, Sendable {
+    case invalidSchemaJSON
+    case unknownConstructor(String)
+    case unknownConstructorId(Int32)
+    case expectedObjectOrBytes(type: String)
+    case expectedObject(type: String)
+    case unexpectedEOF(reading: String)
+    case gunzipFailed
+    case expectedVector
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidSchemaJSON: "Invalid TL schema JSON."
+        case .unknownConstructor(let name): "Unknown TL constructor \(name)"
+        case .unknownConstructorId(let id): String(format: "Unknown TL constructor 0x%08x", UInt32(bitPattern: id))
+        case .expectedObjectOrBytes(let type): "Expected object or raw bytes for \(type)"
+        case .expectedObject(let type): "Expected TlObject for \(type)"
+        case .unexpectedEOF(let what): "Unexpected EOF reading \(what)"
+        case .gunzipFailed: "Failed to gunzip TL payload"
+        case .expectedVector: "Expected TL vector"
+        }
+    }
+}
+
 public final class TlSchema: Sendable {
     public struct Arg: Sendable {
         public let name: String
@@ -448,7 +473,7 @@ public final class TlSchema: Sendable {
 
     public convenience init(jsonData: Data) throws {
         guard let root = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
-            throw NSError(domain: "TlSchema", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid TL schema JSON."])
+            throw TlSchemaError.invalidSchemaJSON
         }
         let layer = (root["layer"] as? NSNumber)?.intValue ?? 236
         let rawEntries = (root["entries"] as? [[Any]]) ?? []
@@ -543,7 +568,7 @@ public final class TlSchema: Sendable {
 
     public func writeObject(_ obj: TlObject, into out: inout Data, bare: Bool = false) throws {
         guard let def = byName[obj.name] else {
-            throw NSError(domain: "TlSchema", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unknown TL constructor \(obj.name)"])
+            throw TlSchemaError.unknownConstructor(obj.name)
         }
         if !bare { writeInt(def.id, into: &out) }
 
@@ -604,11 +629,11 @@ public final class TlSchema: Sendable {
             switch val {
             case .bytes(let raw): out.append(raw)
             case .object(let o): try writeObject(o, into: &out)
-            default: throw NSError(domain: "TlSchema", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected object or raw bytes for \(type)"])
+            default: throw TlSchemaError.expectedObjectOrBytes(type: type)
             }
         default:
             guard case .object(let o) = val else {
-                throw NSError(domain: "TlSchema", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected TlObject for \(type)"])
+                throw TlSchemaError.expectedObject(type: type)
             }
             try writeObject(o, into: &out, bare: bare)
         }
@@ -617,14 +642,14 @@ public final class TlSchema: Sendable {
     // MARK: Reader
 
     private func readInt(from d: Data, offset: inout Int) throws -> Int32 {
-        guard offset + 4 <= d.count else { throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading int"]) }
+        guard offset + 4 <= d.count else { throw TlSchemaError.unexpectedEOF(reading: "int") }
         let v = d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Int32.self) }
         offset += 4
         return Int32(littleEndian: v)
     }
 
     private func readLong(from d: Data, offset: inout Int) throws -> Int64 {
-        guard offset + 8 <= d.count else { throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading long"]) }
+        guard offset + 8 <= d.count else { throw TlSchemaError.unexpectedEOF(reading: "long") }
         let v = d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Int64.self) }
         offset += 8
         return Int64(littleEndian: v)
@@ -637,7 +662,7 @@ public final class TlSchema: Sendable {
 
     private func readRaw(from d: Data, offset: inout Int, count: Int) throws -> Data {
         guard count >= 0, offset + count <= d.count else {
-            throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading \(count) bytes"])
+            throw TlSchemaError.unexpectedEOF(reading: "\(count) bytes")
         }
         let start = d.startIndex + offset
         let end = start + count
@@ -651,7 +676,7 @@ public final class TlSchema: Sendable {
     }
 
     private func readBytes(from d: Data, offset: inout Int) throws -> Data {
-        guard offset < d.count else { throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading bytes"]) }
+        guard offset < d.count else { throw TlSchemaError.unexpectedEOF(reading: "bytes") }
         let first = Int(d[d.startIndex + offset])
         let len: Int
         let header: Int
@@ -660,7 +685,7 @@ public final class TlSchema: Sendable {
             header = 1
             offset += 1
         } else {
-            guard offset + 4 <= d.count else { throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading bytes len"]) }
+            guard offset + 4 <= d.count else { throw TlSchemaError.unexpectedEOF(reading: "bytes len") }
             let b1 = Int(d[d.startIndex + offset + 1])
             let b2 = Int(d[d.startIndex + offset + 2])
             let b3 = Int(d[d.startIndex + offset + 3])
@@ -682,7 +707,7 @@ public final class TlSchema: Sendable {
         case Self.gzipPackedId:
             let packed = try readBytes(from: d, offset: &offset)
             guard let plain = StickerFile.gunzip(packed, maxBytes: 32 * 1024 * 1024) else {
-                throw NSError(domain: "TlSchema", code: 6, userInfo: [NSLocalizedDescriptionKey: "Failed to gunzip TL payload"])
+                throw TlSchemaError.gunzipFailed
             }
             var inner = 0
             return try readObject(from: plain, offset: &inner, expectedCtorId: nil)
@@ -694,7 +719,7 @@ public final class TlSchema: Sendable {
                 let seqno = try readInt(from: d, offset: &offset)
                 let bodyLen = Int(try readInt(from: d, offset: &offset))
                 guard bodyLen >= 0, offset + bodyLen <= d.count else {
-                    throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading \(bodyLen) bytes"])
+                    throw TlSchemaError.unexpectedEOF(reading: "\(bodyLen) bytes")
                 }
                 let start = d.startIndex + offset
                 let bodyBytes = d[start..<(start + bodyLen)]
@@ -730,7 +755,7 @@ public final class TlSchema: Sendable {
         }
 
         guard let def = byId[id] else {
-            throw NSError(domain: "TlSchema", code: 7, userInfo: [NSLocalizedDescriptionKey: String(format: "Unknown TL constructor 0x%08x", UInt32(bitPattern: id))])
+            throw TlSchemaError.unknownConstructorId(id)
         }
         var fields: [String: TlValue] = [:]
         var flags: [String: Int32] = [:]
@@ -756,7 +781,7 @@ public final class TlSchema: Sendable {
                 if !arg.isBareVector {
                     let vid = try readInt(from: d, offset: &offset)
                     if vid != Self.vectorId {
-                        throw NSError(domain: "TlSchema", code: 8, userInfo: [NSLocalizedDescriptionKey: "Expected TL vector"])
+                        throw TlSchemaError.expectedVector
                     }
                 }
                 let count = Int(try readInt(from: d, offset: &offset))
@@ -873,21 +898,19 @@ public enum TelegramLiveMapper {
     }
 
     public static func exportChatType(
-        peerType: String, peerId: Int64, selfId: Int64,
+        peerType: TelegramPeerType, peerId: Int64, selfId: Int64,
         isBot: Bool = false, isMegagroup: Bool = false, isBroadcast: Bool = false, hasUsername: Bool = false
     ) -> String {
         switch peerType {
-        case "user":
+        case .user:
             if peerId == selfId { return "saved_messages" }
             return isBot ? "bot_chat" : "personal_chat"
-        case "chat":
+        case .chat:
             return "private_group"
-        case "channel":
+        case .channel:
             if isBroadcast { return hasUsername ? "public_channel" : "private_channel" }
             if isMegagroup { return hasUsername ? "public_supergroup" : "private_supergroup" }
             return hasUsername ? "public_channel" : "private_channel"
-        default:
-            return "other"
         }
     }
 
@@ -1084,7 +1107,7 @@ public enum TelegramLiveMapper {
     public static func mapMessage(
         _ msg: TlObject,
         chatId: String,
-        peerType: String,
+        peerType: TelegramPeerType,
         peerId: Int64,
         names: PeerNames,
         selfId: Int64? = nil
@@ -1118,14 +1141,14 @@ public enum TelegramLiveMapper {
 
     private static func resolveFromPeer(
         _ msg: TlObject,
-        peerType: String,
+        peerType: TelegramPeerType,
         peerId: Int64,
         selfId: Int64?
     ) -> TlObject? {
         if let explicit = msg.obj("from_id") { return explicit }
         if msg.bool("out"), let selfId { return TlObject("peerUser", ["user_id": .long(selfId)]) }
-        if peerType == "user" { return TlObject("peerUser", ["user_id": .long(peerId)]) }
-        if peerType == "channel" { return TlObject("peerChannel", ["channel_id": .long(peerId)]) }
+        if peerType == .user { return TlObject("peerUser", ["user_id": .long(peerId)]) }
+        if peerType == .channel { return TlObject("peerChannel", ["channel_id": .long(peerId)]) }
         return nil
     }
 

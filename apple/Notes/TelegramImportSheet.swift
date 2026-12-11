@@ -395,7 +395,7 @@ struct TelegramImportSheet: View {
         securityScope.acquire(urls)
         scanTask = Task {
             defer { scanTask = nil }
-            let result = await ImportFileSource.runDetached { Self.scanExports(urls: urls) }
+            let result = await runDetached { Self.scanExports(urls: urls) }
             scanning = false
             if Task.isCancelled {
                 releaseSecurityURLs()
@@ -516,7 +516,7 @@ struct TelegramImportSheet: View {
             return nil
         }()
         guard let src else { return (nil, false) }
-        let data = await ImportFileSource.runDetached { try? src.read(maxBytes: maxBytes) }
+        let data = await runDetached { try? src.read(maxBytes: maxBytes) }
         return (data, data == nil)
     }
 
@@ -544,7 +544,7 @@ struct TelegramImportSheet: View {
                 if cancelled { releaseSecurityURLs() }
             }
             var createdOrUpdatedVaultIds: [String] = []
-            let shouldLog = totalMessages + pinEvents <= ImportFileSource.undoLogLimit
+            let shouldLog = totalMessages + pinEvents <= Repository.logLimit
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
 
             for chat in chosen {
@@ -585,7 +585,7 @@ struct TelegramImportSheet: View {
         guard let vaultId = await resolveVault(for: chat, me: me) else { return nil }
         if firstVaultId == nil { firstVaultId = vaultId }
 
-        let prepared = await ImportFileSource.runDetached(priority: .userInitiated) {
+        let prepared = await runDetached(priority: .userInitiated) {
             Self.prepareChat(chat, me: me, account: accountAuthor)
         }
         if cancelled || Task.isCancelled { return vaultId }
@@ -726,7 +726,7 @@ struct TelegramImportSheet: View {
                 createdAt: msg.at,
                 extra: extra,
                 group: undoGroup,
-                log: shouldLog,
+                undoable: shouldLog,
                 notify: false
             )
             importedCount += 1
@@ -832,7 +832,7 @@ struct TelegramImportSheet: View {
     private func applyPendingPins(_ pins: [PendingPin], undoGroup: String?, shouldLog: Bool) async {
         // Update previously imported cards pinned by newly imported pin_message events.
         for pin in pins {
-            _ = try? await model.repo.update(pin.cardId, group: undoGroup, log: shouldLog, notify: false) { card in
+            _ = try? await model.repo.update(pin.cardId, group: undoGroup, undoable: shouldLog, notify: false) { card in
                 if card.pinnedAt == nil || pin.pinAt > (card.pinnedAt ?? 0) {
                     card.pinnedAt = pin.pinAt
                 }

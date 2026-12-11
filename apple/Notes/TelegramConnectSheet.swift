@@ -21,8 +21,8 @@ struct TelegramConnectSheet: View {
     @State private var activeTab: TelegramImport.ChatTab = .all
     @State private var searchText = ""
     @State private var sortBy: SortBy = .telegram
-    @State private var selectedChatIds: Set<String> = []
-    @State private var modeByChat: [String: TelegramSyncMode] = [:]
+    @State private var selectedDialogIds: Set<TelegramLiveChat.ID> = []
+    @State private var modeByDialogId: [TelegramLiveChat.ID: TelegramSyncMode] = [:]
     @State private var confirmSignOut = false
 
     private var tg: TelegramLiveService { model.telegram }
@@ -60,8 +60,8 @@ struct TelegramConnectSheet: View {
                 code = ""
                 password = ""
                 authError = nil
-                selectedChatIds = []
-                modeByChat = [:]
+                selectedDialogIds = []
+                modeByDialogId = [:]
                 Task { await tg.signOut() }
             }
         } message: {
@@ -248,59 +248,20 @@ struct TelegramConnectSheet: View {
                     Text("No chats found.").foregroundStyle(Theme.muted)
                 } else {
                     ForEach(shown) { d in
-                        let existing = tg.linkedChat(peerType: d.peerType, peerId: d.peerId)
-                        let isAlreadyLinked = existing != nil && existing?.unlinked == false
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                if d.importable {
-                                    Toggle(isOn: Binding(
-                                        get: { selectedChatIds.contains(d.id) || isAlreadyLinked },
-                                        set: { on in
-                                            if on { selectedChatIds.insert(d.id) } else { selectedChatIds.remove(d.id) }
-                                        }
-                                    )) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text(d.name).fontWeight(.medium)
-                                                if isAlreadyLinked {
-                                                    Text("Linked").font(.caption2).foregroundStyle(Theme.accent)
-                                                }
-                                            }
-                                            if !d.preview.isEmpty {
-                                                Text(d.preview).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
-                                            }
-                                        }
-                                    }
-                                    .disabled(isAlreadyLinked)
-                                } else {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(d.name).fontWeight(.medium)
-                                        if !d.preview.isEmpty {
-                                            Text(d.preview).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    Text("Coming later")
-                                        .font(.caption2)
-                                        .foregroundStyle(Theme.muted)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Capsule().fill(Theme.sunken))
+                        TelegramDialogRow(
+                            chat: d,
+                            isLinked: tg.linkedChat(peerType: d.peerType, peerId: d.peerId)?.unlinked == false,
+                            isSelected: Binding(
+                                get: { selectedDialogIds.contains(d.id) },
+                                set: { on in
+                                    if on { selectedDialogIds.insert(d.id) } else { selectedDialogIds.remove(d.id) }
                                 }
-                            }
-                            if selectedChatIds.contains(d.id) && !isAlreadyLinked {
-                                Picker("History", selection: Binding(
-                                    get: { modeByChat[d.id] ?? .scroll },
-                                    set: { modeByChat[d.id] = $0 }
-                                )) {
-                                    ForEach(TelegramSyncMode.allCases, id: \.self) { mode in
-                                        Text(mode.label).tag(mode)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .controlSize(.small)
-                            }
-                        }
+                            ),
+                            mode: Binding(
+                                get: { modeByDialogId[d.id] ?? .scroll },
+                                set: { modeByDialogId[d.id] = $0 }
+                            )
+                        )
                     }
                 }
             } header: {
@@ -311,12 +272,12 @@ struct TelegramConnectSheet: View {
                 }
             }
 
-            if !selectedChatIds.isEmpty {
+            if !selectedDialogIds.isEmpty {
                 Section {
                     Button {
                         linkSelected()
                     } label: {
-                        Text("Link \(selectedChatIds.count) \(selectedChatIds.count == 1 ? "chat" : "chats")")
+                        Text("Link \(selectedDialogIds.count) \(selectedDialogIds.count == 1 ? "chat" : "chats")")
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy)
@@ -374,16 +335,71 @@ struct TelegramConnectSheet: View {
 
     private func linkSelected() {
         let picks: [(chat: TelegramLiveChat, mode: TelegramSyncMode)] = tg.dialogs.compactMap { d in
-            guard selectedChatIds.contains(d.id), d.importable else { return nil }
-            return (chat: d, mode: modeByChat[d.id] ?? .scroll)
+            guard selectedDialogIds.contains(d.id), d.importable else { return nil }
+            return (chat: d, mode: modeByDialogId[d.id] ?? .scroll)
         }
         guard !picks.isEmpty else { return }
         busy = true
         Task {
             defer { busy = false }
             await tg.linkChats(picks, model: model)
-            selectedChatIds = []
+            selectedDialogIds = []
             dismiss()
+        }
+    }
+}
+
+/// One chat in the picker: a toggle (or "Coming later" for chats that can't be linked yet) and,
+/// once picked, how much history to bring in.
+private struct TelegramDialogRow: View {
+    let chat: TelegramLiveChat
+    let isLinked: Bool
+    @Binding var isSelected: Bool
+    @Binding var mode: TelegramSyncMode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if chat.importable {
+                    // Already-linked chats show as on and can't be toggled.
+                    Toggle(isOn: isLinked ? Binding.constant(true) : $isSelected) {
+                        titleAndPreview(showsLinked: isLinked)
+                    }
+                    .disabled(isLinked)
+                } else {
+                    titleAndPreview(showsLinked: false)
+                    Spacer()
+                    Text("Coming later")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.sunken))
+                }
+            }
+            if isSelected && !isLinked {
+                Picker("History", selection: $mode) {
+                    ForEach(TelegramSyncMode.allCases, id: \.self) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func titleAndPreview(showsLinked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(chat.name).fontWeight(.medium)
+                if showsLinked {
+                    Text("Linked").font(.caption2).foregroundStyle(Theme.accent)
+                }
+            }
+            if !chat.preview.isEmpty {
+                Text(chat.preview).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+            }
         }
     }
 }

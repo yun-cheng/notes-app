@@ -2,188 +2,6 @@ import NotesKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Shared disk/ZIP backing file source and directory/archive walker used by photo and Telegram importers.
-enum ImportFileSource: Sendable {
-    /// Mirrors `Repository.logLimit` (internal in NotesKit); bulk imports are logged for undo only up to this cap.
-    static let undoLogLimit = 500
-
-    case disk(URL)
-    case zip(ZipReader, ZipReader.Entry)
-
-    struct WalkedFile: Sendable {
-        let path: String
-        let name: String
-        let size: Int64
-        let source: ImportFileSource
-        let isStandalone: Bool
-    }
-
-    enum ImportError: LocalizedError, Sendable {
-        case fileExceedsSizeLimit(name: String, maxBytes: Int)
-        case unreadableZip(name: String, underlying: Error)
-
-        var errorDescription: String? {
-            switch self {
-            case .fileExceedsSizeLimit(let name, _):
-                return "\(name) exceeds the maximum supported size."
-            case .unreadableZip(let name, let underlying):
-                if let zipErr = underlying as? ZipError, let detail = zipErr.errorDescription {
-                    return "Could not read ZIP archive \(name): \(detail)"
-                }
-                return "Could not read ZIP archive \(name)."
-            }
-        }
-    }
-
-    /// Runs `work` off the caller's actor while propagating structured cancellation to `Task.isCancelled` inside `work`.
-    static func runDetached<T: Sendable>(
-        priority: TaskPriority? = nil,
-        _ work: @Sendable @escaping () -> T
-    ) async -> T {
-        let task = Task.detached(priority: priority) {
-            work()
-        }
-        return await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
-    func read(maxBytes: Int = 256 * 1024 * 1024) throws -> Data {
-        guard maxBytes >= 0 else { throw ZipError.entryExceedsSizeLimit }
-        switch self {
-        case .disk(let url):
-            if let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, fileSize > maxBytes {
-                throw ImportError.fileExceedsSizeLimit(name: url.lastPathComponent, maxBytes: maxBytes)
-            }
-            let data = try Data(contentsOf: url)
-            if data.count > maxBytes {
-                throw ImportError.fileExceedsSizeLimit(name: url.lastPathComponent, maxBytes: maxBytes)
-            }
-            return data
-        case .zip(let reader, let entry):
-            return try reader.read(entry, maxBytes: maxBytes)
-        }
-    }
-
-    func readUTF8(maxBytes: Int = 4 * 1024 * 1024) -> String? {
-        (try? read(maxBytes: maxBytes)).flatMap { String(data: $0, encoding: .utf8) }
-    }
-
-    static func normalizePath(_ path: String) -> String {
-        path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
-    /// Walks folders, ZIPs, and files, throwing `ImportError` if a ZIP fails to open or `CancellationError` if cancelled;
-    /// `uniqueRoots` disambiguates colliding paths.
-    static func walk(
-        urls: [URL],
-        uniqueRoots: Bool = false,
-        includeSizes: Bool = true,
-        visit: (WalkedFile) -> Void
-    ) throws {
-        let fm = FileManager.default
-        var usedRoots = Set<String>()
-
-        func nextUniqueRoot(for url: URL) -> String {
-            let raw = normalizePath(url.lastPathComponent).replacingOccurrences(of: "/", with: "_")
-            let stem = raw.isEmpty ? "export" : raw
-            var name = stem
-            var n = 2
-            while usedRoots.contains(name) {
-                name = "\(stem) \(n)"
-                n += 1
-            }
-            usedRoots.insert(name)
-            return name
-        }
-
-        let dirKeys: [URLResourceKey] = includeSizes ? [.isRegularFileKey, .fileSizeKey] : [.isRegularFileKey]
-
-        for url in urls {
-            try Task.checkCancellation()
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if isDir {
-                let root = uniqueRoots ? nextUniqueRoot(for: url) : url.lastPathComponent
-                let basePath = url.standardizedFileURL.resolvingSymlinksInPath().path
-                let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: dirKeys, options: [.skipsHiddenFiles])
-                while let fileURL = enumerator?.nextObject() as? URL {
-                    try Task.checkCancellation()
-                    guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                    let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
-                    let inner: String
-                    if resolved.hasPrefix(basePath) {
-                        inner = normalizePath(String(resolved.dropFirst(basePath.count)))
-                    } else {
-                        inner = normalizePath(fileURL.lastPathComponent)
-                    }
-                    let relPath: String
-                    if uniqueRoots {
-                        relPath = "\(root)/\(inner)"
-                    } else {
-                        relPath = inner.isEmpty ? fileURL.lastPathComponent : "\(root)/\(inner)"
-                    }
-                    let size: Int64 = includeSizes ? Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) : 0
-                    visit(WalkedFile(
-                        path: relPath,
-                        name: fileURL.lastPathComponent,
-                        size: size,
-                        source: .disk(fileURL),
-                        isStandalone: false
-                    ))
-                }
-            } else if url.pathExtension.lowercased() == "zip" {
-                let reader: ZipReader
-                do {
-                    reader = try ZipReader(url: url)
-                } catch {
-                    throw ImportError.unreadableZip(name: url.lastPathComponent, underlying: error)
-                }
-                let root = uniqueRoots ? nextUniqueRoot(for: url) : nil
-                for entry in reader.entries {
-                    try Task.checkCancellation()
-                    let entryPath = normalizePath(entry.path)
-                    let relPath = root.map { "\($0)/\(entryPath)" } ?? entry.path
-                    let name = PhotoImport.baseName(entry.path)
-                    visit(WalkedFile(
-                        path: relPath,
-                        name: name,
-                        size: Int64(clamping: entry.uncompressedSize),
-                        source: .zip(reader, entry),
-                        isStandalone: false
-                    ))
-                }
-            } else {
-                let size: Int64 = includeSizes ? Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) : 0
-                visit(WalkedFile(
-                    path: url.lastPathComponent,
-                    name: url.lastPathComponent,
-                    size: size,
-                    source: .disk(url),
-                    isStandalone: true
-                ))
-            }
-        }
-    }
-}
-
-struct SecurityScopedURLs: Sendable {
-    private var active: [URL] = []
-
-    mutating func acquire(_ urls: [URL]) {
-        release()
-        for url in urls where url.startAccessingSecurityScopedResource() {
-            active.append(url)
-        }
-    }
-
-    mutating func release() {
-        for url in active { url.stopAccessingSecurityScopedResource() }
-        active.removeAll()
-    }
-}
-
 /// 4-stage bulk photo/video importer supporting Google Takeout, iCloud Photos, and local folders.
 struct PhotoLibraryImportSheet: View {
     @Environment(AppModel.self) private var model
@@ -197,6 +15,12 @@ struct PhotoLibraryImportSheet: View {
         let vaultId: String?
         let indexVersion: Int
         let planVersion: Int
+    }
+
+    private struct ExistingKeys {
+        let vaultId: String
+        let indexVersion: Int
+        let keys: Set<String>
     }
 
     private struct ImportContext: Sendable {
@@ -222,9 +46,8 @@ struct PhotoLibraryImportSheet: View {
     @State private var sourcesById: [String: ImportFileSource] = [:]
     @State private var securityScope = SecurityScopedURLs()
 
-    @State private var existingKeys: Set<String> = []
-    @State private var existingKeysVaultId: String?
-    @State private var existingKeysIndexVersion = -1
+    /// The import keys already in a space, as of one index version; nil until worked out.
+    @State private var existingKeys: ExistingKeys?
     @State private var alreadyDone = 0
 
     @State private var createNewSpace = true
@@ -404,26 +227,22 @@ struct PhotoLibraryImportSheet: View {
         .task(id: existingCheckKey) {
             let key = existingCheckKey
             guard let vaultId = key.vaultId else {
-                existingKeys = []
-                existingKeysVaultId = nil
-                existingKeysIndexVersion = -1
+                existingKeys = nil
                 alreadyDone = 0
                 return
             }
-            if existingKeysVaultId != vaultId {
+            if existingKeys?.vaultId != vaultId {
                 alreadyDone = 0
             }
             let liveCards = model.index.live
             let items = plan.items
-            let computed = await ImportFileSource.runDetached(priority: .userInitiated) {
+            let computed = await runDetached(priority: .userInitiated) {
                 let keys = Self.collectLiveKeys(in: vaultId, from: liveCards)
                 let count = Self.countAlreadyImported(items: items, keys: keys)
                 return (keys: keys, count: count)
             }
             guard !Task.isCancelled else { return }
-            existingKeys = computed.keys
-            existingKeysVaultId = vaultId
-            existingKeysIndexVersion = key.indexVersion
+            existingKeys = ExistingKeys(vaultId: vaultId, indexVersion: key.indexVersion, keys: computed.keys)
             alreadyDone = computed.count
         }
     }
@@ -540,7 +359,7 @@ struct PhotoLibraryImportSheet: View {
         securityScope.acquire(urls)
         scanTask = Task {
             defer { scanTask = nil }
-            let built: (plan: PhotoImport.Plan, map: [String: ImportFileSource], error: String?) = await ImportFileSource.runDetached {
+            let built: (plan: PhotoImport.Plan, map: [String: ImportFileSource], error: String?) = await runDetached {
                 var refs: [PhotoImport.SourceRef] = []
                 var map: [String: ImportFileSource] = [:]
                 var counter = 0
@@ -578,9 +397,7 @@ struct PhotoLibraryImportSheet: View {
             } else {
                 plan = built.plan
                 planVersion += 1
-                existingKeys = []
-                existingKeysVaultId = nil
-                existingKeysIndexVersion = -1
+                existingKeys = nil
                 alreadyDone = 0
                 sourcesById = built.map
                 stage = .review
@@ -590,7 +407,7 @@ struct PhotoLibraryImportSheet: View {
 
     private func loadBytes(_ ref: PhotoImport.SourceRef) async -> Data? {
         guard let src = sourcesById[ref.id] else { return nil }
-        return await ImportFileSource.runDetached { try? src.read() }
+        return await runDetached { try? src.read() }
     }
 
     private func startImport() {
@@ -634,7 +451,7 @@ struct PhotoLibraryImportSheet: View {
                 let needed = Set(items.compactMap { $0.meta?.album?.lowercased() })
                 return needed.subtracting(tagIdByLowerName.keys).count
             }()
-            let shouldLog = (items.count + newAlbumCount) <= ImportFileSource.undoLogLimit
+            let shouldLog = (items.count + newAlbumCount) <= Repository.logLimit
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
             let author = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
             let context = ImportContext(
@@ -693,11 +510,11 @@ struct PhotoLibraryImportSheet: View {
 
     private func loadSeenKeys(for vaultId: String, isNew: Bool) async -> Set<String> {
         if isNew { return [] }
-        if existingKeysVaultId == vaultId && existingKeysIndexVersion == model.indexVersion {
-            return existingKeys
+        if let existingKeys, existingKeys.vaultId == vaultId, existingKeys.indexVersion == model.indexVersion {
+            return existingKeys.keys
         }
         let liveCards = model.index.live
-        return await ImportFileSource.runDetached(priority: .userInitiated) {
+        return await runDetached(priority: .userInitiated) {
             Self.collectLiveKeys(in: vaultId, from: liveCards)
         }
     }
@@ -752,7 +569,7 @@ struct PhotoLibraryImportSheet: View {
                 createdAt: createdAtMs,
                 extra: extra,
                 group: context.undoGroup,
-                log: context.shouldLog,
+                undoable: context.shouldLog,
                 notify: false
             )
             seenKeys.insert(item.fingerprint)
@@ -824,7 +641,7 @@ struct PhotoLibraryImportSheet: View {
             title: album,
             vaultId: vaultId,
             group: undoGroup,
-            log: shouldLog,
+            undoable: shouldLog,
             notify: false
         ) else {
             return nil

@@ -908,13 +908,20 @@ public struct TelegramLiveUser: Sendable, Hashable {
     }
 }
 
+/// Kind of Telegram peer. Raw values are what the stored JSON and chat keys use.
+public enum TelegramPeerType: String, Codable, Sendable, Hashable {
+    case user
+    case chat
+    case channel
+}
+
 public struct TelegramLiveChat: Sendable, Hashable, Identifiable {
-    public var id: String { "\(peerType):\(peerId)" }
+    public var id: String { "\(peerType.rawValue):\(peerId)" }
     public let chatId: String
     public let name: String
     public let type: String
     public let importable: Bool
-    public let peerType: String // "user" | "chat" | "channel"
+    public let peerType: TelegramPeerType
     public let peerId: Int64
     public let accessHash: Int64
     public let lastAt: Int64?
@@ -926,7 +933,7 @@ public struct TelegramLiveChat: Sendable, Hashable, Identifiable {
         name: String,
         type: String,
         importable: Bool,
-        peerType: String,
+        peerType: TelegramPeerType,
         peerId: Int64,
         accessHash: Int64,
         lastAt: Int64?,
@@ -1005,63 +1012,44 @@ private final class TcpFrameSocket: @unchecked Sendable {
         let gate = ConnectGate()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                if gate.isCancelled {
-                    connection.stateUpdateHandler = nil
-                    connection.cancel()
-                    if gate.claim().claimed {
-                        cont.resume(throwing: CancellationError())
+                // Settles the connect exactly once. A cancelled task always
+                // gets CancellationError and a cancelled connection.
+                @Sendable func finish(_ failure: Error?, cancelConnection: Bool = false) {
+                    self.connection.stateUpdateHandler = nil
+                    let (claimed, wasCancelled) = gate.claim()
+                    guard claimed else { return }
+                    if wasCancelled || cancelConnection {
+                        self.connection.cancel()
                     }
-                    return
+                    if wasCancelled {
+                        cont.resume(throwing: CancellationError())
+                    } else if let failure {
+                        cont.resume(throwing: failure)
+                    } else {
+                        cont.resume()
+                    }
                 }
-                let timeoutTask = Task { [weak self] in
+                let timeoutTask = Task {
                     try? await Task.sleep(for: .seconds(timeoutSeconds))
                     guard !Task.isCancelled else { return }
-                    let (claimed, wasCancelled) = gate.claim()
-                    if claimed {
-                        self?.connection.stateUpdateHandler = nil
-                        self?.connection.cancel()
-                        cont.resume(throwing: wasCancelled ? CancellationError() : MtProtoError.connectionTimedOut)
-                    }
+                    finish(MtProtoError.connectionTimedOut, cancelConnection: true)
                 }
-                connection.stateUpdateHandler = { [weak self] state in
+                connection.stateUpdateHandler = { state in
+                    let failure: Error?
                     switch state {
-                    case .ready:
-                        timeoutTask.cancel()
-                        self?.connection.stateUpdateHandler = nil
-                        let (claimed, wasCancelled) = gate.claim()
-                        if claimed {
-                            if wasCancelled {
-                                self?.connection.cancel()
-                                cont.resume(throwing: CancellationError())
-                            } else {
-                                cont.resume()
-                            }
-                        }
-                    case .failed(let err):
-                        timeoutTask.cancel()
-                        self?.connection.stateUpdateHandler = nil
-                        let (claimed, wasCancelled) = gate.claim()
-                        if claimed {
-                            cont.resume(throwing: wasCancelled ? CancellationError() : err)
-                        }
-                    case .cancelled:
-                        timeoutTask.cancel()
-                        self?.connection.stateUpdateHandler = nil
-                        let (claimed, wasCancelled) = gate.claim()
-                        if claimed {
-                            cont.resume(throwing: wasCancelled ? CancellationError() : MtProtoError.connectionCancelled)
-                        }
-                    default:
-                        break
+                    case .ready: failure = nil
+                    case .failed(let err): failure = err
+                    case .cancelled: failure = MtProtoError.connectionCancelled
+                    default: return
                     }
+                    timeoutTask.cancel()
+                    finish(failure)
                 }
+                // markCancelled is sticky, so one check before start covers
+                // a cancel that landed any time before this point.
                 if gate.isCancelled {
                     timeoutTask.cancel()
-                    connection.stateUpdateHandler = nil
-                    connection.cancel()
-                    if gate.claim().claimed {
-                        cont.resume(throwing: CancellationError())
-                    }
+                    finish(CancellationError(), cancelConnection: true)
                     return
                 }
                 connection.start(queue: queue)
@@ -1951,12 +1939,11 @@ public actor TelegramMtProtoClient {
         close()
     }
 
-    public static func inputPeer(peerType: String, peerId: Int64, accessHash: Int64) -> TlObject {
+    public static func inputPeer(peerType: TelegramPeerType, peerId: Int64, accessHash: Int64) -> TlObject {
         switch peerType {
-        case "user": return TlObject("inputPeerUser", ["user_id": .long(peerId), "access_hash": .long(accessHash)])
-        case "chat": return TlObject("inputPeerChat", ["chat_id": .long(peerId)])
-        case "channel": return TlObject("inputPeerChannel", ["channel_id": .long(peerId), "access_hash": .long(accessHash)])
-        default: return TlObject("inputPeerEmpty")
+        case .user: return TlObject("inputPeerUser", ["user_id": .long(peerId), "access_hash": .long(accessHash)])
+        case .chat: return TlObject("inputPeerChat", ["chat_id": .long(peerId)])
+        case .channel: return TlObject("inputPeerChannel", ["channel_id": .long(peerId), "access_hash": .long(accessHash)])
         }
     }
 
@@ -1993,7 +1980,7 @@ public actor TelegramMtProtoClient {
     }
 
     private struct ResolvedDialogPeer {
-        let peerType: String
+        let peerType: TelegramPeerType
         let peerId: Int64
         let accessHash: Int64
         let name: String
@@ -2029,24 +2016,24 @@ public actor TelegramMtProtoClient {
             let parts = [u?.str("first_name"), u?.str("last_name")].compactMap { $0 }.filter { !$0.isEmpty }
             let name = uid == selfId ? "Saved Messages" : (parts.isEmpty ? "User \(uid)" : parts.joined(separator: " "))
             let exportType = TelegramLiveMapper.exportChatType(
-                peerType: "user", peerId: uid, selfId: selfId, isBot: u?.bool("bot") == true
+                peerType: .user, peerId: uid, selfId: selfId, isBot: u?.bool("bot") == true
             )
             return ResolvedDialogPeer(
-                peerType: "user", peerId: uid, accessHash: u?.long("access_hash") ?? 0,
+                peerType: .user, peerId: uid, accessHash: u?.long("access_hash") ?? 0,
                 name: name, exportType: exportType
             )
         case "peerChat":
             guard let cid = peer.long("chat_id") else { return nil }
             let c = index.chatsById[cid]
             return ResolvedDialogPeer(
-                peerType: "chat", peerId: cid, accessHash: 0,
+                peerType: .chat, peerId: cid, accessHash: 0,
                 name: c?.str("title") ?? "Group \(cid)", exportType: "private_group"
             )
         case "peerChannel":
             guard let cid = peer.long("channel_id") else { return nil }
             let c = index.chatsById[cid]
             let exportType = TelegramLiveMapper.exportChatType(
-                peerType: "channel",
+                peerType: .channel,
                 peerId: cid,
                 selfId: selfId,
                 isMegagroup: c?.bool("megagroup") == true,
@@ -2054,7 +2041,7 @@ public actor TelegramMtProtoClient {
                 hasUsername: !(c?.str("username") ?? "").isEmpty
             )
             return ResolvedDialogPeer(
-                peerType: "channel", peerId: cid, accessHash: c?.long("access_hash") ?? 0,
+                peerType: .channel, peerId: cid, accessHash: c?.long("access_hash") ?? 0,
                 name: c?.str("title") ?? "Channel \(cid)", exportType: exportType
             )
         default:
@@ -2087,7 +2074,7 @@ public actor TelegramMtProtoClient {
             unread: Int(dialog.int("unread_count") ?? 0)
         )
         return ParsedDialog(
-            seenKey: "\(resolved.peerType):\(resolved.peerId)",
+            seenKey: "\(resolved.peerType.rawValue):\(resolved.peerId)",
             chat: chat,
             lastDate: lastDate,
             topMessageId: topId,
@@ -2130,7 +2117,7 @@ public actor TelegramMtProtoClient {
     }
 
     public func getHistory(
-        peerType: String, peerId: Int64, accessHash: Int64,
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
         offsetId: Int32 = 0, limit: Int32 = 50
     ) async throws -> (messages: [TlObject], names: TelegramLiveMapper.PeerNames) {
         guard case .object(let res) = try await invoke(TlObject("messages.getHistory", [
@@ -2147,11 +2134,11 @@ public actor TelegramMtProtoClient {
     }
 
     public func getMessages(
-        peerType: String, peerId: Int64, accessHash: Int64, ids: [Int32]
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, ids: [Int32]
     ) async throws -> (messages: [TlObject], names: TelegramLiveMapper.PeerNames) {
         let inputIds = ids.map { TlValue.object(TlObject("inputMessageID", ["id": .int($0)])) }
         let call: TlObject
-        if peerType == "channel" {
+        if peerType == .channel {
             call = TlObject("channels.getMessages", [
                 "channel": .object(TlObject("inputChannel", ["channel_id": .long(peerId), "access_hash": .long(accessHash)])),
                 "id": .vector(inputIds),
@@ -2190,7 +2177,7 @@ public actor TelegramMtProtoClient {
     }
 
     public func sendMessage(
-        peerType: String, peerId: Int64, accessHash: Int64,
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
         text: String, entities: [TelegramEntity], replyToMsgId: Int32? = nil, randomId: Int64
     ) async throws -> Int64? {
         var fields: [String: TlValue] = [
@@ -2213,7 +2200,7 @@ public actor TelegramMtProtoClient {
     }
 
     public func editMessage(
-        peerType: String, peerId: Int64, accessHash: Int64,
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64,
         msgId: Int32, text: String, entities: [TelegramEntity]
     ) async throws {
         var fields: [String: TlValue] = [
@@ -2226,7 +2213,7 @@ public actor TelegramMtProtoClient {
     }
 
     public func sendReaction(
-        peerType: String, peerId: Int64, accessHash: Int64, msgId: Int32, emojis: [String]
+        peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, msgId: Int32, emojis: [String]
     ) async throws {
         var fields: [String: TlValue] = [
             "peer": .object(Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)),
@@ -2238,8 +2225,8 @@ public actor TelegramMtProtoClient {
         _ = try await invoke(TlObject("messages.sendReaction", fields))
     }
 
-    public func deleteMessages(peerType: String, peerId: Int64, accessHash: Int64, ids: [Int32], revoke: Bool) async throws {
-        if peerType == "channel" {
+    public func deleteMessages(peerType: TelegramPeerType, peerId: Int64, accessHash: Int64, ids: [Int32], revoke: Bool) async throws {
+        if peerType == .channel {
             _ = try await invoke(TlObject("channels.deleteMessages", [
                 "channel": .object(TlObject("inputChannel", ["channel_id": .long(peerId), "access_hash": .long(accessHash)])),
                 "id": .vector(ids.map { .int($0) }),

@@ -209,9 +209,9 @@ import Testing
         let notifications = Counter()
         await repo.onChange { notifications.increment() }
 
-        let note = try await repo.createNote(title: "Quiet", vaultId: v.id, log: false, notify: false)
-        _ = try await repo.createTag(title: "QuietTag", vaultId: v.id, log: false, notify: false)
-        _ = try await repo.update(note.id, group: repo.action(), log: false, notify: false) { $0.title = "Still quiet" }
+        let note = try await repo.createNote(title: "Quiet", vaultId: v.id, undoable: false, notify: false)
+        _ = try await repo.createTag(title: "QuietTag", vaultId: v.id, undoable: false, notify: false)
+        _ = try await repo.update(note.id, group: repo.action(), undoable: false, notify: false) { $0.title = "Still quiet" }
         #expect(notifications.value == 0)
         #expect(try await repo.changes().isEmpty)
         #expect(try await repo.card(note.id)?.title == "Still quiet")

@@ -153,7 +153,7 @@ public enum TelegramImport {
             ]
             if let mediaKind { extra["media"] = .string(mediaKind) }
             if let album { extra["batch"] = .string("tg-\(chatId)-\(album)") }
-            if service { extra["service"] = pins != nil ? .string("pinned") : .bool(true) }
+            if service { extra["service"] = Card.serviceMark(pins != nil ? .pinned : nil) }
             if let replyTo { extra["replyTo"] = replyTo.json }
             if let forwardedFrom { extra["forwardedFrom"] = .string(forwardedFrom) }
             if let editedAt { extra["editedAt"] = .int(editedAt) }
@@ -559,9 +559,9 @@ public enum TelegramImport {
 
     private static func joinNames(_ v: JSONValue?) -> String {
         let list = (v?.arrayValue ?? []).map { $0.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? "Deleted Account" }
-        if list.isEmpty { return "someone" }
-        if list.count == 1 { return list[0] }
-        return "\(list.dropLast().joined(separator: ", ")) and \(list.last!)"
+        guard let last = list.last else { return "someone" }
+        if list.count == 1 { return last }
+        return "\(list.dropLast().joined(separator: ", ")) and \(last)"
     }
 
     private static func ttlText(_ seconds: Double) -> String {

@@ -52,7 +52,8 @@ Sign-in needs a Google OAuth client ID in `GOOGLE_CLIENT_ID` in `wrangler.jsonc`
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the dev server |
-| `npm test` | Run the unit tests |
+| `npm test` | Run the unit and headless integration tests |
+| `npm run e2e` | Run the Playwright compound browser E2E workflows against the local demo (`e2e/`) |
 | `npm run typecheck` | Check types |
 | `npm run build` | Typecheck and build to `dist/` |
 | `npm run preview` | Serve the build, with the service worker active |

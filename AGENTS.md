@@ -34,10 +34,11 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   over all of it against common UI and UX practice (platform menus and sheets, filter chips as Gmail or GitHub have
   them, and the like): naming, states, sizes and alignment, order, what each control shows, keyboard and back, phone
   and computer. Fix what's found, and say what was found beyond what was named.
-- **Work on `main`.** No feature branches unless asked. The exception is an online agent, one that can't run and
-  build the app on the owner's computer: all its work goes on the `online-agent` branch, never `main`, until the owner
-  has tried it and merges it. A push there doesn't deploy; Cloudflare runs `npm run check` on it and gives it a
-  preview address of its own.
+- **Work on `main`.** No feature branches unless asked, online agents included (the owner's decision, 2026-12-11).
+  Several agents work at once, each on its own platform: web (`src/`, `server/`), Apple (`apple/`), Android
+  (`android/`). Keep to your platform's folder; before every push run `git pull --rebase` and resolve any clash in the
+  shared files (PARITY.md, README.md, PLAN.md, AGENTS.md) by keeping both sides, each platform's cells its own. A push
+  to `main` releases: the web deploys, and `apple/` or `android/` changes publish a Mac or Android release.
 - **Finish every task unasked:** small commits, one idea each, each one typechecking, passing its tests and building.
   Update README.md and PLAN.md in the same commit as what they describe, and PARITY.md with every feature or behavior
   change, web or native (a web change rewrites its row; a native change updates that app's cell). Fold a fix to an

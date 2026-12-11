@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { b64url } from '../crypto/webPush';
-import type { Card } from '../domain/types';
-import { planDigest, planReminders, sealPlan, type ReminderBrowser } from './sealed';
+import type { Card, Vault } from '../domain/types';
+import { PENDING_VAULT_OPS_KEY } from '../storage/vaultOps';
+import { planDigest, planReminders, sealPlan, sealReminders, type ReminderBrowser } from './sealed';
 
 const todo = (id: string, over: Record<string, unknown> = {}) =>
   ({ id, vaultId: 'diary', updatedAt: 1, deleted: false, seq: 1, type: 'todo', title: 'Pay rent', content: { type: 'doc' }, tags: [], status: 'open', due: '2026-11-20', dueTime: '15:00', completedAt: null, createdAt: 1, ...over }) as unknown as Card;
@@ -55,6 +56,22 @@ describe('reminders sealed on the device', () => {
     expect(sealed).toMatchObject({ card_id: 't1', subscription_id: 'phone', fire_at: plan[0].fire_at });
     const opened = await openPush(b64url.decode(sealed.body), pair, auth);
     expect(JSON.parse(opened)).toEqual(plan[0].message);
+  });
+
+  it('skips vaults whose local create op has not synced to the server yet', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const store = new Map<string, unknown>([[PENDING_VAULT_OPS_KEY, [{ op: 'create', id: 'v-pending', changes: { name: 'New' } }]]]);
+      const meta = {
+        getMeta: async (key: string) => store.get(key),
+        setMeta: async (key: string, value: unknown) => void store.set(key, value),
+      };
+      const pendingVault = { id: 'v-pending', owner_id: 'u1', name: 'New', created_at: 1, lock: 'pin', hidden: false, ai_access: 'off' } as Vault;
+      await sealReminders(meta, [pendingVault], []);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

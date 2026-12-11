@@ -73,6 +73,10 @@ struct BubbleView: View {
                     if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
                     if let reply = card.replyTo { ReplyQuoteView(reply: reply) }
                 }
+                if let tg = card.telegram, let coming = tg.coming {
+                    ComingMediaPreview(tg: tg, coming: coming)
+                        .padding(.bottom, 4)
+                }
                 if page == 0 { BubbleTranslation(card: card) }
                 if page == 0, let kept = TranslatedText.shown(card) {
                     HStack(alignment: .top, spacing: 6) {
@@ -1673,7 +1677,13 @@ struct Reactions: View {
 
     private func toggle(_ emoji: String) {
         let me = model.accountId
-        model.update(card.id) { $0.toggleReaction(emoji, me: me) }
+        let id = card.id
+        model.perform { repo in
+            _ = try await repo.update(id) { $0.toggleReaction(emoji, me: me) }
+            await MainActor.run {
+                model.telegram.syncLocalReaction(cardId: id, model: model)
+            }
+        }
     }
 }
 
@@ -1970,3 +1980,54 @@ enum PickKeys {
     static var adding: Bool { !held.intersection([.command, .shift]).isEmpty }
 }
 #endif
+
+/// Blurred preview box for a Telegram photo or video still downloading in the background.
+struct ComingMediaPreview: View {
+    @Environment(AppModel.self) private var model
+    let tg: TelegramSource
+    let coming: TelegramComing
+
+    private var previewImage: PlatformImage? {
+        guard let dataURL = coming.thumb,
+              let comma = dataURL.firstIndex(of: ","),
+              let raw = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])) else { return nil }
+        #if os(macOS)
+        return NSImage(data: raw)
+        #else
+        return UIImage(data: raw)
+        #endif
+    }
+
+    var body: some View {
+        let ratio: Double? = {
+            if let w = coming.width, let h = coming.height, w > 0, h > 0 { return Double(w) / Double(h) }
+            return nil
+        }()
+        let shape = StreamPhotoLayout.aloneShape(ratio)
+        let w = min(CGFloat(shape.width), 280)
+        let h = shape.ratio.map { w / CGFloat($0) } ?? 180
+        ZStack {
+            if let img = previewImage {
+                Image(platform: img)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 10)
+            } else {
+                Rectangle().fill(Theme.sunken)
+            }
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(coming.kind == "video" ? "Loading video…" : "Loading photo…")
+                    .font(.caption.weight(.medium))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+        .frame(width: w, height: h)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            model.telegram.reportOnScreen(chatId: tg.chat, msgId: tg.id)
+        }
+    }
+}

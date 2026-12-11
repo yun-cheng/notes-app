@@ -450,6 +450,9 @@ struct VaultDetail: View {
                         placeChoiceRow(vault)
                     }
                 }
+                if vault.chat?.telegram != nil {
+                    TelegramSpaceSection(vault: vault)
+                }
                 if vault.owner_id == model.accountId && !vault.isBuiltIn {
                     DeleteSpaceSection(vault: vault)
                 }
@@ -1009,6 +1012,75 @@ struct DeleteSpaceSection: View {
             dismiss()
             model.say(deleteDrive ? "\(vault.name) deleted. Its photos and files are being deleted from Google Drive." : "\(vault.name) deleted")
             await model.sync?.sync()
+        }
+    }
+}
+
+/// Telegram space settings section (linked/unlinked/not-connected status, Everything vs As I scroll, Unlink / Link again).
+private struct TelegramSpaceSection: View {
+    @Environment(AppModel.self) private var model
+    let vault: Vault
+    @State private var showConnect = false
+    @State private var confirmUnlink = false
+
+    var body: some View {
+        let meta = vault.chat?.telegram
+        let tg = model.telegram
+        let link = meta.flatMap { tg.linkedChat(forChatId: $0.chat) } ?? tg.linkedChat(forVault: vault.id)
+        let title = meta?.saved == true ? "Saved Messages" : "Telegram chat"
+
+        Section {
+            LabeledContent("Source", value: title)
+            if !tg.isConnected {
+                Text("Telegram isn't connected on this device. Messages already here stay synced with your account.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Button("Connect Telegram…") { showConnect = true }
+                    .buttonStyle(.bordered)
+            } else if let link, !link.unlinked {
+                LabeledContent("Status", value: link.complete ? "Linked · up to date" : (tg.syncingChatIds.contains(link.chatId) ? "Linked · syncing…" : "Linked"))
+                Picker("History", selection: Binding(
+                    get: { link.mode },
+                    set: { next in tg.setMode(chatId: link.chatId, mode: next) }
+                )) {
+                    Text("As I scroll").tag("scroll")
+                    Text("Everything").tag("all")
+                }
+                Button("Unlink from Telegram", role: .destructive) { confirmUnlink = true }
+            } else if let link, link.unlinked {
+                Text("This space is unlinked from Telegram. Messages already here stay in Notes.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                HStack(spacing: 10) {
+                    Button("Link again (As I scroll)") { tg.linkAgain(chatId: link.chatId, mode: "scroll") }
+                        .buttonStyle(.bordered)
+                    Button("Link again (Everything)") { tg.linkAgain(chatId: link.chatId, mode: "all") }
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                Text("Imported from Telegram. Connect or pick this chat in Telegram settings to enable live sync on this device.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Button("Manage Telegram…") { showConnect = true }
+                    .buttonStyle(.bordered)
+            }
+        } header: {
+            Text("Telegram")
+        } footer: {
+            Text("Everything brings in full chat history in the background. As I scroll loads 50 older messages whenever you scroll up.")
+        }
+        .sheet(isPresented: $showConnect) {
+            TelegramConnectSheet()
+        }
+        .confirmationDialog("Unlink this space from Telegram?", isPresented: $confirmUnlink) {
+            Button("Unlink", role: .destructive) {
+                if let chatId = link?.chatId ?? meta?.chat {
+                    tg.unlink(chatId: chatId)
+                    model.say("Unlinked from Telegram")
+                }
+            }
+        } message: {
+            Text("Messages already in this space stay in Notes. New Telegram messages won't sync here.")
         }
     }
 }

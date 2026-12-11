@@ -28,4 +28,14 @@ enum AppBuild {
         try? FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
         return f
     }()
+
+    /// Telegram live sync API credentials supplied at build time via `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`.
+    static var telegramKeys: (id: Int32, hash: String)? {
+        let rawId = (Bundle.main.object(forInfoDictionaryKey: "TelegramApiId") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = (Bundle.main.object(forInfoDictionaryKey: "TelegramApiHash") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = Int32(rawId), id > 0, !hash.isEmpty else { return nil }
+        return (id, hash)
+    }
 }

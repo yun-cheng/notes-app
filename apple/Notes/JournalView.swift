@@ -295,6 +295,20 @@ struct JournalView: View {
                                 Button("Show earlier entries") { showEarlier(proxy, keep: visible.first?.card.id) }.buttonStyle(.borderless).frame(maxWidth: .infinity)
                                     // Drawn as it nears the screen, as the web's: scrolling up goes on into older entries.
                                     .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
+                            } else if let vid = filter.vaultId,
+                                      let link = model.telegram.linkedChat(forVault: vid),
+                                      !link.unlinked, !link.complete, model.telegram.isConnected {
+                                HStack(spacing: 6) {
+                                    if model.telegram.loadingEarlierVaultIds.contains(vid) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Loading earlier from Telegram…").font(.caption).foregroundStyle(Theme.muted)
+                                    } else {
+                                        Button("Load earlier from Telegram") { model.telegram.loadEarlierIfNeeded(vaultId: vid) }
+                                            .buttonStyle(.borderless)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .onAppear { if settled { model.telegram.loadEarlierIfNeeded(vaultId: vid) } }
                             }
                             ForEach(groups(visible), id: \.day) { group in
                                 let units = MediaEntry.groupBatches(group.items)

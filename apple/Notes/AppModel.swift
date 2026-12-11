@@ -17,6 +17,7 @@ final class AppModel {
             cachedAPI = nil
             loadVaultSeen()
             people.load(accountId: account?.id ?? "")
+            telegram.load(accountId: account?.id ?? "", model: self)
         }
     }
     /// Last-seen entry timestamp per shared vault on this device, for unread badges.
@@ -219,6 +220,8 @@ final class AppModel {
     let looks = PhotoLooks()
     /// On-device People / face clustering backed by Apple Vision.
     let people = PhotoPeopleService()
+    /// Live Telegram MTProto sync, backfill, 4-way media downloader, and write-back.
+    let telegram = TelegramLiveService()
     /// When a person chip is tapped in Photo Details, PhotosPage consumes this to filter by that person.
     var pendingPhotosPersonId: String? = nil
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
@@ -286,7 +289,7 @@ final class AppModel {
 
     /// Hook called right after a space is deleted on the server (unlinks local Telegram metadata if linked).
     func onVaultDeleted(_ vault: Vault) async {
-        // Wired to Telegram live link cleanup in Wave 5.
+        telegram.unlinkVault(vault.id)
     }
 
     /// Updates this account's default notification mode for shared spaces, optimistically locally and on the server.
@@ -1064,7 +1067,12 @@ final class AppModel {
 
     /// Changes one card, as an action of its own; `typed` folds it into the typing just before, as typing is logged.
     func update(_ id: String, typed: Bool = false, _ change: @escaping @Sendable (inout Card) -> Void) {
-        perform { _ = try await $0.update(id, typed: typed, change) }
+        perform { repo in
+            _ = try await repo.update(id, typed: typed, change)
+            await MainActor.run {
+                self.telegram.syncLocalEdit(cardId: id, model: self)
+            }
+        }
     }
 
     /// Does `work` to each entry as one action to undo (it's given the repository, the entry and the action), then
@@ -1227,7 +1235,12 @@ final class AppModel {
             stamped.location = try? await LocationFetcher.shared.fetch()
         }
         do {
-            return try await repo.save(entries, stamped, in: context)
+            let result = try await repo.save(entries, stamped, in: context)
+            if case .saved(let ids, _) = result, !ids.isEmpty {
+                await refresh()
+                for id in ids { telegram.syncLocalSend(cardId: id, model: self) }
+            }
+            return result
         } catch {
             say("Couldn't save: \(error.localizedDescription)")
             return .nothing

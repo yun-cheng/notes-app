@@ -659,6 +659,9 @@ private struct SettingsDataPage: View {
     @State private var restoring = false
     @State private var importing = false
     @State private var importingPhotos = false
+    @State private var importingTelegram = false
+    @State private var connectingTelegram = false
+    @State private var confirmTelegramSignOut = false
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
 
@@ -695,11 +698,32 @@ private struct SettingsDataPage: View {
                 HStack(spacing: 10) {
                     Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
                     Button("Import photo library…") { importingPhotos = true }.buttonStyle(.bordered)
+                    Button("Import from Telegram…") { importingTelegram = true }.buttonStyle(.bordered)
                 }
             } header: {
                 Text("Import")
             } footer: {
-                Text("Bring in notes from Markdown or text files (or a zip from Obsidian, Bear or this app), or bulk-import a Google Takeout, iCloud Photos or local photo library.")
+                Text("Bring in notes from Markdown or text files (or a zip from Obsidian, Bear or this app), bulk-import a photo library, or import a Telegram Desktop JSON export.")
+            }
+            Section {
+                if model.telegram.isConnected {
+                    let activeCount = model.telegram.linked.filter { !$0.unlinked }.count
+                    LabeledContent("Telegram", value: "Connected as \(model.telegram.connectedName ?? "Telegram")")
+                    if activeCount > 0 {
+                        Text("\(activeCount) linked \(activeCount == 1 ? "chat" : "chats") syncing on this device.")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    HStack(spacing: 10) {
+                        Button("Manage Telegram chats…") { connectingTelegram = true }.buttonStyle(.bordered)
+                        Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
+                    }
+                } else {
+                    Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                }
+            } header: {
+                Text("Telegram")
+            } footer: {
+                Text("Connect directly from this device to sync Telegram chats in real time. Your Telegram session stays only on this device and is never sent to the Notes server.")
             }
             Section {
                 if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }
@@ -740,6 +764,19 @@ private struct SettingsDataPage: View {
         }
         .sheet(isPresented: $importingPhotos) {
             PhotoLibraryImportSheet()
+        }
+        .sheet(isPresented: $importingTelegram) {
+            TelegramImportSheet()
+        }
+        .sheet(isPresented: $connectingTelegram) {
+            TelegramConnectSheet()
+        }
+        .confirmationDialog("Sign out of Telegram?", isPresented: $confirmTelegramSignOut) {
+            Button("Sign out of Telegram", role: .destructive) {
+                Task { await model.telegram.signOut() }
+            }
+        } message: {
+            Text("Already imported messages stay in your spaces. Live syncing stops on this device.")
         }
     }
 

@@ -146,6 +146,17 @@ struct EntryMenu: View {
             Section {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                 Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
+                if model.telegram.isConnected,
+                   card.telegram != nil,
+                   card.author?.id == model.accountId,
+                   let link = model.telegram.linkedChat(forVault: card.vaultId),
+                   !link.unlinked {
+                    Button(role: .destructive) {
+                        Task { await model.telegram.deleteForEveryone(card: card, model: model) }
+                    } label: {
+                        Label("Delete for everyone", systemImage: "trash.slash")
+                    }
+                }
             }
         }
     }

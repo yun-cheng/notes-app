@@ -10,7 +10,7 @@ import type { Card, CardRecord, Vault } from '../domain/types';
 import { DexieStore } from '../storage/dexieStore';
 import { localStorageJournal } from '../storage/journal';
 import { CardRepository, isSealed } from '../storage/repository';
-import { SyncEngine, type SyncStatus } from '../sync/engine';
+import { SyncEngine, SyncOffline, type SyncStatus } from '../sync/engine';
 import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
 import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, placesApi, sendDrafts, visionApi } from '../sync/http';
@@ -447,7 +447,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
           },
           (err: unknown) => {
             keys.forEach((k) => resealed.current.delete(k));
-            console.error('Sealing photos and files failed', err);
+            if (!(err instanceof SyncOffline)) console.error('Sealing photos and files failed', err);
           },
         );
     }, 5000);

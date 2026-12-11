@@ -111,12 +111,36 @@ test('compound: create todo, edit in EntrySheet, move between spaces, trash, and
     const movedBubble = page.getByRole('article').filter({ hasText: editedSuffix });
     await expect(movedBubble).toBeVisible();
 
-    // 3. Re-open the entry and move it to Trash.
-    await page.goto(`/journal/${encodeURIComponent(cardId)}`);
+    // 3. Re-open the entry via double-click and move it to Trash, waiting for the soft-delete to persist & sync before reloading.
+    await movedBubble.dblclick();
     await expect(sheet).toBeVisible();
     await sheet.getByRole('button', { name: 'Move to Trash' }).click();
     await expect(sheet).toHaveCount(0);
     await expect(movedBubble).toHaveCount(0);
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            async ({ after, cid }) => {
+              let cursor = after;
+              let latest: { deleted: boolean } | null = null;
+              for (let i = 0; i < 20; i++) {
+                const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+                  records: { id: string; deleted: boolean }[];
+                  next: number;
+                  more: boolean;
+                };
+                for (const r of pull.records) if (r.id === cid) latest = r;
+                cursor = pull.next;
+                if (!pull.more) break;
+              }
+              return !!latest && latest.deleted;
+            },
+            { after: since, cid: cardId },
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true);
 
     // 4. Open the trashed card directly and restore it from Trash.
     await page.goto(`/card/${encodeURIComponent(cardId)}`);

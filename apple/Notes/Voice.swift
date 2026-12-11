@@ -358,9 +358,9 @@ struct VoicePlayer: View {
                 RoundedRectangle(cornerRadius: 14).stroke(Theme.line)
             }
         }
-        .contextMenu {
+        .modifier(VoiceContextMenu(enabled: !embedded) {
             transcriptMenuItems(showWords: showWords)
-        }
+        })
     }
 
     @ViewBuilder
@@ -829,6 +829,19 @@ final class Transcriber {
             guard let id = node["attrs"]?["id"]?.stringValue, let words = done[id] else { return node }
             done[id] = nil
             return Voice.withTranscript(["type": "doc", "content": [node]], fileId: id, words)?["content"]?.arrayValue?.first ?? node
+        }
+    }
+}
+
+private struct VoiceContextMenu<MenuContent: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menu: () -> MenuContent
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu(menuItems: menu)
+        } else {
+            content
         }
     }
 }

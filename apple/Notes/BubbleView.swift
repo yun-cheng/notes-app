@@ -54,8 +54,8 @@ struct BubbleView: View {
         #endif
         let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped, groupedAfter: groupedAfter)
 
-        MaxWidth(fraction: widthFraction, limit: .infinity) {
-        VStack(alignment: .leading, spacing: 0) {
+        MaxWidth(fraction: widthFraction, limit: 560) {
+        BubbleColumn(spacing: 0) {
             if hasTopPhotos {
                 if hasHeader {
                     VStack(alignment: .leading, spacing: 2) {
@@ -67,7 +67,7 @@ struct BubbleView: View {
                 }
                 BubbleEmbeddedMedia(card: card, media: media, doc: doc, edgeToEdge: true, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
             }
-            BubbleColumn(spacing: 2) {
+            BubbleColumn(spacing: 2, fillProposal: hasTopPhotos) {
                 if !hasTopPhotos {
                     if showSender, let author = card.author { SenderHeaderView(author: author) }
                     if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
@@ -95,10 +95,6 @@ struct BubbleView: View {
                             }
                         }
                     }
-                    if !media.isEmpty && photoStyle != "off" {
-                        BubbleEmbeddedMedia(card: card, media: media, doc: doc, edgeToEdge: false, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
-                            .padding(.top, 4)
-                    }
                 } else {
                     if card.isStack, page == 0 {
                         let heading = card.title.trimmingCharacters(in: .whitespaces)
@@ -118,6 +114,10 @@ struct BubbleView: View {
                     if card.isStack && !model.openStacks.contains(card.id) {
                         StackPreview(stack: card)
                     }
+                }
+                if card.type == .todo && !media.isEmpty && photoStyle != "off" {
+                    BubbleEmbeddedMedia(card: card, media: media, doc: doc, edgeToEdge: false, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
+                        .padding(.top, 4)
                 }
                 if !media.isEmpty && photoStyle == "off" {
                     Button {
@@ -222,20 +222,24 @@ private struct BubbleEmbeddedMedia: View {
         let visible = Array(media.prefix(Self.maxShown))
         let extra = max(0, media.count - Self.maxShown)
         let maxW: CGFloat = thumbs ? 260 : CGFloat(StreamPhotoLayout.mostWide)
-        let entryMap = Dictionary(uniqueKeysWithValues: media.map { ($0.id, (card.id, Stream.entryDay(card))) })
+        let entryMap = Dictionary(media.map { ($0.id, (card.id, Stream.entryDay(card))) }, uniquingKeysWith: { first, _ in first })
         if visible.count == 1, let m = visible.first {
             let facts = Doc.mediaFacts(in: card, id: m.id)
             let alone = StreamPhotoLayout.aloneShape(ratioOf(m, facts: facts))
-            let ratio = CGFloat(alone.ratio ?? 1.2)
+            let ratio = CGFloat(max(0.3, alone.ratio ?? 1.2))
             let w = min(maxW, CGFloat(alone.width))
-            let h = min(CGFloat(StreamPhotoLayout.mostTall), w / max(0.3, ratio))
             ShapedFill(media: m, facts: facts, vaultId: card.vaultId, cornerRadius: edgeToEdge ? 0 : 10)
-                .frame(width: w, height: h)
+                .aspectRatio(ratio, contentMode: .fit)
+                .frame(maxWidth: w, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
                 .clipped()
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if picking { onPick() }
-                    else { model.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap) }
+                    #if os(macOS)
+                    if picking || PickKeys.adding { onPick(); return }
+                    #else
+                    if picking { onPick(); return }
+                    #endif
+                    model.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
                 }
                 .contextMenu {
                     PhotoMenu(id: m.id, card: card)
@@ -384,8 +388,7 @@ struct MediaBubbleView: View {
                 }
 
                 if (kind == "photo" || kind == "video"), let m = firstMedia {
-                    let ratio = CGFloat(alone?.ratio ?? 1.2)
-                    let h = min(CGFloat(StreamPhotoLayout.mostTall), targetWidth / max(0.3, ratio))
+                    let ratio = CGFloat(max(0.3, alone?.ratio ?? 1.2))
                     Group {
                         if look == .gif, case .video(let gifFile) = m {
                             LoopingMutedVideoView(file: gifFile, vaultId: card.vaultId)
@@ -401,17 +404,20 @@ struct MediaBubbleView: View {
                             ShapedFill(media: m, facts: firstFacts, vaultId: card.vaultId, cornerRadius: 0)
                         }
                     }
-                    .frame(width: targetWidth, height: h)
+                    .aspectRatio(ratio, contentMode: .fit)
+                    .frame(maxWidth: targetWidth, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
                     .clipped()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if picking { onPick() }
-                        else {
-                            model.viewer = ViewerRequest(
-                                media: [m], start: m.id, vaultId: card.vaultId,
-                                entries: [m.id: (card.id, Stream.entryDay(card))]
-                            )
-                        }
+                        #if os(macOS)
+                        if picking || PickKeys.adding { onPick(); return }
+                        #else
+                        if picking { onPick(); return }
+                        #endif
+                        model.viewer = ViewerRequest(
+                            media: [m], start: m.id, vaultId: card.vaultId,
+                            entries: [m.id: (card.id, Stream.entryDay(card))]
+                        )
                     }
                     .modifier(PickOnCommandClick(onPick: onPick))
                 } else if kind == "audio", let f = files.first {
@@ -443,6 +449,9 @@ struct MediaBubbleView: View {
             }
             .streamPlace(card.id, part: "bubble")
             #if os(macOS)
+            .onTapGesture { if picking { onPick() } }
+            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
+            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
             .onHover { hovering = $0 }
             .contextMenu {
                 if picked && selection.count > 1 {
@@ -483,15 +492,22 @@ struct MediaBubbleView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if picking { onPick() }
-                    else {
-                        model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
-                    }
+                    #if os(macOS)
+                    if picking || PickKeys.adding { onPick(); return }
+                    #else
+                    if picking { onPick(); return }
+                    #endif
+                    model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
                 }
                 .modifier(PickOnCommandClick(onPick: onPick))
             CompactPillMeta(card: card, authorNames: authorNames)
         }
         .streamPlace(card.id, part: "bubble")
+        #if os(macOS)
+        .onTapGesture { if picking { onPick() } }
+        .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
+        .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
+        #endif
         .contextMenu {
             #if os(macOS)
             if picked && selection.count > 1 {
@@ -524,15 +540,22 @@ struct MediaBubbleView: View {
                 }
                 .contentShape(Circle())
                 .onTapGesture {
-                    if picking { onPick() }
-                    else {
-                        model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
-                    }
+                    #if os(macOS)
+                    if picking || PickKeys.adding { onPick(); return }
+                    #else
+                    if picking { onPick(); return }
+                    #endif
+                    model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
                 }
                 .modifier(PickOnCommandClick(onPick: onPick))
             CompactPillMeta(card: card, authorNames: authorNames)
         }
         .streamPlace(card.id, part: "bubble")
+        #if os(macOS)
+        .onTapGesture { if picking { onPick() } }
+        .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
+        .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
+        #endif
         .contextMenu {
             #if os(macOS)
             if picked && selection.count > 1 {
@@ -676,7 +699,7 @@ struct MediaBatchBubbleView: View {
         }
         if let lead = entries.first?.card {
             let allMedia = entries.map(\.media)
-            let entryMap = Dictionary(uniqueKeysWithValues: entries.map { ($0.media.id, ($0.card.id, $0.day)) })
+            let entryMap = Dictionary(entries.map { ($0.media.id, ($0.card.id, $0.day)) }, uniquingKeysWith: { first, _ in first })
             let allPicked = !entries.isEmpty && entries.allSatisfy { picked.contains($0.card.id) }
             let highlighted = entries.contains { $0.card.id == highlightedId }
             let captions: [(idx: Int, text: String)] = entries.enumerated().compactMap { i, e in
@@ -739,7 +762,11 @@ struct MediaBatchBubbleView: View {
             }
             .frame(maxWidth: maxW, alignment: .leading)
             .modifier(BubbleLook(color: lead.color, mine: mine, picked: allPicked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped, groupedAfter: groupedAfter))
+            .streamPlace(lead.id, part: "bubble")
             #if os(macOS)
+            .onTapGesture { if picking { onPick(lead.id) } }
+            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick(lead.id) })
+            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { onPick(lead.id) })
             .onHover { hovering = $0 }
             #endif
             .contextMenu {
@@ -821,9 +848,6 @@ private struct ReplyQuoteView: View {
         let accent: Color = {
             if let id = quotedAuthorId, !id.isEmpty, id != model.accountId {
                 return Theme.senderColor(for: id)
-            }
-            if let who, !who.isEmpty, quotedAuthorId == nil {
-                return Theme.senderColor(for: who)
             }
             return Theme.accent
         }()
@@ -1621,36 +1645,36 @@ struct Reactions: View {
     var body: some View {
         // The payload's object keeps no order, so they go by emoji, the same on every redraw.
         let reactions = card.reactions.filter { !$0.value.isEmpty }.keys.sorted()
-        let names = authorNames.isEmpty ? model.authorNames(in: card.vaultId) : authorNames
+        let names = reactions.isEmpty ? [:] : (authorNames.isEmpty ? model.allAuthorNames() : authorNames)
         ForEach(reactions, id: \.self) { emoji in
             let by = card.reactions[emoji] ?? []
             let mine = by.contains(model.accountId)
             let who = ChatDisplay.reactedBy(by: by, me: model.accountId, nameOf: { names[$0] })
-            Button { toggle(emoji) } label: {
-                HStack(spacing: 3) {
-                    Text(emoji).font(.system(size: large ? 16 : 13))
-                    Text("\(by.count)").font(.system(size: large ? 13 : 11, weight: .medium)).monospacedDigit()
-                }
-                .padding(.leading, large ? 8 : 5).padding(.trailing, large ? 10 : 7)
-                .frame(height: large ? 28 : 20)
-                .background(Capsule().fill(mine ? Theme.accentSoft : Theme.surface))
-                .overlay(Capsule().stroke(mine ? Theme.accent.opacity(0.55) : Theme.line))
-                .foregroundStyle(mine ? Theme.text : Theme.muted)
+            let chip = HStack(spacing: 3) {
+                Text(emoji).font(.system(size: large ? 16 : 13))
+                Text("\(by.count)").font(.system(size: large ? 13 : 11, weight: .medium)).monospacedDigit()
             }
-            .buttonStyle(.plain)
-            .disabled(!canReact)
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in inspectingEmoji = emoji })
-            .popover(isPresented: Binding(get: { inspectingEmoji == emoji }, set: { if !$0 { inspectingEmoji = nil } })) {
-                HStack(spacing: 6) {
-                    Text(emoji)
-                    Text(who).font(.caption).foregroundStyle(Theme.text)
+            .padding(.leading, large ? 8 : 5).padding(.trailing, large ? 10 : 7)
+            .frame(height: large ? 28 : 20)
+            .background(Capsule().fill(mine ? Theme.accentSoft : Theme.surface))
+            .overlay(Capsule().stroke(mine ? Theme.accent.opacity(0.55) : Theme.line))
+            .foregroundStyle(mine ? Theme.text : Theme.muted)
+
+            chip
+                .contentShape(Capsule())
+                .onTapGesture { if canReact { toggle(emoji) } }
+                .onLongPressGesture(minimumDuration: 0.35) { inspectingEmoji = emoji }
+                .popover(isPresented: Binding(get: { inspectingEmoji == emoji }, set: { if !$0 { inspectingEmoji = nil } })) {
+                    HStack(spacing: 6) {
+                        Text(emoji)
+                        Text(who).font(.caption).foregroundStyle(Theme.text)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .presentationCompactAdaptation(.popover)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .presentationCompactAdaptation(.popover)
-            }
-            .help("\(who)\(canReact ? (mine ? ". Press to take yours off" : ". Press to add yours") : "")")
-            .accessibilityLabel("\(emoji) \(by.count): \(who)")
+                .help("\(who)\(canReact ? (mine ? ". Press to take yours off" : ". Press to add yours") : "")")
+                .accessibilityLabel("\(emoji) \(by.count): \(who)")
         }
         if canReact {
             Button { picking = true } label: {
@@ -1679,9 +1703,10 @@ struct Reactions: View {
         let me = model.accountId
         let id = card.id
         model.perform { repo in
-            _ = try await repo.update(id) { $0.toggleReaction(emoji, me: me) }
-            await MainActor.run {
-                model.telegram.syncLocalReaction(cardId: id, model: model)
+            if let updated = try await repo.update(id) { $0.toggleReaction(emoji, me: me) } {
+                await MainActor.run {
+                    model.telegram.syncLocalReaction(card: updated, model: model)
+                }
             }
         }
     }
@@ -1841,11 +1866,16 @@ struct MaxWidth: Layout {
 /// offered, it says what it needs.
 struct BubbleColumn: Layout {
     var spacing: CGFloat
+    var fillProposal: Bool = false
 
     private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
         let most = proposal.width ?? .infinity
         let offer = ProposedViewSize(width: proposal.width, height: nil)
-        return min(most, subviews.indices.map { subviews[$0].sizeThatFits($0 == subviews.count - 1 ? .unspecified : offer).width }.max() ?? 0)
+        let natural = min(most, subviews.indices.map { subviews[$0].sizeThatFits($0 == subviews.count - 1 ? .unspecified : offer).width }.max() ?? 0)
+        if fillProposal, let pw = proposal.width, pw.isFinite {
+            return max(natural, min(most, pw))
+        }
+        return natural
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

@@ -178,21 +178,29 @@ final class AppModel {
             }
         }
         if !matchedPeople.isEmpty {
-            var photoToPerson: [String: String] = [:]
+            let photoToCard = photoIdToCardIndex()
             for p in matchedPeople {
-                for pid in p.photoIds where photoToPerson[pid] == nil {
-                    photoToPerson[pid] = p.name
-                }
-            }
-            for card in index.live where card.isEntry && !seen.contains(card.id) {
-                let ids = ([card.content] + card.morePages).flatMap(Doc.photoIds)
-                if let name = ids.compactMap({ photoToPerson[$0] }).first {
+                for pid in p.photoIds {
+                    guard let card = photoToCard[pid], !seen.contains(card.id) else { continue }
                     seen.insert(card.id)
-                    out.append(CardSearch.Hit(card: card, snippet: "Person: \(name)"))
+                    out.append(CardSearch.Hit(card: card, snippet: "Person: \(p.name)"))
                 }
             }
         }
         return out
+    }
+
+    @ObservationIgnored private var photoCardIndexMemo: (version: Int, map: [String: Card])?
+    private func photoIdToCardIndex() -> [String: Card] {
+        if let memo = photoCardIndexMemo, memo.version == indexVersion { return memo.map }
+        var map: [String: Card] = [:]
+        for card in index.live where card.isEntry {
+            for pid in ([card.content] + card.morePages).flatMap(Doc.photoIds) where map[pid] == nil {
+                map[pid] = card
+            }
+        }
+        photoCardIndexMemo = (indexVersion, map)
+        return map
     }
     /// The vaults each card is shared into besides its own.
     private(set) var sharedInto: SharedInto = [:]
@@ -372,15 +380,27 @@ final class AppModel {
     private(set) var spaceEventsByVault: [String: [SpaceEvent]] = [:]
 
     func loadSpaceEvents(_ vaultId: String) async {
-        guard let vault = vault(vaultId), (vault.members ?? 1) > 1, !lockedVaults.contains(vaultId), !vault.isWithheld else { return }
-        if let events = try? await api.spaceEvents(vaultId) {
+        guard let expectedAccount = account?.id,
+              let vault = vault(vaultId), (vault.members ?? 1) > 1, !lockedVaults.contains(vaultId), !vault.isWithheld else { return }
+        if let events = try? await api.spaceEvents(vaultId), account?.id == expectedAccount {
             spaceEventsByVault[vaultId] = events
         }
     }
 
+    @ObservationIgnored private var allAuthorNamesMemo: (version: Int, names: [String: String])?
+
+    /// Cached `author.id -> author.name` across all visible spaces, invalidated when `indexVersion` changes.
+    func allAuthorNames() -> [String: String] {
+        if let memo = allAuthorNamesMemo, memo.version == indexVersion { return memo.names }
+        let names = ChatDisplay.authorNamesById(index.live)
+        allAuthorNamesMemo = (indexVersion, names)
+        return names
+    }
+
     /// Maps `author.id -> author.name` for everyone who has written in `vaultId` (or across visible spaces).
     func authorNames(in vaultId: String?) -> [String: String] {
-        let subset = vaultId.map { vid in index.live.filter { $0.vaultId == vid || sharedInto[$0.id]?.contains(vid) == true } } ?? index.live
+        guard let vid = vaultId else { return allAuthorNames() }
+        let subset = index.live.filter { $0.vaultId == vid || sharedInto[$0.id]?.contains(vid) == true }
         return ChatDisplay.authorNamesById(subset)
     }
 
@@ -589,7 +609,11 @@ final class AppModel {
         lastChatNotifiedAt = [:]
         openVaults = []
         openStacks = []
+        spaceEventsByVault = [:]
+        allAuthorNamesMemo = nil
+        photoCardIndexMemo = nil
         rawPhotoPlaces = []
+        Attachments.shared.forgetTempFiles()
         photoPlaces = [:]
         placePatches = [:]
         photoVision = [:]
@@ -710,6 +734,9 @@ final class AppModel {
         vaults = []
         openVaults = []
         openStacks = []
+        spaceEventsByVault = [:]
+        allAuthorNamesMemo = nil
+        photoCardIndexMemo = nil
         rawPhotoPlaces = []
         photoPlaces = [:]
         placePatches = [:]
@@ -717,6 +744,7 @@ final class AppModel {
         photoVisionVectors = [:]
         placeRecords = [:]
         looks.forget()
+        people.unload()
         forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
@@ -725,6 +753,7 @@ final class AppModel {
         // Its todos remind no more; the next account's are scheduled once it opens.
         Reminders.reschedule(index)
         Attachments.shared.forgetThumbnails()
+        Attachments.shared.forgetTempFiles()
         Task {
             var keep = false
             if keepingUnsent {
@@ -739,6 +768,8 @@ final class AppModel {
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
                 Feedback.shared.forget(account: leaving.id)
+                people.forget(accountId: leaving.id)
+                telegram.forget(accountId: leaving.id)
                 // SQLite's write-ahead log and its index go with it.
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }
@@ -917,6 +948,7 @@ final class AppModel {
         sync?.schedule(after: 0.2)
         await refresh()
         decodePhotoPlaces()
+        people.onVaultUnlocked(vaultId, model: self)
         // Encrypting it may have stopped partway on this device: what's left is done now.
         Task { _ = await VaultEncryption(model: self).finishEncrypting(vaultId) }
     }
@@ -926,6 +958,8 @@ final class AppModel {
         openVaults.remove(vaultId)
         repo.keyring.forget(vaultId)
         Attachments.shared.forgetThumbnails()
+        Attachments.shared.forgetTempFiles()
+        people.onVaultLocked(vaultId)
         decodePhotoPlaces()
         Task { await refresh() }
     }
@@ -937,6 +971,8 @@ final class AppModel {
         openVaults = []
         repo.keyring.forgetAll()
         Attachments.shared.forgetThumbnails()
+        Attachments.shared.forgetTempFiles()
+        people.onLockAll()
         decodePhotoPlaces()
         Task { await refresh() }
     }
@@ -1011,26 +1047,27 @@ final class AppModel {
     /// Whether this account may change the card: its role in the card's vault, or the share that reached it, and not
     /// set to view only.
     func canEdit(_ card: Card) -> Bool {
-        if viewOnly || card.viewOnly { return false }
+        if viewOnly || card.viewOnly || card.isService { return false }
         return canWrite(card)
     }
 
     /// Whether this account could change it, view only aside: who may turn the card's view only on and off.
     func canWrite(_ card: Card) -> Bool {
+        if card.isService { return false }
         if let vault = vault(card.vaultId) { return vault.canPost }
         return shared.first { $0.card_id == card.id }?.role == .edit
     }
 
     /// Whether this account may pin or unpin the entry inside its vault.
     func canPin(_ card: Card) -> Bool {
-        guard !viewOnly, !card.viewOnly, let vault = vault(card.vaultId) else { return false }
+        guard !viewOnly, !card.viewOnly, !card.isService, let vault = vault(card.vaultId) else { return false }
         return vault.canPin
     }
 
     /// Whether this account may comment on the card, as the web's `useCanComment`: once it's on the server, in a vault
     /// with other people in it, or shared with this account to comment or edit.
     func canComment(_ card: Card) -> Bool {
-        guard card.seq > 0 else { return false }
+        guard card.seq > 0, !card.isService else { return false }
         if let vault = vault(card.vaultId) { return (vault.members ?? 1) > 1 }
         guard let share = shared.first(where: { $0.card_id == card.id }) else { return false }
         return share.role != .view
@@ -1067,10 +1104,17 @@ final class AppModel {
 
     /// Changes one card, as an action of its own; `typed` folds it into the typing just before, as typing is logged.
     func update(_ id: String, typed: Bool = false, _ change: @escaping @Sendable (inout Card) -> Void) {
+        perform { _ = try await $0.update(id, typed: typed, change) }
+    }
+
+    /// Changes one card's text/content and propagates genuine text changes to Telegram if linked.
+    func updateText(_ id: String, typed: Bool = false, _ change: @escaping @Sendable (inout Card) -> Void) {
+        let before = card(id)
         perform { repo in
-            _ = try await repo.update(id, typed: typed, change)
-            await MainActor.run {
-                self.telegram.syncLocalEdit(cardId: id, model: self)
+            if let after = try await repo.update(id, typed: typed, change) {
+                await MainActor.run {
+                    self.telegram.syncLocalEdit(before: before, after: after, model: self)
+                }
             }
         }
     }
@@ -1115,7 +1159,7 @@ final class AppModel {
         guard next != MediaEntry.photoCaption(in: card, mediaId: mediaId) else { return }
         if MediaEntry.isPureMedia(card) {
             guard let content = MediaEntry.withMediaCaption(card, caption: next) else { return }
-            update(cardId) { $0.content = content }
+            updateText(cardId) { $0.content = content }
         } else {
             update(cardId) { c in
                 MediaPatch.apply(to: &c, mediaId: mediaId, patch: ["alt": next.isEmpty ? nil : .string(next)])
@@ -1740,8 +1784,11 @@ extension AppModel {
                     let displayId: String
                     switch m {
                     case .photo(let pid):
-                        displayId = Doc.displayPhotoId(pid, facts: Doc.mediaFacts(in: card, id: pid))
+                        let facts = Doc.mediaFacts(in: card, id: pid)
+                        guard facts?.look != .sticker else { continue }
+                        displayId = Doc.displayPhotoId(pid, facts: facts)
                     case .video(let f):
+                        guard f.look != .sticker else { continue }
                         displayId = f.poster ?? ""
                     }
                     guard !displayId.isEmpty else { continue }

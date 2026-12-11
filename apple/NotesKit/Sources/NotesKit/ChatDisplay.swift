@@ -30,14 +30,14 @@ public enum ChatDisplay {
     public static let groupGapMs: Int64 = 5 * 60_000
     private static let namedLimit = 3
 
-    /// Whether `current` continues a 5-minute run after `prev` (same sender, or both own), in written/edited order.
+    /// Whether `current` continues a 5-minute run after `prev` (same sender, or both own), in written/newest order.
     public static func isGrouped(
         current: StreamItem,
         after prev: StreamItem?,
         accountId: String,
         sort: StreamFilter.Sort
     ) -> Bool {
-        guard sort == .written || sort == .edited,
+        guard sort == .written || sort == .newest,
               let prev,
               !current.card.isService,
               !prev.card.isService,

@@ -71,7 +71,8 @@ import Testing
         let isvc = StreamItem(card: svc, day: "2026-12-10", at: svc.createdAt)
 
         #expect(ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .written))
-        #expect(!ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .newest))
+        #expect(ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .newest))
+        #expect(!ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .edited))
         #expect(!ChatDisplay.isGrouped(current: i3, after: i2, accountId: "u1", sort: .written))
         #expect(!ChatDisplay.isGrouped(current: isvc, after: i1, accountId: "u1", sort: .written))
     }
@@ -108,6 +109,7 @@ import Testing
         #expect(BigEmoji.emojiOnlyCount("🔥 🔥 🔥 🔥") == 0)
         #expect(BigEmoji.emojiOnlyCount("hi 🔥") == 0)
         #expect(BigEmoji.emojiOnlyCount("©") == 0)
+        #expect(BigEmoji.emojiOnlyCount("\u{FE0F}") == 0)
 
         let card = makeCard(text: "🎉❤️")
         #expect(BigEmoji.of(card) == BigEmoji.Match(text: "🎉❤️", count: 2))
@@ -115,6 +117,12 @@ import Testing
         var titled = card
         titled.title = "Title"
         #expect(BigEmoji.of(titled) == nil)
+    }
+
+    @Test func serviceCardIsNeverBlank() {
+        let pinCard = makeCard(id: "svc1", title: "", text: "", service: .pinned)
+        #expect(pinCard.isService)
+        #expect(!pinCard.isBlank)
     }
 
     @Test func stickerFileGzipAndValidation() {
@@ -128,5 +136,8 @@ import Testing
         // Non-Lottie JSON rejected
         let bad = StickerFile.gzip(Data(#"{"hello":"world"}"#.utf8))!
         #expect(StickerFile.readLottieJSON(bad) == nil)
+        // Zero frame rate rejected
+        let zeroFr = StickerFile.gzip(Data(#"{"w":512,"h":512,"fr":0,"ip":0,"op":180,"layers":[]}"#.utf8))!
+        #expect(StickerFile.readLottieJSON(zeroFr) == nil)
     }
 }

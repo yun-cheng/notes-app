@@ -504,7 +504,7 @@ public struct Card: Identifiable, Sendable, Hashable {
 
     /// A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something.
     public var isBlank: Bool {
-        if type == .tag || isStack { return false }
+        if type == .tag || isStack || isService { return false }
         return location == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && tags.isEmpty && Doc.isBlank(content)
     }
 }

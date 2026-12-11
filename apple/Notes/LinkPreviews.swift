@@ -142,10 +142,12 @@ struct LinkCard: View {
                     }
                     .multilineTextAlignment(.leading)
                 }
-                .padding(rich ? 8 : 0)
-                .padding(.leading, embedded ? (rich ? 11 : 12) : (rich ? 0 : 9))
-                .padding(.trailing, rich ? 0 : 12)
-                .padding(.vertical, rich ? 0 : 7)
+                .padding(EdgeInsets(
+                    top: rich ? 8 : 7,
+                    leading: embedded ? (rich ? 11 : 12) : (rich ? 8 : 9),
+                    bottom: rich ? 8 : 7,
+                    trailing: rich ? 8 : 12
+                ))
                 .frame(maxWidth: embedded ? .infinity : 440, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(RoundedRectangle(cornerRadius: embedded ? 8 : 12).fill(embedded ? Theme.sunken.opacity(0.6) : Theme.surface))

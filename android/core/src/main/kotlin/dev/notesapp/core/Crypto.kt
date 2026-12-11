@@ -32,13 +32,13 @@ fun unb64(text: String?): ByteArray? = text?.let { runCatching { Base64.getDecod
  */
 object VaultCrypto {
     const val PREFIX = "e1:"
-    val wrapAAD = "notes-app vault key v1".toByteArray()
+    val wrapAAD = "notes-app vault key v1".toByteArray(Charsets.UTF_8)
     const val RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private val random = SecureRandom()
 
     fun random(n: Int) = ByteArray(n).also(random::nextBytes)
     fun isEncrypted(payload: String) = payload.startsWith(PREFIX)
-    private fun aad(cardId: String, vaultId: String) = "$cardId|$vaultId".toByteArray()
+    private fun aad(cardId: String, vaultId: String) = "$cardId|$vaultId".toByteArray(Charsets.UTF_8)
 
     /** AES-GCM: IV, then ciphertext and tag. */
     fun sealBytes(key: ByteArray, plain: ByteArray, aad: ByteArray?, iv: ByteArray = random(12)): ByteArray {
@@ -49,6 +49,7 @@ object VaultCrypto {
     }
 
     fun openBytes(key: ByteArray, sealed: ByteArray, aad: ByteArray?): ByteArray? = runCatching {
+        if (sealed.size < 28) return null
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, sealed, 0, 12))
         if (aad != null) c.updateAAD(aad)
@@ -56,12 +57,12 @@ object VaultCrypto {
     }.getOrNull()
 
     fun seal(key: ByteArray, plain: ByteArray, aad: ByteArray) = b64(sealBytes(key, plain, aad))
-    fun open(key: ByteArray, sealed: String, aad: ByteArray) = unb64(sealed)?.takeIf { it.size > 28 }?.let { openBytes(key, it, aad) }
+    fun open(key: ByteArray, sealed: String, aad: ByteArray) = unb64(sealed)?.takeIf { it.size >= 28 }?.let { openBytes(key, it, aad) }
 
-    fun encryptPayload(key: ByteArray, text: String, cardId: String, vaultId: String) = PREFIX + seal(key, text.toByteArray(), aad(cardId, vaultId))
+    fun encryptPayload(key: ByteArray, text: String, cardId: String, vaultId: String) = PREFIX + seal(key, text.toByteArray(Charsets.UTF_8), aad(cardId, vaultId))
     fun decryptPayload(key: ByteArray, data: String, cardId: String, vaultId: String): String? {
         if (!isEncrypted(data)) return null
-        return open(key, data.removePrefix(PREFIX), aad(cardId, vaultId))?.decodeToString()
+        return open(key, data.removePrefix(PREFIX), aad(cardId, vaultId))?.toString(Charsets.UTF_8)
     }
 
     /** The recovery key as typed: case, spaces and dashes don't matter, and look-alike letters are forgiven. */
@@ -70,7 +71,7 @@ object VaultCrypto {
         return clean.takeIf { it.length == 32 && it.all { c -> c in RECOVERY_ALPHABET } }
     }
 
-    fun recoveryKek(text: String): ByteArray? = normalizeRecoveryKey(text)?.let { MessageDigest.getInstance("SHA-256").digest("notes-app recovery v1:$it".toByteArray()) }
+    fun recoveryKek(text: String): ByteArray? = normalizeRecoveryKey(text)?.let { MessageDigest.getInstance("SHA-256").digest("notes-app recovery v1:$it".toByteArray(Charsets.UTF_8)) }
 
     fun unlock(encryption: JsonElement, recoveryKey: String): ByteArray? {
         val kek = recoveryKek(recoveryKey) ?: return null
@@ -87,10 +88,10 @@ object VaultPin {
 
     fun verify(pin: String, stored: JsonElement?): Boolean {
         val salt = unb64(stored["salt"].str) ?: return false
-        val hash = stored["hash"].str ?: return false
+        val expected = unb64(stored["hash"].str) ?: return false
         val iterations = stored["iterations"].long ?: return false
         if (iterations !in 1..10_000_000) return false
-        return b64(pbkdf2(pin, salt, iterations.toInt())) == hash
+        return MessageDigest.isEqual(pbkdf2(pin, salt, iterations.toInt()), expected)
     }
 
     /** A verifier for a PIN: PBKDF2-SHA256, 300,000 rounds, a random salt. */
@@ -285,27 +286,30 @@ object AttachmentSeal {
 
     private data class Header(val vaultId: String, val pieceBytes: Int, val bodyAt: Int, val facts: ByteArray)
 
+    private const val MAX_PIECE = 16 * 1024 * 1024
+
     private fun readHeader(d: ByteArray): Header? {
         if (d.size < 14 || !d.copyOfRange(0, 4).contentEquals(magic)) return null
         val pieceBytes = u32(d, 4)
         val idLength = u16(d, 8)
         val factsAt = 10 + idLength
-        if (pieceBytes < 1 || d.size < factsAt + 4) return null
+        if (pieceBytes !in 1..MAX_PIECE || d.size < factsAt + 4) return null
         val factsLength = u32(d, factsAt)
         val bodyAt = factsAt + 4 + factsLength
-        if (factsLength < 12 + TAG || d.size < bodyAt) return null
-        return Header(d.copyOfRange(10, factsAt).decodeToString(), pieceBytes, bodyAt, d.copyOfRange(factsAt + 4, bodyAt))
+        if (factsLength < 12 + TAG || factsLength > 64 * 1024 || bodyAt < factsAt + 4 || d.size < bodyAt) return null
+        return Header(d.copyOfRange(10, factsAt).toString(Charsets.UTF_8), pieceBytes, bodyAt, d.copyOfRange(factsAt + 4, bodyAt))
     }
 
     fun sealedVault(d: ByteArray) = readHeader(d)?.vaultId
-    private fun factsAAD(id: String, vaultId: String) = "notes-app attachment v1|$id|$vaultId".toByteArray()
+    private fun factsAAD(id: String, vaultId: String) = "notes-app attachment v1|$id|$vaultId".toByteArray(Charsets.UTF_8)
     private fun nonce(index: Int, last: Boolean) = ByteArray(12).also { n -> n[0] = (index ushr 24).toByte(); n[1] = (index ushr 16).toByte(); n[2] = (index ushr 8).toByte(); n[3] = index.toByte(); n[11] = if (last) 1 else 0 }
 
     fun open(d: ByteArray, id: String, vaultKey: ByteArray): Pair<ByteArray, Facts>? {
         val header = readHeader(d) ?: return null
         val plain = VaultCrypto.openBytes(vaultKey, header.facts, factsAAD(id, header.vaultId)) ?: return null
-        val told = parseJson(plain.decodeToString()) ?: return null
+        val told = parseJson(plain.toString(Charsets.UTF_8)) ?: return null
         val facts = runCatching { json.decodeFromJsonElement(Facts.serializer(), told) }.getOrNull() ?: return null
+        if (facts.size < 0) return null
         val key = unb64(told["k"].str) ?: return null
         val sealedPiece = header.pieceBytes + TAG
         val body = d.size - header.bodyAt
@@ -318,7 +322,7 @@ object AttachmentSeal {
             out.write(opened)
         }
         val bytes = out.toByteArray()
-        if (bytes.size != padded(facts.size) && bytes.size != facts.size) return null
+        if (facts.size > bytes.size || (bytes.size != padded(facts.size) && bytes.size != facts.size)) return null
         return bytes.copyOf(facts.size) to facts
     }
 

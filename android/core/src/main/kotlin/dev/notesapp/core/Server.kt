@@ -45,24 +45,27 @@ object UrlConnectionTransport : Transport {
     override fun send(request: HttpRequest): HttpResponse {
         val c = URI(request.url).toURL().openConnection() as HttpURLConnection
         try {
-            c.requestMethod = request.method
-        } catch (_: java.net.ProtocolException) {
-            // A desktop JVM refuses PATCH; set it anyway, as Android's does.
-            HttpURLConnection::class.java.getDeclaredField("method").apply { isAccessible = true }.set(c, request.method)
+            try {
+                c.requestMethod = request.method
+            } catch (_: java.net.ProtocolException) {
+                // A desktop JVM refuses PATCH; set it anyway, as Android's does.
+                HttpURLConnection::class.java.getDeclaredField("method").apply { isAccessible = true }.set(c, request.method)
+            }
+            c.connectTimeout = 15_000
+            c.readTimeout = 60_000
+            c.instanceFollowRedirects = true
+            for ((k, v) in request.headers) c.setRequestProperty(k, v)
+            if (request.body != null) {
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(request.body.size)
+                c.outputStream.use { it.write(request.body) }
+            }
+            val status = c.responseCode
+            val bytes = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
+            return HttpResponse(status, bytes)
+        } finally {
+            c.disconnect()
         }
-        c.connectTimeout = 15_000
-        c.readTimeout = 60_000
-        c.instanceFollowRedirects = true
-        for ((k, v) in request.headers) c.setRequestProperty(k, v)
-        if (request.body != null) {
-            c.doOutput = true
-            c.setFixedLengthStreamingMode(request.body.size)
-            c.outputStream.use { it.write(request.body) }
-        }
-        val status = c.responseCode
-        val bytes = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
-        c.disconnect()
-        return HttpResponse(status, bytes)
     }
 }
 

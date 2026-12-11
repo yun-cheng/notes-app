@@ -509,13 +509,34 @@ class Repository(
         val before = (reached(known) + knownShared.map { "c:${it.card_id}" }).toSet()
         val after = reached(effectiveVaults) + shared.map { "c:${it.card_id}" }
         val gone = store.listCards().filter(outOfReach).map { it.id }
+        val knownById = known.associateBy { it.id }
+        val knownSharedIds = knownShared.map { it.card_id }.toSet()
+        val encrypted = effectiveVaults.filter { it.isEncrypted }.map { it.id }.toSet()
+        val goneSet = gone.toSet()
+        val dirtyLost = if (gone.isEmpty()) emptyList() else store.listDirty().filter { r ->
+            if (r.id !in goneSet || VaultCrypto.isEncrypted(r.payload) || r.vault_id in encrypted || keyring.isEncrypted(r.vault_id)) return@filter false
+            if (r.id in knownSharedIds) return@filter true
+            val prev = knownById[r.vault_id]
+            prev != null && !prev.isWithheld && !prev.isEncrypted
+        }
+        val rescued = mutableListOf<Card>()
+        for (lostRec in dirtyLost) {
+            val card = decode(lostRec)
+            if (!card.sealed && !card.deleted && card.type != CardType.tag && !card.isBlank) rescued.add(card)
+        }
         store.replaceVaults(effectiveVaults)
         setMeta("shared", ListSerializer(SharedCard.serializer()), shared)
         keyring.setVaults(effectiveVaults)
         if (gone.isNotEmpty()) { store.deleteCards(gone); mirrorRemove(gone) }
-        val lost = gone.toSet()
-        val encrypted = effectiveVaults.filter { it.isEncrypted }.map { it.id }.toSet()
-        store.deleteChanges(store.listChanges().filter { it.cardId in lost || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
+        val rescueTarget = if (rescued.isNotEmpty()) runCatching { defaultVaultId() }.getOrNull() else null
+        if (rescueTarget != null) {
+            for (card in rescued) {
+                var f = jobj("type" to j("note"), "title" to j("${card.displayTitle} (rescued copy)"), "content" to card.content, "tags" to jstrings(card.tags), "createdAt" to j(card.createdAt))
+                if (card.type == CardType.todo) f = f.with("type", j("todo")).with("status", card.payload["status"] ?: j("open")).with("due", card.payload["due"] ?: JsonNull).with("completedAt", card.payload["completedAt"] ?: JsonNull)
+                write(newCard(null, rescueTarget, card.createdAt, f))
+            }
+        }
+        store.deleteChanges(store.listChanges().filter { it.cardId in goneSet || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
         onChange?.invoke()
         after.any { it !in before }
     }
@@ -568,9 +589,12 @@ class Repository(
         val winner = decode(winnerRecord)
         if (loser.sealed || loser.deleted || loser.type == CardType.tag || loser.isBlank) return@locked
         if (loser.title == winner.title && loser.content == winner.content) return@locked
+        val vaults = store.listVaults().associateBy { it.id }
+        val targetVault = vaults[loser.vaultId]?.takeIf { !it.isWithheld && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
+            ?: if (keyring.isEncrypted(loser.vaultId)) return@locked else runCatching { defaultVaultId() }.getOrNull() ?: return@locked
         var f = jobj("type" to j("note"), "title" to j("${loser.displayTitle} (conflict copy)"), "content" to loser.content, "tags" to jstrings(loser.tags), "createdAt" to j(loser.createdAt))
         if (loser.type == CardType.todo) f = f.with("type", j("todo")).with("status", loser.payload["status"] ?: j("open")).with("due", loser.payload["due"] ?: JsonNull).with("completedAt", loser.payload["completedAt"] ?: JsonNull)
-        write(newCard(null, loser.vaultId, loser.createdAt, f))
+        write(newCard(null, targetVault, loser.createdAt, f))
     }
 
     suspend fun metaString(key: String) = locked { store.getMeta(key) }
@@ -587,6 +611,7 @@ class Repository(
         var added = 0; var updated = 0; var skipped = 0
         for (c0 in cards) {
             var c = if (c0.vaultId !in known && target != null) c0.copy(vaultId = target) else c0
+            if (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId)) { skipped++; continue }
             val current = read(c.id)
             if (current != null) {
                 if (current.updatedAt >= c.updatedAt) { skipped++; continue }
@@ -595,6 +620,7 @@ class Repository(
             val rec = encode(c)
             store.putCards(listOf(rec))
             mirrorPut(listOf(rec))
+            parsed.remove(c.id)
         }
         onChange?.invoke()
         Triple(added, updated, skipped)

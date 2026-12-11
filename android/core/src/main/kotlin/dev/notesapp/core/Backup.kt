@@ -28,9 +28,15 @@ object Backup {
         "vaults" to jarr(vaults.map { json.encodeToJsonElement(Vault.serializer(), it) }), "cards" to jarr(cards.map(::cardJson)),
     ).sortedText()
 
+    private const val MAX_ZIP_FILES = 5_000
+    private const val MAX_ZIP_FILE_BYTES = 10 * 1024 * 1024
+    private const val MAX_ZIP_TOTAL_BYTES = 100L * 1024 * 1024
+
     private fun isCard(c: JsonObject): Boolean {
         val type = c["type"].str?.let { t -> CardType.entries.firstOrNull { it.name == t } } ?: return false
-        if (c["id"].str.isNullOrEmpty() || c["vaultId"].str == null || c["updatedAt"].double == null || c["createdAt"].double == null) return false
+        val upd = c["updatedAt"].double
+        val crt = c["createdAt"].double
+        if (c["id"].str.isNullOrEmpty() || c["vaultId"].str == null || upd == null || !upd.isFinite() || crt == null || !crt.isFinite()) return false
         if (c["title"].str == null || c["content"]["type"].str != "doc" || c["tags"].arr?.all { it.str != null } != true) return false
         if (c["deleted"] != null && c["deleted"].bool == null) return false
         return when (type) {
@@ -44,11 +50,19 @@ object Backup {
         val root = parseJson(text)?.obj ?: throw BackupError("That file is not valid JSON.")
         if (root["format"].str != FORMAT) throw BackupError("That file is not a backup from this app.")
         if (root["version"].long != 1L) throw BackupError("This backup uses a version this app can't read.")
+        root["vaults"]?.let { vEl ->
+            val vArr = vEl.arr ?: throw BackupError("That backup is damaged: its spaces list is invalid.")
+            for (item in vArr) {
+                val vo = item.obj ?: throw BackupError("That backup is damaged: a space entry is invalid.")
+                if (vo["id"].str.isNullOrEmpty() || vo["name"].str == null) throw BackupError("That backup is damaged: a space is missing required fields.")
+            }
+        }
         val list = root["cards"].arr ?: throw BackupError("That backup is damaged: some cards are missing required fields.")
         return list.map { v ->
             val o = modernPayload(v.obj ?: throw BackupError("That backup is damaged: some cards are missing required fields."))
             if (!isCard(o)) throw BackupError("That backup is damaged: some cards are missing required fields.")
-            Card(o["id"].str!!, o["vaultId"].str!!, o["updatedAt"].long ?: 0, o["deleted"].bool ?: false, 0, JsonObject(o - setOf("id", "vaultId", "updatedAt", "deleted", "seq")))
+            val updatedAt = o["updatedAt"].long ?: o["updatedAt"].double!!.toLong()
+            Card(o["id"].str!!, o["vaultId"].str!!, updatedAt, o["deleted"].bool ?: false, 0, JsonObject(o - setOf("id", "vaultId", "updatedAt", "deleted", "seq")))
         }
     }
 
@@ -94,15 +108,33 @@ object Backup {
         return out.toByteArray()
     }
 
-    /** The Markdown and text files in a zip, hidden files and macOS's extras left out. */
+    /** The Markdown and text files in a zip, hidden files and macOS's extras left out, capped against zip bombs. */
     fun filesFromZip(bytes: ByteArray): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
+        var entries = 0
+        var totalBytes = 0L
+        val buf = ByteArray(16 * 1024)
         ZipInputStream(ByteArrayInputStream(bytes)).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
+                if (++entries > MAX_ZIP_FILES) throw BackupError("That ZIP has too many files to import at once (max $MAX_ZIP_FILES).")
                 val name = e.name
                 val hidden = name.split("/").any { it.startsWith(".") || it == "__MACOSX" }
-                if (!e.isDirectory && !hidden && Regex("""(?i).*\.(md|markdown|mdown|txt)""").matches(name)) out.add(name to z.readBytes().decodeToString())
+                if (!e.isDirectory && !hidden && Regex("""(?i).*\.(md|markdown|mdown|txt)""").matches(name)) {
+                    val fileOut = ByteArrayOutputStream()
+                    var fileBytes = 0
+                    while (true) {
+                        val n = z.read(buf)
+                        if (n < 0) break
+                        fileBytes += n
+                        totalBytes += n
+                        if (fileBytes > MAX_ZIP_FILE_BYTES || totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                            throw BackupError("That ZIP expands beyond the import size limit.")
+                        }
+                        fileOut.write(buf, 0, n)
+                    }
+                    out.add(name to fileOut.toByteArray().toString(Charsets.UTF_8))
+                }
             }
         }
         return out

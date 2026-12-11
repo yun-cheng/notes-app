@@ -3,6 +3,7 @@ package dev.notesapp.core
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -161,7 +162,8 @@ class RepositoryTest {
         val repo = makeRepo()
         val other = Vault(id = "v2", name = "Team", owner_id = "u2", created_at = 2, role = "editor")
         assertTrue(repo.applyAccess(listOf(personal, other), emptyList()))
-        repo.createNote(title = "Team note", vaultId = "v2")
+        val note = repo.createNote(title = "Team note", vaultId = "v2")
+        repo.markSynced(note.id, note.updatedAt, 1)
         assertFalse(repo.applyAccess(listOf(personal), emptyList()))
         assertTrue(repo.allCards().isEmpty())
     }
@@ -663,5 +665,49 @@ class AttachmentSweepTest {
         assertTrue(repo.pendingVaultOps().any { it.id == offline.id })
         repo.dropPendingVaultOps(offline.id)
         assertFalse(repo.pendingVaultOps().any { it.id == offline.id })
+    }
+
+    @Test fun applyAccessRescuesPlainDirtyCardsButNeverEncryptedSpaces() = runBlocking {
+        val home = Vault("vault-u1", "Personal", "u1", created_at = 1)
+        val shared = Vault("v-shared", "Shared", "u2", created_at = 2, role = "editor")
+        val newlyEnc = Vault("v-enc", "Secret", "u2", created_at = 3, role = "editor")
+        val store = MemoryStore()
+        val repo = Repository(store)
+        repo.setMainVault(home.id)
+        repo.applyAccess(listOf(home, shared, newlyEnc), emptyList())
+
+        repo.createNote(title = "Unsynced shared", vaultId = shared.id)
+        repo.createNote(title = "Unsynced secret", vaultId = newlyEnc.id)
+
+        // User loses access to shared, and newlyEnc becomes encrypted + withheld.
+        val encWithheld = newlyEnc.copy(lock = "pin", encryption = jobj("version" to j(1)), withheld = true)
+        repo.applyAccess(listOf(home, encWithheld), emptyList())
+
+        val cards = repo.allCards()
+        assertTrue(cards.any { it.vaultId == home.id && it.title == "Unsynced shared (rescued copy)" })
+        assertFalse(cards.any { it.title.contains("Unsynced secret") })
+    }
+
+    @Test fun cryptoZeroByteAndAttachmentSealBoundsAndBackupValidation() {
+        // 0-byte AES-GCM round-trip
+        val key = VaultCrypto.random(32)
+        val aad = "test".toByteArray(Charsets.UTF_8)
+        val sealed = VaultCrypto.seal(key, ByteArray(0), aad)
+        val opened = VaultCrypto.open(key, sealed, aad)
+        assertNotNull(opened)
+        assertEquals(0, opened.size)
+
+        // AttachmentSeal rejects oversized pieceBytes without throwing
+        val badHeader = byteArrayOf(0x6E, 0x61, 0x65, 0x31, 0x7F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x01, 0x61, 0x00, 0x00, 0x00, 0x20) + ByteArray(40)
+        assertNull(AttachmentSeal.open(badHeader, "att-1", key))
+
+        // Backup.parse rejects invalid vaults field
+        val badBackup = """{"format":"notes-app-backup","version":1,"vaults":"nope","cards":[]}"""
+        assertFailsWith<Backup.BackupError> { Backup.parse(badBackup) }
+
+        // Backup.filesFromZip rejects oversized uncompressed entries
+        val bigMd = "a".repeat(11 * 1024 * 1024)
+        val bomb = Backup.zip(listOf(Backup.File("notes/big.md", bigMd)))
+        assertFailsWith<Backup.BackupError> { Backup.filesFromZip(bomb) }
     }
 }

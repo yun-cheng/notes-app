@@ -136,8 +136,8 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                     "ai_default" -> {
                         val access = op.ai_access ?: continue
                         val vaults = api.syncSetAiDefaultAccess(access) ?: continue
-                        repo.putVaults(vaults)
                         repo.finishVaultOp(op)
+                        if (repo.pendingVaultOps().isEmpty()) repo.putVaults(vaults)
                     }
                     "folders" -> {
                         val folders = op.folders ?: continue

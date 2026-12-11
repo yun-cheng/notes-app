@@ -66,10 +66,10 @@ class VaultEncryption(private val model: AppModel) {
 
     companion object { fun encryptingName(vaultId: String) = "encrypting:$vaultId" }
 
-    suspend fun save(vault: Vault, changes: VaultChanges): Vault {
+    suspend fun save(vault: Vault, changes: VaultChanges, sync: Boolean = true): Vault {
         val updated = repo.updateVaultLocal(vault.id, changes)
         model.refresh()
-        model.sync?.schedule(model.scope, 0)
+        if (sync) model.sync?.schedule(model.scope, 0)
         return updated
     }
 
@@ -80,7 +80,7 @@ class VaultEncryption(private val model: AppModel) {
         // Noted first, so the cards are still stored again if this stops partway.
         repo.setMetaString(encryptingName(vault.id), "true")
         try {
-            save(vault, VaultChanges(pin = hashPin(pin), encryption = made.encryption))
+            save(vault, VaultChanges(pin = hashPin(pin), encryption = made.encryption), sync = false)
         } catch (e: Exception) {
             repo.setMetaString(encryptingName(vault.id), null)
             throw e
@@ -124,7 +124,7 @@ class VaultEncryption(private val model: AppModel) {
         val failed = reseal(vault.id, seal = false)
         if (failed > 0) throw OutOfReach(failed)
         val key = repo.keyring.key(vault.id)
-        save(vault, if (keepPin) VaultChanges(clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true))
+        save(vault, if (keepPin) VaultChanges(clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true), sync = false)
         repo.recodeVault(vault.id)
         repo.setMetaString(encryptingName(vault.id), null)
         model.sync?.sync()

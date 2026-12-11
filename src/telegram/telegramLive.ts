@@ -19,7 +19,7 @@ import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './write
  * space of their own, as an imported one does (the same one, if it was imported before), with their whole history,
  * then each new message, edit, reaction and deletion as it happens while the app is open, and on opening what came
  * meanwhile; and what the person writes, edits, reacts and deletes for everyone there goes back to Telegram
- * (`writeBack.ts`). Sending photos and files, and calls, come next.
+ * (`writeBack.ts`, including photos, videos, voice messages, files, stickers, locations, and albums). Calls come next.
  *
  * The session (Telegram's key for this device) is kept in this browser's IndexedDB, one for each of the app's
  * accounts, so signing in to Telegram under one account never shows its chats under another.

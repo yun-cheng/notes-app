@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { STICKER_ANIMATION_MIME } from '../domain/content';
 import type { Card } from '../domain/types';
 import type { CardRepository } from '../storage/repository';
 import { DELETING_KEY } from './deleting';
@@ -18,7 +19,7 @@ const note = (id: string, words: string, extra: Partial<Card> = {}): Card =>
     type: 'note',
     title: '',
     tags: [],
-    content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: words }] }] },
+    content: words ? { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: words }] }] } : { type: 'doc', content: [{ type: 'paragraph' }] },
     createdAt: SINCE + 1,
     updatedAt: old,
     deleted: false,
@@ -26,13 +27,16 @@ const note = (id: string, words: string, extra: Partial<Card> = {}): Card =>
     ...extra,
   }) as Card;
 
-/** Cards, meta and a Telegram that answers as Telegram does, kept in memory. */
-function setUp(cards: Card[]) {
+/** Cards, meta, media blobs, and a Telegram that answers as Telegram does, kept in memory. */
+function setUp(cards: Card[], blobs: Record<string, Blob> = {}) {
   const byId = new Map(cards.map((c) => [c.id, c]));
   const meta = new Map<string, unknown>();
+  const mediaBlobs = new Map(Object.entries(blobs));
   let next = 100;
   const client = {
-    sendText: vi.fn(async () => ({ id: ++next })),
+    sendText: vi.fn(async (_peer: unknown, _text: unknown, _opts?: unknown) => ({ id: ++next })),
+    sendMedia: vi.fn(async (_peer: unknown, _media: unknown, _opts?: unknown) => ({ id: ++next })),
+    sendMediaGroup: vi.fn(async (_peer: unknown, medias: unknown[], _opts?: unknown) => medias.map(() => ({ id: ++next }))),
     editMessage: vi.fn(async () => ({})),
     sendReaction: vi.fn(async () => null),
     deleteMessagesById: vi.fn(async () => undefined),
@@ -48,15 +52,18 @@ function setUp(cards: Card[]) {
       return byId.get(id);
     },
   } as unknown as CardRepository;
+  const photos = {
+    blob: vi.fn(async (id: string) => mediaBlobs.get(id) ?? null),
+  };
   const told: string[] = [];
   const w = startWriteBack(
     client as never,
-    { repo, accountId: ME, cards: () => byId, onCards: () => () => undefined, tell: (t) => told.push(t) },
+    { repo, photos, accountId: ME, cards: () => byId, onCards: () => () => undefined, tell: (t) => told.push(t) },
     async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
     async () => undefined,
   );
   running.push(w);
-  return { byId, meta, client, told, w, pass: async () => (w.nudge(), w.settled()) };
+  return { byId, meta, mediaBlobs, photos, client, told, w, pass: async () => (w.nudge(), w.settled()) };
 }
 
 const running: WriteBack[] = [];
@@ -91,31 +98,243 @@ describe('writing back to Telegram', () => {
     expect(client.sendReaction).toHaveBeenCalledWith({ chatId: PEER, message: 6, emoji: ['👍'] });
   });
 
-  it('holds a photo back, saying so once — including rich notes, nested blocks, and todos', async () => {
-    const { client, told, pass } = setUp([
-      note('pic', '', { media: 'photo', content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p1' } }] } } as Partial<Card>),
-      note('rich', '', {
-        title: 'Trip',
-        content: {
-          type: 'doc',
-          content: [
-            { type: 'paragraph', content: [{ type: 'text', text: 'See photo' }] },
-            { type: 'blockquote', content: [{ type: 'photo', attrs: { id: 'p2' } }] },
-          ],
-        },
-      }),
-      {
-        ...note('todo-pic', ''),
-        type: 'todo',
-        title: 'Check receipt',
-        status: 'open',
-        content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p3' } }] },
-      } as Card,
-    ]);
+  it('sends photos (preferring edited copies), videos, voice messages, audio, documents, and location entries', async () => {
+    const jpg = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' });
+    const mp4 = new Blob([new Uint8Array([4, 5, 6])], { type: 'video/mp4' });
+    const poster = new Blob([new Uint8Array([7, 8])], { type: 'image/jpeg' });
+    const ogg = new Blob([new Uint8Array([9, 10])], { type: 'audio/ogg' });
+    const webm = new Blob([new Uint8Array([11, 12])], { type: 'audio/webm' });
+    const pdf = new Blob([new Uint8Array([13, 14])], { type: 'application/pdf' });
+
+    const { byId, client, pass } = setUp(
+      [
+        note('pic', '', {
+          media: 'photo',
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'photo', attrs: { id: 'p1', edited: 'p1-ed' } },
+              { type: 'paragraph', content: [{ type: 'text', text: 'Sunset' }] },
+            ],
+          },
+        } as Partial<Card>),
+        note('vid', '', {
+          media: 'video',
+          content: {
+            type: 'doc',
+            content: [{ type: 'file', attrs: { id: 'v1', name: 'clip.mp4', mime: 'video/mp4', size: 3, poster: 'v1-poster', width: 1280, height: 720, duration: 14.4 } }],
+          },
+        } as Partial<Card>),
+        note('voice', '', {
+          media: 'audio',
+          content: {
+            type: 'doc',
+            content: [{ type: 'file', attrs: { id: 'a1', name: 'Voice.ogg', mime: 'audio/ogg', size: 2, duration: 5.2, peaks: [0, 50, 100] } }],
+          },
+        } as Partial<Card>),
+        note('aud', '', {
+          media: 'audio',
+          content: {
+            type: 'doc',
+            content: [{ type: 'file', attrs: { id: 'a2', name: 'Voice.webm', mime: 'audio/webm', size: 2, duration: 4 } }],
+          },
+        } as Partial<Card>),
+        note('doc', '', {
+          media: 'file',
+          content: {
+            type: 'doc',
+            content: [{ type: 'file', attrs: { id: 'f1', name: 'plan.pdf', mime: 'application/pdf', size: 2 } }],
+          },
+        } as Partial<Card>),
+        note('geo', '', { location: { lat: 35.6762, lng: 139.6503, label: 'Tokyo' } }),
+      ],
+      { 'p1-ed': jpg, v1: mp4, 'v1-poster': poster, a1: ogg, a2: webm, f1: pdf },
+    );
+
+    await pass();
+    expect(client.sendMedia).toHaveBeenCalledTimes(6);
+    expect(client.sendMedia).toHaveBeenNthCalledWith(
+      1,
+      PEER,
+      expect.objectContaining({ type: 'photo', file: jpg, caption: { text: 'Sunset', entities: [] } }),
+      expect.any(Object),
+    );
+    expect(client.sendMedia).toHaveBeenNthCalledWith(
+      2,
+      PEER,
+      expect.objectContaining({ type: 'video', file: mp4, thumb: poster, width: 1280, height: 720, duration: 14, supportsStreaming: true }),
+      expect.any(Object),
+    );
+    expect(client.sendMedia).toHaveBeenNthCalledWith(
+      3,
+      PEER,
+      expect.objectContaining({ type: 'voice', file: ogg, duration: 5, waveform: [0, 16, 31] }),
+      expect.any(Object),
+    );
+    expect(client.sendMedia).toHaveBeenNthCalledWith(
+      4,
+      PEER,
+      expect.objectContaining({ type: 'audio', file: webm, duration: 4 }),
+      expect.any(Object),
+    );
+    expect(client.sendMedia).toHaveBeenNthCalledWith(
+      5,
+      PEER,
+      expect.objectContaining({ type: 'document', file: pdf, fileName: 'plan.pdf', fileMime: 'application/pdf' }),
+      expect.any(Object),
+    );
+    expect(client.sendMedia).toHaveBeenNthCalledWith(
+      6,
+      PEER,
+      { type: 'geo', latitude: 35.6762, longitude: 139.6503 },
+      expect.any(Object),
+    );
+    expect(byId.get('pic')!.telegram?.id).toBe(101);
+
+    // Clearing the caption on a sent media card edits the Telegram caption to empty string.
+    byId.set('pic', { ...byId.get('pic')!, content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p1', edited: 'p1-ed' } }] } } as Card);
+    await pass();
+    expect(client.editMessage).toHaveBeenCalledWith({ chatId: PEER, message: 101, text: { text: '', entities: [] } });
+  });
+
+  it('sends multi-photo batches as a Telegram media group in order, and splits mixed inline attachments', async () => {
+    const b1 = new Blob([new Uint8Array([1])], { type: 'image/jpeg' });
+    const b2 = new Blob([new Uint8Array([2])], { type: 'image/jpeg' });
+    const pdf = new Blob([new Uint8Array([3])], { type: 'application/pdf' });
+
+    const { byId, client, w, pass } = setUp(
+      [
+        note('theirs', 'Show me', { author: { id: 'telegram:user7', name: 'Kim' }, telegram: { chat: CHAT, id: 9 } }),
+        note('alb-2', '', {
+          media: 'photo',
+          batch: 'trip-1',
+          createdAt: SINCE + 20,
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p2' } }] },
+        } as Partial<Card>),
+        note('alb-1', '', {
+          media: 'photo',
+          batch: 'trip-1',
+          createdAt: SINCE + 10,
+          replyTo: { id: 'theirs' },
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'photo', attrs: { id: 'p1' } },
+              { type: 'paragraph', content: [{ type: 'text', text: 'Two shots' }] },
+            ],
+          },
+        } as Partial<Card>),
+        note('mixed', '', {
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'photo', attrs: { id: 'p1' } },
+              { type: 'file', attrs: { id: 'f1', name: 'notes.pdf', mime: 'application/pdf', size: 1 } },
+              { type: 'paragraph', content: [{ type: 'text', text: 'Attached' }] },
+            ],
+          },
+        }),
+      ],
+      { p1: b1, p2: b2, f1: pdf },
+    );
+
+    await pass();
+    expect(client.sendMediaGroup).toHaveBeenCalledTimes(1);
+    expect(client.sendMediaGroup).toHaveBeenCalledWith(
+      PEER,
+      [
+        expect.objectContaining({ type: 'photo', file: b1, caption: { text: 'Two shots', entities: [] } }),
+        expect.objectContaining({ type: 'photo', file: b2 }),
+      ],
+      { replyTo: 9 },
+    );
+    expect(byId.get('alb-1')!.telegram).toEqual({ chat: CHAT, id: 101 });
+    expect(byId.get('alb-2')!.telegram).toEqual({ chat: CHAT, id: 102 });
+    expect(w.sentCard(VAULT, CHAT, 101)).toBe('alb-1');
+    expect(w.sentCard(VAULT, CHAT, 102)).toBe('alb-2');
+
+    // Mixed card sent photo + document sequentially; both IDs map back to 'mixed'.
+    expect(client.sendMedia).toHaveBeenCalledTimes(2);
+    expect(byId.get('mixed')!.telegram).toEqual({ chat: CHAT, id: 103 });
+    expect(w.sentCard(VAULT, CHAT, 103)).toBe('mixed');
+    expect(w.sentCard(VAULT, CHAT, 104)).toBe('mixed');
+  });
+
+  it('sends stickers immediately (native Telegram file ID, animated .tgs, and static WebP) and splits overlong captions', async () => {
+    const tgs = new Blob([new Uint8Array([0x1f, 0x8b])], { type: STICKER_ANIMATION_MIME });
+    const webp = new Blob([new Uint8Array([1, 2])], { type: 'image/webp' });
+    const jpg = new Blob([new Uint8Array([3, 4])], { type: 'image/jpeg' });
+    const longCaption = 'a'.repeat(1100);
+
+    const { client, pass } = setUp(
+      [
+        note('st-tg', '', {
+          media: 'photo',
+          updatedAt: Date.now(), // Sent immediately without waiting SETTLE_NEW!
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 's1', look: 'sticker', tgFileId: 'CAACAgIAAxkBAAI' } }] },
+        } as Partial<Card>),
+        note('st-tgs', '', {
+          media: 'photo',
+          updatedAt: Date.now(),
+          content: {
+            type: 'doc',
+            content: [{ type: 'photo', attrs: { id: 's2', look: 'sticker', motion: { id: 's2-motion', mime: STICKER_ANIMATION_MIME, size: 2 } } }],
+          },
+        } as Partial<Card>),
+        note('st-webp', '', {
+          media: 'photo',
+          updatedAt: Date.now(),
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 's3', look: 'sticker', emoji: '🎉' } }] },
+        } as Partial<Card>),
+        note('long-pic', '', {
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'photo', attrs: { id: 'p-long' } },
+              { type: 'paragraph', content: [{ type: 'text', text: longCaption }] },
+            ],
+          },
+        }),
+      ],
+      { 's2-motion': tgs, s3: webp, 'p-long': jpg },
+    );
+
+    await pass();
+    expect(client.sendMedia).toHaveBeenCalledWith(PEER, { type: 'sticker', file: 'CAACAgIAAxkBAAI' }, expect.any(Object));
+    expect(client.sendMedia).toHaveBeenCalledWith(
+      PEER,
+      expect.objectContaining({ type: 'sticker', file: tgs, isAnimated: true, fileMime: STICKER_ANIMATION_MIME }),
+      expect.any(Object),
+    );
+    expect(client.sendMedia).toHaveBeenCalledWith(
+      PEER,
+      expect.objectContaining({ type: 'sticker', file: webp, alt: '🎉' }),
+      expect.any(Object),
+    );
+    // Overlong caption sent as media without caption + follow-up text reply.
+    expect(client.sendMedia).toHaveBeenCalledWith(
+      PEER,
+      expect.objectContaining({ type: 'photo', file: jpg }),
+      expect.any(Object),
+    );
+    const photoCall = client.sendMedia.mock.calls.find((c) => (c[1] as { type?: string }).type === 'photo')!;
+    expect((photoCall[1] as { caption?: unknown }).caption).toBeUndefined();
+    expect(client.sendText).toHaveBeenCalledWith(PEER, { text: longCaption, entities: [] }, expect.objectContaining({ replyTo: 104 }));
+  });
+
+  it('retries later when an attachment blob is not available yet, and reports Telegram media refusals once', async () => {
+    const { byId, client, told, pass } = setUp([
+      note('waiting-pic', '', { media: 'photo', content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'not-here-yet' } }] } } as Partial<Card>),
+      note('denied-pic', '', { media: 'photo', content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'denied' } }] } } as Partial<Card>),
+    ], { denied: new Blob([new Uint8Array([1])], { type: 'image/jpeg' }) });
+
+    client.sendMedia.mockRejectedValueOnce({ text: 'CHAT_SEND_PHOTOS_FORBIDDEN' });
     await pass();
     await pass();
-    expect(client.sendText).not.toHaveBeenCalled();
-    expect(told).toHaveLength(3);
+    // Waiting photo isn't sent and doesn't spam a refusal toast.
+    expect(byId.get('waiting-pic')!.telegram).toBeUndefined();
+    // Denied photo tells the user once in plain English.
+    expect(told).toEqual(['Not sent to Telegram. Telegram doesn’t let you send that kind of media in this chat.']);
   });
 
   it('preserves a concurrent Delete for everyone queued while another deletion is in flight', async () => {

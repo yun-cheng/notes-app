@@ -1,27 +1,38 @@
-import { Long, type Message, type TelegramClient } from '@mtcute/web';
-import { fileAttachments, photoIds, storedPages } from '../domain/content';
+import { Long, type InputMediaLike, type Message, type TelegramClient } from '@mtcute/web';
 import { telegramCardId } from '../domain/telegramImport';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import type { CardRepository } from '../storage/repository';
 import { DELETE_GRACE, DELETING_KEY } from './deleting';
-import { myReactions, randomIdHex, telegramText, textKey } from './toTelegram';
+import {
+  buildInputMedia,
+  extractOutgoingMedia,
+  isAlbumMedia,
+  MAX_ALBUM_ITEMS,
+  MAX_TELEGRAM_CAPTION,
+  supportsCaption,
+  type MediaReader,
+  type OutgoingMedia,
+} from './mediaOut';
+import { myReactions, randomIdHex, telegramText, textKey, type TelegramText } from './toTelegram';
 
 /**
- * Writing back to Telegram (since 2026-12-10): what the person does in a linked chat's space goes to Telegram, as
- * Telegram's own apps send it. An entry they write there is sent (its words and formatting, as a reply if it's one);
- * an edit to one of theirs edits it; their reactions are Telegram's reactions; "Delete for everyone" deletes it.
+ * Writing back to Telegram (since 2026-12-10; media & albums since 2026-12-11): what the person does in a linked
+ * chat's space goes to Telegram, as Telegram's own apps send it. An entry they write there is sent (its words,
+ * formatting, photos, videos, voice messages, files, stickers, locations, and multi-photo albums, as a reply if it's
+ * one); an edit to one of theirs edits it (or its caption); their reactions are Telegram's reactions; "Delete for
+ * everyone" deletes it.
  *
  * It's done by looking, not by being told: after each change to the cards, and on opening, every linked chat's
  * space is gone through for what Telegram doesn't have yet. So an entry written on another device, or offline, or
  * while the app was closed, goes too, once this device is open. What Telegram has of each entry, as far as this
  * device knows, is kept (`telegram:known`): what it would send now that differs from that is what's new.
  *
- * Moving an entry to the Trash keeps it in the app only: the Trash can be undone, Telegram's deletion can't. Photos
- * and files aren't sent yet (the next stage): an entry with one stays here, and says so once.
+ * Moving an entry to the Trash keeps it in the app only: the Trash can be undone, Telegram's deletion can't.
  */
 
 export interface WriteDeps {
   repo: CardRepository;
+  photos?: MediaReader;
   accountId: string;
   /** Every card, by ID, as the app has them now, deleted ones too. */
   cards: () => ReadonlyMap<string, Card>;
@@ -43,32 +54,42 @@ export interface WriteLink {
 type Known = Record<string, { t: string; r: string }>;
 
 const KNOWN_KEY = 'telegram:known';
-/** Entries that won't be sent, with why: a photo or file (not sent yet), or Telegram refused it. Said once. */
+/** Entries that won't be sent, with why: Telegram refused it, or held back from before media sending. Said once. */
 const UNSENT_KEY = 'telegram:unsent';
 
 /** How long an entry is left unchanged before it's sent, or its edit is: typing in it isn't sent a key at a time. */
 const SETTLE_NEW = 1500;
 const SETTLE_EDIT = 3000;
+const RETRY_MS = 30_000;
 
 type Entry = NoteCard | TodoCard;
 const isEntry = (c: Card): c is Entry => c.type === 'note' || c.type === 'todo';
 
 const rpcText = (err: unknown): string => (err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '');
 
-const hasMedia = (card: Entry): boolean =>
-  (card.type === 'note' && !!card.media) ||
-  [card.content, ...storedPages(card)].some((d) => photoIds(d).length > 0 || fileAttachments(d).length > 0);
-
 /** Telegram's refusals, in plain words. */
 function refusal(err: unknown): string {
   const code = rpcText(err);
   if (code === 'CHAT_WRITE_FORBIDDEN' || code === 'CHAT_SEND_PLAIN_FORBIDDEN' || code === 'CHAT_RESTRICTED') return 'Telegram doesn’t let you write in this chat.';
+  if (
+    code === 'CHAT_SEND_MEDIA_FORBIDDEN' ||
+    code === 'CHAT_SEND_PHOTOS_FORBIDDEN' ||
+    code === 'CHAT_SEND_VIDEOS_FORBIDDEN' ||
+    code === 'CHAT_SEND_DOCS_FORBIDDEN' ||
+    code === 'CHAT_SEND_VOICES_FORBIDDEN' ||
+    code === 'CHAT_SEND_STICKERS_FORBIDDEN' ||
+    code === 'CHAT_SEND_GIFS_FORBIDDEN'
+  ) {
+    return 'Telegram doesn’t let you send that kind of media in this chat.';
+  }
   if (code === 'USER_IS_BLOCKED' || code === 'YOU_BLOCKED_USER') return 'Telegram can’t send it: one of you has blocked the other.';
   if (code === 'MESSAGE_TOO_LONG') return 'It’s longer than Telegram takes (4,096 characters).';
+  if (code === 'MEDIA_CAPTION_TOO_LONG') return 'Caption is longer than Telegram takes (1,024 characters).';
   if (code === 'MESSAGE_EDIT_TIME_EXPIRED') return 'Telegram no longer lets this message be edited.';
   if (code === 'MESSAGE_AUTHOR_REQUIRED') return 'Only who wrote it can change it in Telegram.';
   if (code === 'MESSAGE_DELETE_FORBIDDEN') return 'Telegram doesn’t let this message be deleted for everyone.';
   if (code === 'REACTION_INVALID' || code === 'REACTIONS_TOO_MANY') return 'Telegram doesn’t take that reaction here.';
+  if (code === 'FILE_PARTS_INVALID' || code === 'PHOTO_INVALID_DIMENSIONS' || code === 'MEDIA_INVALID') return 'Telegram couldn’t take that file.';
   if (code.startsWith('FLOOD_WAIT')) return 'Telegram asks to slow down: it goes in a moment.';
   return code ? `Telegram said: ${code}` : 'Couldn’t reach Telegram: it goes when it can.';
 }
@@ -78,6 +99,8 @@ const tryAgain = (err: unknown): boolean => {
   const code = rpcText(err);
   return !code || code.startsWith('FLOOD_WAIT') || code === 'RANDOM_ID_DUPLICATE';
 };
+
+const randomIdFor = (seed: string) => Long.fromString(randomIdHex(seed), false, 16);
 
 export interface WriteBack {
   stop(): void;
@@ -172,8 +195,103 @@ export function startWriteBack(
     const cards = deps.cards();
     const now = Date.now();
 
+    const replyIdFor = (card: Entry, chatId: string): number | undefined => {
+      const target = card.replyTo ? cards.get(card.replyTo.id) : undefined;
+      return target?.telegram?.chat === chatId ? target.telegram.id : undefined;
+    };
+
+    const recordSent = async (card: Entry, chatId: string, primaryMsgId: number, allMsgIds: number[], words: TelegramText) => {
+      for (const mid of allMsgIds) justSent.set(`${card.vaultId}:${chatId}:${mid}`, card.id);
+      await deps.repo.rewrite(card.id, (c) => (c.telegram ? null : { telegram: { chat: chatId, id: primaryMsgId } }));
+      learn(card.id, { t: textKey(words), r: '' });
+      if (myReactions(card.reactions, deps.accountId).length) soonest = Math.min(soonest, 0);
+    };
+
+    // Group pure visual album batches (`card.batch` with >= 2 unsent entries) so they go out as one Telegram media group.
+    type BatchEntry = { card: NoteCard; link: { chatId: string } & WriteLink; item: OutgoingMedia; words: TelegramText };
+    const pendingBatches = new Map<string, BatchEntry[]>();
+    for (const card of cards.values()) {
+      const link = byVault.get(card.vaultId);
+      if (!link || card.type !== 'note' || !card.batch || card.deleted || card.service || card.template || card.telegram) continue;
+      if (card.author?.id !== deps.accountId || card.createdAt < link.since || unsent[card.id]) continue;
+      const items = extractOutgoingMedia(card);
+      if (items.length !== 1 || !isAlbumMedia(items[0])) continue;
+      const key = `${card.vaultId}:${card.batch}`;
+      const list = pendingBatches.get(key) ?? [];
+      list.push({ card, link, item: items[0], words: telegramText(card) });
+      pendingBatches.set(key, list);
+    }
+
+    const handledInBatch = new Set<string>();
+    for (const group of pendingBatches.values()) {
+      if (stopped) break;
+      if (group.length < 2) continue;
+      for (const g of group) handledInBatch.add(g.card.id);
+      if (!deps.photos) {
+        for (const g of group) markUnsent(g.card.id, 'no_media_reader');
+        continue;
+      }
+      const blockedWait = Math.max(...group.map((g) => retryAt.get(g.card.id) ?? 0));
+      if (blockedWait > now) {
+        soonest = Math.min(soonest, blockedWait - now);
+        continue;
+      }
+      const newestUpdate = Math.max(...group.map((g) => g.card.updatedAt));
+      const left = newestUpdate + SETTLE_NEW - now;
+      if (left > 0) {
+        soonest = Math.min(soonest, left);
+        continue;
+      }
+      group.sort((a, b) => a.card.createdAt - b.card.createdAt || a.card.id.localeCompare(b.card.id));
+
+      // Build all InputMedia items before sending so a missing blob retries cleanly without splitting the album.
+      const built: (InputMediaLike | null)[] = [];
+      for (const g of group) {
+        const cap = g.words.text && g.words.text.length <= MAX_TELEGRAM_CAPTION ? g.words : undefined;
+        built.push(await buildInputMedia(g.item, deps.photos, cap));
+      }
+      if (built.some((m) => !m)) {
+        for (const g of group) retryAt.set(g.card.id, now + RETRY_MS);
+        soonest = Math.min(soonest, RETRY_MS);
+        continue;
+      }
+
+      const link = group[0].link;
+      const replyTo = replyIdFor(group[0].card, link.chatId);
+      try {
+        for (let offset = 0; offset < group.length; offset += MAX_ALBUM_ITEMS) {
+          const slice = group.slice(offset, offset + MAX_ALBUM_ITEMS);
+          const medias = built.slice(offset, offset + MAX_ALBUM_ITEMS) as InputMediaLike[];
+          const sent = await client.sendMediaGroup(link.peer, medias, offset === 0 && replyTo ? { replyTo } : undefined);
+          for (let i = 0; i < slice.length; i++) {
+            const msg = sent[i];
+            if (!msg) continue;
+            const ids = [msg.id];
+            // If a caption exceeded Telegram's 1,024-char limit, send the full text right after as a reply.
+            if (slice[i].words.text.length > MAX_TELEGRAM_CAPTION) {
+              const extra = await client.sendText(link.peer, slice[i].words, {
+                replyTo: msg.id,
+                randomId: randomIdFor(`${slice[i].card.id}:text`),
+              });
+              ids.push(extra.id);
+            }
+            await recordSent(slice[i].card, link.chatId, msg.id, ids, slice[i].words);
+          }
+        }
+      } catch (err) {
+        if (tryAgain(err)) {
+          for (const g of group) retryAt.set(g.card.id, now + RETRY_MS);
+          soonest = Math.min(soonest, RETRY_MS);
+        } else {
+          for (const g of group) markUnsent(g.card.id, rpcText(err) || 'refused');
+          deps.tell(`Not sent to Telegram. ${refusal(err)}`);
+        }
+      }
+    }
+
     for (const card of cards.values()) {
       if (stopped) break;
+      if (handledInBatch.has(card.id)) continue;
       const link = byVault.get(card.vaultId);
       if (!link || !isEntry(card) || card.service || card.template) continue;
       const mine = card.author?.id === deps.accountId;
@@ -199,8 +317,8 @@ export function startWriteBack(
           clearDeleting(card.id);
         } catch (err) {
           if (tryAgain(err)) {
-            retryAt.set(card.id, now + 30_000);
-            soonest = Math.min(soonest, 30_000);
+            retryAt.set(card.id, now + RETRY_MS);
+            soonest = Math.min(soonest, RETRY_MS);
           } else {
             clearDeleting(card.id);
             deps.tell(refusal(err));
@@ -210,34 +328,108 @@ export function startWriteBack(
       }
       if (card.deleted) continue;
 
+      const media = extractOutgoingMedia(card);
+
       // New: written here (or on another device) since the chat was linked, and not sent yet.
       if (!card.telegram) {
         if (!mine || card.createdAt < link.since || unsent[card.id]) continue;
         const words = telegramText(card);
-        if (!words.text && !hasMedia(card)) continue;
-        if (hasMedia(card)) {
-          markUnsent(card.id, 'media');
-          deps.tell('Photos and files aren’t sent to Telegram yet: that one stays here for now. Words alone are sent.');
-          continue;
-        }
-        const left = card.updatedAt + SETTLE_NEW - now;
+        const geoOnly = !words.text && !media.length && !!card.location;
+        if (!words.text && !media.length && !geoOnly) continue;
+
+        // Stickers sent from the picker go immediately; typed messages/captions settle briefly so typing finishes.
+        const isPureSticker = media.length === 1 && media[0].kind === 'sticker' && !words.text;
+        const left = isPureSticker ? 0 : card.updatedAt + SETTLE_NEW - now;
         if (left > 0) {
           soonest = Math.min(soonest, left);
           continue;
         }
-        const target = card.replyTo ? cards.get(card.replyTo.id) : undefined;
-        const replyTo = target?.telegram?.chat === link.chatId ? target.telegram.id : undefined;
+
+        const replyTo = replyIdFor(card, link.chatId);
+
         try {
-          const sent = await client.sendText(link.peer, words, { ...(replyTo ? { replyTo } : {}), randomId: Long.fromString(randomIdHex(card.id), false, 16) });
-          justSent.set(`${card.vaultId}:${link.chatId}:${sent.id}`, card.id);
-          await deps.repo.rewrite(card.id, (c) => (c.telegram ? null : { telegram: { chat: link.chatId, id: sent.id } }));
-          learn(card.id, { t: textKey(words), r: '' });
-          // A reaction put on it before it went goes after it.
-          if (myReactions(card.reactions, deps.accountId).length) soonest = Math.min(soonest, 0);
+          if (geoOnly && card.location) {
+            const sent = await client.sendMedia(
+              link.peer,
+              { type: 'geo', latitude: card.location.lat, longitude: card.location.lng },
+              { ...(replyTo ? { replyTo } : {}), randomId: randomIdFor(card.id) },
+            );
+            await recordSent(card, link.chatId, sent.id, [sent.id], words);
+            continue;
+          }
+
+          if (!media.length) {
+            const sent = await client.sendText(link.peer, words, { ...(replyTo ? { replyTo } : {}), randomId: randomIdFor(card.id) });
+            await recordSent(card, link.chatId, sent.id, [sent.id], words);
+            continue;
+          }
+
+          if (!deps.photos) {
+            markUnsent(card.id, 'no_media_reader');
+            continue;
+          }
+
+          // Single attachment.
+          if (media.length === 1) {
+            const canCaption = !!words.text && words.text.length <= MAX_TELEGRAM_CAPTION && supportsCaption(media[0]);
+            const built = await buildInputMedia(media[0], deps.photos, canCaption ? words : undefined);
+            if (!built) {
+              retryAt.set(card.id, now + RETRY_MS);
+              soonest = Math.min(soonest, RETRY_MS);
+              continue;
+            }
+            const sent = await client.sendMedia(link.peer, built, { ...(replyTo ? { replyTo } : {}), randomId: randomIdFor(card.id) });
+            const ids = [sent.id];
+            if (words.text && !canCaption) {
+              const extra = await client.sendText(link.peer, words, { replyTo: sent.id, randomId: randomIdFor(`${card.id}:text`) });
+              ids.push(extra.id);
+            }
+            await recordSent(card, link.chatId, sent.id, ids, words);
+            continue;
+          }
+
+          // Multiple inline attachments in one card.
+          const allAlbum = media.every(isAlbumMedia);
+          let captionUsed = false;
+          const builtList: (InputMediaLike | null)[] = [];
+          for (let i = 0; i < media.length; i++) {
+            const useCap = !captionUsed && !!words.text && words.text.length <= MAX_TELEGRAM_CAPTION && supportsCaption(media[i]);
+            if (useCap) captionUsed = true;
+            builtList.push(await buildInputMedia(media[i], deps.photos, useCap ? words : undefined));
+          }
+          if (builtList.some((m) => !m)) {
+            retryAt.set(card.id, now + RETRY_MS);
+            soonest = Math.min(soonest, RETRY_MS);
+            continue;
+          }
+          const ready = builtList as InputMediaLike[];
+          const ids: number[] = [];
+          if (allAlbum) {
+            for (let offset = 0; offset < ready.length; offset += MAX_ALBUM_ITEMS) {
+              const sent = await client.sendMediaGroup(link.peer, ready.slice(offset, offset + MAX_ALBUM_ITEMS), offset === 0 && replyTo ? { replyTo } : undefined);
+              for (const m of sent) ids.push(m.id);
+            }
+          } else {
+            for (let i = 0; i < ready.length; i++) {
+              const sent = await client.sendMedia(link.peer, ready[i], {
+                ...(i === 0 && replyTo ? { replyTo } : {}),
+                randomId: randomIdFor(`${card.id}:${i}`),
+              });
+              ids.push(sent.id);
+            }
+          }
+          if (words.text && !captionUsed) {
+            const extra = await client.sendText(link.peer, words, {
+              ...(ids[0] ? { replyTo: ids[0] } : replyTo ? { replyTo } : {}),
+              randomId: randomIdFor(`${card.id}:text`),
+            });
+            ids.push(extra.id);
+          }
+          if (ids.length) await recordSent(card, link.chatId, ids[0], ids, words);
         } catch (err) {
           if (tryAgain(err)) {
-            retryAt.set(card.id, now + 30_000);
-            soonest = Math.min(soonest, 30_000);
+            retryAt.set(card.id, now + RETRY_MS);
+            soonest = Math.min(soonest, RETRY_MS);
           } else {
             markUnsent(card.id, rpcText(err) || 'refused');
             deps.tell(`Not sent to Telegram. ${refusal(err)}`);
@@ -246,7 +438,7 @@ export function startWriteBack(
         continue;
       }
 
-      // One Telegram has: its words (if it's theirs) and their reactions, against what Telegram has of it.
+      // One Telegram has: its words/caption (if it's theirs) and their reactions, against what Telegram has of it.
       if (card.telegram.chat !== link.chatId) continue;
       const words = telegramText(card);
       const reacted = myReactions(card.reactions, deps.accountId);
@@ -265,14 +457,14 @@ export function startWriteBack(
       }
       const message = card.telegram.id;
       if (had.t !== is.t) {
-        // Only one's own words can be changed, and a message can't be left with none.
-        if (mine && words.text) {
+        // Only one's own words can be changed; a text-only message can't be left empty, while a media caption can.
+        if (mine && (words.text || media.length > 0)) {
           try {
             await client.editMessage({ chatId: link.peer, message, text: words });
           } catch (err) {
             if (tryAgain(err)) {
-              retryAt.set(card.id, now + 30_000);
-              soonest = Math.min(soonest, 30_000);
+              retryAt.set(card.id, now + RETRY_MS);
+              soonest = Math.min(soonest, RETRY_MS);
               continue;
             }
             if (rpcText(err) !== 'MESSAGE_NOT_MODIFIED') deps.tell(`Not changed in Telegram. ${refusal(err)}`);
@@ -288,8 +480,8 @@ export function startWriteBack(
           if (back) await apply(link.chatId, back);
         } catch (err) {
           if (tryAgain(err)) {
-            retryAt.set(card.id, now + 30_000);
-            soonest = Math.min(soonest, 30_000);
+            retryAt.set(card.id, now + RETRY_MS);
+            soonest = Math.min(soonest, RETRY_MS);
             continue;
           }
           deps.tell(refusal(err));
@@ -320,7 +512,7 @@ export function startWriteBack(
 
   const unhear = deps.onCards(() => schedule(300));
   // Every half minute too: a "Delete for everyone" from another tab, or a try again.
-  const tick = setInterval(nudge, 30_000);
+  const tick = setInterval(nudge, RETRY_MS);
   nudge();
 
   return {

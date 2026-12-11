@@ -751,21 +751,31 @@ private final class TcpFrameSocket: @unchecked Sendable {
         )
     }
 
+    private final class OnceBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+
     func connect() async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            var resumed = false
+            let once = OnceBox()
             connection.stateUpdateHandler = { state in
-                guard !resumed else { return }
                 switch state {
                 case .ready:
-                    resumed = true
-                    cont.resume()
+                    if once.claim() { cont.resume() }
                 case .failed(let err):
-                    resumed = true
-                    cont.resume(throwing: err)
+                    if once.claim() { cont.resume(throwing: err) }
                 case .cancelled:
-                    resumed = true
-                    cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection cancelled"]))
+                    if once.claim() {
+                        cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection cancelled"]))
+                    }
                 default:
                     break
                 }

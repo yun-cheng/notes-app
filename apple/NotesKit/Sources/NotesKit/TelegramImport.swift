@@ -356,7 +356,7 @@ public enum TelegramImport {
         }
         guard let kind else { return (nil, nil) }
         let look: MediaLook? = mediaType == "video_message" ? .round : mediaType == "animation" ? .gif : mediaType == "sticker" ? .sticker : nil
-        let s = kind == .video ? shapeOf(m) : (nil, nil, nil)
+        let s: (width: Int?, height: Int?, thumb: String?) = kind == .video ? shapeOf(m) : (width: nil, height: nil, thumb: nil)
         return (Media(kind: kind, path: file, name: name, mime: mime, duration: duration, look: look, emoji: str(m["sticker_emoji"]), width: s.width, height: s.height, thumb: s.thumb), nil)
     }
 

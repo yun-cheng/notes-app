@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -91,7 +92,8 @@ class NotesAppE2ETest {
         composeRule.onNodeWithContentDescription("Save").performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            model1.index.todos.any { it.title == "E2E smoke todo" }
+            model1.index.todos.any { it.title == "E2E smoke todo" } &&
+                composeRule.onAllNodesWithText("E2E smoke todo").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("E2E smoke todo").assertIsDisplayed()
 
@@ -148,7 +150,10 @@ class NotesAppE2ETest {
         composeRule.onNode(hasSetTextAction()).performTextInput("1357")
         composeRule.onNodeWithContentDescription("Unlock").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            lockedVault.id !in model.lockedVaults && model.pinFailures == 0 && model.index.live.any { it.title == "Hardware keystore secret" }
+            lockedVault.id !in model.lockedVaults &&
+                model.pinFailures == 0 &&
+                model.index.live.any { it.title == "Hardware keystore secret" } &&
+                composeRule.onAllNodesWithText("Hardware keystore secret").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(0, model.pinFailures)
         composeRule.onNodeWithText("Hardware keystore secret").assertIsDisplayed()

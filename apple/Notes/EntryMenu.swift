@@ -17,13 +17,30 @@ struct EntryMenu: View {
     var revealHidden: () -> Void = {}
 
     var body: some View {
-        if card.deleted { trashed } else { menu }
+        if card.deleted {
+            trashed
+        } else if card.isService {
+            serviceMenu
+        } else {
+            menu
+        }
+    }
+
+    @ViewBuilder
+    private var serviceMenu: some View {
+        Button { Clipboard.copy(card.displayTitle); model.say("Copied") } label: { Label("Copy", systemImage: "square.on.square") }
+        if model.canManage(card) {
+            Section {
+                Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
+                Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
+            }
+        }
     }
 
     /// In the Trash, an entry is only restored or copied.
     @ViewBuilder
     private var trashed: some View {
-        if model.canWrite(card) {
+        if model.canRestore(card) {
             Button {
                 let id = card.id
                 model.perform { try await $0.setDeleted(id, false) }
@@ -48,9 +65,7 @@ struct EntryMenu: View {
             if model.canPin(card) && !card.archived && !card.template {
                 let pinning = card.pinnedAt == nil
                 Button {
-                    let at: Int64? = pinning ? Int64(Date().timeIntervalSince1970 * 1000) : nil
-                    model.update(card.id) { $0.pinnedAt = at }
-                    model.say(pinning ? "Pinned" : "Unpinned")
+                    model.pin([card], pinning)
                 } label: { Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash") }
             }
             if card.template && !model.viewOnly {
@@ -130,6 +145,16 @@ struct EntryMenu: View {
             Section {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
                 Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
+                if model.telegram.isConnected,
+                   card.telegram != nil,
+                   card.author?.id == model.accountId,
+                   model.activeTelegramLink(forVault: card.vaultId) != nil {
+                    Button(role: .destructive) {
+                        Task { await model.telegram.deleteForEveryone(card: card, model: model) }
+                    } label: {
+                        Label("Delete for everyone", systemImage: "trash.slash")
+                    }
+                }
             }
         }
     }
@@ -220,12 +245,29 @@ extension AppModel {
     }
 
     /// Pins entries to the top of their vault, or unpins them, as one action to undo: those already so are left.
+    /// Pinning in a shared space writes a `service: "pinned"` note in the same undo group so Undo reverts both.
     func pin(_ cards: [Card], _ on: Bool) {
         let targets = cards.filter { ($0.pinnedAt != nil) != on }
+        guard !targets.isEmpty else { return }
         let now = on ? Int64(Date().timeIntervalSince1970 * 1000) : nil
-        performEach(targets.map(\.id), say: on ? "Pinned \(targets.count)" : "Unpinned \(targets.count)") { repo, id, group in
-            try await repo.update(id, group: group) { $0.pinnedAt = now }
+        let me = account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
+        let sharedVaults = Set(vaults.filter { ($0.members ?? 1) > 1 }.map(\.id))
+        let group = repo.action()
+        let label = targets.count == 1 ? (on ? "Pinned" : "Unpinned") : (on ? "Pinned \(targets.count)" : "Unpinned \(targets.count)")
+        perform { repo in
+            for card in targets {
+                try await repo.update(card.id, group: group) { $0.pinnedAt = now }
+                if on && sharedVaults.contains(card.vaultId) {
+                    var extra: [String: JSONValue] = [
+                        "service": Card.serviceMark(.pinned),
+                        "replyTo": CardReply(id: card.id, authorName: card.author?.name, preview: card.displayTitle).json,
+                    ]
+                    if let me { extra["author"] = me.json }
+                    try await repo.createNote(title: "", content: Doc.empty, vaultId: card.vaultId, extra: extra, group: group)
+                }
+            }
         }
+        say(label, undoable: true)
     }
 
     func trash(_ ids: [String]) {

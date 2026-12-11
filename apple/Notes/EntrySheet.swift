@@ -205,20 +205,18 @@ struct EntrySheet: View {
         // Only what was typed here: a title it opened with mustn't undo a rename made elsewhere since.
         guard model.canEdit(card), title != opened, title != card.title else { return }
         let t = title
-        model.update(card.id, typed: true) { $0.title = t }
+        model.updateText(card.id, typed: true) { $0.title = t }
     }
 
     private func savePage(_ id: String, _ page: Int, _ doc: JSONValue) {
-        model.perform { repo in
-            try await repo.update(id, typed: true) { card in
-                if page == 0 {
-                    card.content = doc
-                } else {
-                    var more = card.morePages
-                    while more.count < page { more.append(Doc.empty) }
-                    more[page - 1] = doc
-                    card.morePages = more
-                }
+        model.updateText(id, typed: true) { card in
+            if page == 0 {
+                card.content = doc
+            } else {
+                var more = card.morePages
+                while more.count < page { more.append(Doc.empty) }
+                more[page - 1] = doc
+                card.morePages = more
             }
         }
     }

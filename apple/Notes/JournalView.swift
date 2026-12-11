@@ -43,21 +43,52 @@ struct JournalView: View {
     @State private var quietUntil = Date.distantPast
     /// Well away from the end the journal opens at, where the button back to it shows.
     @State private var awayFromEnd = false
+    /// Whether the chat viewport is currently resting at the bottom, to stay pinned when media or entries grow above.
+    @State private var pinnedToBottom = true
+    @State private var isScrolling = false
+    @State private var lastContentHeight: CGFloat = 0
     /// Where the page is, for the rail beside it: its own object, so the stream isn't drawn again as it scrolls.
     @State private var railPlace = RailPlace()
     /// Briefly rings an entry scrolled to from a quoted reply.
     @State private var highlightedEntry: String?
+    @State private var earlierScrollTask: Task<Void, Never>?
+    /// A scroll put off until the rows just changed are laid out, dropped when the filter changes or the view goes.
+    @State private var deferredScrollTask: Task<Void, Never>?
 
     static let pageSize = 150
+    private static let bottomPinTolerance: CGFloat = 44
+    private static let minAutoPinGrowth: CGFloat = 4
 
     /**
      * Draws the entries before those drawn, keeping in place the one at the top: the list would otherwise stay put
      * while they come in above, pushing what's being read down by a page.
      */
     private func showEarlier(_ proxy: ScrollViewProxy, keep: String?) {
+        earlierScrollTask?.cancel()
+        earlierScrollTask = nil
         railPlace.hold()
         shown += Self.pageSize
-        if let keep { DispatchQueue.main.async { proxy.scrollTo(keep, anchor: .top) } }
+        if let keep {
+            earlierScrollTask = Task {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
+                // Re-anchor once newly prepended LazyVStack rows settle their heights.
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
+            }
+        }
+    }
+
+    /// Scrolls to `id` once the rows just changed are laid out. A newer call drops one not yet done.
+    private func scrollSoon(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
+        deferredScrollTask?.cancel()
+        deferredScrollTask = Task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            withAnimation(nil) { proxy.scrollTo(id, anchor: anchor) }
+        }
     }
 
     init(filter: StreamFilter) {
@@ -80,11 +111,27 @@ struct JournalView: View {
 
     private var items: [StreamItem] {
         var items = Stream.items(model.index, model.scoped(filter), today: model.today, sharedInto: model.sharedInto)
-        if searching && !query.trimmingCharacters(in: .whitespaces).isEmpty {
+        let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
+        if activeSearch {
             let hits = Set(model.searchHits(query).map(\.card.id))
             items = items.filter { hits.contains($0.card.id) }
         } else {
             items = Stream.foldStacks(items, stackOf: model.index.stackOf)
+        }
+        if !activeSearch,
+           filter.sort == .written,
+           !filter.archived,
+           !filter.template,
+           filter.board == nil,
+           filter.type == nil,
+           filter.status == nil,
+           filter.tagId == nil,
+           filter.has == nil,
+           filter.when == nil,
+           let vault = liveSharedVault,
+           let events = model.spaceEventsByVault[vault.id],
+           !events.isEmpty {
+            items = SpaceEvents.withEvents(items, events: events, me: model.accountId)
         }
         return items
     }
@@ -98,7 +145,7 @@ struct JournalView: View {
     /// until the window grows. Read further up, it keeps the place itself. Whether it was at the end is as kept before
     /// the change (`KeptPlaces` keeps none there), not as the resize left it, and it goes there once the height has
     /// stayed put a moment.
-    private func holdPlace(_ height: CGFloat, visible: [StreamItem], proxy: ScrollViewProxy) {
+    private func holdPlace(_ height: CGFloat, visible: [StreamItem], batchLead: [String: String], proxy: ScrollViewProxy) {
         guard chat, height > 0 else { return }
         if beforeResize.height == 0 { beforeResize.height = height }
         if abs(height - beforeResize.height) < 1 {
@@ -111,10 +158,11 @@ struct JournalView: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             if atEnd, abs(height - from) > 120, let end = visible.last {
+                let target = scrollTarget(for: end.card.id, batchLead: batchLead)
                 for wait in [0, 200] {
                     try? await Task.sleep(for: .milliseconds(wait))
                     guard !Task.isCancelled else { return }
-                    withAnimation(nil) { proxy.scrollTo(end.card.id, anchor: .bottom) }
+                    withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
                 }
             }
             beforeResize = BeforeResize(height: height, atEnd: atEnd)
@@ -125,10 +173,16 @@ struct JournalView: View {
     /// Whether the stream reads like a chat, newest at the bottom.
     private var chat: Bool { filter.sort == .written || filter.sort == .edited }
 
-    /// Whether viewing a shared vault in chronological order, where own messages align right like a chat room.
+    /// Whether viewing a chat space (shared or Telegram, not Saved Messages) in chronological order, where own messages align right.
     private var chatRoom: Bool {
         guard filter.sort == .written, filter.board == nil, let vaultId = filter.vaultId, let vault = model.vault(vaultId) else { return false }
-        return (vault.members ?? 1) > 1
+        return vault.isChatSpace && !vault.isSavedMessages
+    }
+
+    private var oneOnOne: Bool {
+        guard let vaultId = filter.vaultId, let vault = model.vault(vaultId) else { return false }
+        // Counting the other writers is left to the last rule, so most spaces never ask for it.
+        return vault.isOneOnOne(others: model.otherAuthorsCount(in: vaultId))
     }
 
     /// The open shared vault currently shown, for fast chat sync and read tracking.
@@ -147,8 +201,7 @@ struct JournalView: View {
     }
 
     private func isGrouped(_ item: StreamItem, after prev: StreamItem?) -> Bool {
-        guard let prev, let author = item.card.author, prev.card.author?.id == author.id else { return false }
-        return abs(item.at - prev.at) <= 5 * 60_000
+        ChatDisplay.isGrouped(current: item, after: prev, accountId: model.accountId, sort: filter.sort)
     }
 
     private func subtitleText(count: Int) -> String {
@@ -162,10 +215,10 @@ struct JournalView: View {
     }
 
     @ViewBuilder
-    private func pinnedBanner(_ pinned: [Card]) -> some View {
+    private func pinnedBanner(_ pinned: [Card], hideSender: Bool) -> some View {
         let safeIdx = pinnedIndex % max(1, pinned.count)
         let current = pinned[safeIdx]
-        let preview = current.author.map { "\($0.name): \(current.displayTitle)" } ?? current.displayTitle
+        let preview = (!hideSender ? current.author.map { "\($0.name): \(current.displayTitle)" } : nil) ?? current.displayTitle
         HStack(spacing: 8) {
             Button {
                 model.jumpToEntry = (current.id, (model.jumpToEntry?.n ?? 0) + 1)
@@ -200,8 +253,7 @@ struct JournalView: View {
             }
             if model.canPin(current) {
                 Button {
-                    model.update(current.id) { $0.pinnedAt = nil }
-                    model.say("Unpinned")
+                    model.pin([current], false)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 12))
@@ -227,6 +279,13 @@ struct JournalView: View {
         let all = items
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
+        let hideSender = oneOnOne
+        let pickableVisibleIds = visible.filter { !SpaceEvents.isEventLine($0.card.id) }.map(\.card.id)
+        let pickableAllIds = all.filter { !SpaceEvents.isEventLine($0.card.id) }.map(\.card.id)
+        let visibleGroups = groups(visible)
+        let batchInfo = batchMaps(for: visibleGroups)
+        let batchLead = batchInfo.leadByCard
+        let batchMembers = batchInfo.membersByLead
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
                 HStack(spacing: 2) {
@@ -244,7 +303,7 @@ struct JournalView: View {
                     .padding(.vertical, 3)
             }
             if !pinnedEntries.isEmpty {
-                pinnedBanner(pinnedEntries)
+                pinnedBanner(pinnedEntries, hideSender: hideSender)
             }
             VoiceBar()
             if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
@@ -256,69 +315,18 @@ struct JournalView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8, pinnedViews: .sectionHeaders) {
-                            if chat && all.count > visible.count {
-                                Button("Show earlier entries") { showEarlier(proxy, keep: visible.first?.card.id) }.buttonStyle(.borderless).frame(maxWidth: .infinity)
-                                    // Drawn as it nears the screen, as the web's: scrolling up goes on into older entries.
-                                    .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
-                            }
-                            ForEach(groups(visible), id: \.day) { group in
-                                let units = MediaEntry.groupBatches(group.items)
+                            earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
+                            ForEach(visibleGroups, id: \.day) { group in
+                                let units = group.units
                                 Section {
                                     ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
-                                        let lead: StreamItem = {
-                                            switch unit {
-                                            case .single(let it): it
-                                            case .batch(_, let its): its[0]
-                                            }
-                                        }()
-                                        let prev: StreamItem? = idx > 0 ? {
-                                            switch units[idx - 1] {
-                                            case .single(let it): it
-                                            case .batch(_, let its): its.last
-                                            }
-                                        }() : nil
-                                        let mine = chatRoom && lead.card.author?.id == model.accountId
-                                        let grouped = isGrouped(lead, after: prev)
-                                        switch unit {
-                                        case .single(let item):
-                                            PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? visible.map(\.card.id) : nil) }) {
-                                                VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-                                                    if MediaEntry.isPureMedia(item.card) {
-                                                        MediaBubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
-                                                    } else {
-                                                        BubbleView(card: item.card, mine: mine, grouped: grouped, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: visible.map(\.card.id)) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
-                                                        EntryAttachments(card: item.card).streamPlace(item.card.id, part: "files")
-                                                    }
-                                                    if item.card.isStack, model.openStacks.contains(item.card.id) {
-                                                        StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
-                                                    }
-                                                }
-                                            }
-                                                .padding(.top, grouped ? -4 : 0)
-                                                .streamPlace(item.card.id)
-                                                .overlay(alignment: .leading) {
-                                                    if focusedEntry == item.card.id {
-                                                        RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3).offset(x: -8)
-                                                    }
-                                                }
-                                                .id(item.card.id)
-                                        case .batch(_, let batchItems):
-                                            let batchIds = batchItems.map(\.card.id)
-                                            let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
-                                            PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: { _ in
-                                                if allBatchPicked { picked.subtract(batchIds) } else { picked.formUnion(batchIds) }
-                                            }) {
-                                                MediaBatchBubbleView(
-                                                    items: batchItems, mine: mine, grouped: grouped, chatRoom: chatRoom,
-                                                    highlightedId: highlightedEntry, picked: picked,
-                                                    onPick: { cid in clickPick(cid, range: nil) },
-                                                    picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
-                                                )
-                                            }
-                                                .padding(.top, grouped ? -4 : 0)
-                                                .streamPlace(lead.card.id)
-                                                .id(lead.card.id)
-                                        }
+                                        let prev = idx > 0 ? trailingItem(of: units[idx - 1]) : nil
+                                        streamUnitRow(
+                                            unit,
+                                            after: prev,
+                                            hideSender: hideSender,
+                                            pickableVisibleIds: pickableVisibleIds
+                                        )
                                     }
                                 } header: {
                                     DayBadge(day: group.day, sort: filter.sort) { day in
@@ -340,10 +348,6 @@ struct JournalView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        #if os(macOS)
-                        // Room for each entry's pick circle, as on the web.
-                        .padding(.leading, 22)
-                        #endif
                         .padding(.bottom, 10)
                         .frame(maxWidth: 720)
                         .frame(maxWidth: .infinity)
@@ -358,7 +362,7 @@ struct JournalView: View {
                         .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("journalViewport")).origin } action: { origin in
                             streamOrigin = origin
                             // Scrolling under a box moves its far corner with the stream, as the web's.
-                            if let at = boxPointer { dragBox(to: at, ids: visible.map(\.card.id)) }
+                            if let at = boxPointer { dragBox(to: at, ids: pickableVisibleIds, batchMembers: batchMembers) }
                         }
                         #endif
                         // The stream as a whole, for the scroll bar to go part of the way down it.
@@ -371,7 +375,7 @@ struct JournalView: View {
                     .focusable()
                     .focused($streamFocused)
                     .focusEffectDisabled()
-                    .onKeyPress { press in keys(press, visible.map(\.card.id), all: all.map(\.card.id), proxy: proxy) }
+                    .onKeyPress { press in keys(press, pickableVisibleIds, all: pickableAllIds, proxy: proxy) }
                     #if os(macOS)
                     // A click in a bubble's words takes the keys; they give them back.
                     .environment(\.refocusJournal, { streamFocused = true })
@@ -380,9 +384,9 @@ struct JournalView: View {
                     // A drag from empty space picks with a box, and a click there stops picking, as the web's.
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6, coordinateSpace: .named("journalViewport"))
-                            .onChanged { drag in startOrDragBox(drag, ids: visible.map(\.card.id)) }
+                            .onChanged { drag in startOrDragBox(drag, ids: pickableVisibleIds, batchMembers: batchMembers) }
                             // The last stretch of a quick drag comes only with the release.
-                            .onEnded { drag in dragBox(to: drag.location, ids: visible.map(\.card.id)); endBox() }
+                            .onEnded { drag in dragBox(to: drag.location, ids: pickableVisibleIds, batchMembers: batchMembers); endBox() }
                     )
                     .onTapGesture { clickEmpty() }
                     #endif
@@ -412,11 +416,12 @@ struct JournalView: View {
                         // Once it's opened where it was, where it is now, for coming back to.
                         if settled { KeptPlaces.keep(placeKey, ids: ids, rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat) }
                         #if os(macOS)
-                        holdPlace(g.height, visible: visible, proxy: proxy)
+                        holdPlace(g.height, visible: visible, batchLead: batchLead, proxy: proxy)
                         #endif
                     }
                     // Again once it comes to rest, when the rows that came in while it scrolled have said where they are.
                     .onScrollPhaseChange { _, phase, context in
+                        isScrolling = (phase != .idle)
                         guard settled, phase == .idle else { return }
                         let g = RailPlace.Geometry(context.geometry)
                         KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
@@ -427,9 +432,13 @@ struct JournalView: View {
                     .onScrollGeometryChange(for: Bool.self) { g in
                         (chat ? g.contentSize.height - g.visibleRect.maxY : g.visibleRect.minY) > 400
                     } action: { _, away in awayFromEnd = away }
+                    .onScrollGeometryChange(for: BottomPinMetrics.self) { BottomPinMetrics($0) } action: { _, metrics in
+                        updateBottomPin(metrics, visible: visible, batchLead: batchLead, proxy: proxy)
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         if awayFromEnd, let end = chat ? visible.last : visible.first {
-                            ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(end.card.id, anchor: chat ? .bottom : .top) } }
+                            let target = scrollTarget(for: end.card.id, batchLead: batchLead)
+                            ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(target, anchor: chat ? .bottom : .top) } }
                                 // On a Mac, beside the rail rather than over it, as the web's sits in the page's column.
                                 #if os(macOS)
                                 .padding(.trailing, 46)
@@ -451,26 +460,39 @@ struct JournalView: View {
                             if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
                             for wait in [60, 150] {
                                 try? await Task.sleep(for: .milliseconds(wait))
+                                guard !Task.isCancelled else { return }
                                 withAnimation(nil) { proxy.scrollTo(kept.id, anchor: KeptPlaces.anchor(kept, height: railPlace.height)) }
                             }
-                        } else if chat, let last = visible.last?.card.id {
+                        } else if chat, let last = visible.last.map({ scrollTarget(for: $0.card.id, batchLead: batchLead) }) {
                             try? await Task.sleep(for: .milliseconds(60))
+                            guard !Task.isCancelled else { return }
                             withAnimation(nil) { proxy.scrollTo(last, anchor: .bottom) }
                         }
                         // Not while it opens: a list drawn from its top for a moment would draw hundreds more.
                         try? await Task.sleep(for: .milliseconds(400))
-                        if !Task.isCancelled { settled = true }
+                        guard !Task.isCancelled else { return }
+                        settled = true
+                    }
+                    // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
+                    .onChange(of: all.first?.card.id) { prev, next in
+                        if chat, settled, !pinnedToBottom, let anchor = prev, let next, anchor != next {
+                            scrollSoon(proxy, to: scrollTarget(for: anchor, batchLead: batchLead), anchor: .top)
+                        }
                     }
                     .onChange(of: model.lastSaved) { _, id in
-                        if let id { withAnimation(nil) { proxy.scrollTo(id, anchor: .bottom) } }
+                        if let id {
+                            let target = scrollTarget(for: id, batchLead: batchLead)
+                            withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
+                        }
                     }
                     .onChange(of: model.jumpToEntry?.n) { _, _ in
                         guard let id = model.jumpToEntry?.id else { return }
                         if let at = all.firstIndex(where: { $0.card.id == id }) {
                             let need = chat ? all.count - at : at + 1
                             if need > shown { shown = min(all.count, need + 20) }
+                            let target = scrollTarget(for: id, batchLead: batchLead)
                             DispatchQueue.main.async {
-                                withAnimation(nil) { proxy.scrollTo(id, anchor: .center) }
+                                withAnimation(nil) { proxy.scrollTo(target, anchor: .center) }
                             }
                             highlightedEntry = id
                             Task {
@@ -482,7 +504,17 @@ struct JournalView: View {
                         }
                     }
                     .onChange(of: filter) { _, _ in
+                        earlierScrollTask?.cancel()
+                        earlierScrollTask = nil
+                        deferredScrollTask?.cancel()
+                        deferredScrollTask = nil
                         model.replyingTo = nil
+                    }
+                    .onDisappear {
+                        earlierScrollTask?.cancel()
+                        earlierScrollTask = nil
+                        deferredScrollTask?.cancel()
+                        deferredScrollTask = nil
                     }
                     #if os(iOS)
                     // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
@@ -491,7 +523,7 @@ struct JournalView: View {
                     #endif
                 }
                 if !picked.isEmpty {
-                    BatchBar(picked: $picked, all: all.map(\.card.id))
+                    BatchBar(picked: $picked, all: pickableAllIds)
                 } else if model.viewOnly {
                     ViewOnlyBar()
                 } else if let v = filter.vaultId.flatMap({ model.vault($0) }), !v.canPost {
@@ -508,7 +540,7 @@ struct JournalView: View {
         }
         .pageBackground()
         .navigationTitle(title)
-        .toolbar { toolbar(all: all.map(\.card.id)) }
+        .toolbar { toolbar(all: pickableAllIds) }
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: model.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
         #if os(iOS)
@@ -543,7 +575,7 @@ struct JournalView: View {
                                 showAllPinned = false
                                 model.jumpToEntry = (entry.id, (model.jumpToEntry?.n ?? 0) + 1)
                             } label: {
-                                Text(entry.author.map { "\($0.name): \(entry.displayTitle)" } ?? entry.displayTitle)
+                                Text((!hideSender ? entry.author.map { "\($0.name): \(entry.displayTitle)" } : nil) ?? entry.displayTitle)
                                     .lineLimit(2)
                                     .foregroundStyle(Theme.text)
                             }
@@ -551,8 +583,7 @@ struct JournalView: View {
                             Spacer()
                             if model.canPin(entry) {
                                 Button("Unpin") {
-                                    model.update(entry.id) { $0.pinnedAt = nil }
-                                    model.say("Unpinned")
+                                    model.pin([entry], false)
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(Theme.muted)
@@ -573,13 +604,237 @@ struct JournalView: View {
             shown = Self.pageSize
             model.page = .journal(f)
         }
-        // Mark the open shared vault read up to its newest entry.
+        .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
+            guard let vault = liveSharedVault else { return }
+            await model.loadSpaceEvents(vault.id)
+        }
         .task(id: "\(liveSharedVault?.id ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)") {
             guard let vault = liveSharedVault else { return }
             let latestAt = all.map(\.card.createdAt).max() ?? 0
             if latestAt > 0 { model.markVaultSeen(vault.id, at: latestAt) }
         }
-        .navigationSubtitle(subtitleText(count: all.count))
+        .navigationSubtitle(subtitleText(count: pickableAllIds.count))
+    }
+
+    @ViewBuilder
+    private func earlierEntriesHeader(all: [StreamItem], visible: [StreamItem], proxy: ScrollViewProxy) -> some View {
+        if chat && all.count > visible.count {
+            Button("Show earlier entries") { showEarlier(proxy, keep: visible.first?.card.id) }
+                .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity)
+                // Drawn as it nears the screen, as the web's: scrolling up goes on into older entries.
+                .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
+        } else if let vaultId = filter.vaultId,
+                  let link = model.activeTelegramLink(forVault: vaultId),
+                  !link.complete, model.telegram.isConnected {
+            telegramEarlierHeader(vaultId: vaultId)
+        }
+    }
+
+    private func telegramEarlierHeader(vaultId: String) -> some View {
+        HStack(spacing: 6) {
+            if model.telegram.loadingEarlierVaultIds.contains(vaultId) {
+                ProgressView().controlSize(.small)
+                Text("Loading earlier from Telegram…").font(.caption).foregroundStyle(Theme.muted)
+            } else {
+                Button("Load earlier from Telegram") { model.telegram.loadEarlierIfNeeded(vaultId: vaultId) }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear { if settled { model.telegram.loadEarlierIfNeeded(vaultId: vaultId) } }
+    }
+
+    private func leadItem(of unit: MediaEntry.StreamUnit) -> StreamItem? {
+        switch unit {
+        case .single(let item): item
+        case .batch(_, let items): items.first
+        }
+    }
+
+    private func trailingItem(of unit: MediaEntry.StreamUnit) -> StreamItem? {
+        switch unit {
+        case .single(let item): item
+        case .batch(_, let items): items.last
+        }
+    }
+
+    @ViewBuilder
+    private func streamUnitRow(
+        _ unit: MediaEntry.StreamUnit,
+        after prev: StreamItem?,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        if let lead = leadItem(of: unit) {
+            let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
+            let grouped = isGrouped(lead, after: prev)
+            switch unit {
+            case .single(let item):
+                singleUnitRow(
+                    item,
+                    mine: mine,
+                    grouped: grouped,
+                    hideSender: hideSender,
+                    pickableVisibleIds: pickableVisibleIds
+                )
+            case .batch(_, let batchItems):
+                batchUnitRow(
+                    batchItems,
+                    lead: lead,
+                    mine: mine,
+                    grouped: grouped,
+                    hideSender: hideSender,
+                    pickableVisibleIds: pickableVisibleIds
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func singleUnitRow(
+        _ item: StreamItem,
+        mine: Bool,
+        grouped: Bool,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let card = item.card
+        let isPicked = picked.contains(card.id)
+        if card.isService {
+            if SpaceEvents.isEventLine(card.id) {
+                ServiceLineView(card: card)
+                    .id(card.id)
+            } else {
+                PickRow(
+                    picked: isPicked,
+                    picking: !picked.isEmpty,
+                    pick: { shift in clickPick(card.id, range: shift ? pickableVisibleIds : nil) }
+                ) {
+                    ServiceLineView(card: card)
+                }
+                .streamPlace(card.id)
+                .id(card.id)
+            }
+        } else {
+            PickRow(
+                picked: isPicked,
+                picking: !picked.isEmpty,
+                pick: { shift in clickPick(card.id, range: shift ? pickableVisibleIds : nil) }
+            ) {
+                VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                    entryBubble(
+                        card: card,
+                        mine: mine,
+                        grouped: grouped,
+                        hideSender: hideSender,
+                        pickableVisibleIds: pickableVisibleIds
+                    )
+                    if card.isStack, model.openStacks.contains(card.id) {
+                        StackCardsView(stack: card).streamPlace(card.id, part: "stack")
+                    }
+                }
+            }
+            .padding(.top, grouped ? -5 : 0)
+            .streamPlace(card.id)
+            .overlay(alignment: .leading) {
+                if focusedEntry == card.id {
+                    RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3).offset(x: -8)
+                }
+            }
+            .id(card.id)
+        }
+    }
+
+    @ViewBuilder
+    private func entryBubble(
+        card: Card,
+        mine: Bool,
+        grouped: Bool,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let highlighted = highlightedEntry == card.id
+        let isPicked = picked.contains(card.id)
+        let isPicking = !picked.isEmpty
+        let selection = Array(picked)
+        let onPick: () -> Void = { clickPick(card.id, range: nil) }
+        let onPickRange: () -> Void = { clickPick(card.id, range: pickableVisibleIds) }
+        let stopPicking: () -> Void = { picked = [] }
+
+        if MediaEntry.isPureMedia(card) {
+            MediaBubbleView(
+                card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
+                highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
+                picking: isPicking, selection: selection, stopPicking: stopPicking
+            )
+        } else if let big = BigEmoji.of(card), TranslatedText.shown(card) == nil {
+            BigEmojiBubbleView(
+                card: card, match: big, mine: mine, grouped: grouped, hideSender: hideSender,
+                highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
+                picking: isPicking, selection: selection, stopPicking: stopPicking
+            )
+        } else {
+            BubbleView(
+                card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
+                highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
+                picking: isPicking, selection: selection, stopPicking: stopPicking
+            )
+        }
+    }
+
+    private func batchUnitRow(
+        _ batchItems: [StreamItem],
+        lead: StreamItem,
+        mine: Bool,
+        grouped: Bool,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let batchIds = batchItems.map(\.card.id)
+        let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
+        let pickBatch: (_ shift: Bool) -> Void = { shift in
+            if shift {
+                clickPick(lead.card.id, range: pickableVisibleIds)
+            } else if allBatchPicked {
+                picked.subtract(batchIds)
+            } else {
+                picked.formUnion(batchIds)
+            }
+        }
+        return PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: pickBatch) {
+            MediaBatchBubbleView(
+                items: batchItems, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
+                highlightedId: highlightedEntry, picked: picked,
+                onPick: { cid in clickPick(cid, range: nil) },
+                onPickBatch: pickBatch,
+                picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
+            )
+        }
+        .padding(.top, grouped ? -5 : 0)
+        .streamPlace(lead.card.id)
+        .id(lead.card.id)
+    }
+
+    private func scrollTarget(for cardId: String, batchLead: [String: String]) -> String {
+        batchLead[cardId] ?? cardId
+    }
+
+    private func updateBottomPin(
+        _ metrics: BottomPinMetrics,
+        visible: [StreamItem],
+        batchLead: [String: String],
+        proxy: ScrollViewProxy
+    ) {
+        let grew = max(0, metrics.contentHeight - lastContentHeight)
+        if chat && settled && !isScrolling && pinnedToBottom
+            && grew > Self.minAutoPinGrowth
+            && metrics.distanceFromBottom <= Self.bottomPinTolerance + grew,
+           let end = visible.last {
+            scrollSoon(proxy, to: scrollTarget(for: end.card.id, batchLead: batchLead), anchor: .bottom)
+        }
+        lastContentHeight = metrics.contentHeight
+        pinnedToBottom = metrics.distanceFromBottom <= Self.bottomPinTolerance
     }
 
     /// The vault the journal is narrowed to, while it's locked on this device.
@@ -626,7 +881,7 @@ struct JournalView: View {
         case .space:
             if let f = focusedEntry { togglePick(f) } else { move(0) }
         case .return:
-            if let f = focusedEntry { model.openEntry = f } else { return .ignored }
+            if let f = focusedEntry, model.card(f)?.isService != true { model.openEntry = f } else { return .ignored }
         case .delete, .deleteForward:
             let ids = picked.isEmpty ? focusedEntry.map { [$0] } ?? [] : Array(picked)
             guard !ids.isEmpty else { return .ignored }
@@ -691,24 +946,28 @@ struct JournalView: View {
     #if os(macOS)
     /// A drag over the stream: one that starts on empty space picks every entry its box touches as it moves, with what
     /// was picked before when Shift or Cmd was held as it started, as the web's `useBoxSelect`.
-    private func startOrDragBox(_ drag: DragGesture.Value, ids: [String]) {
+    private func startOrDragBox(_ drag: DragGesture.Value, ids: [String], batchMembers: [String: [String]]) {
         guard !boxRefused else { return }
         if box == nil {
             let start = CGPoint(x: drag.startLocation.x - streamOrigin.x, y: drag.startLocation.y - streamOrigin.y)
             guard !places.isSolid(start, among: ids) else { boxRefused = true; return }
             box = PickBox(start: start, end: start, before: PickKeys.adding ? picked : [])
         }
-        dragBox(to: drag.location, ids: ids)
+        dragBox(to: drag.location, ids: ids, batchMembers: batchMembers)
     }
 
     /// Moves the box's far corner to the pointer (in the scroll view's space) and picks what it touches.
-    private func dragBox(to pointer: CGPoint, ids: [String]) {
+    private func dragBox(to pointer: CGPoint, ids: [String], batchMembers: [String: [String]]) {
         guard var b = box else { return }
         boxPointer = pointer
         b.end = CGPoint(x: pointer.x - streamOrigin.x, y: pointer.y - streamOrigin.y)
         box = b
         let rect = b.rect
-        picked = b.before.union(ids.filter { places.rows[$0]?.intersects(rect) == true })
+        var next = b.before
+        for id in ids where places.rows[id]?.intersects(rect) == true {
+            if let members = batchMembers[id] { next.formUnion(members) } else { next.insert(id) }
+        }
+        picked = next
     }
 
     private func endBox() {
@@ -800,15 +1059,34 @@ struct JournalView: View {
 
     struct DayGroup {
         var day: String
-        var items: [StreamItem]
+        var units: [MediaEntry.StreamUnit]
     }
 
     private func groups(_ items: [StreamItem]) -> [DayGroup] {
-        var out: [DayGroup] = []
+        var byDay: [(day: String, items: [StreamItem])] = []
         for item in items {
-            if out.last?.day == item.day { out[out.count - 1].items.append(item) } else { out.append(DayGroup(day: item.day, items: [item])) }
+            if byDay.last?.day == item.day {
+                byDay[byDay.count - 1].items.append(item)
+            } else {
+                byDay.append((item.day, [item]))
+            }
         }
-        return out
+        return byDay.map { DayGroup(day: $0.day, units: MediaEntry.groupBatches($0.items)) }
+    }
+
+    private func batchMaps(for groups: [DayGroup]) -> (leadByCard: [String: String], membersByLead: [String: [String]]) {
+        var leadByCard: [String: String] = [:]
+        var membersByLead: [String: [String]] = [:]
+        for g in groups {
+            for unit in g.units {
+                if case .batch(_, let its) = unit, let lead = its.first?.card.id {
+                    let ids = its.map(\.card.id)
+                    membersByLead[lead] = ids
+                    for cid in ids { leadByCard[cid] = lead }
+                }
+            }
+        }
+        return (leadByCard, membersByLead)
     }
 }
 
@@ -909,14 +1187,12 @@ struct ViewOnlyBar: View {
     }
 }
 
-/// An entry's row in the journal: on a computer, as the web's, a circle on its left to pick it, shown while it's pointed
-/// at or while picking (Shift-click for a range), and a click beside the bubble picks it too.
+/// An entry's row in the journal: on macOS, clicking beside a bubble picks it, with trailing pick circles overlaid only while picking so bubble width never shifts.
 struct PickRow<Content: View>: View {
     let picked: Bool
     let picking: Bool
     let pick: (_ shift: Bool) -> Void
     @ViewBuilder let content: () -> Content
-    @State private var hovering = false
 
     var body: some View {
         #if os(macOS)
@@ -924,22 +1200,22 @@ struct PickRow<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { pick(NSEvent.modifierFlags.contains(.shift)) }
-            .overlay(alignment: .topLeading) {
-                Button { pick(NSEvent.modifierFlags.contains(.shift)) } label: {
-                    ZStack {
-                        Circle().fill(picked ? Theme.accent : Theme.bg)
-                        Circle().strokeBorder(picked ? Theme.accent : Theme.muted, lineWidth: 2)
-                        if picked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onAccent) }
+            .overlay(alignment: .trailing) {
+                if picking {
+                    Button { pick(NSEvent.modifierFlags.contains(.shift)) } label: {
+                        ZStack {
+                            Circle().fill(picked ? Theme.accent : Theme.bg)
+                            Circle().strokeBorder(picked ? Theme.accent : Theme.muted, lineWidth: 2)
+                            if picked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onAccent) }
+                        }
+                        .frame(width: 20, height: 20)
                     }
-                    .frame(width: 20, height: 20)
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .help("Select (Shift-click for a range)")
+                    .accessibilityLabel(picked ? "Unselect" : "Select")
                 }
-                .buttonStyle(.plain)
-                .offset(x: -28, y: 8)
-                .opacity(hovering || picking ? 1 : 0)
-                .help("Select (Shift-click for a range)")
-                .accessibilityLabel(picked ? "Unselect" : "Select")
             }
-            .onHover { hovering = $0 }
         #else
         content()
         #endif
@@ -972,4 +1248,14 @@ private struct BeforeResize {
     var height: CGFloat = 0
     var atEnd = false
     var settle: Task<Void, Never>?
+}
+
+private struct BottomPinMetrics: Equatable, Sendable {
+    let distanceFromBottom: CGFloat
+    let contentHeight: CGFloat
+
+    init(_ geometry: ScrollGeometry) {
+        distanceFromBottom = max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
+        contentHeight = geometry.contentSize.height
+    }
 }

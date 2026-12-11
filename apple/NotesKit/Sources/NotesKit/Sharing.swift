@@ -1,5 +1,33 @@
 import Foundation
 
+/// What happened in a shared space, as returned by `GET /api/vaults/:id/events`.
+public struct SpaceEvent: Codable, Sendable, Hashable, Identifiable {
+    public struct Person: Codable, Sendable, Hashable {
+        public var id: String?
+        public var name: String
+        public init(id: String? = nil, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public var id: String
+    public var at: Int64
+    public var kind: ServiceKind
+    public var actor: Person
+    public var who: Person?
+    public var name: String?
+
+    public init(id: String, at: Int64, kind: ServiceKind, actor: Person, who: Person? = nil, name: String? = nil) {
+        self.id = id
+        self.at = at
+        self.kind = kind
+        self.actor = actor
+        self.who = who
+        self.name = name
+    }
+}
+
 /// Sharing, comments and history on the server, as the web app's `http.ts`.
 public struct VaultPeople: Codable, Sendable, Hashable {
     public struct Member: Codable, Sendable, Hashable, Identifiable {
@@ -185,6 +213,18 @@ extension ServerAPI {
 
     public func createVault(_ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, "/vaults", method: "POST", body: changes) }
     public func updateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault { try await json(Vault.self, Self.vault(id), method: "PATCH", body: changes) }
+    /// Deletes a space for everyone in it (owner only), and optionally its photos and files from the owner's Google Drive.
+    @discardableResult
+    public func deleteVault(_ id: String, fromDrive: Bool = false) async throws -> Int {
+        struct Res: Decodable { let deleted: Bool?; let files: Int? }
+        let query = fromDrive ? "?files=1" : ""
+        return try await json(Res.self, Self.vault(id) + query, method: "DELETE").files ?? 0
+    }
+    /// Space lifecycle events (`GET /api/vaults/:id/events`) for centered chat system lines.
+    public func spaceEvents(_ id: String) async throws -> [SpaceEvent] {
+        struct Res: Decodable { let events: [SpaceEvent] }
+        return try await json(Res.self, Self.vault(id) + "/events").events
+    }
     public func syncCreateVault(_ changes: VaultChanges) async throws -> Vault? { try await createVault(changes) }
     public func syncUpdateVault(_ id: String, _ changes: VaultChanges) async throws -> Vault? { try await updateVault(id, changes) }
     public func syncSetAiDefaultAccess(_ access: Vault.AIAccess) async throws -> [Vault]? { try await setAiDefaultAccess(access).vaults }

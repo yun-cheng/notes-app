@@ -271,6 +271,8 @@ struct VoicePlayer: View {
     let vaultId: String
     /// The entry it's in, for Transcribe to write into; nil where it can't be changed.
     var card: Card? = nil
+    /// Inside a bubble, omits the outer card border.
+    var embedded = false
     @AppStorage("hiddenTranscripts") private var hidden = ""
 
     var body: some View {
@@ -294,16 +296,26 @@ struct VoicePlayer: View {
                     playback.play(file, cardId: card?.id, vaultId: vaultId, model: model, at: fraction * total)
                 }
                 .frame(height: 26)
-                .frame(minWidth: 120)
+                .frame(minWidth: 110)
                 Text(Doc.clipLength(playing || time > 0 ? time : total)).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
                 Button(rateLabel(playback.rate)) { playback.faster() }
                     .buttonStyle(.plain).font(.caption).padding(.horizontal, 6).background(Capsule().stroke(Theme.line))
                     .help("Playback speed")
                 VolumeButton()
-                if file.transcript != nil {
-                    Button { toggleWords(showWords) } label: { Image(systemName: "text.alignleft") }.buttonStyle(.plain).foregroundStyle(showWords ? Theme.accent : Theme.muted)
-                        .help(showWords ? "Hide transcript" : "Show transcript")
-                        .accessibilityLabel(showWords ? "Hide transcript" : "Show transcript")
+                if file.transcript != nil || (canTranscribe && !working) {
+                    Menu {
+                        transcriptMenuItems(showWords: showWords)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .foregroundStyle(Theme.muted)
+                    .help("Transcript options")
+                    .accessibilityLabel("Transcript options")
                 }
             }
             if let transcript = file.transcript {
@@ -318,18 +330,9 @@ struct VoicePlayer: View {
                                 playback.play(file, cardId: card?.id, vaultId: vaultId, model: model, at: start)
                             }
                         }
-                        HStack(spacing: 12) {
-                            if !transcript.isEmpty {
-                                Button { Clipboard.copy(transcript); model.say("Copied the transcript.") } label: { Label("Copy", systemImage: "doc.on.doc") }
-                            }
-                            if canTranscribe && !working {
-                                Button(action: transcribe) { Label("Transcribe again", systemImage: "repeat") }
-                            }
-                            if working { Text("Transcribing…") }
+                        if working {
+                            Text("Transcribing…").font(.caption).foregroundStyle(Theme.muted)
                         }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
                     }
                     .font(.subheadline)
                     .padding(.top, 6)
@@ -342,11 +345,48 @@ struct VoicePlayer: View {
                     .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: 420, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .padding(.horizontal, embedded ? 4 : 10)
+        .padding(.vertical, embedded ? 4 : 8)
+        .frame(maxWidth: embedded ? .infinity : 420, alignment: .leading)
+        .background {
+            if !embedded {
+                RoundedRectangle(cornerRadius: 14).fill(Theme.surface)
+            }
+        }
+        .overlay {
+            if !embedded {
+                RoundedRectangle(cornerRadius: 14).stroke(Theme.line)
+            }
+        }
+        .modifier(VoiceContextMenu(enabled: Self.rightClickMenu || !embedded) {
+            transcriptMenuItems(showWords: showWords)
+        })
+    }
+
+    @ViewBuilder
+    private func transcriptMenuItems(showWords: Bool) -> some View {
+        if let transcript = file.transcript {
+            Button { toggleWords(showWords) } label: {
+                Label(showWords ? "Hide transcript" : "Show transcript", systemImage: showWords ? "eye.slash" : "text.alignleft")
+            }
+            if !transcript.isEmpty {
+                Button {
+                    Clipboard.copy(transcript)
+                    model.say("Copied")
+                } label: {
+                    Label("Copy transcript", systemImage: "doc.on.doc")
+                }
+            }
+            if canTranscribe && !working {
+                Button(action: transcribe) {
+                    Label("Transcribe again", systemImage: "repeat")
+                }
+            }
+        } else if canTranscribe && !working {
+            Button(action: transcribe) {
+                Label("Transcribe", systemImage: "text.alignleft")
+            }
+        }
     }
 
     private func press(current: Bool) {
@@ -360,6 +400,13 @@ struct VoicePlayer: View {
         if shown { ids.insert(file.id) } else { ids.remove(file.id) }
         hidden = ids.sorted().joined(separator: ",")
     }
+
+    /// Right-clicking a voice message in a bubble opens its menu on macOS; on iOS long-press picks the entry, so the menu stays on `⋯`.
+    #if os(macOS)
+    private static let rightClickMenu = true
+    #else
+    private static let rightClickMenu = false
+    #endif
 
     /// Transcribing is for an entry this account can change, outside an encrypted vault, whose words never reach the server.
     private var canTranscribe: Bool {
@@ -789,6 +836,19 @@ final class Transcriber {
             guard let id = node["attrs"]?["id"]?.stringValue, let words = done[id] else { return node }
             done[id] = nil
             return Voice.withTranscript(["type": "doc", "content": [node]], fileId: id, words)?["content"]?.arrayValue?.first ?? node
+        }
+    }
+}
+
+private struct VoiceContextMenu<MenuContent: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menu: () -> MenuContent
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu(menuItems: menu)
+        } else {
+            content
         }
     }
 }

@@ -43,6 +43,10 @@
 	<string>$(UPDATE_FEED)</string>
 	<key>SUPublicEDKey</key>
 	<string>$(UPDATE_PUBLIC_KEY)</string>
+	<key>TelegramApiHash</key>
+	<string>$(TELEGRAM_API_HASH)</string>
+	<key>TelegramApiId</key>
+	<string>$(TELEGRAM_API_ID)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

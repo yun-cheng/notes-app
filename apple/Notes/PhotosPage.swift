@@ -184,6 +184,10 @@ final class PhotoShelf {
         /// Where photos were taken, and whether the towns are read, for trips.
         var places: [String: KnownPhotoPlace]
         var towns: Bool
+        /// Selected person filter (AND) and search-matched person photo IDs (OR).
+        var personId: String?
+        var selectedPersonPhotoIds: Set<String>
+        var queryPersonPhotoIds: Set<String>
     }
 
     struct Day {
@@ -273,7 +277,9 @@ final class PhotoShelf {
                 if seen.contains(m.id) { return false }
                 switch (key.kind, m) {
                 case (.photos, .video), (.videos, .photo): return false
-                default: return !searching || hits.contains(card.id) || read.contains(m.id) || key.semantic.contains(m.id)
+                default:
+                    if key.personId != nil, !key.selectedPersonPhotoIds.contains(m.id) { return false }
+                    return !searching || hits.contains(card.id) || read.contains(m.id) || key.semantic.contains(m.id) || key.queryPersonPhotoIds.contains(m.id)
                 }
             }
             guard !media.isEmpty else { continue }
@@ -282,7 +288,7 @@ final class PhotoShelf {
                 facts.merge(Doc.mediaFacts(page)) { a, _ in a }
                 out.told.merge(Doc.photoRatios(page)) { a, _ in a }
             }
-            for m in media where !key.favoritesOnly || facts[m.id]?.favorite == true {
+            for m in media where facts[m.id]?.look != .sticker && (!key.favoritesOnly || facts[m.id]?.favorite == true) {
                 guard seen.insert(m.id).inserted else { continue }
                 let (day, at) = PhotoInfo.shotAt(facts: facts[m.id], card: card)
                 if let range, day < range.0 || day > range.1 { continue }
@@ -367,6 +373,8 @@ struct PhotosPage: View {
     @State private var semanticHits: Set<String> = []
     @State private var addingMedia = false
     @State private var addingPicked: [PhotosPickerItem] = []
+    @State private var importingLibrary = false
+    @State private var selectedPersonId: String? = nil
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
@@ -384,23 +392,102 @@ struct PhotosPage: View {
         var id: String { media.id }
     }
 
+    private struct PeopleContext {
+        let visible: [PersonSummary]
+        let hidden: [PersonSummary]
+        let selectedPhotoIds: Set<String>
+        let queryPhotoIds: Set<String>
+
+        var hasAny: Bool { !visible.isEmpty || !hidden.isEmpty }
+    }
+
+    private func allowedPeopleVaultIds() -> Set<String> {
+        let unlockedVaults = model.readableVaultIds
+        if let vid = filter.vaultId {
+            return unlockedVaults.contains(vid) ? [vid] : []
+        }
+        if let scope = model.folderScope {
+            return scope.ids.intersection(unlockedVaults)
+        }
+        return unlockedVaults
+    }
+
+    private func peopleContext(query: String) -> PeopleContext {
+        let allPeople = model.people.visiblePeople(allowed: allowedPeopleVaultIds(), includeHidden: true)
+        let visible = allPeople.filter { !$0.hidden }
+        let hidden = allPeople.filter(\.hidden)
+        let selectedPhotoIds: Set<String>
+        if let pid = selectedPersonId, let match = allPeople.first(where: { $0.id == pid }) {
+            selectedPhotoIds = Set(match.photoIds)
+        } else {
+            selectedPhotoIds = []
+        }
+        let queryPhotoIds = query.isEmpty ? [] : PhotoPeople.photosMatchingPersonQuery(in: allPeople, query: query)
+        return PeopleContext(
+            visible: visible,
+            hidden: hidden,
+            selectedPhotoIds: selectedPhotoIds,
+            queryPhotoIds: queryPhotoIds
+        )
+    }
+
+    private func emptyStateCopy(query: String) -> (title: String, description: String) {
+        if !query.isEmpty {
+            return ("No photos here have “\(query)”", "Try other words.")
+        }
+        if selectedPersonId != nil {
+            return ("No photos of this person here", "Clear the person filter or change filters above.")
+        }
+        if favoritesOnly {
+            return ("No favorited photos here yet", "Star any photo from its viewer or menu.")
+        }
+        if filter.isNarrowed || kind != .all {
+            return ("No photos here match", "Take a filter off above, or pick another.")
+        }
+        return ("No photos yet", "Add one to an entry with the photo button\(canUpload ? ", or here" : "").")
+    }
+
+    private func emptyStateView(query: String) -> some View {
+        let copy = emptyStateCopy(query: query)
+        return ContentUnavailableView {
+            Label(copy.title, systemImage: "photo")
+        } description: {
+            Text(copy.description)
+        } actions: {
+            if selectedPersonId != nil {
+                Button("Show all photos") { selectedPersonId = nil }
+                    .buttonStyle(.borderedProminent)
+            } else if canUpload && query.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
+                HStack(spacing: 10) {
+                    Button("Add photos or videos") { addingMedia = true }
+                        .buttonStyle(.borderedProminent)
+                    Button("Import photo library…") { importingLibrary = true }
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         // Asked here too, as what they find may be ready only later, and the page is drawn again then.
         let _ = model.textSearchHits(q)
         let _ = model.photoTextMatches(q)
         let _ = model.index
+        let people = peopleContext(query: q)
         let prefs = DisplayPrefs.shared
         let shown = shelf.content(PhotoShelf.Key(
             index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
             semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
-            looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil
+            looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil,
+            personId: selectedPersonId, selectedPersonPhotoIds: people.selectedPhotoIds, queryPersonPhotoIds: people.queryPhotoIds
         ), model: model)
         let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
         VStack(spacing: 0) {
-            LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all || favoritesOnly, onClear: { kind = .all; favoritesOnly = false }) {
+            LibraryFilterRow(filter: $filter, mode: .photos, space: filter.vaultId == nil || filter.across, leadOn: kind != .all || favoritesOnly || selectedPersonId != nil, onClear: { kind = .all; favoritesOnly = false; selectedPersonId = nil }) {
                 HStack(spacing: 6) {
                     PickMenuChip(title: "Type", label: kind == .all ? "Type" : kind.rawValue, isSet: kind != .all) {
                         [
@@ -425,26 +512,16 @@ struct PhotosPage: View {
             }
             if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
             if all.isEmpty {
-                ContentUnavailableView {
-                    Label(
-                        !q.isEmpty ? "No photos here have “\(q)”" : (favoritesOnly ? "No favorited photos here yet" : (filter.isNarrowed || kind != .all ? "No photos here match" : "No photos yet")),
-                        systemImage: "photo"
-                    )
-                } description: {
-                    Text(!q.isEmpty ? "Try other words." : (favoritesOnly ? "Star any photo from its viewer or menu." : (filter.isNarrowed || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button\(canUpload ? ", or here" : "").")))
-                } actions: {
-                    if canUpload && q.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
-                        Button("Add photos or videos") { addingMedia = true }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyStateView(query: q)
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         if !shown.memories.isEmpty {
                             memoriesStrip(shown.memories)
+                        }
+                        if people.hasAny {
+                            PeopleStripView(people: people.visible, hiddenPeople: people.hidden, selectedPersonId: $selectedPersonId)
                         }
                         Text(shown.count)
                             .font(.subheadline).foregroundStyle(Theme.muted)
@@ -522,12 +599,22 @@ struct PhotosPage: View {
                 searching = true
                 model.pendingPhotosQuery = nil
             }
+            if let pid = model.pendingPhotosPersonId {
+                selectedPersonId = pid
+                model.pendingPhotosPersonId = nil
+            }
         }
         .onChange(of: model.pendingPhotosQuery) { _, next in
             if let next, !next.isEmpty {
                 query = next
                 searching = true
                 model.pendingPhotosQuery = nil
+            }
+        }
+        .onChange(of: model.pendingPhotosPersonId) { _, next in
+            if let next {
+                selectedPersonId = next
+                model.pendingPhotosPersonId = nil
             }
         }
         .task(id: query) {
@@ -541,6 +628,9 @@ struct PhotosPage: View {
             semanticHits = await model.searchSemanticPhotos(trimmed, vaultId: inSpace)
         }
         .photosPicker(isPresented: $addingMedia, selection: $addingPicked, matching: .any(of: [.images, .videos]))
+        .sheet(isPresented: $importingLibrary) {
+            PhotoLibraryImportSheet(initialVaultId: inSpace)
+        }
         .onChange(of: addingPicked) { _, items in
             guard !items.isEmpty, let vid = inSpace else { return }
             addingPicked = []
@@ -855,6 +945,7 @@ struct ShapedFill: View {
     let media: Doc.Media
     var facts: PhotoFacts? = nil
     let vaultId: String
+    var cornerRadius: CGFloat = 6
     @State private var image: PlatformImage?
 
     var body: some View {
@@ -864,9 +955,9 @@ struct ShapedFill: View {
         }
         .overlay(alignment: .topTrailing) {
             if case .video(let f) = media { VideoMark(duration: f.duration) }
-            else if facts?.motion != nil { LiveBadge() }
+            else if facts?.livePhotoMotion != nil { LiveBadge() }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: "\(media.id):\(facts?.edited ?? "")") {
             let id: String =
                 switch media {

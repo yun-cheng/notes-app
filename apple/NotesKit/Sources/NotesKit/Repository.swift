@@ -131,8 +131,8 @@ public actor Repository {
     }
 
     /// The change log keeps 500 changes, trimmed every 50. Typing saves join one change while they come within five
-    /// minutes of each other and half an hour of its start.
-    static let logLimit = 500
+    /// minutes of each other and half an hour of its start. Bulk imports are undoable only up to `logLimit` changes.
+    public static let logLimit = 500
     static let trimEvery = 50
     static let joinGap: Int64 = 5 * 60_000
     static let joinSpan: Int64 = 30 * 60_000
@@ -144,14 +144,14 @@ public actor Repository {
 
     /// Saves a card. With a `group`, the change from `before` goes in the change log; `typed` lets typing join it.
     @discardableResult
-    private func write(_ card: Card, group: String? = nil, typed: Bool = false, auto: Bool = false, before: Card? = nil) throws -> Card {
+    private func write(_ card: Card, group: String? = nil, typed: Bool = false, auto: Bool = false, before: Card? = nil, notify: Bool = true) throws -> Card {
         let record = try encode(card)
         let prior: CardRecord? = group == nil ? nil : try (recordMirror?[card.id] ?? store.getCard(card.id))
         try store.putCards([record])
         mirrorPut([record])
         if !card.sealed && !VaultCrypto.isEncrypted(record.payload) { parsed[card.id] = (record.payload, card.payload) }
         if let group { try? log(group: group, typed: typed, auto: auto, prior: prior, before: before ?? prior.map(decode), card: card, record: record) }
-        changeHandler?()
+        if notify { changeHandler?() }
         return card
     }
 
@@ -214,13 +214,13 @@ public actor Repository {
     @discardableResult
     public func createNote(
         id: String? = nil, title: String = "", content: JSONValue = Doc.empty, pages: [JSONValue] = [], stack: [String]? = nil, tags: [String] = [],
-        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil
+        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, undoable: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "note", "title": .string(title), "content": content, "tags": .array(tags.map(JSONValue.string))]
         if !pages.isEmpty { fields["pages"] = .array(pages) }
         if let stack { fields["stack"] = .array(stack.map(JSONValue.string)) }
         fields.merge(extra) { _, new in new }
-        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: group ?? action())
+        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: undoable ? (group ?? action()) : nil, notify: notify)
     }
 
     @discardableResult
@@ -264,7 +264,7 @@ public actor Repository {
     /// in the account's own vault.
     @discardableResult
     public func createTag(
-        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil
+        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil, undoable: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "tag", "title": .string(title), "pinned": false]
         if let members {
@@ -274,19 +274,20 @@ public actor Repository {
         } else if vaultId != nil {
             fields["scope"] = "vault"
         }
-        return try write(newCard(id: id, vaultId: vaultId, fields), group: group ?? action())
+        return try write(newCard(id: id, vaultId: vaultId, fields), group: undoable ? (group ?? action()) : nil, notify: notify)
     }
 
     /// Applies `change` to the card and saves it, unless nothing changed. `typed` marks an edit of its words, which
-    /// joins the one before it in the change log while typing goes on.
+    /// joins the one before it in the change log while typing goes on. With `undoable` false, nothing goes in the
+    /// change log and `group` is ignored.
     @discardableResult
-    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
+    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, undoable: Bool = true, notify: Bool = true, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
         guard var card = try card(id), !card.sealed else { return nil }
         let before = card
         change(&card)
         guard card != before else { return card }
         card.updatedAt = now()
-        return try write(card, group: group ?? action(), typed: typed && group == nil, auto: auto, before: before)
+        return try write(card, group: undoable ? (group ?? action()) : nil, typed: typed && group == nil, auto: auto, before: before, notify: notify)
     }
 
     /// Ticks a todo, or opens it again. A repeating one moves on to its next due date instead. Returns that date.
@@ -446,6 +447,23 @@ public actor Repository {
         try store.getMeta(VaultOps.pendingKey, as: [PendingVaultOp].self) ?? []
     }
 
+    /// Drops any queued offline vault create/update ops for a deleted space so `VaultOps.overlay` does not resurrect it.
+    public func dropPendingVaultOps(for vaultId: String) throws {
+        let ops = try pendingVaultOps()
+        let kept = ops.filter { $0.id != vaultId }
+        if kept.count != ops.count {
+            try store.setMeta(VaultOps.pendingKey, kept)
+        }
+    }
+
+    /// True if a card with `id` currently exists locally and is not in the Trash.
+    public func isKept(_ id: String) throws -> Bool {
+        if let mirror = recordMirror {
+            return mirror[id].map { !$0.deleted } ?? false
+        }
+        return try store.getCard(id).map { !$0.deleted } ?? false
+    }
+
     /// Creates a vault locally right away and queues it for sync.
     @discardableResult
     public func createVaultLocal(ownerId: String, changes asked: VaultChanges) throws -> Vault {
@@ -558,6 +576,26 @@ public actor Repository {
             }
         }
         try store.setMeta(VaultOps.pendingKey, next)
+    }
+
+    /// Removes a deleted vault, its local cards, their logged changes, and its pending ops immediately on this device.
+    public func deleteVaultLocal(_ vaultId: String) throws {
+        try dropPendingVaultOps(for: vaultId)
+        let gone = try store.listCards().filter { $0.vault_id == vaultId }.map(\.id)
+        if !gone.isEmpty {
+            try store.deleteCards(gone)
+            mirrorRemove(gone)
+            for id in gone { parsed.removeValue(forKey: id) }
+        }
+        // The log goes with the space: nothing readable from it stays behind.
+        let lost = Set(gone)
+        try store.deleteChanges(
+            try store.listChanges().filter { lost.contains($0.cardId) || $0.after.vault_id == vaultId || $0.beforeVault == vaultId }
+                .compactMap(\.n))
+        let remaining = try store.listVaults().filter { $0.id != vaultId }
+        try store.replaceVaults(remaining)
+        keyring.setVaults(remaining)
+        changeHandler?()
     }
 
     /// The cards changed here that the server doesn't have yet, which their bubbles mark with a clock.

@@ -1,0 +1,102 @@
+name: Apple CI
+
+on:
+  push:
+    branches: [online-agent-apple]
+    paths:
+      - 'apple/**'
+      - '.github/workflows/apple-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: apple-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-noteskit:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: apple/NotesKit/.build
+          key: noteskit-build-${{ hashFiles('apple/NotesKit/Package.swift', 'apple/NotesKit/Sources/**') }}
+          restore-keys: noteskit-build-
+      - name: Test NotesKit
+        working-directory: apple/NotesKit
+        run: swift test
+
+  build-macos:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/xcodegen
+            /tmp/spm-cache
+            /tmp/dd-macos
+          key: apple-macos-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
+          restore-keys: apple-macos-
+      - name: Install XcodeGen
+        run: |
+          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
+            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
+            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
+            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
+            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
+          fi
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen -q
+      - name: Build macOS
+        working-directory: apple
+        run: |
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath /tmp/dd-macos \
+            -clonedSourcePackagesDirPath /tmp/spm-cache \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO \
+            build
+
+  build-ios-sim:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/xcodegen
+            /tmp/spm-cache-ios
+            /tmp/dd-ios
+          key: apple-ios-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
+          restore-keys: apple-ios-
+      - name: Install XcodeGen
+        run: |
+          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
+            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
+            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
+            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
+            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
+          fi
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen -q
+      - name: Build iOS Simulator
+        working-directory: apple
+        run: |
+          xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath /tmp/dd-ios \
+            -clonedSourcePackagesDirPath /tmp/spm-cache-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            build

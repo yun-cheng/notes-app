@@ -17,9 +17,9 @@ import SwiftUI
     func isSolid(_ point: CGPoint, among ids: [String]) -> Bool {
         ids.contains { id in
             if solid[id]?.values.contains(where: { $0.contains(point) }) == true { return true }
-            // The row's pick circle, on its left (`PickRow`).
+            // The row's pick circle, at its right edge within the row (`PickRow`).
             guard let r = rows[id] else { return false }
-            return CGRect(x: r.minX - 30, y: r.minY + 6, width: 24, height: 24).contains(point)
+            return CGRect(x: r.maxX - 28, y: r.minY + 4, width: 28, height: max(28, r.height - 8)).contains(point)
         }
     }
 

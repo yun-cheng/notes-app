@@ -62,6 +62,21 @@ enum Theme {
 
     static func colorName(_ color: CardColor) -> String { color.rawValue.capitalized }
 
+    /// Seven deterministic sender colors matching the web's `--sender-0` .. `--sender-6` in light and dark.
+    static let senderPalette: [Color] = [
+        color(0xC03D33, 0xFF8A80), // red
+        color(0xB45A0C, 0xFFB36B), // orange
+        color(0x7C4DBD, 0xC4A1FF), // violet
+        color(0x3A8A2E, 0x8FD17F), // green
+        color(0x1A7F8E, 0x74D0DE), // cyan
+        color(0x2F6FC0, 0x8AB8FF), // blue
+        color(0xB8407C, 0xFF97C6), // pink
+    ]
+
+    static func senderColor(for authorId: String) -> Color {
+        senderPalette[SenderColors.index(for: authorId)]
+    }
+
     /// The page titles' serif.
     static let mono = Font.system(.body, design: .monospaced)
     /// An entry's text, scaled by Settings → Appearance → Text size.

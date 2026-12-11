@@ -36,6 +36,20 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
     public enum Role: String, Codable, Sendable { case owner, admin, editor, viewer }
 
+    public struct TelegramMeta: Codable, Sendable, Hashable {
+        public var chat: String
+        public var me: String?
+        public var saved: Bool?
+        public var personal: Bool?
+
+        public init(chat: String, me: String? = nil, saved: Bool? = nil, personal: Bool? = nil) {
+            self.chat = chat
+            self.me = me
+            self.saved = saved == true ? true : nil
+            self.personal = personal
+        }
+    }
+
     /// Admin-controlled settings for a shared vault / chat room (and space defaults).
     public struct ChatSettings: Codable, Sendable, Hashable {
         public var description: String?
@@ -48,10 +62,12 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var archiveDoneDays: Int?
         /// Whether everyone in a shared space sees where photos were taken.
         public var sharePlaces: Bool?
+        /// Present when this space holds an imported or live-synced Telegram chat.
+        public var telegram: TelegramMeta?
 
         public init(
             description: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
-            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil
+            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
@@ -61,14 +77,15 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             self.slowModeSeconds = (slowModeSeconds ?? 0) > 0 ? slowModeSeconds : nil
             self.archiveDoneDays = (archiveDoneDays ?? 0) > 0 ? archiveDoneDays : nil
             self.sharePlaces = sharePlaces == true ? true : nil
+            self.telegram = telegram
         }
 
         public var normalized: ChatSettings? {
             let c = ChatSettings(
                 description: description, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
-                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces
+                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram
             )
-            return (c.description == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil) ? nil : c
+            return (c.description == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil && c.telegram == nil) ? nil : c
         }
 
         /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.
@@ -174,6 +191,28 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     /// what's written outside any space goes, as the web's `quickNotesId`.
     public static func quickNotesId(of userId: String) -> String { "notes-\(userId)" }
     public func isQuickNotes(of userId: String) -> Bool { id == Self.quickNotesId(of: userId) }
+    /// Every account's Reports space, made for it at sign-in.
+    public static func reportsId(of userId: String) -> String { "reports-\(userId)" }
+    public func isReports(of userId: String) -> Bool { id == Self.reportsId(of: userId) }
+    /// One of the four built-in spaces (Personal, Quick notes, Diary, Reports), which can never be deleted.
+    public var isBuiltIn: Bool {
+        isDefault(of: owner_id) || isQuickNotes(of: owner_id) || isDiary(of: owner_id) || isReports(of: owner_id)
+    }
+    /// Whether this space holds the account's Telegram Saved Messages (one-sided feed, not a two-sided chat).
+    public var isSavedMessages: Bool {
+        guard let t = chat?.telegram else { return false }
+        return t.saved == true || t.me == "user\(t.chat)"
+    }
+    public var isChatSpace: Bool {
+        (members ?? 1) > 1 || chat?.telegram != nil
+    }
+    /// True for a 1-on-1 chat, where sender names are omitted on entries, pins, and chat-list previews.
+    /// `others` (how many other people have written here) is only worked out when the other rules leave it open.
+    public func isOneOnOne(others: @autoclosure () -> Int) -> Bool {
+        guard isChatSpace && !isSavedMessages else { return false }
+        if let personal = chat?.telegram?.personal { return personal }
+        return (members ?? 1) <= 2 && others() <= 1
+    }
 }
 
 public struct Account: Codable, Sendable, Hashable, Identifiable {
@@ -221,6 +260,31 @@ public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
         self.id = id
         self.name = name
         self.vaultIds = vaultIds
+    }
+
+    /// The id of the folder Telegram's chats go into, as the web's `TELEGRAM_FOLDER`.
+    public static let telegramId = "telegram"
+    /// As many folders as are kept, and spaces in one, as the web's `MAX_FOLDERS` and `MAX_FOLDER_SPACES`.
+    public static let maxFolders = 20
+    public static let maxFolderSpaces = 200
+
+    /// Adds `vaultIds` to the `"telegram"` folder (matched by id even if renamed), creating it last if absent and within limits, as the web's `withTelegramFolder`.
+    public static func withTelegramFolder(_ folders: [ChatFolder], adding vaultIds: [String]) -> [ChatFolder] {
+        guard !vaultIds.isEmpty else { return folders }
+        var out = folders
+        let idx: Int
+        if let had = out.firstIndex(where: { $0.id == telegramId }) {
+            idx = had
+        } else {
+            guard out.count < maxFolders else { return folders }
+            out.append(ChatFolder(id: telegramId, name: "Telegram", vaultIds: []))
+            idx = out.count - 1
+        }
+        var ids = out[idx].vaultIds
+        for id in vaultIds where !ids.contains(id) && ids.count < maxFolderSpaces { ids.append(id) }
+        guard !ids.isEmpty else { return folders }
+        out[idx].vaultIds = ids
+        return out
     }
 }
 

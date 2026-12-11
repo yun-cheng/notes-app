@@ -132,6 +132,74 @@ public struct Repeat: Sendable, Hashable {
     }
 }
 
+/// What a centered system event line in a chat says happened: its icon.
+public enum ServiceKind: String, Codable, Sendable, Hashable {
+    case pinned, created, added, joined, left, removed, renamed
+}
+
+/// Stand-in metadata for media still downloading from Telegram live sync.
+public struct TelegramComing: Codable, Sendable, Hashable {
+    public var kind: String
+    public var look: String?
+    public var width: Int?
+    public var height: Int?
+    public var thumb: String?
+
+    public init(kind: String, look: String? = nil, width: Int? = nil, height: Int? = nil, thumb: String? = nil) {
+        self.kind = kind
+        self.look = look
+        self.width = width
+        self.height = height
+        self.thumb = thumb
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["kind": .string(kind)]
+        if let look { obj["look"] = .string(look) }
+        if let width { obj["width"] = .int(Int64(width)) }
+        if let height { obj["height"] = .int(Int64(height)) }
+        if let thumb { obj["thumb"] = .string(thumb) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue, let kind = obj["kind"]?.stringValue, !kind.isEmpty else { return nil }
+        self.init(
+            kind: kind,
+            look: obj["look"]?.stringValue,
+            width: obj["width"]?.intValue.map(Int.init),
+            height: obj["height"]?.intValue.map(Int.init),
+            thumb: obj["thumb"]?.stringValue
+        )
+    }
+}
+
+/// Where an imported or live-synced Telegram message came from.
+public struct TelegramSource: Codable, Sendable, Hashable {
+    public var chat: String
+    public var id: Int64
+    public var coming: TelegramComing?
+
+    public init(chat: String, id: Int64, coming: TelegramComing? = nil) {
+        self.chat = chat
+        self.id = id
+        self.coming = coming
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["chat": .string(chat), "id": .int(id)]
+        if let coming { obj["coming"] = coming.json }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let chat = obj["chat"]?.stringValue, !chat.isEmpty,
+              let id = obj["id"]?.intValue else { return nil }
+        self.init(chat: chat, id: id, coming: TelegramComing(obj["coming"]))
+    }
+}
+
 /// A decoded card. Its payload stays raw JSON, so fields written by a newer app aren't lost when this one saves.
 public struct Card: Identifiable, Sendable, Hashable {
     public var id: String
@@ -296,6 +364,60 @@ public struct Card: Identifiable, Sendable, Hashable {
         }
     }
 
+    /// The `service` payload value marking a centered system line: the kind's name when it has one (its icon),
+    /// else plain `true`, as imported Telegram service messages use. The one place both forms are written.
+    public static func serviceMark(_ kind: ServiceKind? = nil) -> JSONValue {
+        kind.map { JSONValue.string($0.rawValue) } ?? .bool(true)
+    }
+
+    /// True when this card is a centered system/service line (pin event, space event, or Telegram service message),
+    /// in either form `serviceMark` writes.
+    public var isService: Bool {
+        if payload["service"]?.boolValue == true { return true }
+        if let s = payload["service"]?.stringValue, !s.isEmpty { return true }
+        return false
+    }
+
+    /// The kind of service line, or nil for a plain one or a card that isn't one. Setting nil clears the mark.
+    public var serviceKind: ServiceKind? {
+        get { payload["service"]?.stringValue.flatMap(ServiceKind.init(rawValue:)) }
+        set {
+            if let newValue { payload["service"] = Self.serviceMark(newValue) } else { payload.removeValue(forKey: "service") }
+        }
+    }
+
+    /// Marks (or clears) a plain service line, one with no kind.
+    public mutating func setServiceFlag(_ on: Bool) {
+        if on { payload["service"] = Self.serviceMark() } else { payload.removeValue(forKey: "service") }
+    }
+
+    /// Who this message was forwarded from, shown over it as Telegram shows it.
+    public var forwardedFrom: String? {
+        get { payload["forwardedFrom"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+        set {
+            if let v = newValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                payload["forwardedFrom"] = .string(v)
+            } else {
+                payload.removeValue(forKey: "forwardedFrom")
+            }
+        }
+    }
+
+    /// When its words were last edited after sending (shown as "edited").
+    public var editedAt: Int64? {
+        get { payload["editedAt"]?.intValue }
+        set {
+            if let newValue { payload["editedAt"] = .int(newValue) } else { payload.removeValue(forKey: "editedAt") }
+        }
+    }
+
+    public var telegram: TelegramSource? {
+        get { TelegramSource(payload["telegram"]) }
+        set {
+            if let newValue { payload["telegram"] = newValue.json } else { payload.removeValue(forKey: "telegram") }
+        }
+    }
+
     // Stacks
 
     /// Set on a stack only: the entries grouped in it, in order.
@@ -362,18 +484,33 @@ public struct Card: Identifiable, Sendable, Hashable {
     /// Kept to its vault, rather than for every vault.
     public var keptToVault: Bool { payload["scope"]?.stringValue == "vault" }
 
-    /// The title, or for a card without one, its first line of text; a stack with neither is a Stack.
+    /// The title, or for a card without one, its first line of text; a pure media entry names itself, a stack is Stack.
     public var displayTitle: String {
+        if type == .note && serviceKind == .pinned {
+            return SpaceEvents.pinLine(who: author?.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Someone", quote: replyTo?.preview)
+        }
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty { return t }
         let line = Doc.firstLine(content)
         if !line.isEmpty { return line }
-        return isStack ? "Stack" : "Untitled"
+        if isStack { return "Stack" }
+        if type == .note, let mediaKind = media ?? MediaEntry.mediaKind(of: self) {
+            if mediaKind == "photo" || mediaKind == "video", let first = Doc.media(content).first, let look = Doc.mediaFacts(content)[first.id]?.look {
+                return look.displayName
+            }
+            if mediaKind == "photo" { return "Photo" }
+            if mediaKind == "audio" { return "Voice message" }
+            if let file = Doc.files(content).first, !file.name.isEmpty, file.name != "Untitled" {
+                return file.name
+            }
+            return mediaKind == "video" ? "Video" : "File"
+        }
+        return "Untitled"
     }
 
     /// A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something.
     public var isBlank: Bool {
-        if type == .tag || isStack { return false }
+        if type == .tag || isStack || isService { return false }
         return location == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && tags.isEmpty && Doc.isBlank(content)
     }
 }

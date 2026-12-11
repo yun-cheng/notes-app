@@ -16,6 +16,8 @@ final class AppModel {
         didSet {
             cachedAPI = nil
             loadVaultSeen()
+            people.load(accountId: account?.id ?? "")
+            telegram.load(accountId: account?.id ?? "", model: self)
         }
     }
     /// Last-seen entry timestamp per shared vault on this device, for unread badges.
@@ -33,16 +35,24 @@ final class AppModel {
         UserDefaults.standard.set(vaultSeen.mapValues { NSNumber(value: $0) }, forKey: "vaultSeen:\(id)")
     }
 
-    /// What the sidebar's counts and previews were worked out from: they're worked out again only when it changes.
+    /// What the sidebar's unread counts were worked out from: they're worked out again only when it changes.
     private struct SidebarKey: Equatable {
         let index: Int, sharedInto: SharedInto, seen: [String: Int64], locked: Set<String>, vaults: [Vault]
     }
+    private struct PreviewsKey: Equatable {
+        let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String
+    }
     @ObservationIgnored private var unreadMemo: (key: SidebarKey, counts: [String: Int])?
-    @ObservationIgnored private var previewsMemo: (key: SidebarKey, previews: [String: VaultPreview])?
+    @ObservationIgnored private var previewsMemo: (key: PreviewsKey, previews: [String: VaultPreview], othersCount: [String: Int])?
     private var sidebarKey: SidebarKey {
         // `index` is read so a view asking redraws when it changes; its version is what's compared.
         _ = index
         return SidebarKey(index: indexVersion, sharedInto: sharedInto, seen: vaultSeen, locked: lockedVaults, vaults: vaults)
+    }
+    private var previewsKey: PreviewsKey {
+        // `index` is read so a view asking redraws when it changes; its version is what's compared.
+        _ = index
+        return PreviewsKey(index: indexVersion, sharedInto: sharedInto, locked: lockedVaults, vaults: vaults, accountId: accountId)
     }
 
     /// How many entries other members wrote in each shared space this device can read since it was last seen here:
@@ -164,15 +174,116 @@ final class AppModel {
     func searchHits(_ query: String) -> [CardSearch.Hit] {
         let base = textSearchHits(query)
         let photos = photoTextMatches(query)
-        guard !photos.isEmpty, let ready = readyPhotoText else { return base }
-        let seen = Set(base.map(\.card.id))
-        return base + ready.holders.compactMap { holder in
-            guard !seen.contains(holder.card.id), let row = holder.photos.first(where: photos.contains).flatMap({ photoVision[$0] }) else { return nil }
-            return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
+        let peopleHits = peopleSearchHits(query)
+        guard !photos.isEmpty || !peopleHits.isEmpty else { return base }
+        var out = base
+        var seen = Set(base.map(\.card.id))
+        if !photos.isEmpty, let ready = readyPhotoText {
+            out += ready.holders.compactMap { holder in
+                guard !seen.contains(holder.card.id), let row = holder.photos.first(where: photos.contains).flatMap({ photoVision[$0] }) else { return nil }
+                seen.insert(holder.card.id)
+                return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
+            }
         }
+        for hit in peopleHits where !seen.contains(hit.card.id) {
+            seen.insert(hit.card.id)
+            out.append(hit)
+        }
+        return out
+    }
+
+    private struct PeopleSearchKey: Equatable {
+        let query: String
+        let peopleVersion: Int
+        let unlocked: Set<String>
+        let indexVersion: Int
+        let photoCardVersion: Int
+    }
+    @ObservationIgnored private var lastPeopleSearch: (key: PeopleSearchKey, hits: [CardSearch.Hit])?
+
+    /// Photo ID -> first live entry card ID holding it, built off the main actor when first needed after `index` changes.
+    private var readyPhotoCardIndex: [String: String]? {
+        didSet { photoCardIndexVersion += 1 }
+    }
+    @ObservationIgnored private var photoCardIndexVersion = 0
+    @ObservationIgnored private var photoCardIndexFor = -1
+    @ObservationIgnored private var photoCardIndexTask: Task<Void, Never>?
+
+    private func forgetPhotoCardIndex() {
+        photoCardIndexTask?.cancel()
+        photoCardIndexFor = -1
+        readyPhotoCardIndex = nil
+        lastPeopleSearch = nil
+    }
+
+    private func peopleSearchHits(_ query: String) -> [CardSearch.Hit] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        // Read tracked properties before returning from cache so views redraw when any input or the async map changes.
+        let pVersion = people.version
+        _ = index
+        _ = readyPhotoCardIndex
+        let unlocked = readableVaultIds
+        let key = PeopleSearchKey(
+            query: query,
+            peopleVersion: pVersion,
+            unlocked: unlocked,
+            indexVersion: indexVersion,
+            photoCardVersion: photoCardIndexVersion
+        )
+        if let last = lastPeopleSearch, last.key == key { return last.hits }
+        let matchedPeople = PhotoPeople.matchingPeople(people.data, allowedVaults: unlocked, query: query)
+        var hits: [CardSearch.Hit] = []
+        if !matchedPeople.isEmpty {
+            let photoToCard = photoIdToCardIndex()
+            var seenCards = Set<String>()
+            for p in matchedPeople {
+                for pid in p.photoIds {
+                    guard let cardId = photoToCard[pid],
+                          let card = index.byId[cardId],
+                          !card.deleted, !card.isBlank, card.isEntry,
+                          seenCards.insert(card.id).inserted else { continue }
+                    hits.append(CardSearch.Hit(card: card, snippet: "Person: \(p.name)"))
+                }
+            }
+        }
+        lastPeopleSearch = (key, hits)
+        return hits
+    }
+
+    private func photoIdToCardIndex() -> [String: String] {
+        let snapshot = index
+        let target = indexVersion
+        if photoCardIndexFor != target {
+            photoCardIndexFor = target
+            photoCardIndexTask?.cancel()
+            photoCardIndexTask = Task.detached(priority: .userInitiated) { [weak self] in
+                var map: [String: String] = [:]
+                for card in snapshot.live where card.isEntry {
+                    if Task.isCancelled { return }
+                    for pid in Doc.photoIds(card.content) where map[pid] == nil {
+                        map[pid] = card.id
+                    }
+                    for page in card.morePages {
+                        for pid in Doc.photoIds(page) where map[pid] == nil {
+                            map[pid] = card.id
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let built = map
+                await MainActor.run {
+                    guard let self, self.photoCardIndexFor == target else { return }
+                    self.readyPhotoCardIndex = built
+                }
+            }
+        }
+        return readyPhotoCardIndex ?? [:]
     }
     /// The vaults each card is shared into besides its own.
-    private(set) var sharedInto: SharedInto = [:]
+    private(set) var sharedInto: SharedInto = [:] {
+        didSet { sharedIntoVersion += 1 }
+    }
+    @ObservationIgnored private var sharedIntoVersion = 0
     /// Open comments on each card.
     private(set) var commentCounts: [String: Int] = [:]
     /// Custom chat folders grouping vaults, synced offline-first.
@@ -195,6 +306,12 @@ final class AppModel {
     @ObservationIgnored private var photoVisionVectors: [String: [Int8]] = [:]
     /// What photos taken moments apart look like, for stacking a shot retaken.
     let looks = PhotoLooks()
+    /// On-device face clustering via Apple Vision.
+    let people = PhotoPeopleService()
+    /// Live Telegram MTProto sync, media downloads, and write-back.
+    let telegram = TelegramLiveService()
+    /// When a person chip is tapped in Photo Details, PhotosPage consumes this to filter by that person.
+    var pendingPhotosPersonId: String? = nil
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
 
@@ -258,6 +375,46 @@ final class AppModel {
         }
     }
 
+    /**
+     * Clears a deleted space from this device, once the server has deleted it (or it was never there): its cards, files,
+     * device unlock, key, people, folder places and Telegram link, then leaves its pages. Throws, having done nothing
+     * else, when its cards can't be removed and it was never on the server; returns false when they couldn't be but the
+     * server's delete stands, so the rest is still done and sync puts it right.
+     */
+    func onVaultDeleted(_ vault: Vault, onServer: Bool) async throws -> Bool {
+        var deletedLocally = true
+        do {
+            try await repo.deleteVaultLocal(vault.id)
+        } catch {
+            if !onServer { throw error }
+            deletedLocally = false
+        }
+        Attachments.shared.forget(vault: vault.id, account: accountId, model: self)
+        DeviceUnlock.turnOff(accountId, vault.id)
+        repo.keyring.forget(vault.id)
+        people.forgetVault(vault.id)
+        let prunedFolders = chatFolders.map { f in
+            ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
+        }.filter { !$0.vaultIds.isEmpty }
+        if prunedFolders != chatFolders {
+            saveChatFolders(prunedFolders)
+        }
+        telegram.unlinkVault(vault.id)
+        await refresh()
+        if case .spaceSettings(let vid) = page, vid == vault.id {
+            page = .vaults
+        } else if page.filter?.vaultId == vault.id {
+            page = .vaults
+        }
+        return deletedLocally
+    }
+
+    /// The Telegram chat linked to `vaultId`, unless it has since been unlinked.
+    func activeTelegramLink(forVault vaultId: String) -> TelegramLinkedChat? {
+        guard let link = telegram.linkedChat(forVault: vaultId) else { return nil }
+        return link.unlinked ? nil : link
+    }
+
     /// Updates this account's default notification mode for shared spaces, optimistically locally and on the server.
     func setNotifyDefault(_ mode: NotifyMode) async {
         let was = notifyDefault
@@ -280,19 +437,36 @@ final class AppModel {
 
     /// Each space's last message and its time, worked out again only when the cards or spaces change.
     func vaultPreviews() -> [String: VaultPreview] {
-        let key = sidebarKey
-        if let memo = previewsMemo, memo.key == key { return memo.previews }
-        let previews = computeVaultPreviews()
-        previewsMemo = (key, previews)
-        return previews
+        memoizedPreviews().previews
     }
 
-    private func computeVaultPreviews() -> [String: VaultPreview] {
-        // The newest entry in each vault, its own or shared into it.
+    /// Distinct non-self authors who have written entries in `vaultId`, reusing the cached vault previews pass.
+    func otherAuthorsCount(in vaultId: String) -> Int {
+        memoizedPreviews().othersCount[vaultId] ?? 0
+    }
+
+    /// The previews pass, kept until the cards or spaces change.
+    private func memoizedPreviews() -> (previews: [String: VaultPreview], othersCount: [String: Int]) {
+        let key = previewsKey
+        if let memo = previewsMemo, memo.key == key { return (memo.previews, memo.othersCount) }
+        let computed = computeVaultPreviews()
+        previewsMemo = (key, computed.previews, computed.othersCount)
+        return computed
+    }
+
+    private func computeVaultPreviews() -> (previews: [String: VaultPreview], othersCount: [String: Int]) {
+        // The newest entry in each vault, its own or shared into it, plus distinct non-self authors per vault.
         var latestByVault: [String: Card] = [:]
+        var othersByVault: [String: Set<String>] = [:]
         for card in index.live where card.isEntry && !card.archived && !card.template {
-            for vid in [card.vaultId] + (sharedInto[card.id] ?? []) where card.createdAt > (latestByVault[vid]?.createdAt ?? .min) {
-                latestByVault[vid] = card
+            let vids = [card.vaultId] + (sharedInto[card.id] ?? [])
+            for vid in vids {
+                if let aid = card.author?.id, !aid.isEmpty, aid != accountId {
+                    othersByVault[vid, default: []].insert(aid)
+                }
+                if card.createdAt > (latestByVault[vid]?.createdAt ?? .min) {
+                    latestByVault[vid] = card
+                }
             }
         }
         let now = Date()
@@ -304,10 +478,16 @@ final class AppModel {
             } else if lockedVaults.contains(v.id) {
                 out[v.id] = VaultPreview(lastAt: 0, preview: "Locked", timeLabel: "")
             } else if let last = latestByVault[v.id] {
-                let text = last.displayTitle
-                let shared = (v.members ?? 1) > 1
+                let text: String
+                if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
+                    text = SpaceEvents.pinLine(who: "You", quote: last.replyTo?.preview)
+                } else {
+                    text = last.displayTitle
+                }
+                let others = othersByVault[v.id]?.count ?? 0
+                let showPrefix = v.isChatSpace && !v.isSavedMessages && !v.isOneOnOne(others: others) && !last.isService
                 let preview: String
-                if shared, let author = last.author {
+                if showPrefix, let author = last.author {
                     let prefix = author.id == accountId ? "You" : author.name
                     preview = "\(prefix): \(text)"
                 } else {
@@ -318,7 +498,39 @@ final class AppModel {
                 out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description ?? "No messages yet", timeLabel: "")
             }
         }
-        return out
+        return (out, othersByVault.mapValues(\.count))
+    }
+
+    private(set) var spaceEventsByVault: [String: [SpaceEvent]] = [:]
+
+    func loadSpaceEvents(_ vaultId: String) async {
+        guard let expectedAccount = account?.id,
+              let vault = vault(vaultId), (vault.members ?? 1) > 1, !lockedVaults.contains(vaultId), !vault.isWithheld else { return }
+        if let events = try? await api.spaceEvents(vaultId), account?.id == expectedAccount {
+            spaceEventsByVault[vaultId] = events
+        }
+    }
+
+    private struct AuthorNamesKey: Equatable {
+        let index: Int
+        let sharedInto: Int
+    }
+    @ObservationIgnored private var authorNamesMemo: (key: AuthorNamesKey, byVault: [String: [String: String]])?
+
+    /// `author.id -> author.name` for everyone who has written in `vaultId`, cached until `index` or `sharedInto` changes.
+    func authorNames(in vaultId: String) -> [String: String] {
+        // Read tracked properties before checking the cache so views redraw when either changes.
+        _ = index
+        _ = sharedInto
+        let key = AuthorNamesKey(index: indexVersion, sharedInto: sharedIntoVersion)
+        if let memo = authorNamesMemo, memo.key == key {
+            if let names = memo.byVault[vaultId] { return names }
+        } else {
+            authorNamesMemo = (key, [:])
+        }
+        let names = ChatDisplay.authorNamesById(index.live.filter { $0.vaultId == vaultId || sharedInto[$0.id]?.contains(vaultId) == true })
+        authorNamesMemo?.byVault[vaultId] = names
+        return names
     }
 
     private static func formatChatTime(_ ms: Int64, now: Date, nowMs: Int64) -> String {
@@ -526,7 +738,11 @@ final class AppModel {
         lastChatNotifiedAt = [:]
         openVaults = []
         openStacks = []
+        spaceEventsByVault = [:]
+        authorNamesMemo = nil
+        forgetPhotoCardIndex()
         rawPhotoPlaces = []
+        Attachments.shared.forgetTempFiles()
         photoPlaces = [:]
         placePatches = [:]
         photoVision = [:]
@@ -647,6 +863,9 @@ final class AppModel {
         vaults = []
         openVaults = []
         openStacks = []
+        spaceEventsByVault = [:]
+        authorNamesMemo = nil
+        forgetPhotoCardIndex()
         rawPhotoPlaces = []
         photoPlaces = [:]
         placePatches = [:]
@@ -654,6 +873,7 @@ final class AppModel {
         photoVisionVectors = [:]
         placeRecords = [:]
         looks.forget()
+        people.unload()
         forgetPhotoText()
         visionQueryCache = [:]
         visionStopRequested = true
@@ -662,6 +882,7 @@ final class AppModel {
         // Its todos remind no more; the next account's are scheduled once it opens.
         Reminders.reschedule(index)
         Attachments.shared.forgetThumbnails()
+        Attachments.shared.forgetTempFiles()
         Task {
             var keep = false
             if keepingUnsent {
@@ -676,6 +897,8 @@ final class AppModel {
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
                 Feedback.shared.forget(account: leaving.id)
+                people.forget(accountId: leaving.id)
+                telegram.forget(accountId: leaving.id)
                 // SQLite's write-ahead log and its index go with it.
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }
@@ -854,6 +1077,7 @@ final class AppModel {
         sync?.schedule(after: 0.2)
         await refresh()
         decodePhotoPlaces()
+        people.onVaultUnlocked(vaultId, model: self)
         // Encrypting it may have stopped partway on this device: what's left is done now.
         Task { _ = await VaultEncryption(model: self).finishEncrypting(vaultId) }
     }
@@ -863,6 +1087,9 @@ final class AppModel {
         openVaults.remove(vaultId)
         repo.keyring.forget(vaultId)
         Attachments.shared.forgetThumbnails()
+        Attachments.shared.forgetTempFiles()
+        people.onVaultLocked(vaultId)
+        forgetPhotoCardIndex()
         decodePhotoPlaces()
         Task { await refresh() }
     }
@@ -874,6 +1101,9 @@ final class AppModel {
         openVaults = []
         repo.keyring.forgetAll()
         Attachments.shared.forgetThumbnails()
+        Attachments.shared.forgetTempFiles()
+        people.onLockAll()
+        forgetPhotoCardIndex()
         decodePhotoPlaces()
         Task { await refresh() }
     }
@@ -948,26 +1178,32 @@ final class AppModel {
     /// Whether this account may change the card: its role in the card's vault, or the share that reached it, and not
     /// set to view only.
     func canEdit(_ card: Card) -> Bool {
-        if viewOnly || card.viewOnly { return false }
+        if viewOnly || card.viewOnly || card.isService { return false }
         return canWrite(card)
     }
 
     /// Whether this account could change it, view only aside: who may turn the card's view only on and off.
     func canWrite(_ card: Card) -> Bool {
+        if card.isService { return false }
         if let vault = vault(card.vaultId) { return vault.canPost }
         return shared.first { $0.card_id == card.id }?.role == .edit
     }
 
+    /// Whether this account may restore `card` from Trash (service lines check `canManage`, since no one can write them).
+    func canRestore(_ card: Card) -> Bool {
+        card.isService ? canManage(card) : canWrite(card)
+    }
+
     /// Whether this account may pin or unpin the entry inside its vault.
     func canPin(_ card: Card) -> Bool {
-        guard !viewOnly, !card.viewOnly, let vault = vault(card.vaultId) else { return false }
+        guard !viewOnly, !card.viewOnly, !card.isService, let vault = vault(card.vaultId) else { return false }
         return vault.canPin
     }
 
     /// Whether this account may comment on the card, as the web's `useCanComment`: once it's on the server, in a vault
     /// with other people in it, or shared with this account to comment or edit.
     func canComment(_ card: Card) -> Bool {
-        guard card.seq > 0 else { return false }
+        guard card.seq > 0, !card.isService else { return false }
         if let vault = vault(card.vaultId) { return (vault.members ?? 1) > 1 }
         guard let share = shared.first(where: { $0.card_id == card.id }) else { return false }
         return share.role != .view
@@ -1005,6 +1241,18 @@ final class AppModel {
     /// Changes one card, as an action of its own; `typed` folds it into the typing just before, as typing is logged.
     func update(_ id: String, typed: Bool = false, _ change: @escaping @Sendable (inout Card) -> Void) {
         perform { _ = try await $0.update(id, typed: typed, change) }
+    }
+
+    /// Changes one card's text/content and propagates genuine text changes to Telegram if linked.
+    func updateText(_ id: String, typed: Bool = false, _ change: @escaping @Sendable (inout Card) -> Void) {
+        let before = card(id)
+        perform { repo in
+            if let after = try await repo.update(id, typed: typed, change) {
+                await MainActor.run {
+                    self.telegram.syncLocalEdit(before: before, after: after, model: self)
+                }
+            }
+        }
     }
 
     /// Does `work` to each entry as one action to undo (it's given the repository, the entry and the action), then
@@ -1047,7 +1295,7 @@ final class AppModel {
         guard next != MediaEntry.photoCaption(in: card, mediaId: mediaId) else { return }
         if MediaEntry.isPureMedia(card) {
             guard let content = MediaEntry.withMediaCaption(card, caption: next) else { return }
-            update(cardId) { $0.content = content }
+            updateText(cardId) { $0.content = content }
         } else {
             update(cardId) { c in
                 MediaPatch.apply(to: &c, mediaId: mediaId, patch: ["alt": next.isEmpty ? nil : .string(next)])
@@ -1167,7 +1415,23 @@ final class AppModel {
             stamped.location = try? await LocationFetcher.shared.fetch()
         }
         do {
-            return try await repo.save(entries, stamped, in: context)
+            let result = try await repo.save(entries, stamped, in: context)
+            if case .saved(let ids, _) = result, !ids.isEmpty, telegram.isConnected {
+                let hasLinkedTelegram = targetVaultId.flatMap { activeTelegramLink(forVault: $0) } != nil
+                    || (entries.contains(where: \.diary) && diaryVault.flatMap { activeTelegramLink(forVault: $0.id) } != nil)
+                if hasLinkedTelegram {
+                    // Wait for the refresh the save's change note starts: one of our own could be overtaken by it and
+                    // return before the index has the new cards, and Telegram reads them from the index.
+                    await caughtUp()
+                    // The note may not have started a refresh yet: read again if any is still missing.
+                    if ids.contains(where: { index.byId[$0] == nil }) {
+                        await refresh()
+                        await caughtUp()
+                    }
+                    for id in ids { telegram.syncLocalSend(cardId: id, model: self) }
+                }
+            }
+            return result
         } catch {
             say("Couldn't save: \(error.localizedDescription)")
             return .nothing
@@ -1667,8 +1931,11 @@ extension AppModel {
                     let displayId: String
                     switch m {
                     case .photo(let pid):
-                        displayId = Doc.displayPhotoId(pid, facts: Doc.mediaFacts(in: card, id: pid))
+                        let facts = Doc.mediaFacts(in: card, id: pid)
+                        guard facts?.look != .sticker else { continue }
+                        displayId = Doc.displayPhotoId(pid, facts: facts)
                     case .video(let f):
+                        guard f.look != .sticker else { continue }
                         displayId = f.poster ?? ""
                     }
                     guard !displayId.isEmpty else { continue }

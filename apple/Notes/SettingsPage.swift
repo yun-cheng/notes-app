@@ -321,6 +321,7 @@ private struct SettingsAppearancePage: View {
                         Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
+                PeopleSettingsRow()
             } header: {
                 Text("Photos")
             } footer: {
@@ -362,6 +363,55 @@ private struct SettingsAppearancePage: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Appearance")
+    }
+}
+
+private struct PeopleSettingsRow: View {
+    @Environment(AppModel.self) private var model
+    @State private var isConfirmingReset = false
+
+    var body: some View {
+        let scanning = model.people.scanning
+        let readableVaults: Set<String> = scanning ? [] : model.readableVaultIds
+        let peopleCount = scanning ? 0 : model.people.peopleCount(in: readableVaults)
+        let scannedPeoplePhotos = scanning ? 0 : model.people.scannedCount(in: readableVaults, model: model)
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("People (on-device)")
+                Text(statusText(scanning: scanning, peopleCount: peopleCount, scannedPhotos: scannedPeoplePhotos))
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            if scanning {
+                Button("Stop") { model.people.stopScan() }
+                    .buttonStyle(.bordered).controlSize(.small)
+            } else {
+                Button("Scan photos for people") { model.people.scanPhotos(model: model) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        .confirmationDialog("Reset people on this device?", isPresented: $isConfirmingReset) {
+            Button("Reset people", role: .destructive) {
+                model.people.reset()
+                model.say("People data cleared on this device")
+            }
+        } message: {
+            Text("Removes all detected face groups and names stored on this device. Your photos are not changed.")
+        }
+        if scannedPeoplePhotos > 0 && !scanning {
+            Button("Reset people", role: .destructive) { isConfirmingReset = true }
+        }
+    }
+
+    private func statusText(scanning: Bool, peopleCount: Int, scannedPhotos: Int) -> String {
+        if scanning {
+            return "Scanning \(model.people.scanDone) of \(model.people.scanTotal) photos…"
+        }
+        if scannedPhotos > 0 {
+            return "\(peopleCount) \(peopleCount == 1 ? "person" : "people") across \(scannedPhotos) scanned photos"
+        }
+        return "Finds faces on this device with Apple Vision (works offline and in encrypted spaces)."
     }
 }
 
@@ -623,6 +673,10 @@ private struct SettingsDataPage: View {
     @State private var exporting: ExportFile?
     @State private var restoring = false
     @State private var importing = false
+    @State private var importingPhotos = false
+    @State private var importingTelegram = false
+    @State private var connectingTelegram = false
+    @State private var confirmTelegramSignOut = false
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
 
@@ -656,11 +710,35 @@ private struct SettingsDataPage: View {
                 Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
             }
             Section {
-                Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+                HStack(spacing: 10) {
+                    Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+                    Button("Import photo library…") { importingPhotos = true }.buttonStyle(.bordered)
+                    Button("Import from Telegram…") { importingTelegram = true }.buttonStyle(.bordered)
+                }
             } header: {
                 Text("Import")
             } footer: {
-                Text("Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.")
+                Text("Bring in notes from Markdown or text files (or a zip from Obsidian, Bear or this app), bulk-import a photo library, or import a Telegram Desktop JSON export.")
+            }
+            Section {
+                if model.telegram.isConnected {
+                    let activeCount = model.telegram.linked.filter { !$0.unlinked }.count
+                    LabeledContent("Telegram", value: "Connected as \(model.telegram.connectedName ?? "Telegram")")
+                    if activeCount > 0 {
+                        Text("\(activeCount) linked \(activeCount == 1 ? "chat" : "chats") syncing on this device.")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    HStack(spacing: 10) {
+                        Button("Manage Telegram chats…") { connectingTelegram = true }.buttonStyle(.bordered)
+                        Button("Sign out of Telegram", role: .destructive) { confirmTelegramSignOut = true }
+                    }
+                } else {
+                    Button("Connect Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
+                }
+            } header: {
+                Text("Telegram")
+            } footer: {
+                Text("Connect directly from this device to sync Telegram chats in real time. Your Telegram session stays only on this device and is never sent to the Notes server.")
             }
             Section {
                 if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }
@@ -698,6 +776,22 @@ private struct SettingsDataPage: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, UTType(filenameExtension: "md") ?? .plainText, .zip], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             importMarkdown(urls)
+        }
+        .sheet(isPresented: $importingPhotos) {
+            PhotoLibraryImportSheet()
+        }
+        .sheet(isPresented: $importingTelegram) {
+            TelegramImportSheet()
+        }
+        .sheet(isPresented: $connectingTelegram) {
+            TelegramConnectSheet()
+        }
+        .confirmationDialog("Sign out of Telegram?", isPresented: $confirmTelegramSignOut) {
+            Button("Sign out of Telegram", role: .destructive) {
+                Task { await model.telegram.signOut() }
+            }
+        } message: {
+            Text("Already imported messages stay in your spaces. Live syncing stops on this device.")
         }
     }
 

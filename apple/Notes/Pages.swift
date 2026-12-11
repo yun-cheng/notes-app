@@ -116,7 +116,6 @@ struct TrashPage: View {
     private func trashedEntry(_ card: Card) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             BubbleView(card: card, picked: picked.contains(card.id), onPick: { toggle(card.id) }, picking: true)
-            EntryAttachments(card: card)
             if card.isStack, model.openStacks.contains(card.id) {
                 StackCardsView(stack: card)
             }
@@ -132,12 +131,12 @@ struct TrashPage: View {
     }
 
     private var pickBar: some View {
-        let canRestore = picked.contains { id in model.card(id).map { model.canWrite($0) } ?? false }
+        let restorable = picked.contains { id in model.card(id).map { model.canRestore($0) } ?? false }
         return HStack(spacing: 12) {
             Text("\(picked.count) selected").fontWeight(.semibold)
             Button { restore(Array(picked)); picked = [] } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canRestore)
+                .disabled(!restorable)
             Button { copyPicked() } label: { Image(systemName: "square.on.square") }
                 .buttonStyle(.borderless).help("Copy").accessibilityLabel("Copy")
             Spacer()
@@ -159,7 +158,7 @@ struct TrashPage: View {
     }
 
     private func restore(_ ids: [String]) {
-        let ok = ids.filter { id in model.card(id).map { model.canWrite($0) } ?? false }
+        let ok = ids.filter { id in model.card(id).map { model.canRestore($0) } ?? false }
         guard !ok.isEmpty else { return }
         model.performEach(ok, say: ok.count == 1 ? "Restored" : "Restored \(ok.count)") { repo, id, group in try await repo.setDeleted(id, false, group: group) }
     }

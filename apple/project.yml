@@ -20,6 +20,10 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: 2.10.1
+  # Animated Telegram .tgs (gzipped Lottie) stickers.
+  Lottie:
+    url: https://github.com/airbnb/lottie-spm
+    exactVersion: 4.5.1
 targets:
   Notes:
     type: application
@@ -31,6 +35,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: NotesKit
+      - package: Lottie
       - package: Sparkle
         destinationFilters: [macOS]
     settings:
@@ -66,6 +71,9 @@ targets:
         # both, and a build without them doesn't look.
         UPDATE_FEED: ""
         UPDATE_PUBLIC_KEY: ""
+        # Telegram live sync API credentials (from my.telegram.org). Empty in source; supplied at build time.
+        TELEGRAM_API_ID: ""
+        TELEGRAM_API_HASH: ""
         # The scheme the app's links come back to; Info.plist names it, and AppBuild.swift reads it.
         APP_SCHEME: notesapp
       # A build from Xcode is its own app, installed beside the released one: "Notes Dev" on an amber icon, with its
@@ -93,3 +101,5 @@ targets:
         SUEnableInstallerLauncherService: true
         # About once a day, without asking first whether it may look.
         SUEnableAutomaticChecks: true
+        TelegramApiId: $(TELEGRAM_API_ID)
+        TelegramApiHash: $(TELEGRAM_API_HASH)

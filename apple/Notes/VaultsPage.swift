@@ -384,91 +384,102 @@ struct VaultDetail: View {
 
     var body: some View {
         if let vault = model.vault(id) {
-            let owner = vault.isOwner
-            let admin = vault.isAdmin
-            Form {
-                if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0 || vault.chat?.defaultLayout != nil) {
-                    Section("This space") {
-                        if admin {
-                            HStack {
-                                TextField("Space name", text: $name)
-                                Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
-                                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
-                            }
-                            Picker("Default layout", selection: Binding(
-                                get: { vault.chat?.defaultLayout ?? "list" },
-                                set: { next in
-                                    var updated = vault.chat ?? Vault.ChatSettings()
-                                    updated.defaultLayout = next == "list" ? nil : next
-                                    change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+            if model.lockedVaults.contains(vault.id) {
+                UnlockView(vault: vault)
+                    .navigationTitle(vault.name)
+            } else {
+                let owner = vault.isOwner
+                let admin = vault.isAdmin
+                Form {
+                    if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0 || vault.chat?.defaultLayout != nil) {
+                        Section("This space") {
+                            if admin {
+                                HStack {
+                                    TextField("Space name", text: $name)
+                                    Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
+                                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
                                 }
-                            )) {
-                                ForEach(Vault.ChatSettings.defaultLayoutOptions, id: \.id) { opt in
-                                    Text(opt.label).tag(opt.id)
+                                Picker("Default layout", selection: Binding(
+                                    get: { vault.chat?.defaultLayout ?? "list" },
+                                    set: { next in
+                                        var updated = vault.chat ?? Vault.ChatSettings()
+                                        updated.defaultLayout = next == "list" ? nil : next
+                                        change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                                    }
+                                )) {
+                                    ForEach(Vault.ChatSettings.defaultLayoutOptions, id: \.id) { opt in
+                                        Text(opt.label).tag(opt.id)
+                                    }
+                                }
+                            } else if let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
+                                LabeledContent("Default layout", value: opt.label)
+                            }
+                            if (vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true {
+                                roomControls(vault)
+                            }
+                            archiveDoneRows(vault)
+                        }
+                    }
+                    VaultPeopleSection(vault: vault)
+                    Section("Privacy") {
+                        lock(vault)
+                        if owner && !vault.isEncrypted {
+                            if vault.isPrivate {
+                                Picker("AI access", selection: Binding(
+                                    get: { vault.ai_access },
+                                    set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
+                                )) {
+                                    Text("Off (default)").tag(Vault.AIAccess.off)
+                                    Text("Read").tag(Vault.AIAccess.read)
+                                    Text("Read and write").tag(Vault.AIAccess.write)
+                                }
+                                Text("Private spaces default to off and don't follow your account default.")
+                                    .font(.caption).foregroundStyle(Theme.muted)
+                            } else {
+                                let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
+                                Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
+                                    Text(defaultLabel).tag(Vault.AIAccessSetting.default)
+                                    Text("Off").tag(Vault.AIAccessSetting.off)
+                                    Text("Read").tag(Vault.AIAccessSetting.read)
+                                    Text("Read and write").tag(Vault.AIAccessSetting.write)
                                 }
                             }
-                        } else if let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
-                            LabeledContent("Default layout", value: opt.label)
                         }
-                        if (vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true {
-                            roomControls(vault)
-                        }
-                        archiveDoneRows(vault)
                     }
-                }
-                VaultPeopleSection(vault: vault)
-                Section("Privacy") {
-                    lock(vault)
-                    if owner && !vault.isEncrypted {
-                        if vault.isPrivate {
-                            Picker("AI access", selection: Binding(
-                                get: { vault.ai_access },
-                                set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
-                            )) {
-                                Text("Off (default)").tag(Vault.AIAccess.off)
-                                Text("Read").tag(Vault.AIAccess.read)
-                                Text("Read and write").tag(Vault.AIAccess.write)
+                    if !vault.isWithheld {
+                        Section("Just for you") {
+                            if (vault.members ?? 1) > 1 {
+                                VaultNotifyRows(vault: vault)
                             }
-                            Text("Private spaces default to off and don't follow your account default.")
-                                .font(.caption).foregroundStyle(Theme.muted)
-                        } else {
-                            let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
-                            Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
-                                Text(defaultLabel).tag(Vault.AIAccessSetting.default)
-                                Text("Off").tag(Vault.AIAccessSetting.off)
-                                Text("Read").tag(Vault.AIAccessSetting.read)
-                                Text("Read and write").tag(Vault.AIAccessSetting.write)
-                            }
+                            placeChoiceRow(vault)
                         }
                     }
-                }
-                if !vault.isWithheld {
-                    Section("Just for you") {
-                        if (vault.members ?? 1) > 1 {
-                            VaultNotifyRows(vault: vault)
-                        }
-                        placeChoiceRow(vault)
+                    if !vault.isWithheld, vault.chat?.telegram != nil {
+                        TelegramSpaceSection(vault: vault)
                     }
+                    if !vault.isWithheld, vault.owner_id == model.accountId && !vault.isBuiltIn {
+                        DeleteSpaceSection(vault: vault)
+                    }
+                    if let busy { Section { HStack { ProgressView(); Text(busy) } } }
                 }
-                if let busy { Section { HStack { ProgressView(); Text(busy) } } }
-            }
-            .formStyle(.grouped)
-            .navigationTitle(vault.name)
-            .onAppear {
-                name = vault.name
-                roomDescription = vault.chat?.description ?? ""
-                deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
-            }
-            .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
-            .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
-                Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Space is no longer encrypted") } }
-            } message: {
-                Text("Its cards, photos and files will be stored readable again, still locked by its PIN.")
-            }
-            .confirmationDialog("Remove the PIN from \(vault.name)?", isPresented: $confirmRemove) {
-                Button("Remove PIN", role: .destructive) { removePin(vault) }
-            } message: {
-                Text(vault.isEncrypted ? "Its cards, photos and files will be decrypted and stored readable again." : "It won't be private any more.")
+                .formStyle(.grouped)
+                .navigationTitle(vault.name)
+                .onAppear {
+                    name = vault.name
+                    roomDescription = vault.chat?.description ?? ""
+                    deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
+                }
+                .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
+                .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
+                    Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Space is no longer encrypted") } }
+                } message: {
+                    Text("Its cards, photos and files will be stored readable again, still locked by its PIN.")
+                }
+                .confirmationDialog("Remove the PIN from \(vault.name)?", isPresented: $confirmRemove) {
+                    Button("Remove PIN", role: .destructive) { removePin(vault) }
+                } message: {
+                    Text(vault.isEncrypted ? "Its cards, photos and files will be decrypted and stored readable again." : "It won't be private any more.")
+                }
             }
         } else {
             ContentUnavailableView("Not found", systemImage: "questionmark.folder")
@@ -903,5 +914,189 @@ struct LetInSheet: View {
         }
         .padding(24)
         .frame(minWidth: 360)
+    }
+}
+
+/// Settings section to permanently delete a space and optionally its Google Drive files.
+private struct DeleteSpaceSection: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let vault: Vault
+    @State private var asking: (entries: Int, files: Int)?
+    @State private var fromDrive = true
+    @State private var busy = false
+
+    private func plural(_ n: Int, _ one: String, _ many: String) -> String {
+        "\(n) \(n == 1 ? one : many)"
+    }
+
+    var body: some View {
+        let others = max(0, (vault.members ?? 1) - 1)
+        let isTelegram = vault.chat?.telegram != nil
+        Section("Delete space") {
+            if let asking {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Delete \(vault.name)\(others > 0 ? " for you and the \(plural(others, "other person", "other people")) in it" : "")?")
+                        .font(.headline)
+                    Text(
+                        "\(asking.entries > 0 ? "Its \(plural(asking.entries, "entry", "entries")) go from every device" : "It goes from every device"), and this can’t be undone."
+                        + (isTelegram ? " The chat stays in Telegram." : "")
+                        + (asking.files > 0 ? " Photos and files of entries moved to other spaces stay with them." : "")
+                    )
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted)
+                    if asking.files > 0 {
+                        Toggle("Also delete its \(plural(asking.files, "photo or file", "photos and files")) from your Google Drive", isOn: $fromDrive)
+                        if !fromDrive {
+                            Text("They stay in the app’s folder in your Google Drive, where you can delete them yourself.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Button("Cancel") { self.asking = nil }
+                            .disabled(busy)
+                        Button("Delete for good", role: .destructive) { remove(asking) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.alert)
+                            .disabled(busy)
+                        if busy { ProgressView().controlSize(.small) }
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                Text(
+                    (others > 0
+                        ? "Deletes it for everyone in it, with all its entries, on every device."
+                        : "Deletes it with all its entries, on every device.")
+                    + " This can’t be undone."
+                    + (isTelegram ? " The chat stays in Telegram." : "")
+                )
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+                Button("Delete \(vault.name)…", role: .destructive, action: ask)
+            }
+        }
+    }
+
+    private func ask() {
+        var entries = 0
+        var files = 0
+        let allCards = (model.index.live + model.index.trash).filter { $0.vaultId == vault.id }
+        for card in allCards {
+            if card.isEntry && !card.deleted { entries += 1 }
+            for page in [card.content] + card.morePages {
+                files += Doc.photoIds(page).count + Doc.fileIds(page).count
+            }
+        }
+        fromDrive = true
+        asking = (entries, files)
+    }
+
+    private func remove(_ counts: (entries: Int, files: Int)) {
+        let wantsDrive = counts.files > 0 && fromDrive
+        busy = true
+        Task {
+            defer { busy = false }
+            // A space whose create is still queued was never on the server, so it only goes from this device.
+            let ops = (try? await model.repo.pendingVaultOps()) ?? []
+            let onServer = !ops.contains { $0.op == .create && $0.id == vault.id }
+            let deleteDrive = onServer && wantsDrive
+            if onServer {
+                do {
+                    _ = try await model.api.deleteVault(vault.id, fromDrive: deleteDrive)
+                } catch APIError.offline {
+                    model.say("Connect to the internet to delete a space.")
+                    return
+                } catch {
+                    model.say("The space couldn’t be deleted. Try again in a moment.")
+                    return
+                }
+            }
+            // Cleared from this device too; a failure there after the server's delete is told, and sync reconciles.
+            let deletedLocally: Bool
+            do {
+                deletedLocally = try await model.onVaultDeleted(vault, onServer: onServer)
+            } catch {
+                model.say("The space couldn’t be deleted. Try again in a moment.")
+                return
+            }
+            dismiss()
+            if deletedLocally {
+                model.say(deleteDrive ? "\(vault.name) deleted. Its photos and files are being deleted from Google Drive." : "\(vault.name) deleted")
+            } else {
+                model.say("\(vault.name) deleted on the server, but local cleanup had an issue. Refreshing…")
+            }
+            await model.sync?.sync()
+        }
+    }
+}
+
+private struct TelegramSpaceSection: View {
+    @Environment(AppModel.self) private var model
+    let vault: Vault
+    @State private var showConnect = false
+    @State private var confirmUnlink = false
+
+    var body: some View {
+        let meta = vault.chat?.telegram
+        let tg = model.telegram
+        let link = meta.flatMap { tg.linkedChat(forChatId: $0.chat) } ?? tg.linkedChat(forVault: vault.id)
+        let title = meta?.saved == true ? "Saved Messages" : "Telegram chat"
+
+        Section {
+            LabeledContent("Source", value: title)
+            if !tg.isConnected {
+                Text("Telegram isn't connected on this device. Messages already here stay synced with your account.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Button("Connect Telegram…") { showConnect = true }
+                    .buttonStyle(.bordered)
+            } else if let link, !link.unlinked {
+                LabeledContent("Status", value: link.complete ? "Linked · up to date" : (tg.syncingChatIds.contains(link.chatId) ? "Linked · syncing…" : "Linked"))
+                Picker("History", selection: Binding(
+                    get: { link.mode },
+                    set: { next in tg.setMode(chatId: link.chatId, mode: next) }
+                )) {
+                    ForEach(TelegramSyncMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                Button("Unlink from Telegram", role: .destructive) { confirmUnlink = true }
+            } else if let link, link.unlinked {
+                Text("This space is unlinked from Telegram. Messages already here stay in Notes.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                HStack(spacing: 10) {
+                    Button("Link again (\(TelegramSyncMode.scroll.label))") { tg.linkAgain(chatId: link.chatId, mode: .scroll) }
+                        .buttonStyle(.bordered)
+                    Button("Link again (\(TelegramSyncMode.all.label))") { tg.linkAgain(chatId: link.chatId, mode: .all) }
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                Text("Imported from Telegram. Connect or pick this chat in Telegram settings to enable live sync on this device.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Button("Manage Telegram…") { showConnect = true }
+                    .buttonStyle(.bordered)
+            }
+        } header: {
+            Text("Telegram")
+        } footer: {
+            Text("Everything brings in full chat history in the background. As I scroll loads 50 older messages whenever you scroll up.")
+        }
+        .sheet(isPresented: $showConnect) {
+            TelegramConnectSheet()
+        }
+        .confirmationDialog("Unlink this space from Telegram?", isPresented: $confirmUnlink) {
+            Button("Unlink", role: .destructive) {
+                if let chatId = link?.chatId ?? meta?.chat {
+                    tg.unlink(chatId: chatId)
+                    model.say("Unlinked from Telegram")
+                }
+            }
+        } message: {
+            Text("Messages already in this space stay in Notes. New Telegram messages won't sync here.")
+        }
     }
 }

@@ -374,6 +374,7 @@ extension Doc {
         public var language: String?
         public var cues: [Cue] = []
         public var peaks: [Double] = []
+        public var look: MediaLook? = nil
 
         public var isVideo: Bool { mime?.hasPrefix("video/") ?? false }
         public var isAudio: Bool { mime?.hasPrefix("audio/") ?? false }
@@ -443,6 +444,7 @@ extension Doc {
                 file.width = positive(a["width"])
                 file.height = positive(a["height"])
                 file.duration = positive(a["duration"])
+                file.look = a["look"]?.stringValue.flatMap(MediaLook.init(rawValue:))
             }
             if file.isAudio {
                 file.duration = positive(a["duration"])

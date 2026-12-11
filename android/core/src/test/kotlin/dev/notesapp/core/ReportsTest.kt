@@ -24,6 +24,17 @@ class ReportsTest {
         repeat(80) { Trail.note("page", "p$it", 3000) }
         assertEquals(60, Trail.steps(5000).size)
         assertEquals(TrailStep(2, "page", "p79"), Trail.steps(5000).last())
+        // Strings >900 chars sharing the same 900-char prefix deduplicate after truncation.
+        Trail.clear()
+        val prefix = "x".repeat(900)
+        Trail.note("page", prefix + "A", 1000)
+        Trail.note("page", prefix + "B", 2000)
+        assertEquals(1, Trail.steps(5000).size)
+        assertEquals(900, Trail.steps(5000).single().what.length)
+        Trail.note("request", prefix + "1", 3000)
+        Trail.note("request", "GET /other", 3500)
+        Trail.note("request", prefix + "2", 4000)
+        assertEquals(listOf(prefix, "GET /other", prefix), Trail.steps(5000).map { it.what })
     }
 
     @Test fun trailNamesNothingPrivate() {

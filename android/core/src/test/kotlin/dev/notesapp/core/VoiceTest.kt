@@ -50,5 +50,21 @@ class VoiceTest {
         var db = 0.0
         repeat(6) { db = Voice.smoothGainDb(db, 14.0, 0.05) } // 0.30s = 2 time constants -> ~86.5% of 14 dB
         assertTrue(db > 11.5 && db < 12.6, "expected ~12.1 dB, got $db")
+
+        // Boundary parameters never throw or divide by zero.
+        assertEquals(0, Voice.windowLoudness(samples, rate = 0, windowMs = 50).size)
+        assertEquals(0, Voice.windowLoudness(samples, rate = -1, windowMs = 50).size)
+        assertEquals(0, Voice.windowLoudness(samples, rate = 16_000, windowMs = 0).size)
+        assertEquals(10.0, Voice.smoothGainDb(0.0, 10.0, dtSeconds = 0.0))
+        assertEquals(10.0, Voice.smoothGainDb(0.0, 10.0, dtSeconds = -1.0))
+        assertEquals(10.0, Voice.smoothGainDb(0.0, 10.0, dtSeconds = 0.05, timeConstant = 0.0))
+        assertEquals(emptyList(), Voice.peaks(samples, bars = 0))
+        assertEquals(emptyList(), Voice.peaks(samples, bars = -1))
+        assertEquals(emptyList(), Voice.peaks(FloatArray(0), bars = 10))
+        assertEquals(emptyList(), Voice.cutPoints(samples, rate = 0, most = 10))
+        assertEquals(emptyList(), Voice.cutPoints(samples, rate = 16_000, most = 0))
+        assertTrue(Voice.loudness(samples, from = -5, to = 9999).isFinite())
+        assertEquals(Double.NEGATIVE_INFINITY, Voice.loudness(samples, from = 50, to = 10))
+        assertEquals(-20.0, Voice.nextLevel(-20.0, Double.NaN))
     }
 }

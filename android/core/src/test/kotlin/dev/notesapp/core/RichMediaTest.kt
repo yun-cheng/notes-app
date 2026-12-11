@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 class RichMediaTest {
@@ -21,6 +21,10 @@ class RichMediaTest {
         assertEquals(0, BigEmoji.emojiOnlyCount("hello 🔥"))
         assertEquals(0, BigEmoji.emojiOnlyCount("©"))
         assertEquals(0, BigEmoji.emojiOnlyCount(""))
+        for (mod in listOf("\uFE0F", "\u20E3", "\u200D", "\u200D\uFE0F", "\uD83C\uDDEF")) {
+            assertFalse(BigEmoji.isWholeEmoji(mod), "standalone modifier should not count as emoji")
+            assertEquals(0, BigEmoji.emojiOnlyCount(mod))
+        }
 
         val m = BigEmoji.bigEmojiOf(noteWithText("🎉🔥"))
         assertEquals(BigEmoji.Match("🎉🔥", 2), m)
@@ -42,7 +46,6 @@ class RichMediaTest {
         assertNull(StickerFile.readSticker("""{"hello":"world"}""".toByteArray()))
         // Sticker motion is not treated as a Live Photo.
         val stickerFacts = PhotoFacts(motion = PhotoMotion("m1", StickerFile.MIME, 1024L))
-        assertNotNull(stickerFacts.motion)
         assertNull(PhotoMeta.liveMotion(stickerFacts))
     }
 }

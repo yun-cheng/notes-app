@@ -31,6 +31,11 @@ class MapTest {
         assertEquals(listOf("Łódź"), towns.find("lodz").map { it.name })
         assertTrue(towns.find("l").isEmpty())
         assertEquals("Kyoto, Japan", towns.towns[1].label(Locale.ENGLISH))
+        // Date Line wrap (±180°) and high-latitude (>1° longitude cell) lookup.
+        val edgeTowns = Gazetteer("Taveuni\tFJ\t-16.80\t179.95\nLongyearbyen\tSJ\t78.22\t15.63\n")
+        assertEquals("Taveuni", edgeTowns.nearest(PhotoPlace(-16.80, -179.95))?.name)
+        assertEquals("Longyearbyen", edgeTowns.nearest(PhotoPlace(78.22, 17.40))?.name)
+        assertNull(edgeTowns.nearest(PhotoPlace(89.9, 0.0)))
     }
 
     @Test fun takesEntriesAndPhotosWithAPlace() {

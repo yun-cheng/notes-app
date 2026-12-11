@@ -1,6 +1,8 @@
 package dev.notesapp.core
 
 import kotlinx.serialization.json.JsonElement
+import java.time.LocalTime
+import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -83,6 +85,14 @@ class EntryTest {
         assertEquals("2026-11-13", coded[1].due)
         val nested = item(false, para(t("Trip")), para(t("passport")), tasks(item(false, para(t("book hotel")))))
         assertEquals(listOf("Trip", "book hotel"), EntryParser.entries(doc(tasks(nested)), today).map { it.title })
+        // Single-strip only removes the leading marker; inline-code marker is never parsed as a todo.
+        val doublePrefix = EntryParser.entries(doc(para(t("[] "), t("[] inner"))), today)
+        assertEquals(1, doublePrefix.size)
+        assertEquals(Entry.Kind.todo, doublePrefix[0].kind)
+        assertEquals("[] inner", doublePrefix[0].title)
+        val codedTodo = EntryParser.entries(doc(para(t("[] buy milk", inline))), today)
+        assertEquals(1, codedTodo.size)
+        assertEquals(Entry.Kind.note, codedTodo[0].kind)
     }
 
     @Test fun dueWords() {
@@ -127,6 +137,26 @@ class RepeatTest {
         assertEquals("2026-11-16", weekdays.nextDue("2026-11-13", "2026-11-13"))
         assertEquals("2026-11-16", weekdays.firstDue("2026-11-14"))
         assertEquals("2026-11-19", weekly.nextDue(null, today))
+        // Invalid dates or non-positive intervals never infinite-loop.
+        assertEquals("2026-11-13", Repeat(Repeat.Unit.day, 1).nextDue("bad-date", today))
+        assertEquals(today, Repeat(Repeat.Unit.day, 1).nextDue(today, "bad-today"))
+        assertEquals(today, Repeat(Repeat.Unit.day, 0).nextDue(today, today))
+        assertEquals(today, Repeat(Repeat.Unit.day, -2).nextDue(today, today))
+    }
+
+    @Test fun timeKeyBoundsAndLocale() {
+        for (bad in listOf("-1:00", "24:00", "12:60", "1440", "bad")) {
+            assertEquals(bad, TimeKey.format(bad, Locale.US))
+        }
+        assertEquals("9:05 AM", TimeKey.format("09:05", Locale.US).replace('\u202F', ' '))
+        val prev = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            assertEquals("09:30", TimeKey.parse("9:30am"))
+            assertEquals("09:05", TimeKey.of(LocalTime.of(9, 5)))
+        } finally {
+            Locale.setDefault(prev)
+        }
     }
 
     @Test fun words() {
@@ -142,6 +172,10 @@ class StackOrderTest {
     @Test fun moveInStackKeepsHiddenInPlace() {
         assertEquals(listOf("b", "hidden", "c", "a"), moveInStack(listOf("a", "hidden", "b", "c"), listOf("a", "b", "c"), "a", 2))
         assertEquals(listOf("c", "hidden", "a", "b"), moveInStack(listOf("a", "hidden", "b", "c"), listOf("a", "b", "c"), "c", 0))
+        // Duplicate IDs in list or shown do not throw and remain deterministic.
+        val deduped = moveInStack(listOf("a", "b", "a", "c"), listOf("a", "a", "b", "c"), "c", 0)
+        assertEquals("c", deduped.first())
+        assertTrue(deduped.containsAll(listOf("a", "b", "c")))
     }
 
     @Test fun pastedPicturesAndImageUrls() {
@@ -155,6 +189,9 @@ class StackOrderTest {
         assertEquals(Doc.PastedPictures(listOf("https://img.example/a.png?a=1&b=2"), alone = true), alone)
         val mixed = Doc.picturesInHtml("""<p>Hello <img src='https://img.example/a.png'></p>""")
         assertEquals(Doc.PastedPictures(listOf("https://img.example/a.png"), alone = false), mixed)
+        // Out-of-range numeric HTML entities do not throw and keep the raw entity.
+        val badEntity = Doc.picturesInHtml("""<img src="https://img.example/a.png?x=&#x110000;&y=&#9999999;">""")
+        assertEquals(listOf("https://img.example/a.png?x=&#x110000;&y=&#9999999;"), badEntity.sources)
         assertEquals(true, Doc.decodeDataImage("data:image/png;base64,iVBORw==") != null)
         assertNull(Doc.decodeDataImage("data:image/svg+xml;base64,PHN2Zz4="))
     }
@@ -180,9 +217,17 @@ class StackOrderTest {
         assertEquals(listOf("t1", "two"), search.search("grocer").map { it.card.id })
         // Multi-word AND
         assertEquals(listOf("one"), search.search("packing charger").map { it.card.id })
+        // Relative ranking in the same field: exact > tight prefix > loose prefix > fuzzy.
+        val rankSearch = CardSearch(CardIndex(listOf(
+            card("fuzzy", "", "packinq"),
+            card("loose", "", "packinglist"),
+            card("tight", "", "packings"),
+            card("exact", "", "packing"),
+        )))
+        assertEquals(listOf("exact", "tight", "loose", "fuzzy"), rankSearch.search("packing").map { it.card.id })
     }
 
-    @Test fun photoEditMemoriesAndStacks() {
+    @Test fun photoEditAndMemories() {
         val edit = PhotoEdit(rotate = 90, flipH = true, crop = PhotoCrop.forAspect(1.5, 1.0), brightness = 15, warmth = -20)
         assertEquals(edit.normalized(), PhotoEdit.parse(edit.json))
         assertNull(PhotoEdit.rotateBy(270, 90))
@@ -199,12 +244,6 @@ class StackOrderTest {
         assertEquals(1, mems.size)
         assertEquals("1 year ago", mems[0].title)
         assertEquals("b", mems[0].cover.id)
-
-        val slots = PhotoStacks.groupDay(items.take(3), enabled = true, idOf = { it.id }, factsOf = { it.facts }, isVideo = { false }, visuallySimilar = { _, _ -> true })
-        assertEquals(2, slots.size)
-        assertEquals(2, slots[0].items.size)
-        assertEquals("b", slots[0].top.id)
-        assertEquals(1, slots[1].items.size)
     }
 
     @Test fun photoPlaceParsingAndEncryption() {

@@ -5,7 +5,7 @@ import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessag
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
-import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
+import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
@@ -65,6 +65,7 @@ function SpaceOrSpaces() {
   const filter = useJournalFilter();
   const { pathname } = useLocation();
   const { vaults, locked, accountId, index } = useCards();
+  const sync = useSyncStatus();
   const wide = useWide();
   const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.when;
   if (!mixed) return <JournalStream />;
@@ -84,9 +85,12 @@ function SpaceOrSpaces() {
     // None kept: Quick notes.
   }
   const spaceVault = open(last) ?? quickNotesVault(vaults, accountId);
-  const to = spaceVault && !locked.has(spaceVault.id)
+  // On a fresh sign-in, wait for the first sync's real spaces instead of redirecting to the temporary `owner_id: 'local'`
+  // placeholder created by `repo.init()`, which vanishes once `/api/vaults` returns and strands the page on "Not found".
+  if (!spaceVault || (spaceVault.owner_id === 'local' && sync.state !== 'offline')) return null;
+  const to = !locked.has(spaceVault.id)
     ? spacePath(spaceVault, filter.sort)
-    : journalPath({ ...filter, vaultId: spaceVault?.id });
+    : journalPath({ ...filter, vaultId: spaceVault.id });
   return <Navigate to={to} replace />;
 }
 

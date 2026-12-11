@@ -279,6 +279,12 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/members") -> {
                     Triple(200, "application/json", """{"vault":{"id":"v","role":"owner"},"members":[],"invites":[]}""")
                 }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/comments") -> {
+                    Triple(200, "application/json", """{"comments":[]}""")
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/purge-plaintext") -> {
+                    Triple(200, "application/json", """{"ok":true}""")
+                }
                 purePath.startsWith("/api/vaults/") && method == "PATCH" -> {
                     val vid = purePath.removePrefix("/api/vaults/")
                     val o = parseJson(body).obj
@@ -287,10 +293,14 @@ class FakeNotesHttpServer : AutoCloseable {
                         Triple(404, "application/json", """{"error":"not found"}""")
                     } else {
                         val cur = vaults[idx]
+                        val clearPin = o?.get("clearPin").bool == true
+                        val clearEnc = o?.get("clearEncryption").bool == true
+                        val nextEncryption = if (clearEnc) null else (o?.get("encryption") ?: cur.encryption)
                         val updated = cur.copy(
                             name = o?.get("name").str ?: cur.name,
-                            lock = if (o?.get("clearPin").bool == true) "none" else (if (o?.containsKey("pin") == true) "pin" else cur.lock),
-                            pin = if (o?.get("clearPin").bool == true) null else (o?.get("pin") ?: cur.pin),
+                            lock = if (clearPin) "none" else (if (o?.containsKey("pin") == true || o?.containsKey("encryption") == true) "pin" else cur.lock),
+                            pin = if (clearPin) null else (o?.get("pin") ?: cur.pin),
+                            encryption = nextEncryption,
                             hidden = o?.get("hidden").bool ?: cur.hidden,
                         )
                         vaults[idx] = updated

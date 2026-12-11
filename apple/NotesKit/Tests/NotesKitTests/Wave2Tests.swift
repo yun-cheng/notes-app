@@ -33,13 +33,22 @@ import Testing
         let wide = StreamPhotoLayout.aloneShape(16.0 / 9.0)
         #expect(wide.width == 420)
         #expect(abs((wide.ratio ?? 0) - 16.0 / 9.0) < 0.001)
+        #expect(StreamPhotoLayout.aloneShape(10.0).ratio == StreamPhotoLayout.widest)
 
         let tall = StreamPhotoLayout.aloneShape(0.2)
         #expect(tall.width == 200)
         #expect(abs((tall.ratio ?? 0) - StreamPhotoLayout.tallest) < 0.001)
 
-        let unknown = StreamPhotoLayout.aloneShape(nil)
-        #expect(unknown.width == 420 && unknown.ratio == nil)
+        for bad in [nil, 0.0, -1.0, Double.nan] {
+            let s = StreamPhotoLayout.aloneShape(bad)
+            #expect(s.width == 420 && s.ratio == nil)
+        }
+
+        let empty = StreamPhotoLayout.albumLayout([])
+        #expect(empty.rows.isEmpty && empty.ratios.isEmpty && empty.width == StreamPhotoLayout.mostWide)
+
+        let fallback = StreamPhotoLayout.albumLayout([Double.nan, -1.0])
+        #expect(fallback.rows == [[0, 1]] && fallback.ratios == [2.0])
 
         let album4 = StreamPhotoLayout.albumLayout([1.5, 1.5, 1.5, 1.5])
         #expect(album4.rows.flatMap { $0 } == [0, 1, 2, 3])
@@ -65,41 +74,54 @@ import Testing
         let c2 = makeCard(id: "2", authorId: nil, authorName: nil, createdAt: 1000 + 4 * 60_000)
         let c3 = makeCard(id: "3", authorId: "u1", authorName: "Me", createdAt: 1000 + 10 * 60_000)
         let svc = makeCard(id: "4", authorId: "u1", authorName: "Me", createdAt: 1000 + 60_000, service: .pinned)
-        let i1 = StreamItem(card: c1, day: "2026-12-10", at: c1.createdAt)
-        let i2 = StreamItem(card: c2, day: "2026-12-10", at: c2.createdAt)
-        let i3 = StreamItem(card: c3, day: "2026-12-10", at: c3.createdAt)
-        let isvc = StreamItem(card: svc, day: "2026-12-10", at: svc.createdAt)
+        let sam1 = makeCard(id: "5", authorId: "u2", authorName: "Sam", createdAt: 1000)
+        let sam2 = makeCard(id: "6", authorId: "u2", authorName: "Sam", createdAt: 1000 + 60_000)
+        let leo = makeCard(id: "7", authorId: "u3", authorName: "Leo", createdAt: 1000 + 90_000)
+        let item = { (c: Card) in StreamItem(card: c, day: "2026-12-10", at: c.createdAt) }
+        let i1 = item(c1), i2 = item(c2), i3 = item(c3), isvc = item(svc)
+        let isam1 = item(sam1), isam2 = item(sam2), ileo = item(leo)
 
         #expect(ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .written))
         #expect(ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .newest))
         #expect(!ChatDisplay.isGrouped(current: i2, after: i1, accountId: "u1", sort: .edited))
         #expect(!ChatDisplay.isGrouped(current: i3, after: i2, accountId: "u1", sort: .written))
         #expect(!ChatDisplay.isGrouped(current: isvc, after: i1, accountId: "u1", sort: .written))
+        #expect(!ChatDisplay.isGrouped(current: i2, after: isvc, accountId: "u1", sort: .written))
+        #expect(ChatDisplay.isGrouped(current: isam2, after: isam1, accountId: "u1", sort: .written))
+        #expect(!ChatDisplay.isGrouped(current: ileo, after: isam2, accountId: "u1", sort: .written))
     }
 
     @Test func reactionAttribution() {
         let names = ["u2": "Sam", "u3": "Leo", "u4": "Mia", "u5": "Zoe"]
+        #expect(ChatDisplay.reactedBy(by: [], me: "u1", nameOf: { names[$0] }) == "")
         #expect(ChatDisplay.reactedBy(by: ["u1"], me: "u1", nameOf: { names[$0] }) == "You")
         #expect(ChatDisplay.reactedBy(by: ["u1", "u2"], me: "u1", nameOf: { names[$0] }) == "You and Sam")
         #expect(ChatDisplay.reactedBy(by: ["u1", "u2", "u3", "u4"], me: "u1", nameOf: { names[$0] }) == "You, Sam, Leo and 1 other")
+        #expect(ChatDisplay.reactedBy(by: ["u1", "u2", "u3", "u4", "u5"], me: "u1", nameOf: { names[$0] }) == "You, Sam, Leo and 2 others")
         #expect(ChatDisplay.reactedBy(by: ["u2", "u3", "u4", "u5"], me: "u1", nameOf: { names[$0] }) == "Sam, Leo, Mia and 1 other")
+        #expect(ChatDisplay.reactedBy(by: ["u9"], me: "u1", nameOf: { names[$0] }) == "1 person")
         #expect(ChatDisplay.reactedBy(by: ["u9", "u10"], me: "u1", nameOf: { names[$0] }) == "2 people")
     }
 
     @Test func spaceEventsInterleaveAndCreatedOmission() {
         let c1 = makeCard(id: "1", createdAt: 5000)
         let items = [StreamItem(card: c1, day: "2026-12-10", at: 5000)]
-        let events = [
-            SpaceEvent(id: "e1", at: 6000, kind: .created, actor: .init(id: "u1", name: "Me")),
-            SpaceEvent(id: "e2", at: 7000, kind: .added, actor: .init(id: "u1", name: "Me"), who: .init(id: "u2", name: "Sam")),
-        ]
-        let merged = SpaceEvents.withEvents(items, events: events, me: "u1")
+        let created = SpaceEvent(id: "e1", at: 6000, kind: .created, actor: .init(id: "u1", name: "Me"))
+        let added = SpaceEvent(id: "e2", at: 7000, kind: .added, actor: .init(id: "u1", name: "Me"), who: .init(id: "u2", name: "Sam"))
+        let merged = SpaceEvents.withEvents(items, events: [created, added], me: "u1")
         // Created at 6000 is omitted because an entry exists earlier at 5000.
         #expect(merged.count == 2)
         #expect(merged[0].card.id == "1")
         #expect(SpaceEvents.isEventLine(merged[1].card.id))
         #expect(merged[1].card.title == "You added Sam")
-        #expect(SpaceEvents.pinLine(who: "You", quote: "Hello world") == "You pinned “Hello world”")
+        // Created is kept when no older entry precedes it.
+        #expect(SpaceEvents.withEvents([], events: [created], me: "u1").count == 1)
+
+        let addedMe = SpaceEvent(id: "e3", at: 8000, kind: .added, actor: .init(id: "u2", name: "Sam"), who: .init(id: "u1", name: "Me"))
+        #expect(SpaceEvents.eventLine(addedMe, me: "u1") == "Sam added you")
+        #expect(SpaceEvents.pinLine(who: "You", quote: "  Hello \n  world  ") == "You pinned “Hello world”")
+        #expect(SpaceEvents.pinLine(who: "You", quote: nil) == "You pinned a message")
+        #expect(SpaceEvents.pinLine(who: "You", quote: String(repeating: "a", count: 50)) == "You pinned “\(String(repeating: "a", count: 39))…”")
     }
 
     @Test func bigEmojiDetection() {
@@ -117,12 +139,21 @@ import Testing
         var titled = card
         titled.title = "Title"
         #expect(BigEmoji.of(titled) == nil)
+
+        var forwarded = card
+        forwarded.forwardedFrom = "Alice"
+        #expect(BigEmoji.of(forwarded) == nil)
+
+        var marked = card
+        marked.content = ["type": "doc", "content": [["type": "paragraph", "content": [["type": "text", "text": "🔥", "marks": [["type": "bold"]]]]]]]
+        #expect(BigEmoji.of(marked) == nil)
     }
 
-    @Test func serviceCardIsNeverBlank() {
-        let pinCard = makeCard(id: "svc1", title: "", text: "", service: .pinned)
-        #expect(pinCard.isService)
+    @Test func serviceCardIsNeverBlankAndFormatsPinTitle() {
+        var pinCard = makeCard(id: "svc1", title: "", text: "", authorId: "u2", authorName: "Sam", service: .pinned)
+        pinCard.replyTo = CardReply(id: "c0", authorName: "Me", preview: "Meet at 5")
         #expect(!pinCard.isBlank)
+        #expect(pinCard.displayTitle == "Sam pinned “Meet at 5”")
     }
 
     @Test func stickerFileGzipAndValidation() {
@@ -131,13 +162,37 @@ import Testing
         let gz = StickerFile.gzip(raw)!
         #expect(StickerFile.isGzip(gz))
         #expect(StickerFile.readLottieJSON(gz) == validJson)
+        // Plain (uncompressed) Lottie JSON also accepted and size-capped
+        #expect(StickerFile.readLottieJSON(raw) == validJson)
+        #expect(StickerFile.readLottieJSON(raw, maxBytes: 10) == nil)
         // Zip-bomb cap aborts decompression
         #expect(StickerFile.readLottieJSON(gz, maxBytes: 10) == nil)
-        // Non-Lottie JSON rejected
+        // Invalid shapes rejected: missing fields, zero frame rate, op <= ip, and boolean masquerading as NSNumber
         let bad = StickerFile.gzip(Data(#"{"hello":"world"}"#.utf8))!
         #expect(StickerFile.readLottieJSON(bad) == nil)
-        // Zero frame rate rejected
         let zeroFr = StickerFile.gzip(Data(#"{"w":512,"h":512,"fr":0,"ip":0,"op":180,"layers":[]}"#.utf8))!
         #expect(StickerFile.readLottieJSON(zeroFr) == nil)
+        #expect(StickerFile.readLottieJSON(Data(#"{"w":512,"h":512,"fr":60,"ip":10,"op":10,"layers":[]}"#.utf8)) == nil)
+        #expect(StickerFile.readLottieJSON(Data(#"{"w":true,"h":512,"fr":60,"ip":0,"op":180,"layers":[]}"#.utf8)) == nil)
+    }
+
+    @Test func livePhotoMotionExcludesAnimatedStickers() {
+        let mp4 = PhotoMotion(id: "m1", mime: "video/mp4", size: 500_000)
+        let tgs = PhotoMotion(id: "s1", mime: StickerFile.animationMime, size: 12_000)
+
+        #expect(PhotoFacts(motion: mp4).livePhotoMotion == mp4)
+        #expect(PhotoFacts(motion: mp4, look: .sticker).livePhotoMotion == nil)
+        #expect(PhotoFacts(motion: tgs).livePhotoMotion == nil)
+        #expect(PhotoFacts().livePhotoMotion == nil)
+
+        let stickerAttrs: JSONValue = [
+            "id": "p1",
+            "look": "sticker",
+            "motion": ["id": "s1", "mime": .string(StickerFile.animationMime), "size": 12_000],
+        ]
+        let parsed = Doc.photoFacts(stickerAttrs)
+        #expect(parsed.look == .sticker)
+        #expect(parsed.motion?.id == "s1")
+        #expect(parsed.livePhotoMotion == nil)
     }
 }

@@ -104,6 +104,69 @@ struct Wave5Tests {
         #expect(TelegramImport.millis(1.5) == 1500)
     }
 
+    @Test func joinExportsPreservesEmptyFolderAndDeduplicatesMixedIds() {
+        let ex1 = TelegramImport.Export(
+            chats: [
+                TelegramImport.Chat(
+                    id: "200",
+                    name: "Old Alice",
+                    type: "personal_chat",
+                    messages: [
+                        ["id": .int(1), "type": "message", "date_unixtime": "1700000000", "from": "Alice", "from_id": "user200", "photo": "photos/a.jpg"],
+                        ["id": .int(2), "type": "message", "date_unixtime": "1700000010", "from": "Alice", "from_id": "user200", "text": "old"],
+                    ],
+                    folder: "part1"
+                ),
+            ],
+            me: "user100"
+        )
+        let ex2 = TelegramImport.Export(
+            chats: [
+                TelegramImport.Chat(
+                    id: "200",
+                    name: "Alice",
+                    type: "personal_chat",
+                    messages: [
+                        ["id": .string("2"), "type": "message", "date_unixtime": "1700000010", "from": "Alice", "from_id": "user200", "text": "updated"],
+                        ["id": .int(3), "type": "message", "date_unixtime": "1700000020", "from": "Alice", "from_id": "user200", "photo": "photos/root.jpg"],
+                    ],
+                    folder: ""
+                ),
+            ],
+            me: nil
+        )
+        let ex3 = TelegramImport.Export(
+            chats: [
+                TelegramImport.Chat(
+                    id: "200",
+                    name: "Alice Final",
+                    type: "personal_chat",
+                    messages: [
+                        ["id": .double(4.0), "type": "message", "date_unixtime": "1700000030", "from": "Alice", "from_id": "user200", "photo": "photos/c.jpg"],
+                    ],
+                    folder: "part3"
+                ),
+            ],
+            me: "user999"
+        )
+
+        let joined = TelegramImport.joinExports([ex1, ex2, ex3])
+        #expect(joined.me == "user100")
+        #expect(joined.chats.count == 1)
+        let chat = joined.chats[0]
+        #expect(chat.name == "Alice Final")
+        #expect(chat.messages.count == 4)
+        // Message 3 came from empty root folder "" and must preserve "__folder": "" across subsequent joins.
+        #expect(chat.messages[2]["__folder"] == .string(""))
+
+        let msgs = TelegramImport.messages(from: chat, me: "user100", account: CardAuthor(id: "me", name: "Me"))
+        #expect(msgs.map(\.id) == [1, 2, 3, 4])
+        #expect(msgs[0].media?.path == "part1/photos/a.jpg")
+        #expect(msgs[1].content.first?["content"]?.arrayValue?.first?["text"] == .string("updated"))
+        #expect(msgs[2].media?.path == "photos/root.jpg")
+        #expect(msgs[3].media?.path == "part3/photos/c.jpg")
+    }
+
     @Test func telegramToTextAndFileOrder() {
         var card = Card(id: "abc12345-6789-8000-8000-000000000001", vaultId: "v1", updatedAt: 1000, deleted: false, seq: 1, payload: [
             "type": "note",
@@ -136,8 +199,7 @@ struct Wave5Tests {
         #expect(tgText.entities[0].length == 4)
         #expect(TelegramToText.myReactions(card.reactions, me: "me") == ["👍"])
         #expect(TelegramToText.hash("hello").count == 16)
-
-        #expect(TelegramFileOrder.fileKey(chatId: "c1", msgId: 2) == "c1:2")
+        #expect(TelegramToText.textKey(tgText) != TelegramToText.textKey(TelegramText(text: tgText.text, entities: [])))
 
         let coming: [String: [Int64]] = [
             "c1": [3, 2, 1],
@@ -168,6 +230,87 @@ struct Wave5Tests {
         #expect(fallback?.chatId == "c2")
         #expect(fallback?.ids == [19, 18, 17, 16, 15, 14, 13, 12])
         #expect(fallback?.onScreen == false)
+
+        // Expired on-screen want falls back to newest across chats.
+        let expiredWant = TelegramFileOrder.nextFiles(
+            coming: coming,
+            want: TelegramFileOrder.Want(chatId: "c1", ids: [2, 1], at: 1000),
+            now: 1000 + TelegramFileOrder.wantedForMs,
+            busyByChat: [:],
+            pendingByChat: pendingSets
+        )
+        #expect(expiredWant?.chatId == "c2")
+        #expect(expiredWant?.onScreen == false)
+    }
+
+    @Test func telegramToTextOverlappingMarksBlockquotesCodeAndSpoilers() {
+        let card = Card(id: "c-rich", vaultId: "v1", updatedAt: 1000, deleted: false, seq: 1, payload: [
+            "type": "note",
+            "title": "",
+            "content": [
+                "type": "doc",
+                "content": [
+                    [
+                        "type": "paragraph",
+                        "content": [
+                            ["type": "text", "text": "😀 "],
+                            ["type": "text", "text": "ab", "marks": [["type": "bold"]]],
+                            ["type": "text", "text": "cd", "marks": [["type": "bold"], ["type": "italic"]]],
+                            ["type": "text", "text": "ef", "marks": [["type": "italic"], ["type": "hidden"]]],
+                            ["type": "text", "text": " "],
+                            ["type": "text", "text": "x()", "marks": [["type": "code"]]],
+                            ["type": "text", "text": " "],
+                            ["type": "text", "text": "site", "marks": [["type": "link", "attrs": ["href": "https://example.com"]]]],
+                            ["type": "text", "text": " "],
+                            ["type": "text", "text": "example.com", "marks": [["type": "link", "attrs": ["href": "https://example.com"]]]],
+                        ],
+                    ],
+                    [
+                        "type": "blockquote",
+                        "content": [
+                            ["type": "paragraph", "content": [["type": "text", "text": "q1"]]],
+                            ["type": "paragraph", "content": [["type": "text", "text": "q2", "marks": [["type": "hidden"]]]]],
+                        ],
+                    ],
+                    [
+                        "type": "codeBlock",
+                        "attrs": ["language": "swift"],
+                        "content": [["type": "text", "text": "let n = 1"]],
+                    ],
+                ],
+            ],
+        ])
+
+        let tg = TelegramToText.fromCard(card)
+        #expect(tg.text == "😀 abcdef x() site example.com\nq1\nq2\nlet n = 1")
+        #expect(tg.entities == [
+            TelegramEntity(type: "messageEntityBold", offset: 3, length: 4),
+            TelegramEntity(type: "messageEntityItalic", offset: 5, length: 4),
+            TelegramEntity(type: "messageEntitySpoiler", offset: 7, length: 2),
+            TelegramEntity(type: "messageEntityCode", offset: 10, length: 3),
+            TelegramEntity(type: "messageEntityTextUrl", offset: 14, length: 4, url: "https://example.com"),
+            TelegramEntity(type: "messageEntityBlockquote", offset: 31, length: 5),
+            TelegramEntity(type: "messageEntitySpoiler", offset: 34, length: 2),
+            TelegramEntity(type: "messageEntityPre", offset: 37, length: 9, language: "swift"),
+        ])
+
+        // Overlapping UTF-16 spans round-trip through live entity export -> TipTap blocks -> TelegramToText.
+        let exported = TelegramLiveMapper.exportEntities(
+            text: "😀 abcd",
+            entities: [
+                TlObject("messageEntityBold", ["offset": .int(3), "length": .int(3)]),
+                TlObject("messageEntityItalic", ["offset": .int(5), "length": .int(2)]),
+            ]
+        )
+        let blocks = TelegramImport.textBlocks(text: nil, entities: .array(exported))
+        let roundTripped = TelegramToText.fromCard(Card(
+            id: "c-rt", vaultId: "v1", updatedAt: 1, deleted: false, seq: 1,
+            payload: ["type": "note", "content": ["type": "doc", "content": .array(blocks)]]
+        ))
+        #expect(roundTripped == TelegramText(text: "😀 abcd", entities: [
+            TelegramEntity(type: "messageEntityBold", offset: 3, length: 3),
+            TelegramEntity(type: "messageEntityItalic", offset: 5, length: 2),
+        ]))
     }
 
     @Test func tlSchemaLoadsFromBundleAndRoundTrips() throws {
@@ -176,6 +319,9 @@ struct Wave5Tests {
         #expect(schema.byId.count > 1000)
         #expect(schema.byName["messages.sendMessage"] != nil)
         #expect(schema.byName["inputPeerUser"] != nil)
+        #expect(schema.byName["auth.exportAuthorization"] != nil)
+        #expect(schema.byName["auth.exportedAuthorization"] != nil)
+        #expect(schema.byName["auth.importAuthorization"] != nil)
 
         let req = TlObject("messages.sendMessage", [
             "peer": .object(TlObject("inputPeerUser", ["user_id": .long(42), "access_hash": .long(999999)])),
@@ -208,6 +354,79 @@ struct Wave5Tests {
         #expect(jpg[0] == 0xFF && jpg[1] == 0xD8)
         #expect(jpg[164] == 40 && jpg[166] == 30)
         #expect(jpg[jpg.count - 2] == 0xFF && jpg[jpg.count - 1] == 0xD9)
+        #expect(StrippedPhoto.toJPEG(Data([2, 40, 30])) == nil)
+        #expect(StrippedPhoto.toJPEG(Data([1, 40])) == nil)
+    }
+
+    @Test func aesIgeMultiBlockTamperingAndValidation() throws {
+        let key = MtProtoCrypto.randomBytes(32)
+        let iv = MtProtoCrypto.randomBytes(32)
+        let plain = Data((0..<80).map { UInt8(($0 * 7) & 0xFF) }) // 5 AES blocks (80 bytes)
+
+        let enc = try AesIge.encrypt(plain, key: key, iv: iv)
+        #expect(enc.count == 80)
+        #expect(enc != plain)
+        #expect(try AesIge.decrypt(enc, key: key, iv: iv) == plain)
+
+        // Empty input & non-zero-startIndex Data slice
+        #expect(try AesIge.encrypt(Data(), key: key, iv: iv).isEmpty)
+        #expect(try AesIge.decrypt(Data(), key: key, iv: iv).isEmpty)
+        var paddedEnc = Data([0xAA, 0xBB, 0xCC, 0xDD])
+        paddedEnc.append(enc)
+        #expect(try AesIge.decrypt(paddedEnc[4..<paddedEnc.endIndex], key: key, iv: iv) == plain)
+
+        // Wrong key or wrong IV must not recover plaintext.
+        var wrongKey = key
+        wrongKey[0] ^= 0x01
+        #expect(try AesIge.decrypt(enc, key: wrongKey, iv: iv) != plain)
+        var wrongIv = iv
+        wrongIv[0] ^= 0x01
+        #expect(try AesIge.decrypt(enc, key: key, iv: wrongIv) != plain)
+
+        // Tampering ciphertext block 1 leaves block 0 intact and garbles block 1 through the last block (IGE chaining).
+        var tampered = enc
+        tampered[16] ^= 0x80
+        let tamperedDec = try AesIge.decrypt(tampered, key: key, iv: iv)
+        #expect(tamperedDec[0..<16] == plain[0..<16])
+        #expect(tamperedDec[16..<32] != plain[16..<32])
+        #expect(tamperedDec[32..<48] != plain[32..<48])
+        #expect(tamperedDec[48..<64] != plain[48..<64])
+        #expect(tamperedDec[64..<80] != plain[64..<80])
+
+        // Invalid block/key/IV sizes throw.
+        #expect(throws: Error.self) { _ = try AesIge.encrypt(Data(count: 15), key: key, iv: iv) }
+        #expect(throws: Error.self) { _ = try AesIge.decrypt(Data(count: 17), key: key, iv: iv) }
+        #expect(throws: Error.self) { _ = try AesIge.encrypt(plain, key: Data(count: 16), iv: iv) }
+        #expect(throws: Error.self) { _ = try AesIge.encrypt(plain, key: key, iv: Data(count: 16)) }
+    }
+
+    @Test func dhValueAndParameterBounds() {
+        let p = BigNat.one.shiftedLeft(bits: 2047) + BigNat(12345)
+        let bound = BigNat.one.shiftedLeft(bits: 2048 - 64)
+        #expect(p.bitLength == 2048)
+
+        // Values <= 1 or below lower 2^(2048-64) safety bound are rejected.
+        #expect(!MtProtoCrypto.validateDhValue(.zero, p: p))
+        #expect(!MtProtoCrypto.validateDhValue(.one, p: p))
+        #expect(!MtProtoCrypto.validateDhValue(bound - .one, p: p))
+
+        // Exact inclusive bounds pass.
+        #expect(MtProtoCrypto.validateDhValue(bound, p: p))
+        #expect(MtProtoCrypto.validateDhValue(p - bound, p: p))
+
+        // Values above upper safety bound or >= p - 1 are rejected.
+        #expect(!MtProtoCrypto.validateDhValue(p - bound + .one, p: p))
+        #expect(!MtProtoCrypto.validateDhValue(p - .one, p: p))
+        #expect(!MtProtoCrypto.validateDhValue(p, p: p))
+
+        // Non-2048-bit modulus is always rejected.
+        let pShort = BigNat.one.shiftedLeft(bits: 2046) + BigNat(12345)
+        #expect(!MtProtoCrypto.validateDhValue(bound, p: pShort))
+
+        // Invalid DH parameters: too small p, or out-of-range generator g.
+        #expect(!MtProtoCrypto.validateDhParameters(p: BigNat(23), g: 2))
+        #expect(!MtProtoCrypto.validateDhParameters(p: p, g: 1))
+        #expect(!MtProtoCrypto.validateDhParameters(p: p, g: 8))
     }
 
     @Test func bigNatAndMtProtoCryptoPrimitives() throws {
@@ -223,25 +442,6 @@ struct Wave5Tests {
         let (pData, qData) = try MtProtoCrypto.factorizePq(pqData)
         #expect(BigNat(bigEndianData: pData) == BigNat(1_000_003))
         #expect(BigNat(bigEndianData: qData) == BigNat(1_000_033))
-        // Cross-DC auth constructors present in bundled Layer 236 schema
-        #expect(TlSchema.shared.byName["auth.exportAuthorization"] != nil)
-        #expect(TlSchema.shared.byName["auth.exportedAuthorization"] != nil)
-        #expect(TlSchema.shared.byName["auth.importAuthorization"] != nil)
-
-        // AES-256-IGE round-trip (multi-block, empty, and non-zero-startIndex slice)
-        let key = MtProtoCrypto.randomBytes(32)
-        let iv = MtProtoCrypto.randomBytes(32)
-        let plain = Data((0..<48).map { UInt8($0) })
-        let enc = try AesIge.encrypt(plain, key: key, iv: iv)
-        #expect(enc != plain)
-        let dec = try AesIge.decrypt(enc, key: key, iv: iv)
-        #expect(dec == plain)
-        #expect(try AesIge.encrypt(Data(), key: key, iv: iv).isEmpty)
-        #expect(try AesIge.decrypt(Data(), key: key, iv: iv).isEmpty)
-        var paddedEnc = Data([0xAA, 0xBB, 0xCC, 0xDD])
-        paddedEnc.append(enc)
-        let slicedDec = try AesIge.decrypt(paddedEnc[4..<paddedEnc.endIndex], key: key, iv: iv)
-        #expect(slicedDec == plain)
 
         // PBKDF2-HMAC-SHA512 sanity
         let dk = try MtProtoCrypto.pbkdf2HmacSha512(password: Data("secret".utf8), salt: Data("salt".utf8), iterations: 100, dkLen: 64)
@@ -249,20 +449,22 @@ struct Wave5Tests {
         let dk2 = try MtProtoCrypto.pbkdf2HmacSha512(password: Data("secret".utf8), salt: Data("salt".utf8), iterations: 100, dkLen: 64)
         #expect(dk == dk2)
 
-        // DH & MTProto2 key/IV sizes
+        // DH & MTProto2 key/IV derivation (direction-separated client vs server)
         let (dhKey, dhIv) = MtProtoCrypto.dhKeyIv(serverNonce: Data(count: 16), newNonce: Data(count: 32))
         #expect(dhKey.count == 32 && dhIv.count == 32)
-        let authKey = MtProtoCrypto.randomBytes(256)
-        let msgKey = MtProtoCrypto.mtp2MsgKey(authKey: authKey, paddedPlain: Data(count: 64), fromClient: true)
-        #expect(msgKey.count == 16)
-        let (mk, mi) = MtProtoCrypto.mtp2KeyIv(authKey: authKey, msgKey: msgKey, fromClient: true)
-        #expect(mk.count == 32 && mi.count == 32)
+        let authKey = Data((0..<256).map { UInt8($0) })
+        let clientMsgKey = MtProtoCrypto.mtp2MsgKey(authKey: authKey, paddedPlain: Data(count: 64), fromClient: true)
+        let serverMsgKey = MtProtoCrypto.mtp2MsgKey(authKey: authKey, paddedPlain: Data(count: 64), fromClient: false)
+        #expect(clientMsgKey.count == 16 && clientMsgKey != serverMsgKey)
+        let (ck, ci) = MtProtoCrypto.mtp2KeyIv(authKey: authKey, msgKey: clientMsgKey, fromClient: true)
+        let (sk, si) = MtProtoCrypto.mtp2KeyIv(authKey: authKey, msgKey: clientMsgKey, fromClient: false)
+        #expect(ck.count == 32 && ci.count == 32)
+        #expect(ck != sk && ci != si)
 
-        // Constant-time equality & DH parameter rejection & prime factorization failure
+        // Constant-time equality & prime factorization failure
         #expect(MtProtoCrypto.constantTimeEquals(Data([1, 2, 3]), Data([1, 2, 3])))
         #expect(!MtProtoCrypto.constantTimeEquals(Data([1, 2, 3]), Data([1, 2, 4])))
         #expect(!MtProtoCrypto.constantTimeEquals(Data([1, 2]), Data([1, 2, 3])))
-        #expect(!MtProtoCrypto.validateDhParameters(p: BigNat(23), g: 2))
         #expect(throws: Error.self) {
             _ = try MtProtoCrypto.factorizePq(BigNat(1_000_003).toBigEndianData())
         }

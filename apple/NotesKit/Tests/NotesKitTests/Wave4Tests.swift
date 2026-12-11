@@ -108,4 +108,106 @@ import Testing
         #expect(PhotoPeople.visiblePeople(data, allowedVaults: ["v1", "v2"], includeHidden: false).count == 1)
         #expect(PhotoPeople.visiblePeople(data, allowedVaults: ["v1", "v2"], includeHidden: true).count == 2)
     }
+
+    @Test func clusterStateIncrementalMatchesBatchAndRescans() {
+        let box = FaceBox(x: 0.1, y: 0.1, w: 0.3, h: 0.3)
+        let ph1Faces = [
+            UnassignedFace(id: "f1", photoId: "ph1", vaultId: "v1", box: box, descriptor: vec(1.0, 0.0), avatar: "a1"),
+            UnassignedFace(id: "f2", photoId: "ph1", vaultId: "v1", box: box, descriptor: vec(0.95, 0.05), avatar: "a2"),
+        ]
+        let ph2Faces = [
+            UnassignedFace(id: "f3", photoId: "ph2", vaultId: "v1", box: box, descriptor: vec(0.98, 0.02), avatar: "a3"),
+            UnassignedFace(id: "f4", photoId: "ph2", vaultId: "v2", box: box, descriptor: vec(0.0, 1.0), avatar: "a4"),
+        ]
+        let ph3Faces = [
+            UnassignedFace(id: "f5", photoId: "ph3", vaultId: "v1", box: box, descriptor: vec(0.90, 0.08), avatar: "a5"),
+            UnassignedFace(id: "f6", photoId: "ph3", vaultId: "v2", box: box, descriptor: vec(0.02, 0.98), avatar: "a6"),
+        ]
+
+        var batchNext = 0
+        let batch = PhotoPeople.assignFacesToPeople(
+            existing: .empty,
+            newFaces: ph1Faces + ph2Faces + ph3Faces,
+            scannedPhotoIds: ["ph1", "ph2", "ph3"],
+            now: 100,
+            newPersonId: { batchNext += 1; return "p\(batchNext)" }
+        )
+
+        var incNext = 0
+        let incGen: () -> String = { incNext += 1; return "p\(incNext)" }
+        var incremental = PeopleData.empty
+        var state = PhotoPeople.ClusterState(existing: incremental)
+        state.assign(into: &incremental, faces: ph1Faces, photoId: "ph1", now: 100, newPersonId: incGen)
+        state.assign(into: &incremental, faces: ph2Faces, photoId: "ph2", now: 100, newPersonId: incGen)
+        state.assign(into: &incremental, faces: ph3Faces, photoId: "ph3", now: 100, newPersonId: incGen)
+
+        #expect(incremental == batch)
+        let byFace = Dictionary(uniqueKeysWithValues: incremental.faces.map { ($0.id, $0.personId) })
+        #expect(byFace == ["f1": "p1", "f2": "p2", "f3": "p1", "f4": "p3", "f5": "p2", "f6": "p3"])
+
+        // Rescanning an already-indexed photo replaces its faces without duplicating scanned IDs and rolls coverFaceId.
+        let ph2Rescan = [
+            UnassignedFace(id: "f3b", photoId: "ph2", vaultId: "v1", box: box, descriptor: vec(0.99, 0.01), avatar: "a3b"),
+        ]
+        state.assign(into: &incremental, faces: ph2Rescan, photoId: "ph2", now: 200, newPersonId: incGen)
+        #expect(incremental.scanned == ["ph1", "ph2", "ph3"])
+        #expect(incremental.faces.first(where: { $0.id == "f3b" })?.personId == "p1")
+        #expect(incremental.faces.contains(where: { $0.id == "f4" }) == false)
+        #expect(incremental.people.first(where: { $0.id == "p3" })?.coverFaceId == "f6")
+
+        // Rescanning ph3 with no faces prunes now-empty p3 and rebuilds state so a later face creates a fresh person.
+        state.assign(into: &incremental, faces: [], photoId: "ph3", now: 300, newPersonId: incGen)
+        #expect(incremental.people.map(\.id) == ["p1", "p2"])
+        let ph4Faces = [
+            UnassignedFace(id: "f7", photoId: "ph4", vaultId: "v2", box: box, descriptor: vec(0.0, 1.0), avatar: "a7"),
+        ]
+        state.assign(into: &incremental, faces: ph4Faces, photoId: "ph4", now: 400, newPersonId: incGen)
+        #expect(incremental.faces.first(where: { $0.id == "f7" })?.personId == "p4")
+    }
+
+    @Test func matchingPeopleVaultIsolationAndEdgeMutations() {
+        var nextId = 0
+        let gen: () -> String = { nextId += 1; return "p\(nextId)" }
+        let box = FaceBox(x: 0.1, y: 0.1, w: 0.3, h: 0.3)
+
+        var data = PhotoPeople.assignFacesToPeople(
+            existing: .empty,
+            newFaces: [
+                UnassignedFace(id: "f1", photoId: "ph1", vaultId: "v1", box: box, descriptor: vec(1, 0), avatar: "a1"),
+                UnassignedFace(id: "f2", photoId: "ph2", vaultId: "v2", box: box, descriptor: vec(0.99, 0.01), avatar: "a2"),
+                UnassignedFace(id: "f3", photoId: "ph3", vaultId: "v2", box: box, descriptor: vec(0, 1), avatar: "a3"),
+                UnassignedFace(id: "f4", photoId: "ph4", vaultId: "v1", box: box, descriptor: vec(-1, 0), avatar: "a4"),
+            ],
+            scannedPhotoIds: ["ph1", "ph2", "ph3", "ph4"],
+            now: 100,
+            newPersonId: gen
+        )
+        data = PhotoPeople.renamePerson(data, personId: "p1", name: "Alice Chen", now: 200)
+        data = PhotoPeople.renamePerson(data, personId: "p2", name: "Bob Smith", now: 200)
+
+        // Multi-token prefix matching with punctuation & case folding across allowed vaults.
+        let allMatched = PhotoPeople.matchingPeople(data, allowedVaults: ["v1", "v2"], query: "  ALI-ch ")
+        #expect(allMatched.map(\.id) == ["p1"])
+        #expect(allMatched.first?.photoIds == ["ph1", "ph2"])
+
+        // Vault isolation narrows matching person's photos and hides people whose faces live only in locked vaults.
+        let v1Alice = PhotoPeople.matchingPeople(data, allowedVaults: ["v1"], query: "ali")
+        #expect(v1Alice.map(\.id) == ["p1"])
+        #expect(v1Alice.first?.photoIds == ["ph1"])
+        #expect(PhotoPeople.matchingPeople(data, allowedVaults: ["v1"], query: "bob").isEmpty)
+
+        // Empty, punctuation-only, or unmatched second-token queries return empty without leaking unnamed people.
+        #expect(PhotoPeople.matchingPeople(data, allowedVaults: ["v1", "v2"], query: "  --- ").isEmpty)
+        #expect(PhotoPeople.matchingPeople(data, allowedVaults: ["v1", "v2"], query: "alice zzz").isEmpty)
+
+        // Merging a named source into an unnamed target adopts the source name.
+        let merged = PhotoPeople.mergePeople(data, sourceId: "p1", into: "p3", now: 300)
+        #expect(merged.people.first(where: { $0.id == "p3" })?.name == "Alice Chen")
+        #expect(merged.people.contains(where: { $0.id == "p1" }) == false)
+
+        // Removing a person's sole face deletes both the face and the empty person record.
+        let pruned = PhotoPeople.removeFaceFromPerson(data, faceId: "f3", now: 400, newPersonId: gen)
+        #expect(pruned.faces.contains(where: { $0.id == "f3" }) == false)
+        #expect(pruned.people.contains(where: { $0.id == "p2" }) == false)
+    }
 }

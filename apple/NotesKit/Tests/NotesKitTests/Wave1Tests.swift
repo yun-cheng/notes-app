@@ -71,13 +71,16 @@ import Testing
         #expect(!tgGroup.isOneOnOne(others: 1))
     }
 
-    @Test func telegramChatSettingsCodableRoundTrip() throws {
+    @Test func chatSettingsAndTelegramNormalization() {
+        #expect(Vault.TelegramMeta(chat: "42", saved: false).saved == nil)
+        #expect(Vault.TelegramMeta(chat: "42", saved: true).saved == true)
+
+        let empty = Vault.ChatSettings(description: "   ", defaultLayout: "list", onlyAdminsPost: false, slowModeSeconds: 0)
+        #expect(empty.normalized == nil)
+
         let meta = Vault.TelegramMeta(chat: "-10042", me: "user7", saved: nil, personal: false)
-        let settings = Vault.ChatSettings(description: "Friends", telegram: meta)
-        let data = try JSONEncoder().encode(settings)
-        let decoded = try JSONDecoder().decode(Vault.ChatSettings.self, from: data)
-        #expect(decoded == settings)
-        #expect(settings.normalized?.telegram == meta)
+        let telegramOnly = Vault.ChatSettings(telegram: meta)
+        #expect(telegramOnly.normalized?.telegram == meta)
     }
 
     @Test func cardTelegramAndServiceFields() {
@@ -96,12 +99,14 @@ import Testing
 
         card.forwardedFrom = "  Alice  "
         #expect(card.forwardedFrom == "Alice")
-        card.editedAt = 5000
-        #expect(card.editedAt == 5000)
+        card.forwardedFrom = "   "
+        #expect(card.forwardedFrom == nil)
+        #expect(card.payload["forwardedFrom"] == nil)
 
         let src = TelegramSource(chat: "100", id: 55, coming: TelegramComing(kind: "photo", look: nil, width: 800, height: 600, thumb: "data:image/jpeg;base64,abc"))
         card.telegram = src
         #expect(card.telegram == src)
+        #expect(TelegramSource(["chat": "", "id": 55]) == nil)
     }
 
     @Test func settingsChangeSpaceDeletedLabel() {
@@ -140,11 +145,79 @@ import Testing
         #expect(ChatFolder.withTelegramFolder(packed, adding: ["v1"]) == packed)
     }
 
-    @Test func dropPendingVaultOpsRemovesDeletedSpace() async throws {
+    @Test func dropPendingVaultOpsOnlyRemovesTargetSpace() async throws {
         let repo = try Repository(path: ":memory:")
-        let v = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Temp"))
-        #expect(try await repo.pendingVaultOps().contains { $0.id == v.id })
-        try await repo.dropPendingVaultOps(for: v.id)
-        #expect(try await repo.pendingVaultOps().isEmpty)
+        let kept = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Keep"))
+        let dropped = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Temp"))
+        try await repo.dropPendingVaultOps(for: dropped.id)
+        #expect(try await repo.pendingVaultOps().compactMap(\.id) == [kept.id])
+    }
+
+    @Test func repositoryIsKeptTracksLiveTrashedAndDroppedCards() async throws {
+        let repo = try Repository(path: ":memory:")
+        let v = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Space"))
+
+        // Before `allCards()` populates `recordMirror` (reads directly from SQLite).
+        #expect(try await repo.isKept("missing") == false)
+        let note = try await repo.createNote(title: "Hello", vaultId: v.id)
+        #expect(try await repo.isKept(note.id))
+
+        // After `allCards()` populates `recordMirror`.
+        _ = try await repo.allCards()
+        #expect(try await repo.isKept(note.id))
+        try await repo.setDeleted(note.id, true)
+        #expect(try await repo.isKept(note.id) == false)
+        try await repo.setDeleted(note.id, false)
+        #expect(try await repo.isKept(note.id))
+        try await repo.dropCards([note.id])
+        #expect(try await repo.isKept(note.id) == false)
+    }
+
+    @Test func deleteVaultLocalPurgesCardsChangesAndPendingOps() async throws {
+        let repo = try Repository(path: ":memory:")
+        let keep = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Keep"))
+        let doomed = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Doomed"))
+
+        let keepNote = try await repo.createNote(title: "Stay", vaultId: keep.id)
+        let doomedNote = try await repo.createNote(title: "Gone", vaultId: doomed.id)
+        let movedNote = try await repo.createNote(title: "Moved out", vaultId: doomed.id)
+        try await repo.move(movedNote.id, toVault: keep.id)
+
+        // Populate mirror and parsed cache before deletion.
+        _ = try await repo.allCards()
+        try await repo.deleteVaultLocal(doomed.id)
+
+        #expect(try await repo.vaults().map(\.id) == [keep.id])
+        #expect(try await repo.pendingVaultOps().compactMap(\.id) == [keep.id])
+        #expect(try await repo.isKept(doomedNote.id) == false)
+        #expect(try await repo.card(doomedNote.id) == nil)
+        #expect(Set(try await repo.allCards().map(\.id)) == Set([keepNote.id, movedNote.id]))
+        // Change log drops doomed cards and any move entries whose `beforeVault` or `after.vaultId` was the deleted vault.
+        #expect(try await repo.changes().map(\.change.cardId) == [keepNote.id])
+    }
+
+    @Test func notifyFlagControlsChangeHandler() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func increment() { lock.withLock { count += 1 } }
+            var value: Int { lock.withLock { count } }
+        }
+
+        let repo = try Repository(path: ":memory:")
+        let v = try await repo.createVaultLocal(ownerId: "u1", changes: VaultChanges(name: "Space"))
+        let notifications = Counter()
+        await repo.onChange { notifications.increment() }
+
+        let note = try await repo.createNote(title: "Quiet", vaultId: v.id, log: false, notify: false)
+        _ = try await repo.createTag(title: "QuietTag", vaultId: v.id, log: false, notify: false)
+        _ = try await repo.update(note.id, notify: false) { $0.title = "Still quiet" }
+        #expect(notifications.value == 0)
+        #expect(try await repo.card(note.id)?.title == "Still quiet")
+
+        _ = try await repo.update(note.id, notify: true) { $0.title = "Loud" }
+        _ = try await repo.createNote(title: "Loud note", vaultId: v.id, notify: true)
+        _ = try await repo.createTag(title: "LoudTag", vaultId: v.id, notify: true)
+        #expect(notifications.value == 3)
     }
 }

@@ -186,6 +186,17 @@ export class CardRepository {
     });
   }
 
+  /** Synchronous decode fast path; returns `null` when async WebCrypto decryption is required. */
+  decodeSync(record: CardRecord): Card | null {
+    if (!this.codec.decodeSync) return null;
+    if (this.codec.isEncrypted?.(record.vault_id)) this.encryptedIds.add(record.id);
+    else this.encryptedIds.delete(record.id);
+    const payload = this.codec.decodeSync(record.payload, { id: record.id, vaultId: record.vault_id });
+    if (payload === undefined) return null;
+    if (!payload) return sealedCard(record);
+    return { ...payload, id: record.id, vaultId: record.vault_id, updatedAt: record.updated_at, deleted: record.deleted, seq: record.seq } as Card;
+  }
+
   async decode(record: CardRecord): Promise<Card> {
     if (this.codec.isEncrypted?.(record.vault_id)) this.encryptedIds.add(record.id);
     else this.encryptedIds.delete(record.id);

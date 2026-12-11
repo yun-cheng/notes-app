@@ -5,7 +5,7 @@ import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
 import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
-import { useInTrash, usePermissions, useViewOnly } from './viewOnly';
+import { usePermissions, useViewOnly } from './viewOnly';
 import { Comments } from './Comments';
 import { usePlaceName } from './placeNames';
 import { PlacePicker } from './PlacePicker';
@@ -386,27 +386,6 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       </div>
       {sharing && <ShareDialog card={card} onClose={() => setSharing(false)} />}
     </>
-  );
-}
-
-/** In a template's bubble: Use, which starts a new entry from it. */
-export function UseTemplate({ card }: { card: NoteCard | TodoCard }) {
-  const use = useStartFromTemplate();
-  const trashed = useInTrash();
-  const viewOnly = useViewOnly() || trashed;
-  if (viewOnly) {
-    return (
-      <span className="bubble__template" title="A template">
-        <Icon name="template" size={13} />
-        Template
-      </span>
-    );
-  }
-  return (
-    <button type="button" className="bubble__template" title="Start a new entry from this template" onClick={() => void use(card)}>
-      <Icon name="template" size={13} />
-      Use
-    </button>
   );
 }
 

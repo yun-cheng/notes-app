@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { albumLayout, aloneShape } from '../domain/photoLayout';
 import { MediaAlbum } from './MediaAlbum';
 import { count as plural } from '../domain/plural';
@@ -10,7 +10,7 @@ import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type 
 import { nearestTown, townLabel } from '../domain/placeNames';
 import { loadGazetteer } from './placeNames';
 import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
-import { setViewOnly, useInTrash, usePermissions } from './viewOnly';
+import { setViewOnly, useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { ScrollJump } from './ScrollJump';
 import { useCanComment } from './Comments';
 import { ReactionsRow } from './Reactions';
@@ -44,7 +44,7 @@ import { useCardDrag, type DragParts } from './pages/board';
 import { isStack, moveInStack, stackEntries, stacksOf } from '../domain/stacks';
 import { openStacks } from './useStacking';
 import { googleTranslateUrl, languageName, openOutside, showTranslation, translateEntry, translatesOnDevice, useTranslation } from './translate';
-import { UseTemplate } from './EntrySheet';
+import { useStartFromTemplate } from './useTemplates';
 import { eventLine, isEventLine } from '../domain/spaceEvents';
 import { bigEmojiOf } from '../domain/bigEmoji';
 import { senderColor } from '../domain/senderColor';
@@ -397,6 +397,53 @@ interface Fold {
   toggle: () => void;
 }
 
+/** In a template's bubble: Use, which starts a new entry from it. */
+function UseTemplate({ card }: { card: NoteCard | TodoCard }) {
+  const use = useStartFromTemplate();
+  const trashed = useInTrash();
+  const viewOnly = useViewOnly() || trashed;
+  if (viewOnly) {
+    return (
+      <span className="bubble__template" title="A template">
+        <Icon name="template" size={13} />
+        Template
+      </span>
+    );
+  }
+  return (
+    <button type="button" className="bubble__template" title="Start a new entry from this template" onClick={() => void use(card)}>
+      <Icon name="template" size={13} />
+      Use
+    </button>
+  );
+}
+
+/**
+ * One shared ResizeObserver for every visible bubble's fold check: avoids 150 separate observers and 150 synchronous
+ * `useLayoutEffect` forced reflows on every stream mount, and reads computed line-height once per layout batch.
+ */
+const foldWatchers = new Map<HTMLElement, (long: boolean) => void>();
+let foldObserver: ResizeObserver | null = null;
+function getFoldObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === 'undefined') return null;
+  if (!foldObserver) {
+    foldObserver = new ResizeObserver((entries) => {
+      let lineHeight = 0;
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const notify = foldWatchers.get(el);
+        if (!notify) continue;
+        if (!lineHeight) {
+          const style = getComputedStyle(el);
+          lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4;
+        }
+        notify(entry.contentRect.height > lineHeight * FOLDED_LINES + 1);
+      }
+    });
+  }
+  return foldObserver;
+}
+
 /**
  * A bubble's text, shown in full: lines of text, with inline code, and code blocks as code, indent kept, each with a
  * copy button. A long one can be folded to its first few lines, and unfolded again, with the toggle in the bubble's
@@ -409,18 +456,17 @@ function useFold(id: string, parts: PreviewPart[]) {
   const [folded, setFolded] = useState(() => foldedEntries.has(id));
   const [long, setLong] = useState(false);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = ref.current;
     if (!el || folded) return;
-    const check = () => {
-      const style = getComputedStyle(el);
-      const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4;
-      setLong(el.scrollHeight > lineHeight * FOLDED_LINES + 1);
+    const observer = getFoldObserver();
+    if (!observer) return;
+    foldWatchers.set(el, setLong);
+    observer.observe(el);
+    return () => {
+      foldWatchers.delete(el);
+      observer.unobserve(el);
     };
-    check();
-    const watch = new ResizeObserver(check);
-    watch.observe(el);
-    return () => watch.disconnect();
   }, [shown, folded]);
 
   const fold: Fold = {

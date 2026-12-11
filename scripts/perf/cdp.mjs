@@ -2,11 +2,31 @@
 // Chromium Playwright keeps in ~/Library/Caches/ms-playwright (`npx playwright install chromium-headless-shell` if it's missing),
 // and sums CPU profiles by function.
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-const BIN = `${process.env.HOME}/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+
+function findBrowser() {
+  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
+  const home = process.env.HOME ?? '';
+  for (const root of [`${home}/Library/Caches/ms-playwright`, `${home}/.cache/ms-playwright`]) {
+    if (!existsSync(root)) continue;
+    for (const entry of readdirSync(root).filter((e) => e.startsWith('chromium_headless_shell-')).sort().reverse()) {
+      for (const rel of ['chrome-headless-shell-mac-arm64/chrome-headless-shell', 'chrome-headless-shell-mac-x64/chrome-headless-shell', 'chrome-headless-shell-linux64/chrome-headless-shell']) {
+        const p = `${root}/${entry}/${rel}`;
+        if (existsSync(p)) return p;
+      }
+    }
+  }
+  for (const p of ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error('No headless Chromium/Chrome binary found. Set CHROME_PATH or run `npx playwright install chromium-headless-shell`.');
+}
+
+const BIN = findBrowser();
 export async function launch(dir, port = 9333) {
   mkdirSync(dir, { recursive: true });
-  const proc = spawn(BIN, [`--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, '--window-size=1280,900', '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+  const headless = BIN.includes('headless-shell') ? [] : ['--headless=new'];
+  const proc = spawn(BIN, [...headless, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, '--window-size=1280,900', '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
   let list;
   for (let i = 0; i < 50; i++) {
     try { list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); if (list.length) break; } catch {}

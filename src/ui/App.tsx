@@ -12,7 +12,6 @@ import { useTelegramLive } from './useTelegramLive';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
 import { Icon } from './Icon';
-import { EntrySheet } from './EntrySheet';
 import { JournalPage, OldNoteRedirect } from './pages/journal';
 import { FilterPanel, useFilterPath, useJournalFilter } from './FilterPanel';
 import { NotHere } from './NotHere';
@@ -29,6 +28,7 @@ import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
 
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const EntrySheet = lazy(() => import('./EntrySheet').then((m) => ({ default: m.EntrySheet })));
 const PairPage = lazy(() => import('../auth/PairPage').then((m) => ({ default: m.PairPage })));
 const ConnectPage = lazy(() => import('./pages/ai').then((m) => ({ default: m.ConnectPage })));
 const PublicPage = lazy(() => import('./pages/public').then((m) => ({ default: m.PublicPage })));

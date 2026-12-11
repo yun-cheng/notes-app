@@ -162,9 +162,11 @@ struct JournalView: View {
 
     /// Whether the currently open space is a 1-on-1 chat, where sender names are omitted.
     private var oneOnOne: Bool {
-        guard let vaultId = filter.vaultId, let vault = model.vault(vaultId) else { return false }
-        let spaceCards = model.index.live.filter { $0.vaultId == vaultId || model.sharedInto[$0.id]?.contains(vaultId) == true }
-        return vault.isOneOnOne(others: ChatDisplay.otherAuthorsCount(spaceCards, accountId: model.accountId))
+        guard let vaultId = filter.vaultId, let vault = model.vault(vaultId),
+              vault.isChatSpace, !vault.isSavedMessages else { return false }
+        if let personal = vault.chat?.telegram?.personal { return personal }
+        guard (vault.members ?? 1) <= 2 else { return false }
+        return vault.isOneOnOne(others: model.otherAuthorsCount(in: vaultId))
     }
 
     /// The open shared vault currently shown, for fast chat sync and read tracking.
@@ -197,10 +199,10 @@ struct JournalView: View {
     }
 
     @ViewBuilder
-    private func pinnedBanner(_ pinned: [Card]) -> some View {
+    private func pinnedBanner(_ pinned: [Card], hideSender: Bool) -> some View {
         let safeIdx = pinnedIndex % max(1, pinned.count)
         let current = pinned[safeIdx]
-        let preview = (!oneOnOne ? current.author.map { "\($0.name): \(current.displayTitle)" } : nil) ?? current.displayTitle
+        let preview = (!hideSender ? current.author.map { "\($0.name): \(current.displayTitle)" } : nil) ?? current.displayTitle
         HStack(spacing: 8) {
             Button {
                 model.jumpToEntry = (current.id, (model.jumpToEntry?.n ?? 0) + 1)
@@ -285,7 +287,7 @@ struct JournalView: View {
                     .padding(.vertical, 3)
             }
             if !pinnedEntries.isEmpty {
-                pinnedBanner(pinnedEntries)
+                pinnedBanner(pinnedEntries, hideSender: hideSender)
             }
             VoiceBar()
             if searching { PageSearchField(query: $query, placeholder: "Search \(title)", close: { searching = false; query = "" }) }
@@ -660,7 +662,7 @@ struct JournalView: View {
                                 showAllPinned = false
                                 model.jumpToEntry = (entry.id, (model.jumpToEntry?.n ?? 0) + 1)
                             } label: {
-                                Text((!oneOnOne ? entry.author.map { "\($0.name): \(entry.displayTitle)" } : nil) ?? entry.displayTitle)
+                                Text((!hideSender ? entry.author.map { "\($0.name): \(entry.displayTitle)" } : nil) ?? entry.displayTitle)
                                     .lineLimit(2)
                                     .foregroundStyle(Theme.text)
                             }

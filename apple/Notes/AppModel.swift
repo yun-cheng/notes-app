@@ -39,12 +39,21 @@ final class AppModel {
     private struct SidebarKey: Equatable {
         let index: Int, sharedInto: SharedInto, seen: [String: Int64], locked: Set<String>, vaults: [Vault]
     }
+    /// What the sidebar's previews and per-vault author counts were worked out from.
+    private struct PreviewsKey: Equatable {
+        let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String
+    }
     @ObservationIgnored private var unreadMemo: (key: SidebarKey, counts: [String: Int])?
-    @ObservationIgnored private var previewsMemo: (key: SidebarKey, previews: [String: VaultPreview])?
+    @ObservationIgnored private var previewsMemo: (key: PreviewsKey, previews: [String: VaultPreview], othersCount: [String: Int])?
     private var sidebarKey: SidebarKey {
         // `index` is read so a view asking redraws when it changes; its version is what's compared.
         _ = index
         return SidebarKey(index: indexVersion, sharedInto: sharedInto, seen: vaultSeen, locked: lockedVaults, vaults: vaults)
+    }
+    private var previewsKey: PreviewsKey {
+        // `index` is read so a view asking redraws when it changes; its version is what's compared.
+        _ = index
+        return PreviewsKey(index: indexVersion, sharedInto: sharedInto, locked: lockedVaults, vaults: vaults, accountId: accountId)
     }
 
     /// How many entries other members wrote in each shared space this device can read since it was last seen here:
@@ -166,8 +175,8 @@ final class AppModel {
     func searchHits(_ query: String) -> [CardSearch.Hit] {
         let base = textSearchHits(query)
         let photos = photoTextMatches(query)
-        let unlocked = Set(vaults.filter { !lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
-        let matchedPeople = PhotoPeople.matchingPeople(people.data, allowedVaults: unlocked, query: query)
+        let peopleHits = peopleSearchHits(query)
+        guard !photos.isEmpty || !peopleHits.isEmpty else { return base }
         var out = base
         var seen = Set(base.map(\.card.id))
         if !photos.isEmpty, let ready = readyPhotoText {
@@ -177,30 +186,100 @@ final class AppModel {
                 return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
             }
         }
-        if !matchedPeople.isEmpty {
-            let photoToCard = photoIdToCardIndex()
-            for p in matchedPeople {
-                for pid in p.photoIds {
-                    guard let card = photoToCard[pid], !seen.contains(card.id) else { continue }
-                    seen.insert(card.id)
-                    out.append(CardSearch.Hit(card: card, snippet: "Person: \(p.name)"))
-                }
-            }
+        for hit in peopleHits where !seen.contains(hit.card.id) {
+            seen.insert(hit.card.id)
+            out.append(hit)
         }
         return out
     }
 
-    @ObservationIgnored private var photoCardIndexMemo: (version: Int, map: [String: Card])?
-    private func photoIdToCardIndex() -> [String: Card] {
-        if let memo = photoCardIndexMemo, memo.version == indexVersion { return memo.map }
-        var map: [String: Card] = [:]
-        for card in index.live where card.isEntry {
-            for pid in ([card.content] + card.morePages).flatMap(Doc.photoIds) where map[pid] == nil {
-                map[pid] = card
+    private struct PeopleSearchKey: Equatable {
+        let query: String
+        let peopleVersion: Int
+        let unlocked: Set<String>
+        let indexVersion: Int
+        let photoCardVersion: Int
+    }
+    @ObservationIgnored private var lastPeopleSearch: (key: PeopleSearchKey, hits: [CardSearch.Hit])?
+
+    /// Photo ID -> first live entry card holding it, built off the main actor when first needed after `index` changes.
+    private(set) var readyPhotoCardIndex: [String: Card]? {
+        didSet { photoCardIndexVersion += 1 }
+    }
+    @ObservationIgnored private(set) var photoCardIndexVersion = 0
+    @ObservationIgnored private var photoCardIndexFor = -1
+    @ObservationIgnored private var photoCardIndexTask: Task<Void, Never>?
+
+    private func forgetPhotoCardIndex() {
+        photoCardIndexTask?.cancel()
+        photoCardIndexFor = -1
+        readyPhotoCardIndex = nil
+        lastPeopleSearch = nil
+    }
+
+    private func peopleSearchHits(_ query: String) -> [CardSearch.Hit] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        // Read tracked properties before returning from cache so views redraw when any input or the async map changes.
+        let pVersion = people.version
+        _ = index
+        _ = readyPhotoCardIndex
+        let locked = lockedVaults
+        let unlocked = Set(vaults.filter { !locked.contains($0.id) && !$0.isWithheld }.map(\.id))
+        let key = PeopleSearchKey(
+            query: query,
+            peopleVersion: pVersion,
+            unlocked: unlocked,
+            indexVersion: indexVersion,
+            photoCardVersion: photoCardIndexVersion
+        )
+        if let last = lastPeopleSearch, last.key == key { return last.hits }
+        let matchedPeople = PhotoPeople.matchingPeople(people.data, allowedVaults: unlocked, query: query)
+        var hits: [CardSearch.Hit] = []
+        if !matchedPeople.isEmpty {
+            let photoToCard = photoIdToCardIndex()
+            var seenCards = Set<String>()
+            for p in matchedPeople {
+                for pid in p.photoIds {
+                    guard let cached = photoToCard[pid],
+                          let card = index.byId[cached.id],
+                          !card.deleted, !card.isBlank, card.isEntry,
+                          seenCards.insert(card.id).inserted else { continue }
+                    hits.append(CardSearch.Hit(card: card, snippet: "Person: \(p.name)"))
+                }
             }
         }
-        photoCardIndexMemo = (indexVersion, map)
-        return map
+        lastPeopleSearch = (key, hits)
+        return hits
+    }
+
+    private func photoIdToCardIndex() -> [String: Card] {
+        let snapshot = index
+        let target = indexVersion
+        if photoCardIndexFor != target {
+            photoCardIndexFor = target
+            photoCardIndexTask?.cancel()
+            photoCardIndexTask = Task.detached(priority: .userInitiated) { [weak self] in
+                var map: [String: Card] = [:]
+                for card in snapshot.live where card.isEntry {
+                    if Task.isCancelled { return }
+                    for pid in Doc.photoIds(card.content) where map[pid] == nil {
+                        map[pid] = card
+                    }
+                    for page in card.morePages {
+                        for pid in Doc.photoIds(page) where map[pid] == nil {
+                            map[pid] = card
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let built = map
+                await MainActor.run {
+                    guard let self, self.photoCardIndexFor == target else { return }
+                    self.readyPhotoCardIndex = built
+                }
+            }
+        }
+        return readyPhotoCardIndex ?? [:]
     }
     /// The vaults each card is shared into besides its own.
     private(set) var sharedInto: SharedInto = [:]
@@ -322,14 +401,23 @@ final class AppModel {
 
     /// Each space's last message and its time, worked out again only when the cards or spaces change.
     func vaultPreviews() -> [String: VaultPreview] {
-        let key = sidebarKey
+        let key = previewsKey
         if let memo = previewsMemo, memo.key == key { return memo.previews }
-        let previews = computeVaultPreviews()
-        previewsMemo = (key, previews)
-        return previews
+        let computed = computeVaultPreviews()
+        previewsMemo = (key, computed.previews, computed.othersCount)
+        return computed.previews
     }
 
-    private func computeVaultPreviews() -> [String: VaultPreview] {
+    /// Distinct non-self authors who have written entries in `vaultId`, reusing the cached vault previews pass.
+    func otherAuthorsCount(in vaultId: String) -> Int {
+        let key = previewsKey
+        if let memo = previewsMemo, memo.key == key { return memo.othersCount[vaultId] ?? 0 }
+        let computed = computeVaultPreviews()
+        previewsMemo = (key, computed.previews, computed.othersCount)
+        return computed.othersCount[vaultId] ?? 0
+    }
+
+    private func computeVaultPreviews() -> (previews: [String: VaultPreview], othersCount: [String: Int]) {
         // The newest entry in each vault, its own or shared into it, plus distinct non-self authors per vault.
         var latestByVault: [String: Card] = [:]
         var othersByVault: [String: Set<String>] = [:]
@@ -373,7 +461,7 @@ final class AppModel {
                 out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description ?? "No messages yet", timeLabel: "")
             }
         }
-        return out
+        return (out, othersByVault.mapValues(\.count))
     }
 
     /// Cached space lifecycle events (`GET /api/vaults/:id/events`) keyed by vault ID.
@@ -605,7 +693,7 @@ final class AppModel {
         openStacks = []
         spaceEventsByVault = [:]
         authorNamesMemo = (-1, [:])
-        photoCardIndexMemo = nil
+        forgetPhotoCardIndex()
         rawPhotoPlaces = []
         Attachments.shared.forgetTempFiles()
         photoPlaces = [:]
@@ -730,7 +818,7 @@ final class AppModel {
         openStacks = []
         spaceEventsByVault = [:]
         authorNamesMemo = (-1, [:])
-        photoCardIndexMemo = nil
+        forgetPhotoCardIndex()
         rawPhotoPlaces = []
         photoPlaces = [:]
         placePatches = [:]
@@ -954,6 +1042,7 @@ final class AppModel {
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         people.onVaultLocked(vaultId)
+        forgetPhotoCardIndex()
         decodePhotoPlaces()
         Task { await refresh() }
     }
@@ -967,6 +1056,7 @@ final class AppModel {
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         people.onLockAll()
+        forgetPhotoCardIndex()
         decodePhotoPlaces()
         Task { await refresh() }
     }
@@ -1280,16 +1370,20 @@ final class AppModel {
         }
         do {
             let result = try await repo.save(entries, stamped, in: context)
-            if case .saved(let ids, _) = result, !ids.isEmpty {
-                // Wait for the refresh the save's change note starts: one of our own could be overtaken by it and
-                // return before the index has the new cards, and Telegram reads them from the index.
-                await caughtUp()
-                // The note may not have started a refresh yet: read again if any is still missing.
-                if ids.contains(where: { index.byId[$0] == nil }) {
-                    await refresh()
+            if case .saved(let ids, _) = result, !ids.isEmpty, telegram.isConnected {
+                let hasLinkedTelegram = targetVaultId.flatMap { telegram.linkedChat(forVault: $0) }.map { !$0.unlinked } == true
+                    || (entries.contains(where: \.diary) && diaryVault.flatMap { telegram.linkedChat(forVault: $0.id) }.map { !$0.unlinked } == true)
+                if hasLinkedTelegram {
+                    // Wait for the refresh the save's change note starts: one of our own could be overtaken by it and
+                    // return before the index has the new cards, and Telegram reads them from the index.
                     await caughtUp()
+                    // The note may not have started a refresh yet: read again if any is still missing.
+                    if ids.contains(where: { index.byId[$0] == nil }) {
+                        await refresh()
+                        await caughtUp()
+                    }
+                    for id in ids { telegram.syncLocalSend(cardId: id, model: self) }
                 }
-                for id in ids { telegram.syncLocalSend(cardId: id, model: self) }
             }
             return result
         } catch {

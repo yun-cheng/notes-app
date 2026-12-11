@@ -43,6 +43,9 @@ struct BubbleView: View {
         let voices = allFiles.filter(\.isAudio)
         let files = allFiles.filter { !$0.isAudio }
         let photoStyle = card.payload["preview"]?["photos"]?.stringValue ?? devicePhotoStyle
+        let facts: [String: PhotoFacts] = (!media.isEmpty && photoStyle != "off")
+            ? BubbleMemo.value(model, card, "facts\(shown)") { Doc.mediaFacts(doc) }
+            : [:]
         let hasTopPhotos = card.type != .todo && !media.isEmpty && photoStyle != "off"
         let showSender = !mine && !grouped && !hideSender && card.author != nil && card.author?.id != model.accountId
         let hasHeader = showSender || card.forwardedFrom != nil || card.replyTo != nil
@@ -64,7 +67,7 @@ struct BubbleView: View {
                     }
                     .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 4)
                 }
-                BubbleEmbeddedMedia(card: card, media: media, doc: doc, edgeToEdge: true, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
+                BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: true, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
             }
             BubbleColumn(spacing: 2, fillProposal: hasTopPhotos) {
                 if !hasTopPhotos {
@@ -115,7 +118,7 @@ struct BubbleView: View {
                     }
                 }
                 if card.type == .todo && !media.isEmpty && photoStyle != "off" {
-                    BubbleEmbeddedMedia(card: card, media: media, doc: doc, edgeToEdge: false, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
+                    BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: false, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
                         .padding(.top, 4)
                 }
                 if !media.isEmpty && photoStyle == "off" {
@@ -203,7 +206,7 @@ private struct BubbleEmbeddedMedia: View {
     @Environment(AppModel.self) private var model
     let card: Card
     let media: [Doc.Media]
-    let doc: JSONValue
+    let facts: [String: PhotoFacts]
     let edgeToEdge: Bool
     let thumbs: Bool
     let picking: Bool
@@ -223,11 +226,11 @@ private struct BubbleEmbeddedMedia: View {
         let maxW: CGFloat = thumbs ? 260 : CGFloat(StreamPhotoLayout.mostWide)
         let entryMap = Dictionary(media.map { ($0.id, (card.id, Stream.entryDay(card))) }, uniquingKeysWith: { first, _ in first })
         if visible.count == 1, let m = visible.first {
-            let facts = Doc.mediaFacts(in: card, id: m.id)
-            let alone = StreamPhotoLayout.aloneShape(ratioOf(m, facts: facts))
+            let itemFacts = facts[m.id]
+            let alone = StreamPhotoLayout.aloneShape(ratioOf(m, facts: itemFacts))
             let ratio = CGFloat(max(0.3, alone.ratio ?? 1.2))
             let w = min(maxW, CGFloat(alone.width))
-            ShapedFill(media: m, facts: facts, vaultId: card.vaultId, cornerRadius: edgeToEdge ? 0 : 10)
+            ShapedFill(media: m, facts: itemFacts, vaultId: card.vaultId, cornerRadius: edgeToEdge ? 0 : 10)
                 .aspectRatio(ratio, contentMode: .fit)
                 .frame(maxWidth: w, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
                 .clipped()
@@ -246,7 +249,7 @@ private struct BubbleEmbeddedMedia: View {
                 }
         } else if visible.count > 1 {
             let tiles: [StreamAlbumGrid.Tile] = visible.map { m in
-                StreamAlbumGrid.Tile(id: m.id, media: m, facts: Doc.mediaFacts(in: card, id: m.id), vaultId: card.vaultId, card: card, selected: false)
+                StreamAlbumGrid.Tile(id: m.id, media: m, facts: facts[m.id], vaultId: card.vaultId, card: card, selected: false)
             }
             StreamAlbumGrid(
                 tiles: tiles,

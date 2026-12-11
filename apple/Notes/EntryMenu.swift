@@ -148,8 +148,7 @@ struct EntryMenu: View {
                 if model.telegram.isConnected,
                    card.telegram != nil,
                    card.author?.id == model.accountId,
-                   let link = model.telegram.linkedChat(forVault: card.vaultId),
-                   !link.unlinked {
+                   model.activeTelegramLink(forVault: card.vaultId) != nil {
                     Button(role: .destructive) {
                         Task { await model.telegram.deleteForEveryone(card: card, model: model) }
                     } label: {
@@ -260,7 +259,7 @@ extension AppModel {
                 try await repo.update(card.id, group: group) { $0.pinnedAt = now }
                 if on && sharedVaults.contains(card.vaultId) {
                     var extra: [String: JSONValue] = [
-                        "service": .string(ServiceKind.pinned.rawValue),
+                        "service": Card.serviceMark(.pinned),
                         "replyTo": CardReply(id: card.id, authorName: card.author?.name, preview: card.displayTitle).json,
                     ]
                     if let me { extra["author"] = me.json }

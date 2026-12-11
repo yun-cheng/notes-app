@@ -1867,10 +1867,10 @@ struct Reactions: View {
         let me = model.accountId
         let id = card.id
         model.perform { repo in
-            if let updated = try await repo.update(id) { $0.toggleReaction(emoji, me: me) } {
-                await MainActor.run {
-                    model.telegram.syncLocalReaction(card: updated, model: model)
-                }
+            let updated = try await repo.update(id) { $0.toggleReaction(emoji, me: me) }
+            guard let updated else { return }
+            await MainActor.run {
+                model.telegram.syncLocalReaction(card: updated, model: model)
             }
         }
     }

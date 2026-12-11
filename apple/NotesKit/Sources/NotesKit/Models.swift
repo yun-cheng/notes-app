@@ -191,9 +191,12 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     /// what's written outside any space goes, as the web's `quickNotesId`.
     public static func quickNotesId(of userId: String) -> String { "notes-\(userId)" }
     public func isQuickNotes(of userId: String) -> Bool { id == Self.quickNotesId(of: userId) }
+    /// Every account's Reports space, made for it at sign-in.
+    public static func reportsId(of userId: String) -> String { "reports-\(userId)" }
+    public func isReports(of userId: String) -> Bool { id == Self.reportsId(of: userId) }
     /// One of the four built-in spaces (Personal, Quick notes, Diary, Reports), which can never be deleted.
     public var isBuiltIn: Bool {
-        ["vault-", "notes-", "diary-", "reports-"].contains { id == "\($0)\(owner_id)" }
+        isDefault(of: owner_id) || isQuickNotes(of: owner_id) || isDiary(of: owner_id) || isReports(of: owner_id)
     }
     /// Whether this space holds the account's Telegram Saved Messages (one-sided feed, not a two-sided chat).
     public var isSavedMessages: Bool {
@@ -204,10 +207,11 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         (members ?? 1) > 1 || chat?.telegram != nil
     }
     /// True for a 1-on-1 chat, where sender names are omitted on entries, pins, and chat-list previews.
-    public func isOneOnOne(others: Int) -> Bool {
+    /// `others` (how many other people have written here) is only worked out when the other rules leave it open.
+    public func isOneOnOne(others: @autoclosure () -> Int) -> Bool {
         guard isChatSpace && !isSavedMessages else { return false }
         if let personal = chat?.telegram?.personal { return personal }
-        return (members ?? 1) <= 2 && others <= 1
+        return (members ?? 1) <= 2 && others() <= 1
     }
 }
 

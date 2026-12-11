@@ -364,23 +364,31 @@ public struct Card: Identifiable, Sendable, Hashable {
         }
     }
 
-    /// True when this card is a centered system/service line (pin event, space event, or Telegram service message).
+    /// The `service` payload value marking a centered system line: the kind's name when it has one (its icon),
+    /// else plain `true`, as imported Telegram service messages use. The one place both forms are written.
+    public static func serviceMark(_ kind: ServiceKind? = nil) -> JSONValue {
+        kind.map { JSONValue.string($0.rawValue) } ?? .bool(true)
+    }
+
+    /// True when this card is a centered system/service line (pin event, space event, or Telegram service message),
+    /// in either form `serviceMark` writes.
     public var isService: Bool {
         if payload["service"]?.boolValue == true { return true }
         if let s = payload["service"]?.stringValue, !s.isEmpty { return true }
         return false
     }
 
+    /// The kind of service line, or nil for a plain one or a card that isn't one. Setting nil clears the mark.
     public var serviceKind: ServiceKind? {
         get { payload["service"]?.stringValue.flatMap(ServiceKind.init(rawValue:)) }
         set {
-            if let newValue { payload["service"] = .string(newValue.rawValue) } else { payload.removeValue(forKey: "service") }
+            if let newValue { payload["service"] = Self.serviceMark(newValue) } else { payload.removeValue(forKey: "service") }
         }
     }
 
-    /// Marks a generic boolean service line, as imported Telegram service messages use.
+    /// Marks (or clears) a plain service line, one with no kind.
     public mutating func setServiceFlag(_ on: Bool) {
-        if on { payload["service"] = .bool(true) } else { payload.removeValue(forKey: "service") }
+        if on { payload["service"] = Self.serviceMark() } else { payload.removeValue(forKey: "service") }
     }
 
     /// Who this message was forwarded from, shown over it as Telegram shows it.

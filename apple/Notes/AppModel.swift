@@ -222,8 +222,7 @@ final class AppModel {
         let pVersion = people.version
         _ = index
         _ = readyPhotoCardIndex
-        let locked = lockedVaults
-        let unlocked = Set(vaults.filter { !locked.contains($0.id) && !$0.isWithheld }.map(\.id))
+        let unlocked = readableVaultIds
         let key = PeopleSearchKey(
             query: query,
             peopleVersion: pVersion,
@@ -376,8 +375,44 @@ final class AppModel {
         }
     }
 
-    func onVaultDeleted(_ vault: Vault) {
+    /**
+     * Clears a deleted space from this device, once the server has deleted it (or it was never there): its cards, files,
+     * device unlock, key, people, folder places and Telegram link, then leaves its pages. Throws, having done nothing
+     * else, when its cards can't be removed and it was never on the server; returns false when they couldn't be but the
+     * server's delete stands, so the rest is still done and sync puts it right.
+     */
+    func onVaultDeleted(_ vault: Vault, onServer: Bool) async throws -> Bool {
+        var deletedLocally = true
+        do {
+            try await repo.deleteVaultLocal(vault.id)
+        } catch {
+            if !onServer { throw error }
+            deletedLocally = false
+        }
+        Attachments.shared.forget(vault: vault.id, account: accountId, model: self)
+        DeviceUnlock.turnOff(accountId, vault.id)
+        repo.keyring.forget(vault.id)
+        people.forgetVault(vault.id)
+        let prunedFolders = chatFolders.map { f in
+            ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
+        }.filter { !$0.vaultIds.isEmpty }
+        if prunedFolders != chatFolders {
+            saveChatFolders(prunedFolders)
+        }
         telegram.unlinkVault(vault.id)
+        await refresh()
+        if case .spaceSettings(let vid) = page, vid == vault.id {
+            page = .vaults
+        } else if page.filter?.vaultId == vault.id {
+            page = .vaults
+        }
+        return deletedLocally
+    }
+
+    /// The Telegram chat linked to `vaultId`, unless it has since been unlinked.
+    func activeTelegramLink(forVault vaultId: String) -> TelegramLinkedChat? {
+        guard let link = telegram.linkedChat(forVault: vaultId) else { return nil }
+        return link.unlinked ? nil : link
     }
 
     /// Updates this account's default notification mode for shared spaces, optimistically locally and on the server.
@@ -402,20 +437,21 @@ final class AppModel {
 
     /// Each space's last message and its time, worked out again only when the cards or spaces change.
     func vaultPreviews() -> [String: VaultPreview] {
-        let key = previewsKey
-        if let memo = previewsMemo, memo.key == key { return memo.previews }
-        let computed = computeVaultPreviews()
-        previewsMemo = (key, computed.previews, computed.othersCount)
-        return computed.previews
+        memoizedPreviews().previews
     }
 
     /// Distinct non-self authors who have written entries in `vaultId`, reusing the cached vault previews pass.
     func otherAuthorsCount(in vaultId: String) -> Int {
+        memoizedPreviews().othersCount[vaultId] ?? 0
+    }
+
+    /// The previews pass, kept until the cards or spaces change.
+    private func memoizedPreviews() -> (previews: [String: VaultPreview], othersCount: [String: Int]) {
         let key = previewsKey
-        if let memo = previewsMemo, memo.key == key { return memo.othersCount[vaultId] ?? 0 }
+        if let memo = previewsMemo, memo.key == key { return (memo.previews, memo.othersCount) }
         let computed = computeVaultPreviews()
         previewsMemo = (key, computed.previews, computed.othersCount)
-        return computed.othersCount[vaultId] ?? 0
+        return computed
     }
 
     private func computeVaultPreviews() -> (previews: [String: VaultPreview], othersCount: [String: Int]) {
@@ -1381,8 +1417,8 @@ final class AppModel {
         do {
             let result = try await repo.save(entries, stamped, in: context)
             if case .saved(let ids, _) = result, !ids.isEmpty, telegram.isConnected {
-                let hasLinkedTelegram = targetVaultId.flatMap { telegram.linkedChat(forVault: $0) }.map { !$0.unlinked } == true
-                    || (entries.contains(where: \.diary) && diaryVault.flatMap { telegram.linkedChat(forVault: $0.id) }.map { !$0.unlinked } == true)
+                let hasLinkedTelegram = targetVaultId.flatMap { activeTelegramLink(forVault: $0) } != nil
+                    || (entries.contains(where: \.diary) && diaryVault.flatMap { activeTelegramLink(forVault: $0.id) } != nil)
                 if hasLinkedTelegram {
                     // Wait for the refresh the save's change note starts: one of our own could be overtaken by it and
                     // return before the index has the new cards, and Telegram reads them from the index.

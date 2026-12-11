@@ -162,7 +162,7 @@ public enum SpaceEvents {
                 "content": Doc.empty,
                 "tags": [],
                 "createdAt": .int(e.at),
-                "service": .string(e.kind.rawValue),
+                "service": Card.serviceMark(e.kind),
             ]
             let card = Card(id: "\(eventIdPrefix)\(e.id)", vaultId: "", updatedAt: e.at, deleted: false, seq: 0, payload: payload)
             return StreamItem(card: card, day: DateKey.of(Date(ms: e.at), calendar: calendar), at: e.at)

@@ -52,6 +52,8 @@ struct JournalView: View {
     /// Briefly rings an entry scrolled to from a quoted reply.
     @State private var highlightedEntry: String?
     @State private var earlierScrollTask: Task<Void, Never>?
+    /// A scroll put off until the rows just changed are laid out, dropped when the filter changes or the view goes.
+    @State private var deferredScrollTask: Task<Void, Never>?
 
     static let pageSize = 150
     private static let bottomPinTolerance: CGFloat = 44
@@ -76,6 +78,16 @@ struct JournalView: View {
                 guard !Task.isCancelled else { return }
                 withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
             }
+        }
+    }
+
+    /// Scrolls to `id` once the rows just changed are laid out. A newer call drops one not yet done.
+    private func scrollSoon(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
+        deferredScrollTask?.cancel()
+        deferredScrollTask = Task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            withAnimation(nil) { proxy.scrollTo(id, anchor: anchor) }
         }
     }
 
@@ -168,10 +180,8 @@ struct JournalView: View {
     }
 
     private var oneOnOne: Bool {
-        guard let vaultId = filter.vaultId, let vault = model.vault(vaultId),
-              vault.isChatSpace, !vault.isSavedMessages else { return false }
-        if let personal = vault.chat?.telegram?.personal { return personal }
-        guard (vault.members ?? 1) <= 2 else { return false }
+        guard let vaultId = filter.vaultId, let vault = model.vault(vaultId) else { return false }
+        // Counting the other writers is left to the last rule, so most spaces never ask for it.
         return vault.isOneOnOne(others: model.otherAuthorsCount(in: vaultId))
     }
 
@@ -466,10 +476,7 @@ struct JournalView: View {
                     // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
                     .onChange(of: all.first?.card.id) { prev, next in
                         if chat, settled, !pinnedToBottom, let anchor = prev, let next, anchor != next {
-                            let target = scrollTarget(for: anchor, batchLead: batchLead)
-                            DispatchQueue.main.async {
-                                withAnimation(nil) { proxy.scrollTo(target, anchor: .top) }
-                            }
+                            scrollSoon(proxy, to: scrollTarget(for: anchor, batchLead: batchLead), anchor: .top)
                         }
                     }
                     .onChange(of: model.lastSaved) { _, id in
@@ -499,11 +506,15 @@ struct JournalView: View {
                     .onChange(of: filter) { _, _ in
                         earlierScrollTask?.cancel()
                         earlierScrollTask = nil
+                        deferredScrollTask?.cancel()
+                        deferredScrollTask = nil
                         model.replyingTo = nil
                     }
                     .onDisappear {
                         earlierScrollTask?.cancel()
                         earlierScrollTask = nil
+                        deferredScrollTask?.cancel()
+                        deferredScrollTask = nil
                     }
                     #if os(iOS)
                     // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
@@ -614,8 +625,8 @@ struct JournalView: View {
                 // Drawn as it nears the screen, as the web's: scrolling up goes on into older entries.
                 .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
         } else if let vaultId = filter.vaultId,
-                  let link = model.telegram.linkedChat(forVault: vaultId),
-                  !link.unlinked, !link.complete, model.telegram.isConnected {
+                  let link = model.activeTelegramLink(forVault: vaultId),
+                  !link.complete, model.telegram.isConnected {
             telegramEarlierHeader(vaultId: vaultId)
         }
     }
@@ -820,10 +831,7 @@ struct JournalView: View {
             && grew > Self.minAutoPinGrowth
             && metrics.distanceFromBottom <= Self.bottomPinTolerance + grew,
            let end = visible.last {
-            let endId = scrollTarget(for: end.card.id, batchLead: batchLead)
-            DispatchQueue.main.async {
-                withAnimation(nil) { proxy.scrollTo(endId, anchor: .bottom) }
-            }
+            scrollSoon(proxy, to: scrollTarget(for: end.card.id, batchLead: batchLead), anchor: .bottom)
         }
         lastContentHeight = metrics.contentHeight
         pinnedToBottom = metrics.distanceFromBottom <= Self.bottomPinTolerance

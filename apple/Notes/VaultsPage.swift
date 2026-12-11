@@ -388,98 +388,98 @@ struct VaultDetail: View {
                 UnlockView(vault: vault)
                     .navigationTitle(vault.name)
             } else {
-            let owner = vault.isOwner
-            let admin = vault.isAdmin
-            Form {
-                if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0 || vault.chat?.defaultLayout != nil) {
-                    Section("This space") {
-                        if admin {
-                            HStack {
-                                TextField("Space name", text: $name)
-                                Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
-                                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
-                            }
-                            Picker("Default layout", selection: Binding(
-                                get: { vault.chat?.defaultLayout ?? "list" },
-                                set: { next in
-                                    var updated = vault.chat ?? Vault.ChatSettings()
-                                    updated.defaultLayout = next == "list" ? nil : next
-                                    change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                let owner = vault.isOwner
+                let admin = vault.isAdmin
+                Form {
+                    if !vault.isWithheld && (admin || ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) || (vault.chat?.archiveDoneDays ?? 0) > 0 || vault.chat?.defaultLayout != nil) {
+                        Section("This space") {
+                            if admin {
+                                HStack {
+                                    TextField("Space name", text: $name)
+                                    Button("Rename") { change(vault, VaultChanges(name: name.trimmingCharacters(in: .whitespaces)), done: "Renamed") }
+                                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == vault.name)
                                 }
-                            )) {
-                                ForEach(Vault.ChatSettings.defaultLayoutOptions, id: \.id) { opt in
-                                    Text(opt.label).tag(opt.id)
+                                Picker("Default layout", selection: Binding(
+                                    get: { vault.chat?.defaultLayout ?? "list" },
+                                    set: { next in
+                                        var updated = vault.chat ?? Vault.ChatSettings()
+                                        updated.defaultLayout = next == "list" ? nil : next
+                                        change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                                    }
+                                )) {
+                                    ForEach(Vault.ChatSettings.defaultLayoutOptions, id: \.id) { opt in
+                                        Text(opt.label).tag(opt.id)
+                                    }
+                                }
+                            } else if let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
+                                LabeledContent("Default layout", value: opt.label)
+                            }
+                            if (vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true {
+                                roomControls(vault)
+                            }
+                            archiveDoneRows(vault)
+                        }
+                    }
+                    VaultPeopleSection(vault: vault)
+                    Section("Privacy") {
+                        lock(vault)
+                        if owner && !vault.isEncrypted {
+                            if vault.isPrivate {
+                                Picker("AI access", selection: Binding(
+                                    get: { vault.ai_access },
+                                    set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
+                                )) {
+                                    Text("Off (default)").tag(Vault.AIAccess.off)
+                                    Text("Read").tag(Vault.AIAccess.read)
+                                    Text("Read and write").tag(Vault.AIAccess.write)
+                                }
+                                Text("Private spaces default to off and don't follow your account default.")
+                                    .font(.caption).foregroundStyle(Theme.muted)
+                            } else {
+                                let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
+                                Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
+                                    Text(defaultLabel).tag(Vault.AIAccessSetting.default)
+                                    Text("Off").tag(Vault.AIAccessSetting.off)
+                                    Text("Read").tag(Vault.AIAccessSetting.read)
+                                    Text("Read and write").tag(Vault.AIAccessSetting.write)
                                 }
                             }
-                        } else if let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
-                            LabeledContent("Default layout", value: opt.label)
                         }
-                        if (vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true {
-                            roomControls(vault)
-                        }
-                        archiveDoneRows(vault)
                     }
-                }
-                VaultPeopleSection(vault: vault)
-                Section("Privacy") {
-                    lock(vault)
-                    if owner && !vault.isEncrypted {
-                        if vault.isPrivate {
-                            Picker("AI access", selection: Binding(
-                                get: { vault.ai_access },
-                                set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
-                            )) {
-                                Text("Off (default)").tag(Vault.AIAccess.off)
-                                Text("Read").tag(Vault.AIAccess.read)
-                                Text("Read and write").tag(Vault.AIAccess.write)
+                    if !vault.isWithheld {
+                        Section("Just for you") {
+                            if (vault.members ?? 1) > 1 {
+                                VaultNotifyRows(vault: vault)
                             }
-                            Text("Private spaces default to off and don't follow your account default.")
-                                .font(.caption).foregroundStyle(Theme.muted)
-                        } else {
-                            let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
-                            Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
-                                Text(defaultLabel).tag(Vault.AIAccessSetting.default)
-                                Text("Off").tag(Vault.AIAccessSetting.off)
-                                Text("Read").tag(Vault.AIAccessSetting.read)
-                                Text("Read and write").tag(Vault.AIAccessSetting.write)
-                            }
+                            placeChoiceRow(vault)
                         }
                     }
-                }
-                if !vault.isWithheld {
-                    Section("Just for you") {
-                        if (vault.members ?? 1) > 1 {
-                            VaultNotifyRows(vault: vault)
-                        }
-                        placeChoiceRow(vault)
+                    if !vault.isWithheld, vault.chat?.telegram != nil {
+                        TelegramSpaceSection(vault: vault)
                     }
+                    if !vault.isWithheld, vault.owner_id == model.accountId && !vault.isBuiltIn {
+                        DeleteSpaceSection(vault: vault)
+                    }
+                    if let busy { Section { HStack { ProgressView(); Text(busy) } } }
                 }
-                if !vault.isWithheld, vault.chat?.telegram != nil {
-                    TelegramSpaceSection(vault: vault)
+                .formStyle(.grouped)
+                .navigationTitle(vault.name)
+                .onAppear {
+                    name = vault.name
+                    roomDescription = vault.chat?.description ?? ""
+                    deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
                 }
-                if !vault.isWithheld, vault.owner_id == model.accountId && !vault.isBuiltIn {
-                    DeleteSpaceSection(vault: vault)
+                .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
+                .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
+                    Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Space is no longer encrypted") } }
+                } message: {
+                    Text("Its cards, photos and files will be stored readable again, still locked by its PIN.")
                 }
-                if let busy { Section { HStack { ProgressView(); Text(busy) } } }
-            }
-            .formStyle(.grouped)
-            .navigationTitle(vault.name)
-            .onAppear {
-                name = vault.name
-                roomDescription = vault.chat?.description ?? ""
-                deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
-            }
-            .sheet(id: $recoveryKey) { key in RecoveryKeySheet(key: key) }
-            .confirmationDialog("Stop encrypting \(vault.name)?", isPresented: $confirmStop) {
-                Button("Stop encrypting") { step("Decrypting…") { try await VaultEncryption(model: model).decrypt(vault, keepPin: true); model.say("Space is no longer encrypted") } }
-            } message: {
-                Text("Its cards, photos and files will be stored readable again, still locked by its PIN.")
-            }
-            .confirmationDialog("Remove the PIN from \(vault.name)?", isPresented: $confirmRemove) {
-                Button("Remove PIN", role: .destructive) { removePin(vault) }
-            } message: {
-                Text(vault.isEncrypted ? "Its cards, photos and files will be decrypted and stored readable again." : "It won't be private any more.")
-            }
+                .confirmationDialog("Remove the PIN from \(vault.name)?", isPresented: $confirmRemove) {
+                    Button("Remove PIN", role: .destructive) { removePin(vault) }
+                } message: {
+                    Text(vault.isEncrypted ? "Its cards, photos and files will be decrypted and stored readable again." : "It won't be private any more.")
+                }
             }
         } else {
             ContentUnavailableView("Not found", systemImage: "questionmark.folder")
@@ -1013,39 +1013,19 @@ private struct DeleteSpaceSection: View {
                     return
                 }
             }
-            var localDeleteFailed = false
+            // Cleared from this device too; a failure there after the server's delete is told, and sync reconciles.
+            let deletedLocally: Bool
             do {
-                try await model.repo.deleteVaultLocal(vault.id)
+                deletedLocally = try await model.onVaultDeleted(vault, onServer: onServer)
             } catch {
-                if !onServer {
-                    model.say("The space couldn’t be deleted. Try again in a moment.")
-                    return
-                }
-                // Already deleted on the server; still run local cleanup and let sync reconcile.
-                localDeleteFailed = true
-            }
-            Attachments.shared.forget(vault: vault.id, account: model.accountId, model: model)
-            DeviceUnlock.turnOff(model.accountId, vault.id)
-            model.repo.keyring.forget(vault.id)
-            model.people.forgetVault(vault.id)
-            let prunedFolders = model.chatFolders.map { f in
-                ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
-            }.filter { !$0.vaultIds.isEmpty }
-            if prunedFolders != model.chatFolders {
-                model.saveChatFolders(prunedFolders)
-            }
-            model.onVaultDeleted(vault)
-            await model.refresh()
-            if case .spaceSettings(let vid) = model.page, vid == vault.id {
-                model.page = .vaults
-            } else if model.page.filter?.vaultId == vault.id {
-                model.page = .vaults
+                model.say("The space couldn’t be deleted. Try again in a moment.")
+                return
             }
             dismiss()
-            if localDeleteFailed {
-                model.say("\(vault.name) deleted on the server, but local cleanup had an issue. Refreshing…")
-            } else {
+            if deletedLocally {
                 model.say(deleteDrive ? "\(vault.name) deleted. Its photos and files are being deleted from Google Drive." : "\(vault.name) deleted")
+            } else {
+                model.say("\(vault.name) deleted on the server, but local cleanup had an issue. Refreshing…")
             }
             await model.sync?.sync()
         }

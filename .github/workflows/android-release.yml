@@ -75,7 +75,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.name }}
         run: |
           apk="notes-app-$VERSION.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          cp android/app/build/outputs/apk/release/app-universal-release.apk "$apk"
+          assets=("$apk")
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            split="notes-app-$VERSION-$abi.apk"
+            cp "android/app/build/outputs/apk/release/app-$abi-release.apk" "$split"
+            assets+=("$split")
+          done
           # What changed in the Android app since the last release, one line a commit.
           last=$(git describe --tags --match 'android-v*' --abbrev=0 2>/dev/null || true)
           {
@@ -84,7 +90,7 @@ jobs:
             echo "Changes:"
             git log --format='- %s' ${last:+$last..}HEAD -- android | head -50
           } > notes.md
-          gh release create "android-v$VERSION" "$apk" --title "Android $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+          gh release create "android-v$VERSION" "${assets[@]}" --title "Android $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
 
       - name: Tell the app
         env:
@@ -94,7 +100,15 @@ jobs:
         run: |
           # What an installed app reads to know of this release (Updates.kt), always at the same address.
           apk="notes-app-$VERSION.apk"
+          abis='{}'
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            split="notes-app-$VERSION-$abi.apk"
+            abis=$(jq --arg abi "$abi" --argjson size "$(stat -c %s "$split")" --arg sha256 "$(sha256sum "$split" | cut -d' ' -f1)" \
+              --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/android-v$VERSION/$split" \
+              '. + {($abi): {url: $url, size: $size, sha256: $sha256}}' <<< "$abis")
+          done
           jq -n --arg version "$VERSION" --argjson code "$CODE" --argjson size "$(stat -c %s "$apk")" --arg sha256 "$(sha256sum "$apk" | cut -d' ' -f1)" \
-            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/android-v$VERSION/$apk" '{version: $version, code: $code, url: $url, size: $size, sha256: $sha256}' > android.json
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/android-v$VERSION/$apk" --argjson abis "$abis" \
+            '{version: $version, code: $code, url: $url, size: $size, sha256: $sha256, abis: $abis}' > android.json
           gh release view app-updates >/dev/null 2>&1 || gh release create app-updates --prerelease --latest=false --target "$GITHUB_SHA" --title "App updates" --notes "What the installed apps read to find the newest version. Nothing to download here." || true
           gh release upload app-updates android.json --clobber

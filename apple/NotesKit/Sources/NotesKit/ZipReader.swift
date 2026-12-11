@@ -175,7 +175,7 @@ public final class ZipReader: Sendable {
         case .data(let data):
             let count = UInt64(data.count)
             guard offset <= count, UInt64(length) <= count - offset else { return Data() }
-            let start = Int(offset)
+            let start = data.startIndex + Int(offset)
             return data.subdata(in: start..<(start + length))
         case .file(let url, let totalSize):
             guard offset <= totalSize else { return Data() }

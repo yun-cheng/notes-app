@@ -211,13 +211,15 @@ import Testing
 
         let note = try await repo.createNote(title: "Quiet", vaultId: v.id, log: false, notify: false)
         _ = try await repo.createTag(title: "QuietTag", vaultId: v.id, log: false, notify: false)
-        _ = try await repo.update(note.id, notify: false) { $0.title = "Still quiet" }
+        _ = try await repo.update(note.id, group: repo.action(), log: false, notify: false) { $0.title = "Still quiet" }
         #expect(notifications.value == 0)
+        #expect(try await repo.changes().isEmpty)
         #expect(try await repo.card(note.id)?.title == "Still quiet")
 
         _ = try await repo.update(note.id, notify: true) { $0.title = "Loud" }
         _ = try await repo.createNote(title: "Loud note", vaultId: v.id, notify: true)
         _ = try await repo.createTag(title: "LoudTag", vaultId: v.id, notify: true)
         #expect(notifications.value == 3)
+        #expect(try await repo.changes().count == 3)
     }
 }

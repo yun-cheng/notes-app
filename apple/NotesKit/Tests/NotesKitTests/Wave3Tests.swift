@@ -63,6 +63,14 @@ import Testing
         let m4 = PhotoImport.parseTakeoutJson(badGeo)
         #expect(m4?.lat == nil && m4?.lng == nil)
 
+        // Numeric timestamps work, while JSON booleans must not coerce to 1.0 / 0.0.
+        let boolFields = #"{"photoTakenTime":{"timestamp":true},"geoData":{"latitude":true,"longitude":false}}"#
+        #expect(PhotoImport.parseTakeoutJson(boolFields) == nil)
+        let numericTs = #"{"photoTakenTime":{"timestamp":1700000000},"geoData":{"latitude":true,"longitude":10}}"#
+        let m5 = PhotoImport.parseTakeoutJson(numericTs)
+        #expect(m5?.taken == "2023-11-14T22:13:20Z")
+        #expect(m5?.lat == nil && m5?.lng == nil)
+
         // Non-takeout JSON rejected
         #expect(PhotoImport.parseTakeoutJson(#"{"foo":"bar"}"#) == nil)
     }
@@ -136,6 +144,21 @@ import Testing
         #expect(throws: ZipError.truncatedArchive) {
             _ = try ZipReader(data: Data([0x50, 0x4B, 0x03, 0x04]))
         }
+    }
+
+    @Test func zipReaderHandlesNonZeroStartIndexDataSlice() throws {
+        let zipData = Backup.zip([
+            Backup.File(path: "slice/note.txt", text: "Sliced ZIP!"),
+        ])
+        let prefix = Data([0xDE, 0xAD, 0xBE, 0xEF])
+        let padded = prefix + zipData + Data([0xFF])
+        let slice = padded[prefix.count..<(prefix.count + zipData.count)]
+        #expect(slice.startIndex == prefix.count)
+
+        let reader = try ZipReader(data: slice)
+        #expect(reader.entries.count == 1)
+        let entry = try #require(reader.entries.first { $0.path == "slice/note.txt" })
+        #expect(String(data: try reader.read(entry), encoding: .utf8) == "Sliced ZIP!")
     }
 
     @Test func zipReaderSanitizesTraversalAndDirectoryPaths() throws {

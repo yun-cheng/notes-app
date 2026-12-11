@@ -395,7 +395,7 @@ struct TelegramImportSheet: View {
         securityScope.acquire(urls)
         scanTask = Task {
             defer { scanTask = nil }
-            let result = await Task.detached { Self.scanExports(urls: urls) }.value
+            let result = await ImportFileSource.runDetached { Self.scanExports(urls: urls) }
             scanning = false
             if Task.isCancelled {
                 releaseSecurityURLs()
@@ -432,27 +432,33 @@ struct TelegramImportSheet: View {
         let decoder = JSONDecoder()
 
         func parseExport(from source: ImportFileSource, folder: String) {
-            guard let data = source.read(maxBytes: 128 * 1024 * 1024),
+            guard !Task.isCancelled,
+                  let data = try? source.read(maxBytes: 128 * 1024 * 1024),
                   let json = try? decoder.decode(JSONValue.self, from: data),
                   let parsed = TelegramImport.readExport(json: json, folder: folder) else { return }
             exports.append(parsed)
         }
 
         // Each picked folder or ZIP gets its own root in the keys, so two exports' `photos/1.jpg` don't collide.
-        let walkError = ImportFileSource.walk(urls: urls, uniqueRoots: true, includeSizes: false) { file in
-            if file.isStandalone {
-                if case .disk(let url) = file.source, url.pathExtension.lowercased() == "json" {
-                    parseExport(from: file.source, folder: "")
+        do {
+            try ImportFileSource.walk(urls: urls, uniqueRoots: true, includeSizes: false) { file in
+                if file.isStandalone {
+                    if case .disk(let url) = file.source, url.pathExtension.lowercased() == "json" {
+                        parseExport(from: file.source, folder: "")
+                    }
+                    return
                 }
-                return
+                files[file.path] = file.source
+                if file.name.lowercased() == "result.json" {
+                    let folder = file.path.split(separator: "/").dropLast().joined(separator: "/")
+                    parseExport(from: file.source, folder: folder)
+                }
             }
-            files[file.path] = file.source
-            if file.name.lowercased() == "result.json" {
-                let folder = file.path.split(separator: "/").dropLast().joined(separator: "/")
-                parseExport(from: file.source, folder: folder)
-            }
+        } catch is CancellationError {
+            return .failure(nil)
+        } catch {
+            return .failure(error.localizedDescription)
         }
-        if let walkError { return .failure(walkError) }
         if Task.isCancelled { return .failure(nil) }
 
         let joined = TelegramImport.joinExports(exports)
@@ -510,7 +516,7 @@ struct TelegramImportSheet: View {
             return nil
         }()
         guard let src else { return (nil, false) }
-        let data = await Task.detached { src.read(maxBytes: maxBytes) }.value
+        let data = await ImportFileSource.runDetached { try? src.read(maxBytes: maxBytes) }
         return (data, data == nil)
     }
 
@@ -579,9 +585,9 @@ struct TelegramImportSheet: View {
         guard let vaultId = await resolveVault(for: chat, me: me) else { return nil }
         if firstVaultId == nil { firstVaultId = vaultId }
 
-        let prepared = await Task.detached(priority: .userInitiated) {
+        let prepared = await ImportFileSource.runDetached(priority: .userInitiated) {
             Self.prepareChat(chat, me: me, account: accountAuthor)
-        }.value
+        }
         if cancelled || Task.isCancelled { return vaultId }
 
         var pendingPins: [PendingPin] = []
@@ -826,7 +832,7 @@ struct TelegramImportSheet: View {
     private func applyPendingPins(_ pins: [PendingPin], undoGroup: String?, shouldLog: Bool) async {
         // Update previously imported cards pinned by newly imported pin_message events.
         for pin in pins {
-            _ = try? await model.repo.update(pin.cardId, group: undoGroup, auto: !shouldLog, notify: false) { card in
+            _ = try? await model.repo.update(pin.cardId, group: undoGroup, log: shouldLog, notify: false) { card in
                 if card.pinnedAt == nil || pin.pinAt > (card.pinnedAt ?? 0) {
                     card.pinnedAt = pin.pinAt
                 }

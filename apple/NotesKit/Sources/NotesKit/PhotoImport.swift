@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 /// Bulk photo/video import planner matching the web's `photoImport.ts` (Takeout sidecars, Live Photo pairing, and resume fingerprints).
 public enum PhotoImport {
@@ -148,15 +149,13 @@ public enum PhotoImport {
         return base.hasPrefix("._") || base == ".DS_Store" || base.lowercased() == "thumbs.db"
     }
 
-    private final class ISOFormatters: @unchecked Sendable {
-        static let shared = ISOFormatters()
-        private let lock = NSLock()
-        private let utc: ISO8601DateFormatter
-        private let fractional: ISO8601DateFormatter
-        private let basic: ISO8601DateFormatter
-        private let localFallback: DateFormatter
+    private struct FormatterState {
+        let utc: ISO8601DateFormatter
+        let fractional: ISO8601DateFormatter
+        let basic: ISO8601DateFormatter
+        let localFallback: DateFormatter
 
-        private init() {
+        init() {
             let utc = ISO8601DateFormatter()
             utc.formatOptions = [.withInternetDateTime]
             utc.timeZone = TimeZone(secondsFromGMT: 0)
@@ -175,22 +174,70 @@ public enum PhotoImport {
             df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
             self.localFallback = df
         }
+    }
 
-        func formatUTC(_ date: Date) -> String {
-            lock.lock()
-            defer { lock.unlock() }
-            return utc.string(from: date)
+    private static let isoFormatters = Mutex(FormatterState())
+
+    private static func formatUTC(_ date: Date) -> String {
+        isoFormatters.withLock { $0.utc.string(from: date) }
+    }
+
+    private struct FlexibleDouble: Decodable {
+        let value: Double?
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            // Reject JSON booleans explicitly instead of letting numeric conversions coerce them.
+            if (try? c.decode(Bool.self)) != nil {
+                value = nil
+            } else if let d = try? c.decode(Double.self) {
+                value = d
+            } else if let s = try? c.decode(String.self) {
+                value = Double(s)
+            } else {
+                value = nil
+            }
+        }
+    }
+
+    private struct RawTakeoutSidecar: Decodable {
+        struct TimeRecord: Decodable {
+            let timestamp: FlexibleDouble?
         }
 
-        func parse(_ s: String, defaultTimeZone: TimeZone) -> Date? {
-            lock.lock()
-            defer { lock.unlock() }
-            if let d = fractional.date(from: s) { return d }
-            if let d = basic.date(from: s) { return d }
-            if localFallback.timeZone != defaultTimeZone {
-                localFallback.timeZone = defaultTimeZone
-            }
-            return localFallback.date(from: s)
+        struct GeoRecord: Decodable {
+            let latitude: FlexibleDouble?
+            let longitude: FlexibleDouble?
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case title, description, favorited, photoTakenTime, creationTime, geoData, geoDataExif
+        }
+
+        let title: String?
+        let description: String?
+        let favorited: Bool?
+        let photoTakenTime: TimeRecord?
+        let creationTime: TimeRecord?
+        let geoData: GeoRecord?
+        let geoDataExif: GeoRecord?
+        let hasShape: Bool
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = try? c.decodeIfPresent(String.self, forKey: .title)
+            description = try? c.decodeIfPresent(String.self, forKey: .description)
+            favorited = try? c.decodeIfPresent(Bool.self, forKey: .favorited)
+            photoTakenTime = try? c.decodeIfPresent(TimeRecord.self, forKey: .photoTakenTime)
+            creationTime = try? c.decodeIfPresent(TimeRecord.self, forKey: .creationTime)
+            geoData = try? c.decodeIfPresent(GeoRecord.self, forKey: .geoData)
+            geoDataExif = try? c.decodeIfPresent(GeoRecord.self, forKey: .geoDataExif)
+            hasShape = c.contains(.photoTakenTime)
+                || c.contains(.creationTime)
+                || c.contains(.geoData)
+                || c.contains(.geoDataExif)
+                || c.contains(.favorited)
+                || (c.contains(.title) && c.contains(.description))
         }
     }
 
@@ -200,46 +247,38 @@ public enum PhotoImport {
     }
 
     private static func parseTakeoutSidecar(_ text: String) -> ParsedSidecar? {
-        guard let data = text.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let rawTitle = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw = try? JSON.decode(RawTakeoutSidecar.self, from: text) else { return nil }
+        let rawTitle = raw.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
 
-        let keys = Set(obj.keys)
-        let hasShape = keys.contains("photoTakenTime") || keys.contains("creationTime") || keys.contains("geoData") || keys.contains("geoDataExif") || keys.contains("favorited") || (keys.contains("title") && keys.contains("description"))
-        guard hasShape else {
+        guard raw.hasShape else {
             return ParsedSidecar(meta: nil, title: title)
         }
 
         var meta = TakeoutMeta()
 
-        for field in ["photoTakenTime", "creationTime"] {
-            if let rec = obj[field] as? [String: Any], let rawTs = rec["timestamp"] {
-                let sec: Double? = (rawTs as? NSNumber)?.doubleValue ?? (rawTs as? String).flatMap(Double.init)
-                if let sec, sec.isFinite, sec > 0 {
-                    meta.taken = ISOFormatters.shared.formatUTC(Date(timeIntervalSince1970: sec))
-                    break
-                }
+        for record in [raw.photoTakenTime, raw.creationTime] {
+            if let sec = record?.timestamp?.value, sec.isFinite, sec > 0 {
+                meta.taken = formatUTC(Date(timeIntervalSince1970: sec))
+                break
             }
         }
 
-        for field in ["geoData", "geoDataExif"] {
-            if let rec = obj[field] as? [String: Any] {
-                let lat = (rec["latitude"] as? NSNumber)?.doubleValue ?? (rec["latitude"] as? String).flatMap(Double.init)
-                let lng = (rec["longitude"] as? NSNumber)?.doubleValue ?? (rec["longitude"] as? String).flatMap(Double.init)
+        for record in [raw.geoData, raw.geoDataExif] {
+            if let lat = record?.latitude?.value, let lng = record?.longitude?.value,
+               lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180,
+               (abs(lat) > 1e-6 || abs(lng) > 1e-6) {
                 // Takeout writes (0, 0) for photos without GPS data.
-                if let lat, let lng, lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180, (abs(lat) > 1e-6 || abs(lng) > 1e-6) {
-                    meta.lat = (lat * 1_000_000).rounded() / 1_000_000
-                    meta.lng = (lng * 1_000_000).rounded() / 1_000_000
-                    break
-                }
+                meta.lat = (lat * 1_000_000).rounded() / 1_000_000
+                meta.lng = (lng * 1_000_000).rounded() / 1_000_000
+                break
             }
         }
 
-        if let desc = (obj["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+        if let desc = raw.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
             meta.description = desc
         }
-        if let fav = obj["favorited"] as? Bool, fav {
+        if raw.favorited == true {
             meta.favorite = true
         }
         return ParsedSidecar(meta: meta.isEmpty ? nil : meta, title: title)
@@ -437,11 +476,18 @@ public enum PhotoImport {
         let hh = absSec / 3600
         let mm = (absSec % 3600) / 60
         let shifted = recordDate.addingTimeInterval(TimeInterval(sec))
-        let base = String(ISOFormatters.shared.formatUTC(shifted).prefix(19))
+        let base = String(formatUTC(shifted).prefix(19))
         return String(format: "%@%@%02d:%02d", base, sign, hh, mm)
     }
 
     public static func parseISO(_ s: String, defaultTimeZone: TimeZone = .current) -> Date? {
-        ISOFormatters.shared.parse(s, defaultTimeZone: defaultTimeZone)
+        isoFormatters.withLock { state in
+            if let d = state.fractional.date(from: s) { return d }
+            if let d = state.basic.date(from: s) { return d }
+            if state.localFallback.timeZone != defaultTimeZone {
+                state.localFallback.timeZone = defaultTimeZone
+            }
+            return state.localFallback.date(from: s)
+        }
     }
 }

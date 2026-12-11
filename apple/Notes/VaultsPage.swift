@@ -918,7 +918,7 @@ struct LetInSheet: View {
 }
 
 /// Settings section to permanently delete a space and optionally its Google Drive files.
-struct DeleteSpaceSection: View {
+private struct DeleteSpaceSection: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let vault: Vault
@@ -997,6 +997,7 @@ struct DeleteSpaceSection: View {
         let wantsDrive = counts.files > 0 && fromDrive
         busy = true
         Task {
+            defer { busy = false }
             // A space whose create is still queued was never on the server, so it only goes from this device.
             let ops = (try? await model.repo.pendingVaultOps()) ?? []
             let onServer = !ops.contains { $0.op == .create && $0.id == vault.id }
@@ -1005,16 +1006,24 @@ struct DeleteSpaceSection: View {
                 do {
                     _ = try await model.api.deleteVault(vault.id, fromDrive: deleteDrive)
                 } catch APIError.offline {
-                    busy = false
                     model.say("Connect to the internet to delete a space.")
                     return
                 } catch {
-                    busy = false
                     model.say("The space couldn’t be deleted. Try again in a moment.")
                     return
                 }
             }
-            try? await model.repo.deleteVaultLocal(vault.id)
+            var localDeleteFailed = false
+            do {
+                try await model.repo.deleteVaultLocal(vault.id)
+            } catch {
+                if !onServer {
+                    model.say("The space couldn’t be deleted. Try again in a moment.")
+                    return
+                }
+                // Already deleted on the server; still run local cleanup and let sync reconcile.
+                localDeleteFailed = true
+            }
             Attachments.shared.forget(vault: vault.id, account: model.accountId, model: model)
             DeviceUnlock.turnOff(model.accountId, vault.id)
             model.repo.keyring.forget(vault.id)
@@ -1025,7 +1034,7 @@ struct DeleteSpaceSection: View {
             if prunedFolders != model.chatFolders {
                 model.saveChatFolders(prunedFolders)
             }
-            await model.onVaultDeleted(vault)
+            model.onVaultDeleted(vault)
             await model.refresh()
             if case .spaceSettings(let vid) = model.page, vid == vault.id {
                 model.page = .vaults
@@ -1033,7 +1042,11 @@ struct DeleteSpaceSection: View {
                 model.page = .vaults
             }
             dismiss()
-            model.say(deleteDrive ? "\(vault.name) deleted. Its photos and files are being deleted from Google Drive." : "\(vault.name) deleted")
+            if localDeleteFailed {
+                model.say("\(vault.name) deleted on the server, but local cleanup had an issue. Refreshing…")
+            } else {
+                model.say(deleteDrive ? "\(vault.name) deleted. Its photos and files are being deleted from Google Drive." : "\(vault.name) deleted")
+            }
             await model.sync?.sync()
         }
     }

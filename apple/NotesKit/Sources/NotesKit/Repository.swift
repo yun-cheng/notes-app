@@ -280,13 +280,13 @@ public actor Repository {
     /// Applies `change` to the card and saves it, unless nothing changed. `typed` marks an edit of its words, which
     /// joins the one before it in the change log while typing goes on.
     @discardableResult
-    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, notify: Bool = true, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
+    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, log: Bool = true, notify: Bool = true, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
         guard var card = try card(id), !card.sealed else { return nil }
         let before = card
         change(&card)
         guard card != before else { return card }
         card.updatedAt = now()
-        return try write(card, group: group ?? action(), typed: typed && group == nil, auto: auto, before: before, notify: notify)
+        return try write(card, group: log ? (group ?? action()) : nil, typed: typed && group == nil, auto: auto, before: before, notify: notify)
     }
 
     /// Ticks a todo, or opens it again. A repeating one moves on to its next due date instead. Returns that date.

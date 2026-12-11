@@ -1,0 +1,114 @@
+import { expect, test } from '@playwright/test';
+import { cleanupDemoCardsContaining, latestSeq, signInDemo, watchPageErrors } from './helpers';
+
+test('compound: repeating todo advances on tick + URL appears in /links + Board, Calendar, Timeline, Files & Day views render cleanly', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  await signInDemo(page);
+
+  const stamp = Date.now();
+  const todoMarker = `e2e-repeat-${stamp}`;
+  const linkSlug = `e2e-link-${stamp}`;
+  const linkUrl = `https://example.com/${linkSlug}`;
+  const since = await latestSeq(page);
+
+  try {
+    // 1. Create a repeating due-dated todo (`TODO ... @today @weekly`) and a note with a URL in Quick notes.
+    await page.goto('/journal?vault=notes-u-demo');
+    const composer = page.locator('.ProseMirror').first();
+    await expect(composer).toBeVisible();
+    await composer.click();
+    await page.keyboard.type(`TODO ${todoMarker} @today @weekly`);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+    const todoBubble = page.getByRole('article').filter({ hasText: todoMarker });
+    await expect(todoBubble).toBeVisible();
+
+    let todoId = '';
+    let initialDue = '';
+    await expect
+      .poll(
+        async () => {
+          const hit = await page.evaluate(
+            async ({ after, needle }) => {
+              let cursor = after;
+              for (let i = 0; i < 20; i++) {
+                const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+                  records: { id: string; deleted: boolean; payload: string }[];
+                  next: number;
+                  more: boolean;
+                };
+                const found = pull.records.find((r) => !r.deleted && r.payload.includes(needle));
+                if (found) return found;
+                cursor = pull.next;
+                if (!pull.more) break;
+              }
+              return null;
+            },
+            { after: since, needle: todoMarker },
+          );
+          if (!hit) return false;
+          const parsed = JSON.parse(hit.payload) as { due?: string | null; repeat?: unknown };
+          if (!parsed.due || !parsed.repeat) return false;
+          todoId = hit.id;
+          initialDue = parsed.due;
+          return true;
+        },
+        { timeout: 15_000, message: 'repeating todo should sync with due date and repeat rule' },
+      )
+      .toBe(true);
+
+    // Tick the repeating todo -> it should remain open and advance its due date forward by 1 week!
+    await todoBubble.getByRole('checkbox').click();
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            async ({ after, cid, prevDue }) => {
+              let cursor = after;
+              let latest: { payload: string } | null = null;
+              for (let i = 0; i < 20; i++) {
+                const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+                  records: { id: string; payload: string }[];
+                  next: number;
+                  more: boolean;
+                };
+                for (const r of pull.records) if (r.id === cid) latest = r;
+                cursor = pull.next;
+                if (!pull.more) break;
+              }
+              if (!latest) return false;
+              const parsed = JSON.parse(latest.payload) as { status?: string; due?: string };
+              return parsed.status === 'open' && !!parsed.due && parsed.due > prevDue;
+            },
+            { after: since, cid: todoId, prevDue: initialDue },
+          ),
+        { timeout: 15_000, message: 'ticking a repeating todo should keep it open and advance its due date' },
+      )
+      .toBe(true);
+
+    // 2. Create a note containing a URL and verify it appears in /links.
+    await composer.click();
+    await page.keyboard.type(`Check out ${linkUrl}`);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.bubble__lines', { hasText: linkSlug })).toBeVisible();
+
+    await page.goto('/links');
+    await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.getByRole('main').getByText(new RegExp(linkSlug)).first()).toBeVisible({ timeout: 15_000 });
+
+    // 3. Exercise all remaining major views/layouts with zero console/page/HTTP errors.
+    const today = new Date().toISOString().slice(0, 10);
+    for (const route of ['/calendar', '/timeline', '/files', '/journal?vault=notes-u-demo&layout=board', `/day/${today}`]) {
+      await page.goto(route);
+      await expect(page.locator('.boot')).toHaveCount(0);
+      await expect(page.getByRole('main')).toBeVisible();
+    }
+  } finally {
+    await cleanupDemoCardsContaining(page, todoMarker, since).catch(() => {});
+    await cleanupDemoCardsContaining(page, linkSlug, since).catch(() => {});
+  }
+
+  guard.assertClean();
+});

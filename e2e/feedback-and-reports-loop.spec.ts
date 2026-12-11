@@ -48,16 +48,21 @@ test('compound: feedback report loop (Sam submits report -> Demo sees in Reports
     await demoPage.keyboard.press('Enter');
     await expect(demoPage.locator('.bubble__lines', { hasText: ownerReply })).toBeVisible({ timeout: 15_000 });
 
-    // 3. Sam opens /feedback/:id and sees the owner's reply!
+    // 3. Wait for the owner's reply to reach the server, then verify Sam's /feedback/:id UI renders it.
     await expect
       .poll(
-        async () => {
-          await samPage.goto(`/feedback/${encodeURIComponent(reportId!)}`);
-          return (await samPage.getByRole('main').innerText()).includes(ownerReply);
-        },
+        async () =>
+          samPage.evaluate(async (id) => {
+            const r = await fetch(`/api/reports/${encodeURIComponent(id)}`);
+            if (!r.ok) return '';
+            return r.text();
+          }, reportId!),
         { timeout: 20_000, message: 'owner reply should propagate to submitter report thread' },
       )
-      .toBe(true);
+      .toContain(ownerReply);
+
+    await samPage.goto(`/feedback/${encodeURIComponent(reportId!)}`);
+    await expect(samPage.getByRole('main')).toContainText(ownerReply, { timeout: 15_000 });
 
     // 4. Sam deletes the temporary test report cleanly via the UI.
     await samPage.getByRole('button', { name: 'Delete report' }).click();

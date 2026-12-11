@@ -1,5 +1,5 @@
 # Runs typecheck, unit + randomized interaction tests, production build, and Playwright compound E2E workflows
-# against local Wrangler D1 and Vite dev servers on pull requests and pushes to main/agent branches.
+# against local Wrangler D1 and Vite dev servers on pull requests and pushes to main.
 name: Web CI & E2E
 
 on:
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
@@ -31,12 +31,16 @@ jobs:
       - run: npm run check
 
   e2e:
-    name: Playwright E2E workflows
+    name: Playwright E2E (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
@@ -47,7 +51,7 @@ jobs:
         run: npm run build
       - name: Apply local D1 migrations
         run: npm run db:migrate:local
-      - name: Seed demo DB and run Playwright E2E suite
+      - name: Seed demo DB and run Playwright E2E shard ${{ matrix.shard }}/3
         run: |
           npm run dev:api -- --local > /tmp/wrangler-e2e.log 2>&1 &
           API_PID=$!
@@ -60,11 +64,11 @@ jobs:
           done
           curl -sf http://localhost:8788/api/config >/dev/null || { cat /tmp/wrangler-e2e.log; exit 1; }
           npm run demo
-          npm run e2e
+          npx playwright test --shard=${{ matrix.shard }}/3
       - name: Upload Playwright traces on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: playwright-test-results
+          name: playwright-test-results-shard-${{ matrix.shard }}
           path: test-results/
           retention-days: 7

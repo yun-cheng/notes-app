@@ -213,20 +213,6 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
         return BigNat(limbs: out)
     }
 
-    private static func mulWord(_ a: BigNat, _ w: UInt32) -> BigNat {
-        if a.isZero || w == 0 { return .zero }
-        var out = [UInt32](repeating: 0, count: a.limbs.count + 1)
-        let ww = UInt64(w)
-        var carry: UInt64 = 0
-        for i in 0..<a.limbs.count {
-            let p = UInt64(a.limbs[i]) * ww + carry
-            out[i] = UInt32(truncatingIfNeeded: p)
-            carry = p >> 32
-        }
-        out[a.limbs.count] = UInt32(carry)
-        return BigNat(limbs: out)
-    }
-
     /// Knuth Algorithm D division for multi-limb BigNat.
     public func divMod(_ divisor: BigNat) -> (quotient: BigNat, remainder: BigNat) {
         precondition(!divisor.isZero, "Division by zero")

@@ -237,26 +237,6 @@ public enum TelegramToText {
 
 // MARK: - 2. On-screen-first 4-way coming media queue (port of src/telegram/fileOrder.ts)
 
-public struct ComingChatQueue: Sendable, Hashable {
-    public var chatId: String
-    public var peerType: String
-    public var peerId: Int64
-    public var accessHash: Int64
-    public var name: String
-    public var vaultId: String
-    public var ids: [Int64]
-
-    public init(chatId: String, peerType: String, peerId: Int64, accessHash: Int64, name: String, vaultId: String, ids: [Int64]) {
-        self.chatId = chatId
-        self.peerType = peerType
-        self.peerId = peerId
-        self.accessHash = accessHash
-        self.name = name
-        self.vaultId = vaultId
-        self.ids = ids
-    }
-}
-
 public enum TelegramFileOrder {
     public static let downloadsAtOnce = 4
     public static let askAtOnce = 8
@@ -287,65 +267,20 @@ public enum TelegramFileOrder {
     public static func fileKey(chatId: String, msgId: Int64) -> String { "\(chatId):\(msgId)" }
 
     /// Picks the next batch of message IDs to download: on-screen messages first, then newest first across chats.
+    /// `coming` holds per-chat pending message IDs maintained in descending order; `pendingByChat` gives O(1) lookup.
     public static func nextFiles(
-        coming: [String: ComingChatQueue],
+        coming: [String: [Int64]],
         want: Want?,
         now: Int64,
-        busy: Set<String> = []
+        busyByChat: [String: Set<Int64>] = [:],
+        pendingByChat: [String: Set<Int64>]
     ) -> Pick? {
-        var busyByChat: [String: Set<Int64>] = [:]
-        for key in busy {
-            if let sep = key.lastIndex(of: ":"),
-               let mid = Int64(key[key.index(after: sep)...]) {
-                busyByChat[String(key[..<sep]), default: []].insert(mid)
-            }
-        }
-        return nextFiles(
-            coming: coming,
-            want: want,
-            now: now,
-            busyByChat: busyByChat,
-            pendingByChat: nil,
-            sortedDescending: false
-        )
-    }
-
-    /// Fast path avoiding per-ID string keys and full re-sorting when queues are maintained descending.
-    public static func nextFiles(
-        coming: [String: ComingChatQueue],
-        want: Want?,
-        now: Int64,
-        busyByChat: [String: Set<Int64>],
-        pendingByChat: [String: Set<Int64>]? = nil,
-        sortedDescending: Bool = false
-    ) -> Pick? {
-        if let want, now - want.at < wantedForMs, let q = coming[want.chatId] {
+        if let want, now - want.at < wantedForMs, coming[want.chatId] != nil, let pending = pendingByChat[want.chatId] {
             let chatBusy = busyByChat[want.chatId]
             var onScreen: [Int64] = []
             onScreen.reserveCapacity(min(want.ids.count, askAtOnce))
-            if let pending = pendingByChat?[want.chatId] {
-                for id in want.ids {
-                    if pending.contains(id), chatBusy?.contains(id) != true {
-                        onScreen.append(id)
-                        if onScreen.count == askAtOnce { break }
-                    }
-                }
-            } else if sortedDescending {
-                for id in want.ids {
-                    if chatBusy?.contains(id) != true, containsDescending(q.ids, id) {
-                        onScreen.append(id)
-                        if onScreen.count == askAtOnce { break }
-                    }
-                }
-            } else {
-                let wantedSet = Set(want.ids)
-                var available = Set<Int64>()
-                available.reserveCapacity(wantedSet.count)
-                for id in q.ids where wantedSet.contains(id) && chatBusy?.contains(id) != true {
-                    available.insert(id)
-                    if available.count == wantedSet.count { break }
-                }
-                for id in want.ids where available.contains(id) {
+            for id in want.ids {
+                if pending.contains(id), chatBusy?.contains(id) != true {
                     onScreen.append(id)
                     if onScreen.count == askAtOnce { break }
                 }
@@ -357,51 +292,24 @@ public enum TelegramFileOrder {
         // Fallback: pick newest pending messages from the chat with the highest message ID.
         var best: (chatId: String, ids: [Int64], top: Int64)?
         for chatId in coming.keys.sorted() {
-            guard let q = coming[chatId], !q.ids.isEmpty else { continue }
+            guard let ids = coming[chatId], !ids.isEmpty else { continue }
             let chatBusy = busyByChat[chatId]
-            if sortedDescending {
-                var picked: [Int64] = []
-                for id in q.ids {
-                    if chatBusy?.contains(id) == true { continue }
-                    if picked.isEmpty {
-                        if let best, id <= best.top { break }
-                        picked.reserveCapacity(askAtOnce)
-                    }
-                    picked.append(id)
-                    if picked.count == askAtOnce { break }
+            var picked: [Int64] = []
+            for id in ids {
+                if chatBusy?.contains(id) == true { continue }
+                if picked.isEmpty {
+                    if let best, id <= best.top { break }
+                    picked.reserveCapacity(askAtOnce)
                 }
-                if let top = picked.first {
-                    best = (chatId, picked, top)
-                }
-            } else {
-                var topK: [Int64] = []
-                topK.reserveCapacity(askAtOnce)
-                for id in q.ids {
-                    if chatBusy?.contains(id) == true { continue }
-                    if topK.count == askAtOnce, id <= topK[askAtOnce - 1] { continue }
-                    var pos = topK.count
-                    while pos > 0 && topK[pos - 1] < id { pos -= 1 }
-                    topK.insert(id, at: pos)
-                    if topK.count > askAtOnce { topK.removeLast() }
-                }
-                if let top = topK.first, best == nil || top > best!.top {
-                    best = (chatId, topK, top)
-                }
+                picked.append(id)
+                if picked.count == askAtOnce { break }
+            }
+            if let top = picked.first {
+                best = (chatId, picked, top)
             }
         }
         guard let best else { return nil }
         return Pick(chatId: best.chatId, ids: best.ids, onScreen: false)
-    }
-
-    private static func containsDescending(_ sorted: [Int64], _ target: Int64) -> Bool {
-        var lo = 0, hi = sorted.count
-        while lo < hi {
-            let mid = (lo + hi) >> 1
-            let v = sorted[mid]
-            if v == target { return true }
-            if v > target { lo = mid + 1 } else { hi = mid }
-        }
-        return false
     }
 }
 
@@ -1082,6 +990,104 @@ public enum TelegramLiveMapper {
         return parts
     }
 
+    public struct ParsedReaction: Sendable, Hashable {
+        public var emoji: String
+        public var count: Int
+        public var chosen: Bool
+        public var recentPeers: [TlObject]
+
+        public init(emoji: String, count: Int, chosen: Bool, recentPeers: [TlObject]) {
+            self.emoji = emoji
+            self.count = count
+            self.chosen = chosen
+            self.recentPeers = recentPeers
+        }
+    }
+
+    public static func reactionEmoji(_ reaction: TlObject?) -> String? {
+        switch reaction?.name {
+        case "reactionEmoji": return reaction?.str("emoticon")
+        case "reactionPaid": return "⭐"
+        default: return nil
+        }
+    }
+
+    public static func parseReactions(_ reactionsObj: TlObject) -> [ParsedReaction] {
+        var recentByEmoji: [String: [TlObject]] = [:]
+        for rec in reactionsObj.objects("recent_reactions") {
+            guard let emoji = reactionEmoji(rec.obj("reaction")), let peer = rec.obj("peer_id") else { continue }
+            recentByEmoji[emoji, default: []].append(peer)
+        }
+        var out: [ParsedReaction] = []
+        for r in reactionsObj.objects("results") {
+            guard let emoji = reactionEmoji(r.obj("reaction")) else { continue }
+            let count = Int(r.int("count") ?? 1)
+            let chosen = r.bool("chosen_order") || r.int("chosen_order") != nil
+            out.append(ParsedReaction(
+                emoji: emoji,
+                count: count,
+                chosen: chosen,
+                recentPeers: recentByEmoji[emoji] ?? []
+            ))
+        }
+        return out
+    }
+
+    /// Converts TL `messageReactions` into Card reactor lists (`[emoji: [authorId]]`).
+    public static func mapCardReactions(
+        _ reactionsObj: TlObject,
+        selfId: Int64?,
+        accountId: String
+    ) -> [String: [String]] {
+        var next: [String: [String]] = [:]
+        for entry in parseReactions(reactionsObj) {
+            var by: [String] = []
+            for p in entry.recentPeers {
+                if let selfId, p.name == "peerUser", p.long("user_id") == selfId {
+                    if !by.contains(accountId) { by.append(accountId) }
+                } else if let pidStr = PeerNames.peerIdString(p) {
+                    let key = "telegram:\(pidStr)"
+                    if !by.contains(key) { by.append(key) }
+                }
+            }
+            if entry.chosen, !by.contains(accountId) {
+                by.insert(accountId, at: 0)
+            }
+            while by.count < entry.count {
+                by.append("telegram:someone-\(by.count)")
+            }
+            next[entry.emoji] = by
+        }
+        return next
+    }
+
+    /// Converts TL `messageReactions` into export-compatible JSON entries for `mapMessage`.
+    public static func exportReactions(
+        _ reactionsObj: TlObject,
+        names: PeerNames,
+        selfId: Int64?
+    ) -> [JSONValue] {
+        var mapped: [JSONValue] = []
+        for entry in parseReactions(reactionsObj) {
+            var matchingRecent: [JSONValue] = entry.recentPeers.compactMap { p in
+                guard let pid = PeerNames.peerIdString(p) else { return nil }
+                return ["from_id": .string(pid), "from": .string(names.peerName(p))]
+            }
+            if entry.chosen, let selfId {
+                let myPid = "user\(selfId)"
+                if !matchingRecent.contains(where: { $0["from_id"]?.stringValue == myPid }) {
+                    matchingRecent.insert(["from_id": .string(myPid), "from": .string(names.users[selfId] ?? "You")], at: 0)
+                }
+            }
+            mapped.append([
+                "emoji": .string(entry.emoji),
+                "count": .int(Int64(entry.count)),
+                "recent": .array(matchingRecent),
+            ])
+        }
+        return mapped
+    }
+
     /// Converts a live TL `message` or `messageService` into an export-shaped JSON dictionary + optional `LiveMediaRef`.
     public static func mapMessage(
         _ msg: TlObject,
@@ -1173,28 +1179,7 @@ public enum TelegramLiveMapper {
 
         // Reactions
         if let reactionsObj = msg.obj("reactions") {
-            let results = reactionsObj.objects("results")
-            let recent = reactionsObj.objects("recent_reactions")
-            var mapped: [JSONValue] = []
-            for r in results {
-                let reac = r.obj("reaction")
-                let emoji: String? = reac?.name == "reactionEmoji" ? reac?.str("emoticon") : (reac?.name == "reactionPaid" ? "⭐" : nil)
-                guard let emoji else { continue }
-                let count = Int64(r.int("count") ?? 1)
-                var matchingRecent: [JSONValue] = recent.compactMap { rec in
-                    let rr = rec.obj("reaction")
-                    let re = rr?.name == "reactionEmoji" ? rr?.str("emoticon") : (rr?.name == "reactionPaid" ? "⭐" : nil)
-                    guard re == emoji, let p = rec.obj("peer_id"), let pid = PeerNames.peerIdString(p) else { return nil }
-                    return ["from_id": .string(pid), "from": .string(names.peerName(p))]
-                }
-                if r.int("chosen_order") != nil, let selfId {
-                    let myPid = "user\(selfId)"
-                    if !matchingRecent.contains(where: { $0["from_id"]?.stringValue == myPid }) {
-                        matchingRecent.insert(["from_id": .string(myPid), "from": .string(names.users[selfId] ?? "You")], at: 0)
-                    }
-                }
-                mapped.append(["emoji": .string(emoji), "count": .int(count), "recent": .array(matchingRecent)])
-            }
+            let mapped = exportReactions(reactionsObj, names: names, selfId: selfId)
             if !mapped.isEmpty { out["reactions"] = .array(mapped) }
         }
 

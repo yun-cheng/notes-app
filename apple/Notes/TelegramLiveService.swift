@@ -83,9 +83,7 @@ final class TelegramLiveService {
     private(set) var linked: [TelegramLinkedChat] = []
     private(set) var dialogs: [TelegramLiveChat] = []
     private(set) var loadingDialogs = false
-    private(set) var qrTokenURL: String?
     private(set) var qrImage: PlatformImage?
-    private(set) var activeDownloads: Int = 0
     private(set) var syncingChatIds: Set<String> = []
     private(set) var loadingEarlierVaultIds: Set<String> = []
 
@@ -97,7 +95,7 @@ final class TelegramLiveService {
     @ObservationIgnored private var qrPollTask: Task<Void, Never>?
     @ObservationIgnored private var backfillTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var downloadWorkers: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var comingQueues: [String: ComingChatQueue] = [:]
+    @ObservationIgnored private var comingQueues: [String: [Int64]] = [:]
     @ObservationIgnored private var comingIdSets: [String: Set<Int64>] = [:]
     @ObservationIgnored private var mediaRefsByKey: [String: LiveMediaRef] = [:]
     @ObservationIgnored private var failedRetryAfter: [String: [Int64: Date]] = [:]
@@ -155,7 +153,6 @@ final class TelegramLiveService {
         self.accountId = accountId
         self.boundModel = model
         self.dialogs = []
-        self.qrTokenURL = nil
         self.qrImage = nil
         self.state = .disconnected
         self.session = TelegramSessionState()
@@ -292,7 +289,6 @@ final class TelegramLiveService {
         mediaRefsByKey.removeAll()
         failedRetryAfter.removeAll()
         busyFiles.removeAll()
-        activeDownloads = 0
     }
 
     private func cancelPendingEdits(clearHashes: Bool = false) {
@@ -427,7 +423,6 @@ final class TelegramLiveService {
         state = .connected(userId: user.id, name: user.displayName)
         qrPollTask?.cancel()
         qrPollTask = nil
-        qrTokenURL = nil
         qrImage = nil
         rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
@@ -443,7 +438,6 @@ final class TelegramLiveService {
 
     func startQRLogin() {
         qrPollTask?.cancel()
-        qrTokenURL = nil
         qrImage = nil
         state = .connecting
         let targetAccount = accountId
@@ -461,7 +455,6 @@ final class TelegramLiveService {
                                 .replacingOccurrences(of: "/", with: "_")
                                 .replacingOccurrences(of: "=", with: "")
                             let url = "tg://login?token=\(b64)"
-                            qrTokenURL = url
                             qrImage = Self.makeQRImage(url)
                         }
                         try await Task.sleep(for: .seconds(3))
@@ -536,7 +529,6 @@ final class TelegramLiveService {
             }
         } catch let rpc as TelegramRpcError where rpc.rpcMessage == "SESSION_PASSWORD_NEEDED" {
             state = .needs2FA
-            throw rpc
         }
     }
 
@@ -905,23 +897,12 @@ final class TelegramLiveService {
             blocks.append(contentsOf: msg.content)
             if blocks.isEmpty { continue }
 
-            var extra: [String: JSONValue] = [
-                "author": msg.author.json,
-                "telegram": TelegramSource(chat: item.chatId, id: msg.id, coming: coming).json,
-            ]
-            if let album = msg.album { extra["batch"] = .string("tg-\(item.chatId)-\(album)") }
-            if msg.service { extra["service"] = msg.pins != nil ? .string("pinned") : .bool(true) }
-            if let replyId = msg.replyTo {
+            let reply: CardReply? = msg.replyTo.map { replyId in
                 let targetId = resolveExisting(replyId)
                     ?? TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: replyId)
-                extra["replyTo"] = CardReply(id: targetId).json
+                return CardReply(id: targetId)
             }
-            if let fwd = msg.forwardedFrom { extra["forwardedFrom"] = .string(fwd) }
-            if let edited = msg.editedAt { extra["editedAt"] = .int(edited) }
-            if let loc = msg.location { extra["location"] = loc.json }
-            if let rx = msg.reactions, !rx.isEmpty {
-                extra["reactions"] = .object(rx.mapValues { .array($0.map(JSONValue.string)) })
-            }
+            let extra = msg.cardExtra(chatId: item.chatId, coming: coming, replyTo: reply)
 
             if (try? await model.repo.createNote(
                 id: cardId, title: "",
@@ -940,7 +921,7 @@ final class TelegramLiveService {
         }
 
         if !newComingIds.isEmpty {
-            enqueueComingIds(newComingIds, for: item)
+            enqueueComingIds(newComingIds, chatId: item.chatId)
         }
     }
 
@@ -960,9 +941,9 @@ final class TelegramLiveService {
         return out
     }
 
-    private func enqueueComingIds(_ ids: [Int64], for item: TelegramLinkedChat) {
+    private func enqueueComingIds(_ ids: [Int64], chatId: String) {
         guard !ids.isEmpty else { return }
-        var idSet = comingIdSets[item.chatId] ?? []
+        var idSet = comingIdSets[chatId] ?? []
         var fresh: [Int64] = []
         for id in ids where idSet.insert(id).inserted {
             fresh.append(id)
@@ -971,31 +952,28 @@ final class TelegramLiveService {
             ensureDownloadWorkers()
             return
         }
-        comingIdSets[item.chatId] = idSet
-        var q = comingQueues[item.chatId] ?? ComingChatQueue(
-            chatId: item.chatId, peerType: item.peerType, peerId: item.peerId,
-            accessHash: item.accessHash, name: item.name, vaultId: item.vaultId, ids: []
-        )
-        if q.ids.isEmpty {
+        comingIdSets[chatId] = idSet
+        var queue = comingQueues[chatId] ?? []
+        if queue.isEmpty {
             fresh.sort(by: >)
-            q.ids = fresh
+            queue = fresh
         } else if fresh.count == 1 {
             let target = fresh[0]
-            var lo = 0, hi = q.ids.count
+            var lo = 0, hi = queue.count
             while lo < hi {
                 let mid = (lo + hi) >> 1
-                if q.ids[mid] > target { lo = mid + 1 } else { hi = mid }
+                if queue[mid] > target { lo = mid + 1 } else { hi = mid }
             }
-            q.ids.insert(target, at: lo)
+            queue.insert(target, at: lo)
         } else {
             fresh.sort(by: >)
-            if let last = q.ids.last, let firstFresh = fresh.first, firstFresh < last {
-                q.ids.append(contentsOf: fresh)
+            if let last = queue.last, let firstFresh = fresh.first, firstFresh < last {
+                queue.append(contentsOf: fresh)
             } else {
-                q.ids = Self.mergeDescending(q.ids, fresh)
+                queue = Self.mergeDescending(queue, fresh)
             }
         }
-        comingQueues[item.chatId] = q
+        comingQueues[chatId] = queue
         ensureDownloadWorkers()
     }
 
@@ -1004,13 +982,13 @@ final class TelegramLiveService {
             idSet.remove(msgId)
             if idSet.isEmpty { comingIdSets.removeValue(forKey: chatId) } else { comingIdSets[chatId] = idSet }
         }
-        if var q = comingQueues[chatId] {
-            var lo = 0, hi = q.ids.count
+        if var queue = comingQueues[chatId] {
+            var lo = 0, hi = queue.count
             while lo < hi {
                 let mid = (lo + hi) >> 1
-                let v = q.ids[mid]
+                let v = queue[mid]
                 if v == msgId {
-                    q.ids.remove(at: mid)
+                    queue.remove(at: mid)
                     break
                 } else if v > msgId {
                     lo = mid + 1
@@ -1018,7 +996,7 @@ final class TelegramLiveService {
                     hi = mid
                 }
             }
-            if q.ids.isEmpty { comingQueues.removeValue(forKey: chatId) } else { comingQueues[chatId] = q }
+            if queue.isEmpty { comingQueues.removeValue(forKey: chatId) } else { comingQueues[chatId] = queue }
         }
     }
 
@@ -1031,7 +1009,7 @@ final class TelegramLiveService {
                 return tg.id
             }
             if !pendingIds.isEmpty {
-                enqueueComingIds(pendingIds, for: item)
+                enqueueComingIds(pendingIds, chatId: item.chatId)
             }
         }
     }
@@ -1050,7 +1028,7 @@ final class TelegramLiveService {
                 retries.removeValue(forKey: msgId)
                 if retries.isEmpty { failedRetryAfter.removeValue(forKey: chatId) } else { failedRetryAfter[chatId] = retries }
             }
-            enqueueComingIds([msgId], for: item)
+            enqueueComingIds([msgId], chatId: item.chatId)
         } else {
             ensureDownloadWorkers()
         }
@@ -1083,19 +1061,16 @@ final class TelegramLiveService {
                 want: screenWant,
                 now: now,
                 busyByChat: unavailable,
-                pendingByChat: comingIdSets,
-                sortedDescending: true
+                pendingByChat: comingIdSets
             ), let msgId = pick.ids.first else {
                 break
             }
             busyFiles[pick.chatId, default: []].insert(msgId)
-            activeDownloads = busyFiles.values.reduce(0) { $0 + $1.count }
             let finished = await downloadComingMedia(chatId: pick.chatId, msgId: msgId)
             if var set = busyFiles[pick.chatId] {
                 set.remove(msgId)
                 if set.isEmpty { busyFiles.removeValue(forKey: pick.chatId) } else { busyFiles[pick.chatId] = set }
             }
-            activeDownloads = busyFiles.values.reduce(0) { $0 + $1.count }
             if finished {
                 if var retries = failedRetryAfter[pick.chatId] {
                     retries.removeValue(forKey: msgId)
@@ -1277,96 +1252,57 @@ final class TelegramLiveService {
                   let msgId = u.int("msg_id").map(Int64.init),
                   let reactionsObj = u.obj("reactions"),
                   let cardId = findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: msgId, model: model) else { return }
-            let selfUid = connectedUserId
-            let recent = reactionsObj.objects("recent_reactions")
-            var next: [String: [String]] = [:]
-            for r in reactionsObj.objects("results") {
-                let reac = r.obj("reaction")
-                let emoji: String? = reac?.name == "reactionEmoji" ? reac?.str("emoticon") : (reac?.name == "reactionPaid" ? "⭐" : nil)
-                guard let emoji else { continue }
-                let count = Int(r.int("count") ?? 1)
-                var by: [String] = []
-                for rec in recent {
-                    let rr = rec.obj("reaction")
-                    let re = rr?.name == "reactionEmoji" ? rr?.str("emoticon") : (rr?.name == "reactionPaid" ? "⭐" : nil)
-                    guard re == emoji, let p = rec.obj("peer_id") else { continue }
-                    if let uid = p.long("user_id"), uid == selfUid {
-                        if !by.contains(model.accountId) { by.append(model.accountId) }
-                    } else if let pidStr = TelegramLiveMapper.PeerNames.peerIdString(p) {
-                        let key = "telegram:\(pidStr)"
-                        if !by.contains(key) { by.append(key) }
-                    }
-                }
-                if (r.bool("chosen_order") || r.int("chosen_order") != nil), !by.contains(model.accountId) {
-                    by.insert(model.accountId, at: 0)
-                }
-                while by.count < count { by.append("telegram:someone-\(by.count)") }
-                next[emoji] = by
-            }
-            let updatedReactions = next
+            let updatedReactions = TelegramLiveMapper.mapCardReactions(
+                reactionsObj, selfId: connectedUserId, accountId: model.accountId
+            )
             let updated = try? await model.repo.update(cardId, auto: true) { card in
                 card.setReactions(updatedReactions)
             }
             if let card = updated, card != nil { await model.caughtUp() }
         case "updateDeleteMessages":
             let ids = u.list("messages").compactMap(\.intValue).map(Int64.init)
-            guard !ids.isEmpty else { return }
             // Non-channel messages share the account's global message ID space; never touch channels/supergroups here.
             let targets = linked.filter { !$0.unlinked && $0.peerType != "channel" }
-            guard !targets.isEmpty else { return }
-            let targetVaults = Set(targets.map(\.vaultId))
-            var knownByVault: [String: [String: [Int64: String]]]? = nil
-            var deletedAny = false
-            for item in targets {
-                for mid in ids {
-                    let deterministic = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: mid)
-                    let cid: String?
-                    if model.index.byId[deterministic] != nil {
-                        cid = deterministic
-                    } else {
-                        if knownByVault == nil {
-                            var built: [String: [String: [Int64: String]]] = [:]
-                            for c in model.index.live where targetVaults.contains(c.vaultId) {
-                                if let tg = c.telegram, built[c.vaultId]?[tg.chat]?[tg.id] == nil {
-                                    built[c.vaultId, default: [:]][tg.chat, default: [:]][tg.id] = c.id
-                                }
-                            }
-                            knownByVault = built
-                        }
-                        cid = knownByVault?[item.vaultId]?[item.chatId]?[mid]
-                    }
-                    if let cid, (try? await model.repo.setDeleted(cid, true)) != nil {
-                        deletedAny = true
-                    }
-                }
-            }
-            if deletedAny { await model.caughtUp() }
+            await deleteMessages(ids, in: targets, model: model)
         case "updateDeleteChannelMessages":
             let ids = u.list("messages").compactMap(\.intValue).map(Int64.init)
-            guard !ids.isEmpty, let cid = u.long("channel_id") else { return }
-            var deletedAny = false
-            for item in linked where !item.unlinked && item.peerType == "channel" && item.peerId == cid {
-                var known: [Int64: String]? = nil
-                for mid in ids {
-                    let deterministic = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: mid)
-                    let cardId: String?
-                    if model.index.byId[deterministic] != nil {
-                        cardId = deterministic
-                    } else {
-                        if known == nil {
-                            known = existingCardIds(vaultId: item.vaultId, chatId: item.chatId, model: model)
-                        }
-                        cardId = known?[mid]
-                    }
-                    if let cardId, (try? await model.repo.setDeleted(cardId, true)) != nil {
-                        deletedAny = true
-                    }
-                }
-            }
-            if deletedAny { await model.caughtUp() }
+            guard let channelId = u.long("channel_id") else { return }
+            let targets = linked.filter { !$0.unlinked && $0.peerType == "channel" && $0.peerId == channelId }
+            await deleteMessages(ids, in: targets, model: model)
         default:
             break
         }
+    }
+
+    private func deleteMessages(_ ids: [Int64], in targets: [TelegramLinkedChat], model: AppModel) async {
+        guard !ids.isEmpty, !targets.isEmpty else { return }
+        let targetVaults = Set(targets.map(\.vaultId))
+        var knownByVault: [String: [String: [Int64: String]]]? = nil
+        var deletedAny = false
+        for item in targets {
+            for mid in ids {
+                let deterministic = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: mid)
+                let cardId: String?
+                if model.index.byId[deterministic] != nil {
+                    cardId = deterministic
+                } else {
+                    if knownByVault == nil {
+                        var built: [String: [String: [Int64: String]]] = [:]
+                        for c in model.index.live where targetVaults.contains(c.vaultId) {
+                            if let tg = c.telegram, built[c.vaultId]?[tg.chat]?[tg.id] == nil {
+                                built[c.vaultId, default: [:]][tg.chat, default: [:]][tg.id] = c.id
+                            }
+                        }
+                        knownByVault = built
+                    }
+                    cardId = knownByVault?[item.vaultId]?[item.chatId]?[mid]
+                }
+                if let cardId, (try? await model.repo.setDeleted(cardId, true)) != nil {
+                    deletedAny = true
+                }
+            }
+        }
+        if deletedAny { await model.caughtUp() }
     }
 
     private static func peerKey(from peer: TlObject) -> (type: String, id: Int64)? {

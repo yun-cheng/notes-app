@@ -7,7 +7,7 @@ struct TelegramConnectSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum AuthTab: String, CaseIterable { case qr = "QR code", phone = "Phone number" }
-    private enum PhoneStep { case phone, code, password }
+    private enum PhoneStep { case phone, code }
     private enum SortBy: String, CaseIterable { case telegram = "As in Telegram", name = "Name" }
 
     @State private var authTab: AuthTab = .qr
@@ -35,7 +35,7 @@ struct TelegramConnectSheet: View {
                     unconfiguredView
                 } else if tg.isConnected {
                     connectedView
-                } else if tg.state == .needs2FA || phoneStep == .password {
+                } else if tg.state == .needs2FA {
                     passwordView
                 } else {
                     signInView
@@ -231,24 +231,7 @@ struct TelegramConnectSheet: View {
             }
 
             Section {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(TelegramImport.ChatTab.allCases) { tab in
-                            let count = tg.dialogs.filter { tab.matches(type: $0.type) }.count
-                            if tab == .all || count > 0 {
-                                Button { activeTab = tab } label: {
-                                    Text("\(tab.rawValue) (\(count))")
-                                        .font(.caption.weight(activeTab == tab ? .semibold : .regular))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Capsule().fill(activeTab == tab ? Theme.accent.opacity(0.18) : Theme.sunken))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
+                TelegramChatTabBar(chatTypes: tg.dialogs.map(\.type), activeTab: $activeTab)
                 if tg.dialogs.count >= 6 {
                     TextField("Search chats…", text: $searchText)
                 }
@@ -348,50 +331,44 @@ struct TelegramConnectSheet: View {
 
     // MARK: - Actions
 
-    private func sendCode() {
+    private func runAuth(_ work: @escaping @MainActor () async throws -> Void) {
         busy = true
         authError = nil
         Task {
             defer { busy = false }
             do {
-                phoneCodeHash = try await tg.sendPhoneCode(phone: phone.trimmingCharacters(in: .whitespaces))
-                phoneStep = .code
+                try await work()
             } catch {
                 authError = error.localizedDescription
             }
+        }
+    }
+
+    private func sendCode() {
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespaces)
+        runAuth {
+            phoneCodeHash = try await tg.sendPhoneCode(phone: trimmedPhone)
+            phoneStep = .code
         }
     }
 
     private func verifyCode() {
-        busy = true
-        authError = nil
-        Task {
-            defer { busy = false }
-            do {
-                try await tg.verifyPhoneCode(
-                    phone: phone.trimmingCharacters(in: .whitespaces),
-                    phoneCodeHash: phoneCodeHash,
-                    code: code.trimmingCharacters(in: .whitespaces)
-                )
-            } catch let rpc as TelegramRpcError where rpc.rpcMessage == "SESSION_PASSWORD_NEEDED" {
-                phoneStep = .password
-            } catch {
-                authError = error.localizedDescription
-            }
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespaces)
+        let trimmedCode = code.trimmingCharacters(in: .whitespaces)
+        runAuth {
+            try await tg.verifyPhoneCode(
+                phone: trimmedPhone,
+                phoneCodeHash: phoneCodeHash,
+                code: trimmedCode
+            )
         }
     }
 
     private func verifyPassword() {
-        busy = true
-        authError = nil
-        Task {
-            defer { busy = false }
-            do {
-                try await tg.verifyPassword(password)
-                password = ""
-            } catch {
-                authError = error.localizedDescription
-            }
+        let pwd = password
+        runAuth {
+            try await tg.verifyPassword(pwd)
+            password = ""
         }
     }
 

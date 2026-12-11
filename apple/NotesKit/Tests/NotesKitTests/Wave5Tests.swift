@@ -137,57 +137,37 @@ struct Wave5Tests {
         #expect(TelegramToText.myReactions(card.reactions, me: "me") == ["👍"])
         #expect(TelegramToText.hash("hello").count == 16)
 
-        let coming: [String: ComingChatQueue] = [
-            "c1": ComingChatQueue(chatId: "c1", peerType: "user", peerId: 1, accessHash: 0, name: "A", vaultId: "v1", ids: [1, 2, 3]),
-            "c2": ComingChatQueue(chatId: "c2", peerType: "user", peerId: 2, accessHash: 0, name: "B", vaultId: "v2", ids: [10, 20]),
-        ]
-        let onScreen = TelegramFileOrder.nextFiles(
-            coming: coming,
-            want: TelegramFileOrder.Want(chatId: "c1", ids: [2, 1], at: 1000),
-            now: 2000,
-            busy: [TelegramFileOrder.fileKey(chatId: "c1", msgId: 2)]
-        )
-        #expect(onScreen?.chatId == "c1")
-        #expect(onScreen?.ids == [1])
-        #expect(onScreen?.onScreen == true)
+        #expect(TelegramFileOrder.fileKey(chatId: "c1", msgId: 2) == "c1:2")
 
-        let fallback = TelegramFileOrder.nextFiles(coming: coming, want: nil, now: 2000)
-        #expect(fallback?.chatId == "c2")
-        #expect(fallback?.ids == [20, 10])
-        #expect(fallback?.onScreen == false)
-
-        // Fast descending overload matches on-screen and fallback ordering, skips busy IDs, and caps at askAtOnce.
-        let sortedComing: [String: ComingChatQueue] = [
-            "c1": ComingChatQueue(chatId: "c1", peerType: "user", peerId: 1, accessHash: 0, name: "A", vaultId: "v1", ids: [3, 2, 1]),
-            "c2": ComingChatQueue(chatId: "c2", peerType: "user", peerId: 2, accessHash: 0, name: "B", vaultId: "v2", ids: Array((Int64(1)...Int64(20)).reversed())),
+        let coming: [String: [Int64]] = [
+            "c1": [3, 2, 1],
+            "c2": Array((Int64(1)...Int64(20)).reversed()),
         ]
         let pendingSets: [String: Set<Int64>] = [
             "c1": [1, 2, 3],
             "c2": Set(Int64(1)...Int64(20)),
         ]
-        let fastOnScreen = TelegramFileOrder.nextFiles(
-            coming: sortedComing,
+        let onScreen = TelegramFileOrder.nextFiles(
+            coming: coming,
             want: TelegramFileOrder.Want(chatId: "c1", ids: [2, 1], at: 1000),
             now: 2000,
             busyByChat: ["c1": [2]],
-            pendingByChat: pendingSets,
-            sortedDescending: true
+            pendingByChat: pendingSets
         )
-        #expect(fastOnScreen?.chatId == "c1")
-        #expect(fastOnScreen?.ids == [1])
-        #expect(fastOnScreen?.onScreen == true)
+        #expect(onScreen?.chatId == "c1")
+        #expect(onScreen?.ids == [1])
+        #expect(onScreen?.onScreen == true)
 
-        let fastFallback = TelegramFileOrder.nextFiles(
-            coming: sortedComing,
+        let fallback = TelegramFileOrder.nextFiles(
+            coming: coming,
             want: nil,
             now: 2000,
             busyByChat: ["c2": [20]],
-            pendingByChat: pendingSets,
-            sortedDescending: true
+            pendingByChat: pendingSets
         )
-        #expect(fastFallback?.chatId == "c2")
-        #expect(fastFallback?.ids == [19, 18, 17, 16, 15, 14, 13, 12])
-        #expect(fastFallback?.onScreen == false)
+        #expect(fallback?.chatId == "c2")
+        #expect(fallback?.ids == [19, 18, 17, 16, 15, 14, 13, 12])
+        #expect(fallback?.onScreen == false)
     }
 
     @Test func tlSchemaLoadsFromBundleAndRoundTrips() throws {
@@ -299,5 +279,41 @@ struct Wave5Tests {
         let mapped = TelegramLiveMapper.mapMessage(msg, chatId: "user200", peerType: "user", peerId: 200, names: names, selfId: 100)
         #expect(mapped?.raw["from_id"]?.stringValue == "user100")
         #expect(mapped?.raw["from"]?.stringValue == "Me")
+    }
+
+    @Test func liveMapperSharedReactionParsing() {
+        let reactionsObj = TlObject("messageReactions", [
+            "results": .vector([
+                .object(TlObject("reactionCount", [
+                    "reaction": .object(TlObject("reactionEmoji", ["emoticon": .string("👍")])),
+                    "count": .int(3),
+                    "chosen_order": .int(0),
+                ])),
+                .object(TlObject("reactionCount", [
+                    "reaction": .object(TlObject("reactionPaid")),
+                    "count": .int(1),
+                ])),
+            ]),
+            "recent_reactions": .vector([
+                .object(TlObject("messagePeerReaction", [
+                    "reaction": .object(TlObject("reactionEmoji", ["emoticon": .string("👍")])),
+                    "peer_id": .object(TlObject("peerUser", ["user_id": .long(200)])),
+                ])),
+            ]),
+        ])
+        let cardReactions = TelegramLiveMapper.mapCardReactions(reactionsObj, selfId: 100, accountId: "me")
+        #expect(cardReactions["👍"] == ["me", "telegram:user200", "telegram:someone-2"])
+        #expect(cardReactions["⭐"] == ["telegram:someone-0"])
+
+        let names = TelegramLiveMapper.PeerNames(users: [100: "Me", 200: "Alice"])
+        let exported = TelegramLiveMapper.exportReactions(reactionsObj, names: names, selfId: 100)
+        #expect(exported.count == 2)
+        #expect(exported[0]["emoji"]?.stringValue == "👍")
+        #expect(exported[0]["count"]?.intValue == 3)
+        let recent = exported[0]["recent"]?.arrayValue ?? []
+        #expect(recent.count == 2)
+        #expect(recent[0]["from_id"]?.stringValue == "user100")
+        #expect(recent[1]["from_id"]?.stringValue == "user200")
+        #expect(exported[1]["emoji"]?.stringValue == "⭐")
     }
 }

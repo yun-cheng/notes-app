@@ -1,0 +1,395 @@
+package dev.notesapp.app
+
+import android.content.Context
+import android.os.Looper
+import dev.notesapp.core.Account
+import dev.notesapp.core.CardRecord
+import dev.notesapp.core.PullResponse
+import dev.notesapp.core.SessionInfo
+import dev.notesapp.core.SyncEngine
+import dev.notesapp.core.Vault
+import dev.notesapp.core.arr
+import dev.notesapp.core.bool
+import dev.notesapp.core.j
+import dev.notesapp.core.jobj
+import dev.notesapp.core.json
+import dev.notesapp.core.obj
+import dev.notesapp.core.parseJson
+import dev.notesapp.core.str
+import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import org.robolectric.Shadows
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.Key
+import java.security.KeyStore
+import java.security.KeyStoreSpi
+import java.security.Provider
+import java.security.SecureRandom
+import java.security.Security
+import java.security.cert.Certificate
+import java.security.spec.AlgorithmParameterSpec
+import java.util.Collections
+import java.util.Date
+import java.util.Enumeration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import javax.crypto.KeyGeneratorSpi
+import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Installs an in-memory JCA Provider for `AndroidKeyStore` when running on a standard JVM (Robolectric),
+ * so production `Tokens` and `TelegramLiveService` session sealing execute unmodified without touching prod code.
+ */
+object TestKeyStoreProvider {
+    private var installed = false
+
+    @Synchronized
+    fun ensureInstalled() {
+        if (installed) return
+        val probe = runCatching { KeyStore.getInstance("AndroidKeyStore") }.getOrNull()
+        if (probe != null) {
+            installed = true
+            return
+        }
+        Security.addProvider(FakeAndroidKeyStoreProvider())
+        installed = true
+    }
+
+    private class FakeAndroidKeyStoreProvider : Provider("AndroidKeyStore", 1.0, "JVM test AndroidKeyStore") {
+        init {
+            put("KeyStore.AndroidKeyStore", InMemoryKeyStoreSpi::class.java.name)
+            put("KeyGenerator.AES", AesKeyGenSpi::class.java.name)
+        }
+    }
+
+    class InMemoryKeyStoreSpi : KeyStoreSpi() {
+        override fun engineGetKey(alias: String, password: CharArray?): Key? = synchronized(keys) { keys[alias] }
+        override fun engineGetCertificateChain(alias: String?): Array<Certificate>? = null
+        override fun engineGetCertificate(alias: String?): Certificate? = null
+        override fun engineGetCreationDate(alias: String?): Date = Date(0)
+        override fun engineSetKeyEntry(alias: String, key: Key?, password: CharArray?, chain: Array<out Certificate>?) {
+            if (key is SecretKey) synchronized(keys) { keys[alias] = key }
+        }
+        override fun engineSetKeyEntry(alias: String?, key: ByteArray?, chain: Array<out Certificate>?) {}
+        override fun engineSetCertificateEntry(alias: String?, cert: Certificate?) {}
+        override fun engineDeleteEntry(alias: String) { synchronized(keys) { keys.remove(alias) } }
+        override fun engineAliases(): Enumeration<String> = synchronized(keys) { Collections.enumeration(keys.keys.toList()) }
+        override fun engineContainsAlias(alias: String): Boolean = synchronized(keys) { alias in keys }
+        override fun engineSize(): Int = synchronized(keys) { keys.size }
+        override fun engineIsKeyEntry(alias: String): Boolean = engineContainsAlias(alias)
+        override fun engineIsCertificateEntry(alias: String?): Boolean = false
+        override fun engineGetCertificateAlias(cert: Certificate?): String? = null
+        override fun engineStore(stream: OutputStream?, password: CharArray?) {}
+        override fun engineLoad(stream: InputStream?, password: CharArray?) {}
+
+        companion object {
+            private val keys = mutableMapOf<String, SecretKey>()
+            fun putGenerated(alias: String, key: SecretKey) {
+                synchronized(keys) { keys[alias] = key }
+            }
+        }
+    }
+
+    class AesKeyGenSpi : KeyGeneratorSpi() {
+        private var alias: String? = null
+        private var sizeBits = 256
+
+        override fun engineInit(random: SecureRandom?) {}
+        override fun engineInit(params: AlgorithmParameterSpec?, random: SecureRandom?) {
+            if (params != null) {
+                alias = runCatching { params.javaClass.getMethod("getKeystoreAlias").invoke(params) as? String }.getOrNull()
+                sizeBits = runCatching { (params.javaClass.getMethod("getKeySize").invoke(params) as? Int)?.takeIf { it > 0 } }.getOrNull() ?: 256
+            }
+        }
+        override fun engineInit(keysize: Int, random: SecureRandom?) { sizeBits = keysize }
+        override fun engineGenerateKey(): SecretKey {
+            val raw = ByteArray(sizeBits / 8)
+            SecureRandom().nextBytes(raw)
+            val key = SecretKeySpec(raw, "AES")
+            alias?.let { InMemoryKeyStoreSpi.putGenerated(it, key) }
+            return key
+        }
+    }
+}
+
+/**
+ * Minimal loopback HTTP/1.1 server speaking `notes-app`'s `/api/...` routes so both Robolectric JVM UI tests and
+ * Android instrumented E2E tests can exercise real `AppModel`, `SyncEngine`, `ServerApi`, and `SqliteStore`.
+ */
+class FakeNotesHttpServer : AutoCloseable {
+    val requests = CopyOnWriteArrayList<Pair<String, String>>()
+    private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val pool = Executors.newCachedThreadPool()
+    @Volatile private var closed = false
+    val baseUrl: String get() = "http://127.0.0.1:${serverSocket.localPort}"
+
+    var account = Account(id = "u-demo", email = "demo@example.com", name = "Demo User")
+    var vaults = mutableListOf(
+        Vault(id = "notes-u-demo", name = "Quick notes", owner_id = "u-demo", created_at = 1_000L),
+        Vault(id = "vault-u-demo", name = "Personal", owner_id = "u-demo", created_at = 1_000L),
+    )
+    val records = linkedMapOf<String, CardRecord>()
+    var seq = 0L
+    @Volatile var forceStatusOnSync: Int? = null
+    @Volatile var conflictOnNextPush = false
+
+    private val acceptThread = Thread {
+        while (!closed) {
+            val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
+            pool.submit { handleSocket(sock) }
+        }
+    }.apply { isDaemon = true; start() }
+
+    private fun handleSocket(sock: Socket) {
+        sock.use { s ->
+            val inp = BufferedInputStream(s.getInputStream())
+            val out = s.getOutputStream()
+            val reqLine = readLineAscii(inp) ?: return
+            val parts = reqLine.split(' ')
+            if (parts.size < 2) return
+            val method = parts[0]
+            val target = parts[1]
+            var contentLength = 0
+            while (true) {
+                val h = readLineAscii(inp) ?: break
+                if (h.isEmpty()) break
+                if (h.startsWith("Content-Length:", ignoreCase = true)) {
+                    contentLength = h.substringAfter(':').trim().toIntOrNull() ?: 0
+                }
+            }
+            val bodyBytes = ByteArray(contentLength)
+            var off = 0
+            while (off < contentLength) {
+                val n = inp.read(bodyBytes, off, contentLength - off)
+                if (n <= 0) break
+                off += n
+            }
+            val body = bodyBytes.decodeToString()
+            val (status, contentType, respBody) = route(method, target, body)
+            val payload = respBody.toByteArray(Charsets.UTF_8)
+            val header = buildString {
+                append("HTTP/1.1 ").append(status).append(" OK\r\n")
+                append("Content-Type: ").append(contentType).append("\r\n")
+                append("Content-Length: ").append(payload.size).append("\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(header.toByteArray(Charsets.US_ASCII))
+            out.write(payload)
+            out.flush()
+        }
+    }
+
+    private fun readLineAscii(inp: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        while (true) {
+            val b = inp.read()
+            if (b == -1) return if (buf.size() == 0) null else buf.toString("US-ASCII")
+            if (b == '\n'.code) {
+                val bytes = buf.toByteArray()
+                val len = if (bytes.isNotEmpty() && bytes[bytes.size - 1] == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, len, Charsets.US_ASCII)
+            }
+            buf.write(b)
+        }
+    }
+
+    private fun route(method: String, target: String, body: String): Triple<Int, String, String> {
+        requests.add(method to target)
+        val forced = forceStatusOnSync
+        if (forced != null && (target.startsWith("/api/sync/pull") || target.startsWith("/api/sync/push") || target == "/api/me")) {
+            return Triple(forced, "application/json", """{"error":"forced $forced"}""")
+        }
+
+        val purePath = target.substringBefore('?')
+        val query = target.substringAfter('?', "")
+
+        synchronized(this) {
+            return when {
+                purePath == "/api/me" -> {
+                    val info = SessionInfo(user = account, vaults = vaults.toList())
+                    Triple(200, "application/json", json.encodeToString(SessionInfo.serializer(), info))
+                }
+                purePath == "/api/shared" -> {
+                    Triple(200, "application/json", """{"cards":[],"vault_shares":[]}""")
+                }
+                purePath == "/api/sync/pull" -> {
+                    val since = query.substringAfter("since=", "").substringBefore('&').toLongOrNull() ?: 0L
+                    val reachable = vaults.filter { it.withheld != true }.map { it.id }.toSet()
+                    val pulled = records.values.filter { it.seq > since && it.vault_id in reachable }
+                    val resp = PullResponse(records = pulled, gone = emptyList(), next = seq, more = false)
+                    Triple(200, "application/json", json.encodeToString(PullResponse.serializer(), resp))
+                }
+                purePath == "/api/sync/push" && method == "POST" -> {
+                    val reqObj = parseJson(body).obj
+                    val pushed = reqObj?.get("records")?.arr.orEmpty()
+                    val results = mutableListOf<JsonElement>()
+                    for (el in pushed) {
+                        val rec = runCatching { json.decodeFromJsonElement(CardRecord.serializer(), el) }.getOrNull() ?: continue
+                        val targetVault = vaults.firstOrNull { it.id == rec.vault_id }
+                        if (targetVault == null || targetVault.withheld == true || targetVault.role == "viewer") {
+                            results.add(jobj("id" to j(rec.id), "status" to j("refused")))
+                            continue
+                        }
+                        val existing = records[rec.id]
+                        if (conflictOnNextPush && existing != null) {
+                            conflictOnNextPush = false
+                            results.add(jobj(
+                                "id" to j(rec.id),
+                                "status" to j("conflict_server_won"),
+                                "server" to json.encodeToJsonElement(CardRecord.serializer(), existing),
+                            ))
+                        } else {
+                            seq++
+                            val stored = rec.copy(seq = seq)
+                            records[rec.id] = stored
+                            results.add(jobj("id" to j(rec.id), "status" to j("ok"), "seq" to j(seq)))
+                        }
+                    }
+                    Triple(200, "application/json", jobj("results" to JsonArray(results)).toString())
+                }
+                purePath == "/api/sync/events" -> {
+                    Triple(200, "text/event-stream", ": ok\n\n")
+                }
+                purePath == "/api/vaults" && method == "POST" -> {
+                    val o = parseJson(body).obj
+                    val v = Vault(
+                        id = o?.get("id").str ?: "v-${System.currentTimeMillis()}",
+                        name = o?.get("name").str ?: "Untitled space",
+                        owner_id = account.id,
+                        created_at = System.currentTimeMillis(),
+                        lock = o?.get("lock").str ?: "none",
+                        hidden = o?.get("hidden").bool ?: false,
+                        pin = o?.get("pin"),
+                    )
+                    vaults.removeAll { it.id == v.id }
+                    vaults.add(v)
+                    Triple(200, "application/json", json.encodeToString(Vault.serializer(), v))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/events") -> {
+                    Triple(200, "application/json", """{"events":[]}""")
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/members") -> {
+                    Triple(200, "application/json", """{"vault":{"id":"v","role":"owner"},"members":[],"invites":[]}""")
+                }
+                purePath.startsWith("/api/vaults/") && method == "PATCH" -> {
+                    val vid = purePath.removePrefix("/api/vaults/")
+                    val o = parseJson(body).obj
+                    val idx = vaults.indexOfFirst { it.id == vid }
+                    if (idx < 0) {
+                        Triple(404, "application/json", """{"error":"not found"}""")
+                    } else {
+                        val cur = vaults[idx]
+                        val updated = cur.copy(
+                            name = o?.get("name").str ?: cur.name,
+                            lock = if (o?.get("clearPin").bool == true) "none" else (if (o?.containsKey("pin") == true) "pin" else cur.lock),
+                            pin = if (o?.get("clearPin").bool == true) null else (o?.get("pin") ?: cur.pin),
+                            hidden = o?.get("hidden").bool ?: cur.hidden,
+                        )
+                        vaults[idx] = updated
+                        Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
+                    }
+                }
+                purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
+                purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
+                purePath.startsWith("/api/photo-places") -> Triple(200, "application/json", """{"places":[]}""")
+                purePath.startsWith("/api/photo-vision") -> Triple(200, "application/json", """{"rows":[],"deleted":[]}""")
+                purePath == "/api/reports/summary" -> Triple(200, "application/json", """{"unread":0}""")
+                purePath == "/api/reports" -> Triple(200, "application/json", """{"reports":[]}""")
+                purePath == "/api/versions" -> Triple(200, "application/json", """{"versions":[],"total":0}""")
+                purePath == "/api/ai/apps" -> Triple(200, "application/json", """{"apps":[],"default_access":"off","settings":false}""")
+                purePath == "/api/drive/storage" -> Triple(200, "application/json", """{"configured":false,"connected":false}""")
+                purePath == "/api/account/summary" -> Triple(200, "application/json", """{"cards":${records.size},"vaults":${vaults.size}}""")
+                purePath == "/api/config" -> Triple(200, "application/json", """{"googleClientId":""}""")
+                purePath == "/api/auth/logout" -> Triple(200, "application/json", """{"ok":true}""")
+                else -> Triple(200, "application/json", "{}")
+            }
+        }
+    }
+
+    override fun close() {
+        closed = true
+        runCatching { serverSocket.close() }
+        acceptThread.interrupt()
+        pool.shutdownNow()
+    }
+}
+
+/** Resets app-wide singletons cleanly between Robolectric UI tests and creates a fresh `AppModel`. */
+object NotesUiTestEnv {
+    fun createModel(context: Context, server: FakeNotesHttpServer, liveActive: Boolean = false): AppModel {
+        TestKeyStoreProvider.ensureInstalled()
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("session", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("drafts", Context.MODE_PRIVATE).edit().clear().commit()
+        context.deleteDatabase("notes-${server.account.id}.sqlite")
+
+        Settings.init(context)
+        Drafts.init(context)
+        PlaceNames.init(context)
+        Attachments.init(context)
+        PhotoPeopleStore.init(context)
+        TelegramLiveService.init(context)
+        LinkPreviews.init(context)
+
+        val model = AppModel(context, server.baseUrl)
+        model.setLiveActive(liveActive)
+        // Wait for AppModel.init's initial start() coroutine before calling signedIn so they don't race.
+        waitUntil { model.phase != AppModel.Phase.loading }
+        model.signedIn(SessionInfo(user = server.account, vaults = server.vaults.toList()), token = "test-token")
+        waitUntil { model.loaded && model.syncStatus.state != SyncEngine.State.syncing }
+        return model
+    }
+
+    fun waitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
+            if (condition()) return
+            Thread.sleep(15)
+        }
+        error("Timed out after ${timeoutMs}ms waiting for test condition")
+    }
+
+    fun waitUntilUi(composeRule: androidx.compose.ui.test.junit4.ComposeContentTestRule, timeoutMs: Long = 10_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
+            composeRule.waitForIdle()
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        error("Timed out after ${timeoutMs}ms waiting for UI condition")
+    }
+
+    /** Runs a suspend block on a worker thread while keeping Robolectric's Main Looper pumping (avoids Main-thread deadlocks). */
+    fun <T> awaitMainIdle(timeoutMs: Long = 10_000L, block: suspend () -> T): T {
+        val result = java.util.concurrent.CompletableFuture<T>()
+        val worker = Thread {
+            try {
+                result.complete(kotlinx.coroutines.runBlocking { block() })
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }
+        worker.isDaemon = true
+        worker.start()
+        waitUntil(timeoutMs) { result.isDone }
+        return result.get()
+    }
+
+    fun tearDown(model: AppModel, server: FakeNotesHttpServer) {
+        runCatching { model.setLiveActive(false) }
+        runCatching { awaitMainIdle(2_000L) { model.sync?.stop() } }
+        model.scope.cancel()
+        runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
+        server.close()
+    }
+}

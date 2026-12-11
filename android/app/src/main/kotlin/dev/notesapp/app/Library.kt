@@ -187,8 +187,10 @@ fun <T> HeldList(
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
-    val shown = days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
-    val all = shown.flatMap { it.items }
+    val shown = remember(days, hits, q) {
+        days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
+    }
+    val all = remember(shown) { shown.flatMap { it.items } }
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: title
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -215,7 +217,8 @@ fun <T> HeldList(
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             // Each one's key in the list, the thing and its entry (a link can be in two), and its row there.
             val keyOf = { t: T, card: Card -> "held:${id(t)}:${card.id}" }
-            val ids = shown.flatMap { d -> d.items.map { (t, card) -> keyOf(t, card) } }
+            val ids = remember(shown) { shown.flatMap { d -> d.items.map { (t, card) -> keyOf(t, card) } } }
+            val railDays = remember(shown) { shown.flatMap { d -> d.items.map { d.day } } }
             val rowOf = remember(ids, shown.size) {
                 val m = mutableMapOf<String, Int>()
                 var i = 1
@@ -245,7 +248,7 @@ fun <T> HeldList(
             }
             }
             // Each one by the day its entry was written, as the web's.
-            LazyRail(list, shown.flatMap { d -> d.items.map { d.day } }, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
+            LazyRail(list, railDays, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
             if (all.size > 15) {
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 ScrollTopBottomButtons(
@@ -264,7 +267,9 @@ fun <T> HeldList(
 fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
-    val days = heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
+    val days = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+        heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
+    }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
     ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true) }
@@ -345,10 +350,14 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             }
         }
     }
-    val every = heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
-    val held = every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet()
-    val kinds = FileKind.entries.filter { it in held || it == kind }
-    val days = kind?.let { k -> every.map { d -> d.copy(items = d.items.filter { FileKind.of(it.first) == k }) }.filter { it.items.isNotEmpty() } } ?: every
+    val every = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+        heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
+    }
+    val held = remember(every) { every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet() }
+    val kinds = remember(held, kind) { FileKind.entries.filter { it in held || it == kind } }
+    val days = remember(every, kind) {
+        kind?.let { k -> every.map { d -> d.copy(items = d.items.filter { FileKind.of(it.first) == k }) }.filter { it.items.isNotEmpty() } } ?: every
+    }
     HeldList("Files", "file" to "files", days, filter, { filter = it }, filter.isNarrowed || kind != null, { it.name },
         "No files yet. Attach one to an entry with the paperclip, or upload directly here.",
         kind?.let { "No ${if (it == FileKind.audio || it == FileKind.video) "${it.label.lowercase()} files" else it.label.lowercase()} here. Pick All above, or take a filter off." } ?: "No files here match. Take a filter off above, or pick another.",
@@ -417,14 +426,17 @@ object PhotoLayout {
                 closeShort()
             }
             for (item in items) {
-                val next = line + item
-                if (line.isNotEmpty() && widthAt(next, H) > W) {
-                    val shrunk = fitted(next)
+                val gapToAdd = if (line.isEmpty()) 0f else if (item.d == line.last().d) o.gap else o.dayGap
+                val nextWidth = widthAt(line, H) + gapToAdd + item.r * H
+                if (line.isNotEmpty() && nextWidth > W) {
                     val grown = fitted(line)
-                    if (kotlin.math.abs(shrunk - H) <= kotlin.math.abs(grown - H)) { line = next.toMutableList(); close(shrunk); continue }
+                    line.add(item)
+                    val shrunk = fitted(line)
+                    if (kotlin.math.abs(shrunk - H) <= kotlin.math.abs(grown - H)) { close(shrunk); continue }
+                    line.removeAt(line.lastIndex)
                     close(grown)
-                    line = mutableListOf(item)
-                } else line = next.toMutableList()
+                    line.add(item)
+                } else line.add(item)
                 if (line.size == 1 && widthAt(line, H) > W) close(fitted(line))
             }
         }

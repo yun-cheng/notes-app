@@ -53,24 +53,40 @@ object Doc {
 
     /** The body as plain text, a voice message's words among it. */
     fun plainText(node: JsonElement, titleOf: TitleOf? = null): String {
-        val parts = StringBuilder()
+        val out = StringBuilder()
+        var pendingSpace = false
+        fun appendCollapsed(s: String) {
+            for (i in 0 until s.length) {
+                val ch = s[i]
+                if (ch.isWhitespace()) {
+                    if (out.isNotEmpty()) pendingSpace = true
+                } else {
+                    if (pendingSpace) { out.append(' '); pendingSpace = false }
+                    out.append(ch)
+                }
+            }
+        }
         fun visit(n: JsonElement) {
             when (type(n)) {
-                "text" -> parts.append(n["text"].str ?: "")
+                "text" -> n["text"].str?.let(::appendCollapsed)
                 "cardLink" -> {
                     val label = n["attrs"]["label"].str ?: ""
-                    parts.append(titleOf?.title(n["attrs"]["id"].str ?: "", label) ?: label)
+                    appendCollapsed(titleOf?.title(n["attrs"]["id"].str ?: "", label) ?: label)
                 }
-                "hardBreak" -> parts.append(' ')
-                "file" -> n["attrs"]["transcript"].str?.let { parts.append(" $it ") }
+                "hardBreak" -> if (out.isNotEmpty()) pendingSpace = true
+                "file" -> n["attrs"]["transcript"].str?.let {
+                    if (out.isNotEmpty()) pendingSpace = true
+                    appendCollapsed(it)
+                    if (out.isNotEmpty()) pendingSpace = true
+                }
             }
             n["content"].arr?.let { children ->
                 children.forEach(::visit)
-                if (type(n) != "doc") parts.append(' ')
+                if (type(n) != "doc" && out.isNotEmpty()) pendingSpace = true
             }
         }
         visit(node)
-        return parts.toString().split(spaces).filter { it.isNotEmpty() }.joinToString(" ")
+        return out.toString()
     }
 
     fun linkedCardIds(node: JsonElement): List<String> {
@@ -121,7 +137,20 @@ object Doc {
     }
 
     /** A document with no words, no photos and no files. */
-    fun isBlank(node: JsonElement) = plainText(node).isEmpty() && photoIds(node).isEmpty() && fileIds(node).isEmpty()
+    fun isBlank(node: JsonElement): Boolean {
+        fun hasContent(n: JsonElement): Boolean {
+            when (type(n)) {
+                "text" -> if (n["text"].str?.any { !it.isWhitespace() } == true) return true
+                "cardLink" -> if (n["attrs"]["label"].str?.any { !it.isWhitespace() } == true) return true
+                "photo" -> if (n["attrs"]["id"].str != null) return true
+                "file" -> if (n["attrs"]["id"].str != null || n["attrs"]["transcript"].str?.any { !it.isWhitespace() } == true) return true
+            }
+            val children = n["content"].arr ?: return false
+            for (child in children) if (hasContent(child)) return true
+            return false
+        }
+        return !hasContent(node)
+    }
 
     /** A block's text on one line, with card links as their titles. */
     fun inlineText(node: JsonElement, titleOf: TitleOf? = null, markCode: Boolean = false, hidden: Hidden = Hidden.show): String {
@@ -156,9 +185,13 @@ object Doc {
     /** A document as runs of text lines, with list markers, and code blocks between them; trailing empty lines go. */
     fun previewParts(content: JsonElement, titleOf: TitleOf? = null, full: Boolean = false, markCode: Boolean = false, hidden: Hidden = Hidden.show): List<PreviewPart> {
         val parts = mutableListOf<PreviewPart>()
+        var currentLines: MutableList<String>? = null
         fun line(text: String) {
-            val last = parts.lastOrNull()
-            if (last is PreviewPart.Text) parts[parts.size - 1] = PreviewPart.Text(last.lines + text) else parts.add(PreviewPart.Text(listOf(text)))
+            val buf = currentLines ?: mutableListOf<String>().also {
+                currentLines = it
+                parts.add(PreviewPart.Text(it))
+            }
+            buf.add(text)
         }
         fun block(node: JsonElement, prefix: String) {
             val children = node["content"].arr ?: emptyList()
@@ -190,6 +223,7 @@ object Doc {
                 "horizontalRule" -> if (full) line("$prefix———")
                 "codeBlock" -> {
                     val language = node["attrs"]["language"].str?.takeIf { it.isNotEmpty() }
+                    currentLines = null
                     parts.add(PreviewPart.Code(inlineText(node).trimEnd('\n'), language, prefix))
                 }
                 else -> (prefix + inlineText(node, titleOf, markCode, hidden)).split("\n").forEach(::line)
@@ -228,11 +262,50 @@ object Doc {
     private val spaces = Regex("\\s+")
     private val marker = Regex("""^(• |\d+\. )""")
     private val picture = Regex("""(?i).*\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|svg)""")
+    private val bulletLineRx = Regex("[-•*] (.*)")
+    private val numberLineRx = Regex("(\\d{1,4})\\. (.*)")
+    private val quoteLineRx = Regex("> ?(.*)")
+    private val headingLineRx = Regex("(#{1,3}) (.+)")
     private fun stripMarker(line: String) = line.replace(marker, "").trim()
 
     /** The first line of text in the body, shortened to fit a title. Hidden words stay hidden. */
     fun firstLine(content: JsonElement): String {
-        val line = previewLines(content, hidden = Hidden.mask).firstOrNull { it.isNotBlank() } ?: return ""
+        fun find(node: JsonElement, prefix: String): String? {
+            val children = node["content"].arr ?: emptyList()
+            return when (type(node)) {
+                "bulletList", "orderedList" -> {
+                    val start = (node["attrs"]["start"].long ?: 1).toInt()
+                    children.forEachIndexed { i, item ->
+                        val m = if (type(node) == "bulletList") "• " else "${start + i}. "
+                        (item["content"].arr ?: emptyList()).forEachIndexed { k, child ->
+                            find(child, if (k == 0) prefix + m else "$prefix  ")?.let { return it }
+                        }
+                    }
+                    null
+                }
+                "taskList" -> {
+                    for (item in children) {
+                        val m = if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
+                        (item["content"].arr ?: emptyList()).forEachIndexed { k, child ->
+                            find(child, if (k == 0) prefix + m else "$prefix  ")?.let { return it }
+                        }
+                    }
+                    null
+                }
+                "blockquote", "doc" -> {
+                    for (child in children) find(child, prefix)?.let { return it }
+                    null
+                }
+                "photo", "file", "horizontalRule" -> null
+                "codeBlock" -> {
+                    val text = inlineText(node).trimEnd('\n')
+                    val blank = prefix.map { if (it.isWhitespace()) it else ' ' }.joinToString("")
+                    text.lineSequence().mapIndexed { i, l -> (if (i == 0) prefix else blank) + l }.firstOrNull { it.isNotBlank() }
+                }
+                else -> (prefix + inlineText(node, hidden = Hidden.mask)).lineSequence().firstOrNull { it.isNotBlank() }
+            }
+        }
+        val line = find(content, "") ?: return ""
         return shortened(stripMarker(line))
     }
 
@@ -276,17 +349,15 @@ object Doc {
             if (quoted.isNotEmpty()) { blocks.add(jobj("type" to j("blockquote"), "content" to jarr(quoted.toList()))); quoted.clear() }
         }
         for (line in t.split("\n")) {
-            val bullet = Regex("[-•*] (.*)").matchEntire(line)
-            val number = Regex("(\\d{1,4})\\. (.*)").matchEntire(line)
-            val quote = Regex("> ?(.*)").matchEntire(line)
-            val heading = Regex("(#{1,3}) (.+)").matchEntire(line)
-            when {
-                bullet != null -> { if (bullets.isEmpty()) flush(); bullets.add(item(bullet.groupValues[1])) }
-                number != null -> { if (numbers.isEmpty()) { flush(); start = number.groupValues[1].toInt() }; numbers.add(item(number.groupValues[2])) }
-                quote != null -> { if (quoted.isEmpty()) flush(); quoted.add(paragraph(quote.groupValues[1])) }
-                heading != null -> { flush(); blocks.add(jobj("type" to j("heading"), "attrs" to jobj("level" to j(heading.groupValues[1].length)), "content" to jarr(inlineWithLinks(heading.groupValues[2])))) }
-                else -> { flush(); blocks.add(paragraph(line)) }
-            }
+            val bullet = bulletLineRx.matchEntire(line)
+            if (bullet != null) { if (bullets.isEmpty()) flush(); bullets.add(item(bullet.groupValues[1])); continue }
+            val number = numberLineRx.matchEntire(line)
+            if (number != null) { if (numbers.isEmpty()) { flush(); start = number.groupValues[1].toInt() }; numbers.add(item(number.groupValues[2])); continue }
+            val quote = quoteLineRx.matchEntire(line)
+            if (quote != null) { if (quoted.isEmpty()) flush(); quoted.add(paragraph(quote.groupValues[1])); continue }
+            val heading = headingLineRx.matchEntire(line)
+            if (heading != null) { flush(); blocks.add(jobj("type" to j("heading"), "attrs" to jobj("level" to j(heading.groupValues[1].length)), "content" to jarr(inlineWithLinks(heading.groupValues[2])))); continue }
+            flush(); blocks.add(paragraph(line))
         }
         flush()
         return jobj("type" to j("doc"), "content" to jarr(blocks))

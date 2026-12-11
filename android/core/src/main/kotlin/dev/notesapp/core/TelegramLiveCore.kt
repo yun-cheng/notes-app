@@ -253,20 +253,39 @@ object TelegramFileOrder {
         now: Long,
         busy: Set<String> = emptySet(),
     ): Pick? {
-        fun free(chatId: String): List<Long> =
-            coming[chatId]?.ids.orEmpty().filter { fileKey(chatId, it) !in busy }
-
         val fresh = if (want != null && now - want.at < WANTED_FOR) want else null
         if (fresh != null) {
-            val left = free(fresh.chatId).toSet()
-            val onScreen = fresh.ids.filter { it in left }
-            if (onScreen.isNotEmpty()) return Pick(fresh.chatId, onScreen.take(ASK_AT_ONCE), onScreen = true)
+            val chatIds = coming[fresh.chatId]?.ids
+            if (!chatIds.isNullOrEmpty()) {
+                val pendingSet = chatIds.toHashSet()
+                val onScreen = ArrayList<Long>(minOf(ASK_AT_ONCE, fresh.ids.size))
+                for (id in fresh.ids) {
+                    if (id in pendingSet && fileKey(fresh.chatId, id) !in busy) {
+                        onScreen.add(id)
+                        if (onScreen.size >= ASK_AT_ONCE) break
+                    }
+                }
+                if (onScreen.isNotEmpty()) return Pick(fresh.chatId, onScreen, onScreen = true)
+            }
         }
-        val newest = coming.keys
-            .map { it to free(it) }
-            .filter { it.second.isNotEmpty() }
-            .maxByOrNull { it.second.first() }
-        return newest?.let { Pick(it.first, it.second.take(ASK_AT_ONCE), onScreen = false) }
+        var bestChat: String? = null
+        var bestFirst = Long.MIN_VALUE
+        for ((chatId, queue) in coming) {
+            val firstFree = queue.ids.firstOrNull { fileKey(chatId, it) !in busy } ?: continue
+            if (bestChat == null || firstFree > bestFirst) {
+                bestChat = chatId
+                bestFirst = firstFree
+            }
+        }
+        val chosen = bestChat ?: return null
+        val picked = ArrayList<Long>(ASK_AT_ONCE)
+        for (id in coming[chosen]?.ids.orEmpty()) {
+            if (fileKey(chosen, id) !in busy) {
+                picked.add(id)
+                if (picked.size >= ASK_AT_ONCE) break
+            }
+        }
+        return if (picked.isEmpty()) null else Pick(chosen, picked, onScreen = false)
     }
 }
 

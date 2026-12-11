@@ -215,8 +215,12 @@ object PhotoInfo {
     }
 
     fun parseTakenMs(taken: String): Long? {
-        runCatching { return OffsetDateTime.parse(taken).toInstant().toEpochMilli() }
-        val m = TAKEN_PARTS.matchEntire(taken) ?: return null
+        val m = TAKEN_PARTS.matchEntire(taken)
+        if (m == null) return runCatching { OffsetDateTime.parse(taken).toInstant().toEpochMilli() }.getOrNull()
+        val hasZone = m.groupValues[7].isNotEmpty()
+        if (hasZone) {
+            runCatching { return OffsetDateTime.parse(taken).toInstant().toEpochMilli() }
+        }
         return runCatching {
             val ldt = LocalDateTime.of(
                 m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(),
@@ -451,25 +455,27 @@ object MediaEntry {
         var i = 0
         while (i < items.size) {
             val item = items[i]
-            val kind = mediaKind(item.card)
             val batch = item.card.batch
-            if (!batch.isNullOrEmpty() && (kind == "photo" || kind == "video")) {
-                val run = mutableListOf(item)
-                var j = i + 1
-                while (j < items.size) {
-                    val next = items[j]
-                    val nk = mediaKind(next.card)
-                    if (next.card.batch == batch && (nk == "photo" || nk == "video") &&
-                        next.card.vaultId == item.card.vaultId && next.card.author?.id == item.card.author?.id
-                    ) {
-                        run.add(next)
-                        j++
-                    } else break
-                }
-                if (run.size > 1) {
-                    units.add(StreamUnit.Batch(batch, run))
-                    i = j
-                    continue
+            if (!batch.isNullOrEmpty()) {
+                val kind = mediaKind(item.card)
+                if (kind == "photo" || kind == "video") {
+                    val run = mutableListOf(item)
+                    var j = i + 1
+                    while (j < items.size) {
+                        val next = items[j]
+                        if (next.card.batch == batch &&
+                            next.card.vaultId == item.card.vaultId && next.card.author?.id == item.card.author?.id &&
+                            mediaKind(next.card).let { it == "photo" || it == "video" }
+                        ) {
+                            run.add(next)
+                            j++
+                        } else break
+                    }
+                    if (run.size > 1) {
+                        units.add(StreamUnit.Batch(batch, run))
+                        i = j
+                        continue
+                    }
                 }
             }
             units.add(StreamUnit.Single(item))
@@ -728,7 +734,14 @@ object PhotoMemories {
     }
 
     private fun tripName(places: List<PhotoPlace>, gazetteer: Gazetteer?): String {
-        val top = places.mapNotNull { gazetteer?.city(it) }.groupingBy { it.name to it.country }.eachCount().entries.sortedByDescending { it.value }
+        if (gazetteer == null || places.isEmpty()) return "Trip"
+        val counts = HashMap<Pair<String, String>, Int>()
+        for ((place, n) in places.groupingBy { it }.eachCount()) {
+            val c = gazetteer.city(place) ?: continue
+            val k = c.name to c.country
+            counts[k] = (counts[k] ?: 0) + n
+        }
+        val top = counts.entries.sortedByDescending { it.value }
         val first = top.firstOrNull() ?: return "Trip"
         val second = top.getOrNull(1)
         if (second != null && second.value >= maxOf(2, kotlin.math.ceil(first.value * 0.4).toInt())) return "${first.key.first} & ${second.key.first}"
@@ -774,14 +787,14 @@ object PhotoStacks {
     fun <T> burstCandidates(items: List<T>, factsOf: (T) -> PhotoFacts?, isVideo: (T) -> Boolean): List<T> {
         fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
         val out = mutableListOf<T>()
-        val run = mutableListOf<T>()
-        fun flush() { if (run.size >= 2) out.addAll(run); run.clear() }
+        val run = mutableListOf<Pair<T, Long>>()
+        fun flush() { if (run.size >= 2) for (p in run) out.add(p.first); run.clear() }
         for (item in items) {
             val t = takenMs(item)
             if (t == null) { flush(); continue }
-            val prev = run.lastOrNull()?.let(::takenMs)
+            val prev = run.lastOrNull()?.second
             if (prev != null && abs(t - prev) > DEBOUNCE_MS) flush()
-            run.add(item)
+            run.add(item to t)
         }
         flush()
         return out
@@ -816,20 +829,21 @@ object PhotoStacks {
         if (!enabled) return items.map { PhotoStackSlot(idOf(it), it, listOf(it), null) }
         fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
         val out = mutableListOf<PhotoStackSlot<T>>()
-        val run = mutableListOf<T>()
+        val run = mutableListOf<Pair<T, Long>>()
         fun flush() {
             if (run.isEmpty()) return
             if (run.size == 1) {
-                val it = run[0]
+                val it = run[0].first
                 out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
             } else {
-                val key = stackKeyOf(run.map(idOf))
+                val key = stackKeyOf(run.map { idOf(it.first) })
                 if (key in unstacked) {
-                    for (it in run) out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+                    for ((it, _) in run) out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
                 } else {
-                    val ordered = run.sortedBy { takenMs(it) ?: 0L }
+                    val orderedPairs = run.sortedBy { it.second }
+                    val ordered = orderedPairs.map { it.first }
                     val chosen = topPicks[key]?.let { manual -> ordered.firstOrNull { idOf(it) == manual } }
-                        ?: ordered.maxWithOrNull(compareBy<T> { topPickScore(factsOf(it)) }.thenByDescending { takenMs(it) ?: 0L })
+                        ?: orderedPairs.maxWithOrNull(compareBy<Pair<T, Long>> { topPickScore(factsOf(it.first)) }.thenByDescending { it.second })?.first
                         ?: ordered[0]
                     out.add(PhotoStackSlot(idOf(chosen), chosen, ordered, key))
                 }
@@ -844,14 +858,13 @@ object PhotoStacks {
                 continue
             }
             val prev = run.lastOrNull()
-            val tPrev = prev?.let(::takenMs)
-            if (prev != null && tPrev != null && abs(t - tPrev) <= DEBOUNCE_MS && visuallySimilar(prev, item) &&
-                (run.size <= 1 || visuallySimilar(run[0], item))
+            if (prev != null && abs(t - prev.second) <= DEBOUNCE_MS && visuallySimilar(prev.first, item) &&
+                (run.size <= 1 || visuallySimilar(run[0].first, item))
             ) {
-                run.add(item)
+                run.add(item to t)
             } else {
                 flush()
-                run.add(item)
+                run.add(item to t)
             }
         }
         flush()
@@ -1018,9 +1031,11 @@ sealed class VisionAnalyzeResult {
 /** What AI read in photos, by word, so a search looks through the words there are, not through every photo. */
 class PhotoWords(vision: Map<String, PhotoVisionRow>) {
     private val photos = HashMap<String, MutableSet<String>>()
+    private val sortedWords: Array<String>
 
     init {
         for ((id, row) in vision) for (word in PhotoVision.tokenize(PhotoVision.searchText(row))) photos.getOrPut(word) { HashSet() }.add(id)
+        sortedWords = photos.keys.toTypedArray().also { java.util.Arrays.sort(it) }
     }
 
     /** The photos with every word of `query`, each by its start, as `PhotoVision.matches`. */
@@ -1028,7 +1043,12 @@ class PhotoWords(vision: Map<String, PhotoVisionRow>) {
         var found: Set<String>? = null
         for (q in PhotoVision.tokenize(query).toSet()) {
             val these = HashSet<String>()
-            for ((word, ids) in photos) if (word.startsWith(q)) these.addAll(ids)
+            var idx = java.util.Arrays.binarySearch(sortedWords, q)
+            if (idx < 0) idx = -idx - 1
+            while (idx < sortedWords.size && sortedWords[idx].startsWith(q)) {
+                photos[sortedWords[idx]]?.let(these::addAll)
+                idx++
+            }
             found = found?.intersect(these) ?: these
             if (found.isEmpty()) return emptySet()
         }

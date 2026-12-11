@@ -311,19 +311,37 @@ object AttachmentSeal {
         val facts = runCatching { json.decodeFromJsonElement(Facts.serializer(), told) }.getOrNull() ?: return null
         if (facts.size < 0) return null
         val key = unb64(told["k"].str) ?: return null
+        if (key.size != 32) return null
         val sealedPiece = header.pieceBytes + TAG
         val body = d.size - header.bodyAt
+        if (body < TAG) return null
         val count = maxOf(1, (body + sealedPiece - 1) / sealedPiece)
-        val out = java.io.ByteArrayOutputStream(body)
+        val totalPlain = body.toLong() - count.toLong() * TAG
+        if (totalPlain < facts.size.toLong() || (totalPlain != padded(facts.size).toLong() && totalPlain != facts.size.toLong())) return null
+        val result = ByteArray(facts.size)
+        val keySpec = SecretKeySpec(key, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        var plainOff = 0
         for (i in 0 until count) {
             val at = header.bodyAt + i * sealedPiece
-            val piece = d.copyOfRange(at, minOf(d.size, at + sealedPiece))
-            val opened = VaultCrypto.openBytes(key, nonce(i, i == count - 1) + piece, null) ?: return null
-            out.write(opened)
+            val pieceLen = minOf(d.size, at + sealedPiece) - at
+            if (pieceLen < TAG) return null
+            val plainPieceLen = pieceLen - TAG
+            try {
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, nonce(i, i == count - 1)))
+                if (plainOff + plainPieceLen <= facts.size) {
+                    cipher.doFinal(d, at, pieceLen, result, plainOff)
+                } else {
+                    val tmp = cipher.doFinal(d, at, pieceLen)
+                    val take = maxOf(0, minOf(tmp.size, facts.size - plainOff))
+                    if (take > 0) System.arraycopy(tmp, 0, result, plainOff, take)
+                }
+            } catch (_: Exception) {
+                return null
+            }
+            plainOff += plainPieceLen
         }
-        val bytes = out.toByteArray()
-        if (facts.size > bytes.size || (bytes.size != padded(facts.size) && bytes.size != facts.size)) return null
-        return bytes.copyOf(facts.size) to facts
+        return result to facts
     }
 
     fun seal(data: ByteArray, id: String, vaultId: String, vaultKey: ByteArray, facts: Facts): ByteArray {
@@ -332,16 +350,32 @@ object AttachmentSeal {
         text += ByteArray((text.size + 127) / 128 * 128 - text.size) { 0x20 }
         val sealedFacts = VaultCrypto.sealBytes(vaultKey, text, factsAAD(id, vaultId))
         val vault = vaultId.toByteArray()
-        val out = java.io.ByteArrayOutputStream()
-        fun be(v: Int, n: Int) = ByteArray(n) { (v ushr (8 * (n - 1 - it))).toByte() }
-        out.write(magic); out.write(be(PIECE, 4)); out.write(be(vault.size, 2)); out.write(vault); out.write(be(sealedFacts.size, 4)); out.write(sealedFacts)
-        val plain = data + ByteArray(padded(data.size) - data.size)
-        val count = maxOf(1, (plain.size + PIECE - 1) / PIECE)
+        val paddedLen = padded(data.size)
+        val count = maxOf(1, (paddedLen + PIECE - 1) / PIECE)
+        val headerSize = magic.size + 4 + 2 + vault.size + 4 + sealedFacts.size
+        val out = ByteArray(headerSize + paddedLen + count * TAG)
+        var pos = 0
+        fun putBytes(b: ByteArray) { System.arraycopy(b, 0, out, pos, b.size); pos += b.size }
+        fun putBe(v: Int, n: Int) { for (k in 0 until n) out[pos++] = (v ushr (8 * (n - 1 - k))).toByte() }
+        putBytes(magic); putBe(PIECE, 4); putBe(vault.size, 2); putBytes(vault); putBe(sealedFacts.size, 4); putBytes(sealedFacts)
+        val keySpec = SecretKeySpec(raw, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val empty = ByteArray(0)
         for (i in 0 until count) {
-            val piece = plain.copyOfRange(i * PIECE, minOf(plain.size, (i + 1) * PIECE))
-            val sealed = VaultCrypto.sealBytes(raw, piece, null, nonce(i, i == count - 1))
-            out.write(sealed, 12, sealed.size - 12)
+            val start = i * PIECE
+            val pieceLen = minOf(PIECE, paddedLen - start)
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(128, nonce(i, i == count - 1)))
+            pos += when {
+                pieceLen == 0 -> cipher.doFinal(empty, 0, 0, out, pos)
+                start + pieceLen <= data.size -> cipher.doFinal(data, start, pieceLen, out, pos)
+                else -> {
+                    val padPiece = ByteArray(pieceLen)
+                    val avail = maxOf(0, data.size - start)
+                    if (avail > 0) System.arraycopy(data, start, padPiece, 0, avail)
+                    cipher.doFinal(padPiece, 0, pieceLen, out, pos)
+                }
+            }
         }
-        return out.toByteArray()
+        return out
     }
 }

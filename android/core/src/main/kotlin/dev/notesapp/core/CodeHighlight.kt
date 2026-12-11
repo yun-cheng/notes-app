@@ -73,12 +73,26 @@ object CodeHighlight {
 
     private fun coalesce(tokens: List<Token>): List<Token> {
         val out = ArrayList<Token>(tokens.size)
+        var role: Role? = null
+        val buf = StringBuilder()
+        fun flush() {
+            val r = role ?: return
+            if (buf.isNotEmpty()) {
+                out.add(Token(buf.toString(), r))
+                buf.setLength(0)
+            }
+        }
         for (t in tokens) {
             if (t.text.isEmpty()) continue
-            val last = out.lastOrNull()
-            if (last != null && last.role == t.role) out[out.lastIndex] = Token(last.text + t.text, last.role)
-            else out.add(t)
+            if (t.role == role) {
+                buf.append(t.text)
+            } else {
+                flush()
+                role = t.role
+                buf.append(t.text)
+            }
         }
+        flush()
         return out
     }
 
@@ -411,67 +425,83 @@ object CodeHighlight {
         "try", "catch", "finally", "throw", "class", "import", "export", "new", "this", "super", "async", "await",
     )
 
+    private val jsKeywords = coreKeywords + setOf(
+        "function", "const", "let", "var", "from", "as", "of", "in", "typeof", "instanceof", "void", "delete",
+        "yield", "extends", "implements", "interface", "type", "enum", "namespace", "readonly", "public",
+        "private", "protected", "static", "abstract", "override", "get", "set", "declare", "keyof", "infer",
+    )
+    private val swiftKeywords = coreKeywords + setOf(
+        "func", "let", "var", "struct", "enum", "protocol", "extension", "typealias", "guard", "defer",
+        "where", "in", "is", "as", "throws", "rethrows", "public", "private", "fileprivate", "internal",
+        "open", "static", "final", "override", "mutating", "nonmutating", "init", "deinit", "self", "Self",
+        "get", "set", "some", "any", "actor", "nonisolated", "isolated", "inout", "fallthrough", "repeat",
+    )
+    private val kotlinKeywords = coreKeywords + setOf(
+        "fun", "val", "var", "object", "interface", "data", "sealed", "enum", "package", "when", "in", "is",
+        "as", "override", "open", "abstract", "final", "public", "private", "protected", "internal",
+        "companion", "suspend", "inline", "reified", "typealias", "init", "get", "set", "by", "where",
+    )
+    private val pythonKeywords = coreKeywords + setOf(
+        "def", "elif", "except", "raise", "from", "as", "in", "is", "not", "and", "or", "lambda", "yield",
+        "with", "pass", "global", "nonlocal", "del", "assert", "match", "self",
+    )
+    private val rustKeywords = coreKeywords + setOf(
+        "fn", "let", "mut", "struct", "enum", "trait", "impl", "mod", "use", "pub", "crate", "self", "Self",
+        "match", "loop", "in", "as", "where", "type", "const", "static", "unsafe", "extern", "ref", "move",
+        "dyn", "box",
+    )
+    private val goKeywords = coreKeywords + setOf(
+        "func", "var", "const", "type", "struct", "interface", "package", "go", "chan", "select", "range",
+        "defer", "fallthrough", "map", "goto",
+    )
+    private val javaKeywords = coreKeywords + setOf(
+        "interface", "enum", "extends", "implements", "package", "namespace", "using", "public", "private",
+        "protected", "internal", "static", "final", "readonly", "abstract", "override", "virtual", "sealed",
+        "struct", "record", "var", "const", "ref", "out", "params", "in", "is", "as", "sizeof", "typeof",
+        "instanceof", "synchronized", "volatile", "throws", "yield", "lock", "foreach",
+    )
+    private val cppKeywords = coreKeywords + setOf(
+        "struct", "enum", "union", "typedef", "namespace", "using", "template", "typename", "const",
+        "constexpr", "static", "extern", "inline", "virtual", "override", "final", "public", "private",
+        "protected", "explicit", "volatile", "sizeof", "delete", "goto", "auto", "nullptr",
+    )
+    private val rubyKeywords = coreKeywords + setOf(
+        "def", "elsif", "end", "module", "begin", "rescue", "ensure", "until", "unless", "then", "yield",
+        "self", "in", "and", "or", "not", "require", "include", "extend",
+    )
+    private val phpKeywords = coreKeywords + setOf(
+        "function", "use", "namespace", "extends", "implements", "interface", "trait", "public", "private",
+        "protected", "static", "final", "abstract", "const", "echo", "foreach", "as", "match", "require",
+        "include", "yield", "readonly",
+    )
+    private val bashKeywords = coreKeywords + setOf(
+        "then", "elif", "fi", "esac", "in", "done", "function", "local", "echo", "unset", "readonly", "until",
+    )
+    private val luaKeywords = coreKeywords + setOf(
+        "function", "local", "end", "then", "elseif", "until", "repeat", "in", "and", "or", "not",
+    )
+    private val graphqlKeywords = setOf("query", "mutation", "subscription", "fragment", "on", "type", "interface", "union", "enum", "scalar", "input", "schema", "extend", "implements")
+    private val rKeywords = coreKeywords + setOf("function", "in", "repeat", "next")
+    private val defaultKeywords = coreKeywords + setOf(
+        "function", "func", "def", "const", "let", "var", "struct", "enum", "interface", "type", "from", "in", "as", "self",
+    )
+
     private fun keywordsFor(lang: String?): Set<String> = when (lang) {
-        "javascript", "typescript" -> coreKeywords + setOf(
-            "function", "const", "let", "var", "from", "as", "of", "in", "typeof", "instanceof", "void", "delete",
-            "yield", "extends", "implements", "interface", "type", "enum", "namespace", "readonly", "public",
-            "private", "protected", "static", "abstract", "override", "get", "set", "declare", "keyof", "infer",
-        )
-        "swift" -> coreKeywords + setOf(
-            "func", "let", "var", "struct", "enum", "protocol", "extension", "typealias", "guard", "defer",
-            "where", "in", "is", "as", "throws", "rethrows", "public", "private", "fileprivate", "internal",
-            "open", "static", "final", "override", "mutating", "nonmutating", "init", "deinit", "self", "Self",
-            "get", "set", "some", "any", "actor", "nonisolated", "isolated", "inout", "fallthrough", "repeat",
-        )
-        "kotlin" -> coreKeywords + setOf(
-            "fun", "val", "var", "object", "interface", "data", "sealed", "enum", "package", "when", "in", "is",
-            "as", "override", "open", "abstract", "final", "public", "private", "protected", "internal",
-            "companion", "suspend", "inline", "reified", "typealias", "init", "get", "set", "by", "where",
-        )
-        "python" -> coreKeywords + setOf(
-            "def", "elif", "except", "raise", "from", "as", "in", "is", "not", "and", "or", "lambda", "yield",
-            "with", "pass", "global", "nonlocal", "del", "assert", "match", "self",
-        )
-        "rust" -> coreKeywords + setOf(
-            "fn", "let", "mut", "struct", "enum", "trait", "impl", "mod", "use", "pub", "crate", "self", "Self",
-            "match", "loop", "in", "as", "where", "type", "const", "static", "unsafe", "extern", "ref", "move",
-            "dyn", "box",
-        )
-        "go" -> coreKeywords + setOf(
-            "func", "var", "const", "type", "struct", "interface", "package", "go", "chan", "select", "range",
-            "defer", "fallthrough", "map", "goto",
-        )
-        "java", "csharp" -> coreKeywords + setOf(
-            "interface", "enum", "extends", "implements", "package", "namespace", "using", "public", "private",
-            "protected", "internal", "static", "final", "readonly", "abstract", "override", "virtual", "sealed",
-            "struct", "record", "var", "const", "ref", "out", "params", "in", "is", "as", "sizeof", "typeof",
-            "instanceof", "synchronized", "volatile", "throws", "yield", "lock", "foreach",
-        )
-        "c", "cpp" -> coreKeywords + setOf(
-            "struct", "enum", "union", "typedef", "namespace", "using", "template", "typename", "const",
-            "constexpr", "static", "extern", "inline", "virtual", "override", "final", "public", "private",
-            "protected", "explicit", "volatile", "sizeof", "delete", "goto", "auto", "nullptr",
-        )
-        "ruby" -> coreKeywords + setOf(
-            "def", "elsif", "end", "module", "begin", "rescue", "ensure", "until", "unless", "then", "yield",
-            "self", "in", "and", "or", "not", "require", "include", "extend",
-        )
-        "php" -> coreKeywords + setOf(
-            "function", "use", "namespace", "extends", "implements", "interface", "trait", "public", "private",
-            "protected", "static", "final", "abstract", "const", "echo", "foreach", "as", "match", "require",
-            "include", "yield", "readonly",
-        )
-        "bash" -> coreKeywords + setOf(
-            "then", "elif", "fi", "esac", "in", "done", "function", "local", "echo", "unset", "readonly", "until",
-        )
-        "lua" -> coreKeywords + setOf(
-            "function", "local", "end", "then", "elseif", "until", "repeat", "in", "and", "or", "not",
-        )
-        "graphql" -> setOf("query", "mutation", "subscription", "fragment", "on", "type", "interface", "union", "enum", "scalar", "input", "schema", "extend", "implements")
-        "r" -> coreKeywords + setOf("function", "in", "repeat", "next")
-        else -> coreKeywords + setOf(
-            "function", "func", "def", "const", "let", "var", "struct", "enum", "interface", "type", "from", "in", "as", "self",
-        )
+        "javascript", "typescript" -> jsKeywords
+        "swift" -> swiftKeywords
+        "kotlin" -> kotlinKeywords
+        "python" -> pythonKeywords
+        "rust" -> rustKeywords
+        "go" -> goKeywords
+        "java", "csharp" -> javaKeywords
+        "c", "cpp" -> cppKeywords
+        "ruby" -> rubyKeywords
+        "php" -> phpKeywords
+        "bash" -> bashKeywords
+        "lua" -> luaKeywords
+        "graphql" -> graphqlKeywords
+        "r" -> rKeywords
+        else -> defaultKeywords
     }
 
     private val literals = setOf("true", "false", "nil", "null", "None", "True", "False", "undefined", "NaN", "Infinity")

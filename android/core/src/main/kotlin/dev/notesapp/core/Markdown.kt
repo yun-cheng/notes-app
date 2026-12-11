@@ -4,10 +4,19 @@ import kotlinx.serialization.json.JsonElement
 
 /** Card bodies as Markdown and plain text, and entries as the clipboard carries them, as `markdown.ts`/`clipboard.ts`. */
 object Markdown {
+    private val ESCAPE_SPECIAL = Regex("""[\\*`\[]""")
+    private val ESCAPE_BAR = Regex("""\|(?=\|)""")
+    private val ESCAPE_UNDERSCORE = Regex("""(^|[^\p{L}\p{N}])_|_(?=$|[^\p{L}\p{N}])""")
+    private val SCHEME_RX = Regex("""(?i)^[a-z]+://""")
+    private val BLOCK_PREFIX = Regex("""^(#{1,6}\s|>|[-+]\s|\d+\.\s)""")
+    private val BRACKETS = Regex("""[\[\]]""")
+    private val NEWLINES = Regex("\n+")
+    private val SPACES = Regex("\\s+")
+
     private fun escape(text: String): String {
-        var out = text.replace(Regex("""[\\*`\[]""")) { "\\" + it.value }
-        out = out.replace(Regex("""\|(?=\|)"""), "\\\\|")
-        out = out.replace(Regex("""(^|[^\p{L}\p{N}])_|_(?=$|[^\p{L}\p{N}])""")) { it.value.replace("_", "\\_") }
+        var out = text.replace(ESCAPE_SPECIAL) { "\\" + it.value }
+        out = out.replace(ESCAPE_BAR, "\\\\|")
+        out = out.replace(ESCAPE_UNDERSCORE) { it.value.replace("_", "\\_") }
         return out
     }
 
@@ -31,7 +40,7 @@ object Markdown {
         val text = n["text"].str ?: ""
         val href = n["marks"].arr?.firstOrNull { it["type"].str == "link" }?.get("attrs")?.get("href").str
         if (href.isNullOrEmpty()) return text
-        val bare = href.replace(Regex("""(?i)^[a-z]+://"""), "")
+        val bare = href.replace(SCHEME_RX, "")
         return if (href == text || bare == text) href else "$text ($href)"
     }
 
@@ -66,7 +75,7 @@ object Markdown {
     fun plain(doc: JsonElement, title: Doc.TitleOf = Doc.TitleOf { _, l -> l }) = plainBlocks(doc["content"].arr, title).trim()
 
     private fun renderBlock(n: JsonElement, title: Doc.TitleOf): String = when (Doc.type(n)) {
-        "paragraph" -> renderInline(n["content"].arr, title).replace(Regex("""^(#{1,6}\s|>|[-+]\s|\d+\.\s)""")) { "\\" + it.value }
+        "paragraph" -> renderInline(n["content"].arr, title).replace(BLOCK_PREFIX) { "\\" + it.value }
         "heading" -> "#".repeat((n["attrs"]["level"].long ?: 1).toInt()) + " " + renderInline(n["content"].arr, title)
         "bulletList" -> items(n).joinToString("\n") { "- " + indent(renderBlocks(it["content"].arr, title), "  ") }
         "taskList" -> items(n).joinToString("\n") { "- [${if (it["attrs"]["checked"].bool == true) "x" else " "}] " + indent(renderBlocks(it["content"].arr, title), "  ") }
@@ -76,11 +85,11 @@ object Markdown {
         }
         "blockquote" -> renderBlocks(n["content"].arr, title).split("\n").joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
         "codeBlock" -> "```${n["attrs"]["language"].str ?: ""}\n" + items(n).joinToString("") { it["text"].str ?: "" } + "\n```"
-        "photo" -> "![${(n["attrs"]["alt"].str?.takeIf { it.isNotEmpty() } ?: "Photo").replace(Regex("""[\[\]]"""), "")}](attachment:${n["attrs"]["id"].str ?: ""})"
+        "photo" -> "![${(n["attrs"]["alt"].str?.takeIf { it.isNotEmpty() } ?: "Photo").replace(BRACKETS, "")}](attachment:${n["attrs"]["id"].str ?: ""})"
         "file" -> {
-            val link = "[${(n["attrs"]["name"].str?.takeIf { it.isNotEmpty() } ?: "File").replace(Regex("""[\[\]]"""), "")}](attachment:${n["attrs"]["id"].str ?: ""})"
+            val link = "[${(n["attrs"]["name"].str?.takeIf { it.isNotEmpty() } ?: "File").replace(BRACKETS, "")}](attachment:${n["attrs"]["id"].str ?: ""})"
             val words = n["attrs"]["transcript"].str?.trim() ?: ""
-            if (words.isEmpty()) link else "$link\n\n> ${words.replace(Regex("\n+"), " ")}"
+            if (words.isEmpty()) link else "$link\n\n> ${words.replace(NEWLINES, " ")}"
         }
         "horizontalRule" -> "---"
         else -> renderInline(n["content"].arr, title)
@@ -90,7 +99,7 @@ object Markdown {
 
     fun from(doc: JsonElement, title: Doc.TitleOf = Doc.TitleOf { _, l -> l }) = renderBlocks(doc["content"].arr, title).trim()
 
-    private fun tagWords(tags: List<String>) = tags.joinToString(" ") { "#" + it.replace(Regex("\\s+"), "-") }
+    private fun tagWords(tags: List<String>) = tags.joinToString(" ") { "#" + it.replace(SPACES, "-") }
 
     /** Entries as text the journal box reads back: a todo as `[ ] Title @date #tag`, a note as Markdown with its tags. */
     fun entries(cards: List<Card>, index: CardIndex): String {

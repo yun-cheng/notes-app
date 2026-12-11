@@ -499,6 +499,7 @@ fun Backlinks(card: Card) {
  */
 @Composable
 fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: () -> Unit, onPick: () -> Unit, inSheet: Boolean = false) {
+    if (!open) return
     val model = LocalModel.current
     val context = LocalContext.current
     val edit = model.canEdit(card)

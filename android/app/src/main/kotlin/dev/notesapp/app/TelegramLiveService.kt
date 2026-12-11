@@ -667,6 +667,11 @@ object TelegramLiveService {
             if (mid != null && gid != null) albums[mid] = "telegram-${chat.id}-$gid"
         }
         val account = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(model.accountId, "You")
+        val existingByMsgId = HashMap<Long, String>()
+        for (card in model.index.byId.values) {
+            val tg = card.telegram ?: continue
+            if (card.vaultId == vault.id && tg.chat == chat.id) existingByMsgId[tg.id] = card.id
+        }
         val msgs = TelegramImport.messages(chat.copy(messages = raws), "user${user.id}", account)
         val saving = TelegramStorage.Saving(
             model = model,
@@ -677,7 +682,7 @@ object TelegramLiveService {
             auto = auto,
             missingNote = "over 100 MB, in Telegram",
             later = later,
-            sentCard = { msgId -> sentCardFor(model, vault.id, chat.id, msgId) },
+            sentCard = { msgId -> justSent["${vault.id}:${chat.id}:$msgId"] ?: existingByMsgId[msgId] },
         )
         var saved = 0
         var done = 0
@@ -1090,175 +1095,182 @@ object TelegramLiveService {
     private suspend fun writeBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
         val rawLinks = TelegramLocalLinks.all(model.repo)
         if (rawLinks.isEmpty()) return 30_000L
-        val now = System.currentTimeMillis()
-        // Ensure legacy links without `since` never blast pre-existing local notes to Telegram.
-        val links = rawLinks.mapValues { (_, link) ->
-            if (link.since > 0L) link else link.copy(since = now).also { TelegramLocalLinks.put(model.repo, it) }
-        }
-        val byVault = links.values.associateBy { it.vaultId }
-        val (known, unsent, deleting) = writeStateLock.withLock {
-            Triple(
-                (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
-                (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
-                (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
-            )
-        }
-
-        val knownUpdates = mutableMapOf<String, KnownSentState>()
-        val unsentUpdates = mutableMapOf<String, String>()
-        val deletingRemovals = mutableSetOf<String>()
-        var soonest = 30_000L
         val allCards = model.index.byId
-
-        for (card in allCards.values) {
-            val link = byVault[card.vaultId] ?: continue
-            if (!isWritableVault(model, model.vault(card.vaultId))) continue
-            if (!card.isEntry || card.isService || card.template) continue
-            val peerId = link.chatId.toLongOrNull() ?: continue
-            val peerType = link.peerType ?: "user"
-            val accessHash = link.accessHash ?: 0L
-            val mine = card.author?.id == model.accountId || card.author == null
-            val wait = retryAt[card.id]
-            if (wait != null && wait > now) {
-                soonest = minOf(soonest, wait - now)
-                continue
+        val accountId = model.accountId
+        val writableVaultIds = rawLinks.values.map { it.vaultId }.filter { isWritableVault(model, model.vault(it)) }.toSet()
+        suspend fun sayOnMain(msg: String) = withContext(Dispatchers.Main) { model.say(msg) }
+        return withContext(Dispatchers.Default) {
+            val now = System.currentTimeMillis()
+            // Ensure legacy links without `since` never blast pre-existing local notes to Telegram.
+            val links = rawLinks.mapValues { (_, link) ->
+                if (link.since > 0L) link else link.copy(since = now).also { TelegramLocalLinks.put(model.repo, it) }
+            }
+            val byVault = links.values.associateBy { it.vaultId }
+            val (known, unsent, deleting) = writeStateLock.withLock {
+                Triple(
+                    (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+                    (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+                    (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+                )
             }
 
-            // 1. Delete for everyone
-            val delAt = deleting[card.id]
-            if (delAt != null) {
-                val tg = card.telegram
-                if (!card.deleted || tg == null) {
-                    deletingRemovals.add(card.id)
+            val knownUpdates = mutableMapOf<String, KnownSentState>()
+            val unsentUpdates = mutableMapOf<String, String>()
+            val deletingRemovals = mutableSetOf<String>()
+            var soonest = 30_000L
+            var needsRefresh = false
+
+            for (card in allCards.values) {
+                val link = byVault[card.vaultId] ?: continue
+                if (card.vaultId !in writableVaultIds) continue
+                if (!card.isEntry || card.isService || card.template) continue
+                val peerId = link.chatId.toLongOrNull() ?: continue
+                val peerType = link.peerType ?: "user"
+                val accessHash = link.accessHash ?: 0L
+                val mine = card.author?.id == accountId || card.author == null
+                val wait = retryAt[card.id]
+                if (wait != null && wait > now) {
+                    soonest = minOf(soonest, wait - now)
                     continue
                 }
-                val left = delAt + TG_DELETE_GRACE_MS - now
-                if (left > 0) {
-                    soonest = minOf(soonest, left)
-                    continue
-                }
-                try {
-                    c.deleteMessages(model.scope, peerType, peerId, accessHash, listOf(tg.id.toInt()), revoke = true)
-                    deletingRemovals.add(card.id)
-                } catch (e: Exception) {
-                    if (isRetryableRpc(e)) {
-                        retryAt[card.id] = now + 30_000L
-                    } else {
+
+                // 1. Delete for everyone
+                val delAt = deleting[card.id]
+                if (delAt != null) {
+                    val tg = card.telegram
+                    if (!card.deleted || tg == null) {
                         deletingRemovals.add(card.id)
-                        model.say(describeRpcError(e))
+                        continue
                     }
-                }
-                continue
-            }
-            if (card.deleted) continue
-
-            // 2. New entry written here since linking
-            val tg = card.telegram
-            if (tg == null) {
-                if (!mine || card.id in unsent || card.createdAt < link.since) continue
-                val words = TelegramToText.fromCard(card)
-                val hasMedia = cardHasMedia(card)
-                if (words.text.isEmpty() && !hasMedia) continue
-                if (hasMedia) {
-                    unsentUpdates[card.id] = "media"
-                    model.say("Photos and files aren’t sent to Telegram yet: that one stays here for now. Words alone are sent.")
+                    val left = delAt + TG_DELETE_GRACE_MS - now
+                    if (left > 0) {
+                        soonest = minOf(soonest, left)
+                        continue
+                    }
+                    try {
+                        c.deleteMessages(model.scope, peerType, peerId, accessHash, listOf(tg.id.toInt()), revoke = true)
+                        deletingRemovals.add(card.id)
+                    } catch (e: Exception) {
+                        if (isRetryableRpc(e)) {
+                            retryAt[card.id] = now + 30_000L
+                        } else {
+                            deletingRemovals.add(card.id)
+                            sayOnMain(describeRpcError(e))
+                        }
+                    }
                     continue
                 }
-                val left = card.updatedAt + TG_SETTLE_NEW_MS - now
+                if (card.deleted) continue
+
+                // 2. New entry written here since linking
+                val tg = card.telegram
+                if (tg == null) {
+                    if (!mine || card.id in unsent || card.createdAt < link.since) continue
+                    val words = TelegramToText.fromCard(card)
+                    val hasMedia = cardHasMedia(card)
+                    if (words.text.isEmpty() && !hasMedia) continue
+                    if (hasMedia) {
+                        unsentUpdates[card.id] = "media"
+                        sayOnMain("Photos and files aren’t sent to Telegram yet: that one stays here for now. Words alone are sent.")
+                        continue
+                    }
+                    val left = card.updatedAt + TG_SETTLE_NEW_MS - now
+                    if (left > 0) {
+                        soonest = minOf(soonest, left)
+                        continue
+                    }
+                    val replyTarget = card.replyTo?.id?.let { allCards[it] }
+                    val replyMsgId = replyTarget?.telegram?.takeIf { it.chat == link.chatId }?.id?.toInt()
+                    try {
+                        val sentId = c.sendMessage(model.scope, peerType, peerId, accessHash, words, replyMsgId, TelegramToText.randomIdLong(card.id))
+                        if (sentId != null) {
+                            justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
+                            model.repo.rewrite(card.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
+                            knownUpdates[card.id] = KnownSentState(TelegramToText.textKey(words), "")
+                            needsRefresh = true
+                        }
+                    } catch (e: Exception) {
+                        if (isRetryableRpc(e)) {
+                            retryAt[card.id] = now + 30_000L
+                        } else {
+                            unsentUpdates[card.id] = (e as? TelegramRpcException)?.rpcMessage ?: "refused"
+                            sayOnMain("Not sent to Telegram. ${describeRpcError(e)}")
+                        }
+                    }
+                    continue
+                }
+
+                // 3. Existing Telegram message: edits & reactions
+                if (tg.chat != link.chatId) continue
+                val words = TelegramToText.fromCard(card)
+                val reacted = TelegramToText.myReactions(card.reactions, accountId)
+                val currentState = KnownSentState(TelegramToText.textKey(words), reacted.joinToString(" "))
+                val prevState = known[card.id]
+                if (prevState == null) {
+                    knownUpdates[card.id] = currentState
+                    continue
+                }
+                if (prevState == currentState) continue
+                val left = card.updatedAt + TG_SETTLE_EDIT_MS - now
                 if (left > 0) {
                     soonest = minOf(soonest, left)
                     continue
                 }
-                val replyTarget = card.replyTo?.id?.let { allCards[it] }
-                val replyMsgId = replyTarget?.telegram?.takeIf { it.chat == link.chatId }?.id?.toInt()
-                try {
-                    val sentId = c.sendMessage(model.scope, peerType, peerId, accessHash, words, replyMsgId, TelegramToText.randomIdLong(card.id))
-                    if (sentId != null) {
-                        justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
-                        model.repo.rewrite(card.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
-                        knownUpdates[card.id] = KnownSentState(TelegramToText.textKey(words), "")
-                        model.refresh()
+                var nextKnown = prevState
+                if (prevState.t != currentState.t) {
+                    if (mine && words.text.isNotEmpty()) {
+                        try {
+                            c.editMessage(model.scope, peerType, peerId, accessHash, tg.id.toInt(), words)
+                        } catch (e: Exception) {
+                            if (isRetryableRpc(e)) {
+                                retryAt[card.id] = now + 30_000L
+                                continue
+                            }
+                            if ((e as? TelegramRpcException)?.rpcMessage != "MESSAGE_NOT_MODIFIED") {
+                                sayOnMain("Not changed in Telegram. ${describeRpcError(e)}")
+                            }
+                        }
                     }
-                } catch (e: Exception) {
-                    if (isRetryableRpc(e)) {
-                        retryAt[card.id] = now + 30_000L
-                    } else {
-                        unsentUpdates[card.id] = (e as? TelegramRpcException)?.rpcMessage ?: "refused"
-                        model.say("Not sent to Telegram. ${describeRpcError(e)}")
-                    }
+                    nextKnown = nextKnown.copy(t = currentState.t)
+                    knownUpdates[card.id] = nextKnown
                 }
-                continue
-            }
-
-            // 3. Existing Telegram message: edits & reactions
-            if (tg.chat != link.chatId) continue
-            val words = TelegramToText.fromCard(card)
-            val reacted = TelegramToText.myReactions(card.reactions, model.accountId)
-            val currentState = KnownSentState(TelegramToText.textKey(words), reacted.joinToString(" "))
-            val prevState = known[card.id]
-            if (prevState == null) {
-                knownUpdates[card.id] = currentState
-                continue
-            }
-            if (prevState == currentState) continue
-            val left = card.updatedAt + TG_SETTLE_EDIT_MS - now
-            if (left > 0) {
-                soonest = minOf(soonest, left)
-                continue
-            }
-            var nextKnown = prevState
-            if (prevState.t != currentState.t) {
-                if (mine && words.text.isNotEmpty()) {
+                if (prevState.r != currentState.r) {
                     try {
-                        c.editMessage(model.scope, peerType, peerId, accessHash, tg.id.toInt(), words)
+                        c.sendReaction(model.scope, peerType, peerId, accessHash, tg.id.toInt(), reacted)
+                        knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
                             retryAt[card.id] = now + 30_000L
                             continue
                         }
-                        if ((e as? TelegramRpcException)?.rpcMessage != "MESSAGE_NOT_MODIFIED") {
-                            model.say("Not changed in Telegram. ${describeRpcError(e)}")
-                        }
+                        sayOnMain(describeRpcError(e))
+                        knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
                     }
                 }
-                nextKnown = nextKnown.copy(t = currentState.t)
-                knownUpdates[card.id] = nextKnown
             }
-            if (prevState.r != currentState.r) {
-                try {
-                    c.sendReaction(model.scope, peerType, peerId, accessHash, tg.id.toInt(), reacted)
-                    knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
-                } catch (e: Exception) {
-                    if (isRetryableRpc(e)) {
-                        retryAt[card.id] = now + 30_000L
-                        continue
-                    }
-                    model.say(describeRpcError(e))
-                    knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
-                }
-            }
-        }
 
-        if (knownUpdates.isNotEmpty() || unsentUpdates.isNotEmpty() || deletingRemovals.isNotEmpty()) {
-            writeStateLock.withLock {
-                if (knownUpdates.isNotEmpty()) {
-                    val cur = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                    cur.putAll(knownUpdates)
-                    model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, cur))
-                }
-                if (unsentUpdates.isNotEmpty()) {
-                    val cur = (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                    cur.putAll(unsentUpdates)
-                    model.repo.setMetaString(TG_UNSENT_KEY, json.encodeToString(stringMapSer, cur))
-                }
-                if (deletingRemovals.isNotEmpty()) {
-                    val cur = (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-                    for (id in deletingRemovals) cur.remove(id)
-                    model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, cur))
+            if (knownUpdates.isNotEmpty() || unsentUpdates.isNotEmpty() || deletingRemovals.isNotEmpty()) {
+                writeStateLock.withLock {
+                    if (knownUpdates.isNotEmpty()) {
+                        val cur = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                        cur.putAll(knownUpdates)
+                        model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, cur))
+                    }
+                    if (unsentUpdates.isNotEmpty()) {
+                        val cur = (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                        cur.putAll(unsentUpdates)
+                        model.repo.setMetaString(TG_UNSENT_KEY, json.encodeToString(stringMapSer, cur))
+                    }
+                    if (deletingRemovals.isNotEmpty()) {
+                        val cur = (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                        for (id in deletingRemovals) cur.remove(id)
+                        model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, cur))
+                    }
                 }
             }
+            if (needsRefresh) withContext(Dispatchers.Main) { model.refresh() }
+            soonest
         }
-        return soonest
     }
 
     private fun isRetryableRpc(e: Exception): Boolean {

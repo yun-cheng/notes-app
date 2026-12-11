@@ -368,18 +368,21 @@ fun Sidebar(
     val index = model.index
     fun go(p: Page) { model.page = p; onPick() }
     val filter = (model.page as? Page.Journal)?.filter
-    val archived = index.live.count { it.isEntry && it.archived }
+    val archived = remember(index) { index.live.count { it.isEntry && it.archived } }
     val rawVaults = model.shownVaults
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
-    val sortedVaults = rawVaults.sortedWith(
-        compareByDescending<dev.notesapp.core.Vault> { (it.pinned_at ?: 0L) > 0L }
-            .thenByDescending { it.pinned_at ?: 0L }
-            .thenByDescending { previews[it.id]?.lastAt ?: 0L }
-    )
+    val sortedVaults = remember(rawVaults, previews) {
+        rawVaults.sortedWith(
+            compareByDescending<dev.notesapp.core.Vault> { (it.pinned_at ?: 0L) > 0L }
+                .thenByDescending { it.pinned_at ?: 0L }
+                .thenByDescending { previews[it.id]?.lastAt ?: 0L }
+        )
+    }
     // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
     val validFolder = model.pickedFolder.id
     val activeTab = shownTab(Settings.sidebarTab, rawVaults.size, home)
-    val totalUnread = rawVaults.sumOf { model.unreadCount(it) }
+    val unreadCounts = model.unreadCounts()
+    val totalUnread = remember(rawVaults, unreadCounts) { rawVaults.sumOf { unreadCounts[it.id] ?: 0 } }
     val tabsRow = @Composable {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),

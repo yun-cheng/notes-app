@@ -45,10 +45,11 @@ object AesIge {
         val xPrev = iv.copyOfRange(16, 32)
         val yPrev = iv.copyOfRange(0, 16)
         val block = ByteArray(16)
+        val enc = ByteArray(16)
         var off = 0
         while (off < plain.size) {
             xor16(plain, off, yPrev, 0, block, 0)
-            val enc = cipher.doFinal(block)
+            cipher.update(block, 0, 16, enc, 0)
             xor16(enc, 0, xPrev, 0, out, off)
             System.arraycopy(plain, off, xPrev, 0, 16)
             System.arraycopy(out, off, yPrev, 0, 16)
@@ -65,10 +66,11 @@ object AesIge {
         val xPrev = iv.copyOfRange(16, 32)
         val yPrev = iv.copyOfRange(0, 16)
         val block = ByteArray(16)
+        val dec = ByteArray(16)
         var off = 0
         while (off < ciphertext.size) {
             xor16(ciphertext, off, xPrev, 0, block, 0)
-            val dec = cipher.doFinal(block)
+            cipher.update(block, 0, 16, dec, 0)
             xor16(dec, 0, yPrev, 0, out, off)
             System.arraycopy(out, off, xPrev, 0, 16)
             System.arraycopy(ciphertext, off, yPrev, 0, 16)

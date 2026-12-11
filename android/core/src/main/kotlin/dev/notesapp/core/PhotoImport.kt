@@ -112,8 +112,10 @@ object PhotoImport {
     }
 
     /** Parses a Google Takeout photo/video sidecar JSON string, or returns null if not a Takeout media record. */
-    fun parseTakeoutJson(text: String): TakeoutMeta? {
-        val obj = parseJson(text) as? JsonObject ?: return null
+    fun parseTakeoutJson(text: String): TakeoutMeta? =
+        (parseJson(text) as? JsonObject)?.let(::parseTakeoutObject)
+
+    private fun parseTakeoutObject(obj: JsonObject): TakeoutMeta? {
         val hasShape = "photoTakenTime" in obj || "creationTime" in obj || "geoData" in obj || "geoDataExif" in obj || "favorited" in obj || ("title" in obj && "description" in obj)
         if (!hasShape) return null
 
@@ -155,11 +157,11 @@ object PhotoImport {
     }
 
     /** Matches a media path to its Google Takeout sidecar JSON text, handling all Takeout naming quirks. */
-    fun matchTakeoutSidecar(
+    fun <V> matchTakeoutSidecar(
         mediaPath: String,
-        jsonByLowerPath: Map<String, String>,
-        jsonByDirTitle: Map<String, String> = emptyMap(),
-    ): String? {
+        jsonByLowerPath: Map<String, V>,
+        jsonByDirTitle: Map<String, V> = emptyMap(),
+    ): V? {
         val norm = normPath(mediaPath)
         val dir = dirName(norm).lowercase()
         val lowerName = baseName(norm).lowercase()
@@ -208,15 +210,17 @@ object PhotoImport {
         jsonFiles: Map<String, String>,
         skipped: Int = 0,
     ): ImportPlan<T> {
-        val jsonByLowerPath = HashMap<String, String>()
-        val jsonByDirTitle = HashMap<String, String>()
+        val metaByLowerPath = HashMap<String, TakeoutMeta>()
+        val metaByDirTitle = HashMap<String, TakeoutMeta>()
         for ((rawPath, text) in jsonFiles) {
+            val obj = parseJson(text) as? JsonObject ?: continue
+            val parsedMeta = parseTakeoutObject(obj) ?: continue
             val norm = normPath(rawPath)
-            jsonByLowerPath[norm.lowercase()] = text
-            val title = (parseJson(text) as? JsonObject)?.get("title").str?.trim()?.takeIf { it.isNotEmpty() }
+            metaByLowerPath[norm.lowercase()] = parsedMeta
+            val title = obj["title"].str?.trim()?.takeIf { it.isNotEmpty() }
             if (title != null) {
                 val key = "${dirName(norm).lowercase()}${title.lowercase()}"
-                jsonByDirTitle.putIfAbsent(key, text)
+                metaByDirTitle.putIfAbsent(key, parsedMeta)
             }
         }
 
@@ -252,8 +256,7 @@ object PhotoImport {
                 val companion = videosByStem[stem]?.firstOrNull { it.first.path !in consumedVideos }
                 if (companion != null) consumedVideos.add(companion.first.path)
 
-                val sidecarText = matchTakeoutSidecar(entry.path, jsonByLowerPath, jsonByDirTitle)
-                val parsed = sidecarText?.let(::parseTakeoutJson)
+                val parsed = matchTakeoutSidecar(entry.path, metaByLowerPath, metaByDirTitle)
                 val album = albumFromPath(entry.path)
                 val meta = when {
                     parsed != null -> parsed.copy(album = album ?: parsed.album)
@@ -267,8 +270,7 @@ object PhotoImport {
             }
             for ((entry, payload) in videoList) {
                 if (entry.path in consumedVideos) continue
-                val sidecarText = matchTakeoutSidecar(entry.path, jsonByLowerPath, jsonByDirTitle)
-                val parsed = sidecarText?.let(::parseTakeoutJson)
+                val parsed = matchTakeoutSidecar(entry.path, metaByLowerPath, metaByDirTitle)
                 val album = albumFromPath(entry.path)
                 val meta = when {
                     parsed != null -> parsed.copy(album = album ?: parsed.album)

@@ -121,20 +121,34 @@ object PhotoPeople {
 
         val rescanning = scannedPhotoIds.toSet()
         val keptFaces = existing.faces.filterNot { it.photoId in rescanning }
+        if (newFaces.isEmpty()) {
+            if (keptFaces.size == existing.faces.size) {
+                return if (scannedSet.size == existing.scanned.size) existing else existing.copy(scanned = scannedSet.toList())
+            }
+            return pruneEmptyPeople(PeopleData(scannedSet.toList(), keptFaces, existing.people))
+        }
         val people = existing.people.toMutableList()
         val peopleById = people.associateBy { it.id }.toMutableMap()
 
-        val personVecs = HashMap<String, MutableList<FloatArray>>()
+        val personSums = HashMap<String, FloatArray>()
         val photoPeople = HashMap<String, MutableSet<String>>()
         for (f in keptFaces) {
             decodeDescriptor(f.descriptor)?.let { v ->
-                personVecs.getOrPut(f.personId) { mutableListOf() }.add(v)
+                val sum = personSums.getOrPut(f.personId) { FloatArray(v.size) }
+                if (sum.size == v.size) for (i in v.indices) sum[i] += v[i]
             }
             photoPeople.getOrPut(f.photoId) { mutableSetOf() }.add(f.personId)
         }
+        fun normalized(sum: FloatArray): FloatArray? {
+            var normSq = 0.0
+            for (v in sum) normSq += v * v
+            if (normSq <= 1e-12) return null
+            val inv = (1.0 / sqrt(normSq)).toFloat()
+            return FloatArray(sum.size) { sum[it] * inv }
+        }
         val centroids = HashMap<String, FloatArray>()
-        for ((pid, vecs) in personVecs) {
-            centroidOf(vecs)?.let { centroids[pid] = it }
+        for ((pid, sum) in personSums) {
+            normalized(sum)?.let { centroids[pid] = it }
         }
 
         val assigned = keptFaces.toMutableList()
@@ -162,9 +176,11 @@ object PhotoPeople {
             assigned.add(DetectedFace(face.id, face.photoId, face.vaultId, face.box, face.descriptor, bestId, face.avatar))
             usedInPhoto.add(bestId)
             if (vec != null) {
-                val list = personVecs.getOrPut(bestId) { mutableListOf() }
-                list.add(vec)
-                centroidOf(list)?.let { centroids[bestId] = it }
+                val sum = personSums.getOrPut(bestId) { FloatArray(vec.size) }
+                if (sum.size == vec.size) {
+                    for (i in vec.indices) sum[i] += vec[i]
+                    normalized(sum)?.let { centroids[bestId] = it }
+                }
             }
         }
 
@@ -253,8 +269,10 @@ object PhotoPeople {
         return out
     }
 
+    private val TOKEN_SPLIT = Regex("""[^\p{L}\p{N}]+""")
+
     private fun tokenize(text: String): List<String> =
-        text.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
+        text.lowercase().split(TOKEN_SPLIT).filter { it.isNotEmpty() }
 
     fun photosMatchingPersonQuery(data: PeopleData, allowedVaults: Set<String>, query: String): Set<String> {
         val qTokens = tokenize(query)

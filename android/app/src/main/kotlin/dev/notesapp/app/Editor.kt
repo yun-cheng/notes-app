@@ -392,13 +392,15 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
     DisposableEffect(Unit) { onDispose { onTools(null) } }
     // The formatting row is offered to the sheet, which shows it from its Aa.
     LaunchedEffect(showHidden) { onTools(tools) }
+    val transformed = remember(rich, colors) { TransformedText(styled(rich, colors), OffsetMapping.Identity) }
+    val visual = remember(transformed) { VisualTransformation { transformed } }
     Column(modifier) {
         BasicTextField(
             value, ::changed, Modifier.fillMaxWidth().heightIn(min = minHeight).onFocusChanged { if (it.isFocused) onTools(tools) },
             decorationBox = { inner -> androidx.compose.foundation.layout.Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f)); inner() } },
             textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(24f)),
             cursorBrush = SolidColor(Theme.accent),
-            visualTransformation = { _ -> TransformedText(styled(rich, colors), OffsetMapping.Identity) },
+            visualTransformation = visual,
         )
         pasted?.takeIf { it.styles.size > 1 }?.let { offer ->
             PasteChoiceChip(offer.style, offer.styles, ::repaste) { pasted = null }

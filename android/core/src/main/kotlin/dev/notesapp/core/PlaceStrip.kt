@@ -438,7 +438,10 @@ data class PlaceRecord(val place: PhotoPlace?, val patches: Map<String, PlacePat
                     PlaceRun(at.toInt(), was)
                 }
             }
-            return PlaceRecord(PhotoPlace.parse(text), patches)
+            val lat = v["lat"].double
+            val lng = v["lng"].double
+            val place = if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 && lat.isFinite() && lng.isFinite()) PhotoPlace(lat, lng) else null
+            return PlaceRecord(place, patches)
         }
     }
 }

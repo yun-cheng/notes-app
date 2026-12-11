@@ -337,8 +337,7 @@ fun RecoveryKeySheet(key: String, dismiss: () -> Unit) {
 }
 
 /** What the list says of a vault, as the web's: how many cards, or that it's locked or needs a PIN, whether it's encrypted, and who's waiting to be let in. */
-fun vaultState(model: AppModel, v: Vault): String {
-    val count = model.index.live.count { it.vaultId == v.id }
+fun vaultState(model: AppModel, v: Vault, count: Int = model.index.live.count { it.vaultId == v.id }): String {
     val first = when {
         v.isWithheld -> if (v.isEncrypted && v.isMemberCopy) "Waiting to be let in" else "Needs your PIN"
         v.id in model.lockedVaults -> "Locked"
@@ -422,7 +421,8 @@ private fun SpacesListPage(back: () -> Unit) {
         return
     }
     val words = query.trim().lowercase()
-    val shown = model.shownVaults.filter { words.isEmpty() || it.name.lowercase().contains(words) }
+    val counts = remember(model.index) { model.index.live.groupingBy { it.vaultId }.eachCount() }
+    val shown = remember(model.shownVaults, words) { model.shownVaults.filter { words.isEmpty() || it.name.lowercase().contains(words) } }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Spaces", null, filters = false, eye = false, back = back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -431,7 +431,7 @@ private fun SpacesListPage(back: () -> Unit) {
                 if (words.isEmpty()) OpenRow("New space", Icons.Outlined.Add, accent = true) { route = VaultsRoute.NewSpace }
                 shown.forEachIndexed { i, v ->
                     if (i > 0 || words.isEmpty()) FormDivider()
-                    OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v)) { route = VaultsRoute.Space(v.id) }
+                    OpenRow(v.name, if (v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description, vaultState(model, v, counts[v.id] ?: 0)) { route = VaultsRoute.Space(v.id) }
                 }
                 if (words.isNotEmpty() && shown.isEmpty()) FormText("No space is called that.")
                 if (words.isEmpty()) {

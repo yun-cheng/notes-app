@@ -124,9 +124,8 @@ object PhotoPeopleStore {
         storeFile(accountId)?.delete()
     }
 
-    private fun persist(next: PeopleData) {
-        data = next
-        val f = storeFile(activeAccount) ?: return
+    private fun writeFile(accountId: String, next: PeopleData) {
+        val f = storeFile(accountId) ?: return
         runCatching {
             val tmp = File(f.parentFile, "${f.name}.tmp")
             val encoded = json.encodeToString(PeopleData.serializer(), next)
@@ -136,6 +135,11 @@ object PhotoPeopleStore {
                 tmp.delete()
             }
         }
+    }
+
+    private fun persist(next: PeopleData) {
+        data = next
+        writeFile(activeAccount, next)
     }
 
     fun rename(personId: String, name: String) = persist(PhotoPeople.renamePerson(data, personId, name))
@@ -176,6 +180,7 @@ object PhotoPeopleStore {
                     .setMinFaceSize(0.08f)
                     .build(),
             )
+            var dirtyCount = 0
             try {
                 for ((idx, item) in todo.withIndex()) {
                     if (activeAccount != accountAtStart) break
@@ -185,7 +190,18 @@ object PhotoPeopleStore {
                             detectAndDescribe(detector, bmp, item)
                         }
                         if (detected != null && activeAccount == accountAtStart) {
-                            persist(PhotoPeople.assignFacesToPeople(data, detected, listOf(item.photoId)))
+                            val current = data
+                            val next = withContext(Dispatchers.Default) {
+                                PhotoPeople.assignFacesToPeople(current, detected, listOf(item.photoId))
+                            }
+                            if (activeAccount == accountAtStart) {
+                                data = next
+                                dirtyCount++
+                                if (dirtyCount >= 10) {
+                                    dirtyCount = 0
+                                    withContext(Dispatchers.IO) { writeFile(accountAtStart, next) }
+                                }
+                            }
                         }
                     }
                     if (activeAccount == accountAtStart) done = idx + 1
@@ -196,6 +212,12 @@ object PhotoPeopleStore {
                 if (activeAccount == accountAtStart) error = e.message ?: "Face scanning failed."
             } finally {
                 runCatching { detector.close() }
+                if (dirtyCount > 0 && activeAccount == accountAtStart) {
+                    val snapshot = data
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        writeFile(accountAtStart, snapshot)
+                    }
+                }
                 if (scanJob === myJob) {
                     running = false
                     scanJob = null

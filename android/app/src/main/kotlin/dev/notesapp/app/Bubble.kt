@@ -771,7 +771,7 @@ fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = fal
     val model = LocalModel.current
     // `memo` names the card version and page shown, a cheaper key than the document; links show under the index's titles.
     val parts = remember(memo ?: doc, model.shown) { Doc.previewParts(doc, model.shown.titleOf, markCode = true, hidden = Doc.Hidden.mark) }
-    val limited = if (folded) fold(parts, 6) else parts
+    val limited = remember(parts, folded) { if (folded) fold(parts, 6) else parts }
     val sunken = Theme.sunken
     val muted = Theme.muted
     val accent = Theme.accent
@@ -782,10 +782,12 @@ fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = fal
         for (part in limited) {
             when (part) {
                 is Doc.PreviewPart.Text -> {
-                    val text = part.lines.joinToString("\n")
+                    val text = remember(part) { part.lines.joinToString("\n") }
                     val from = start
-                    start += text.count { it.toString() == Doc.HIDE_OPEN }
-                    val styled = attributed(text, revealed, sunken, muted, accent, shown, from) { n -> shown = if (n in shown) shown - n else shown + n }
+                    start += remember(text) { text.count { it.toString() == Doc.HIDE_OPEN } }
+                    val styled = remember(text, revealed, sunken, muted, accent, shown, from) {
+                        attributed(text, revealed, sunken, muted, accent, shown, from) { n -> shown = if (n in shown) shown - n else shown + n }
+                    }
                     val covered = styled.getStringAnnotations("hidden-cover", 0, styled.length)
                     SelectionContainer {
                         if (covered.isEmpty()) {

@@ -137,11 +137,13 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     // Worked out again only when the cards, the filter or the day change, not on every redraw (a pick, a keystroke).
     // Until every card is read, the newest few hundred (`AppModel.preview`); what needs them all waits for the rest.
     val partial = !model.loaded
-    var all = remember(model.shown, filter, scope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
-    all = if (searching && query.isNotBlank()) {
-        val hits = remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) { model.searchFor(query).map { it.card.id }.toSet() }
-        all.filter { it.card.id in hits }
-    } else Stream.foldStacks(all, model.shown.stackOf)
+    val baseAll = remember(model.shown, filter, scope, model.today, model.sharedInto) { Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto) }
+    val searchHits = if (searching && query.isNotBlank()) remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) {
+        model.searchFor(query).map { it.card.id }.toSet()
+    } else null
+    var all = remember(baseAll, searchHits, model.shown.stackOf) {
+        if (searchHits != null) baseAll.filter { it.card.id in searchHits } else Stream.foldStacks(baseAll, model.shown.stackOf)
+    }
     // Whether the stream reads like a chat, newest at the bottom.
     val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
     val openVault = filter.vaultId?.let { model.vault(it) }
@@ -583,7 +585,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         if (!chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading more entries…") }
                         if (all.isEmpty() && model.loaded) item { EmptyJournal(filter, searching) }
                     }
-                    if (!partial) LazyRail(list, all.map { it.day }, all.map { it.card.id }, { dayLabel(it, filter.sort, model) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd)) { index ->
+                    val railDays = remember(all) { all.map { it.day } }
+                    val railIds = remember(all) { all.map { it.card.id } }
+                    if (!partial) LazyRail(list, railDays, railIds, { dayLabel(it, filter.sort, model) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd)) { index ->
                         // Past those drawn: draw on to it, as the web's.
                         val need = if (chat) all.size - index else index + 1
                         if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)

@@ -140,7 +140,9 @@ fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
-    val all = Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits })
+    val all = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, hits) {
+        Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits })
+    }
     val grid = DateKey.monthGrid(month, weekStart)
     val weeks = (0 until 6).map { grid.subList(it * 7, it * 7 + 7) }
     val day = picked ?: if (DateKey.monthKey(model.today) == month) model.today else "$month-01"
@@ -176,7 +178,7 @@ private const val SHOWN_LANES = 3
 @Composable
 private fun MonthWeek(week: List<String>, month: String, all: List<Span>, picked: String, diaryDays: Set<String>, narrow: Boolean, pick: (String) -> Unit) {
     val model = LocalModel.current
-    val rows = Span.lanes(week, all)
+    val rows = remember(week, all) { Span.lanes(week, all) }
     val shown = rows.take(SHOWN_LANES)
     val head = 28.dp
     val lane = 22.dp
@@ -294,8 +296,10 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
     val start = from ?: DateKey.adding(-7, weekOf(model.today))
-    val days = (0 until 56).map { DateKey.adding(it, start) }
-    val rows = Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits }).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
+    val days = remember(start) { (0 until 56).map { DateKey.adding(it, start) } }
+    val rows = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, hits, days) {
+        Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits }).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
+    }
     val dayWidth = 34.dp
     val names = if (narrow) 110.dp else 180.dp
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Timeline"

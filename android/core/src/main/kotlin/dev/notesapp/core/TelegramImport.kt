@@ -123,12 +123,13 @@ object TelegramImport {
 
     private val URL_SCHEME = Regex("""^[a-z][a-z0-9+.-]*:""", RegexOption.IGNORE_CASE)
     private val COMBINING = Regex("""\p{Mn}+""")
+    private val SPACES = Regex("""\s+""")
 
     private fun fold(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(COMBINING, "").lowercase()
 
     fun chatMatches(name: String, query: String): Boolean {
-        val words = fold(query).split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val words = fold(query).split(SPACES).filter { it.isNotEmpty() }
         if (words.isEmpty()) return true
         val folded = fold(name)
         return words.all { it in folded }
@@ -198,31 +199,38 @@ object TelegramImport {
 
     /** Joins several exports together, deduplicating chats and messages by ID (newest export wins). */
     fun joinExports(exports: List<TelegramExport>): TelegramExport {
-        val chats = LinkedHashMap<String, TelegramChat>()
+        class Acc(var base: TelegramChat, var byId: LinkedHashMap<Long, Pair<JsonObject, String>>? = null)
+        val chats = LinkedHashMap<String, Acc>()
         for (ex in exports) {
             for (c in ex.chats) {
-                val had = chats[c.id]
-                if (had == null) {
-                    chats[c.id] = c
+                val acc = chats[c.id]
+                if (acc == null) {
+                    chats[c.id] = Acc(c)
                     continue
                 }
-                val byId = LinkedHashMap<Long, Pair<JsonObject, String>>()
-                for (m in had.messages) {
-                    val mid = numLong(m["id"]) ?: continue
-                    byId[mid] = m to (nonEmpty(m["__folder"]) ?: had.folder)
+                val byId = acc.byId ?: LinkedHashMap<Long, Pair<JsonObject, String>>().also { map ->
+                    for (m in acc.base.messages) {
+                        val mid = numLong(m["id"]) ?: continue
+                        map[mid] = m to (nonEmpty(m["__folder"]) ?: acc.base.folder)
+                    }
+                    acc.byId = map
                 }
                 for (m in c.messages) {
                     val mid = numLong(m["id"]) ?: continue
                     byId[mid] = m to c.folder
                 }
-                val merged = byId.entries.sortedBy { it.key }.map { (_, pair) ->
-                    val (m, f) = pair
-                    if (f == had.folder) m else m.with("__folder", j(f))
-                }
-                chats[c.id] = had.copy(name = c.name, messages = merged)
+                acc.base = acc.base.copy(name = c.name)
             }
         }
-        return TelegramExport(chats.values.toList(), exports.firstNotNullOfOrNull { it.me })
+        val out = chats.values.map { acc ->
+            val byId = acc.byId ?: return@map acc.base
+            val merged = byId.entries.sortedBy { it.key }.map { (_, pair) ->
+                val (m, f) = pair
+                if (f == acc.base.folder) m else m.with("__folder", j(f))
+            }
+            acc.base.copy(messages = merged)
+        }
+        return TelegramExport(out, exports.firstNotNullOfOrNull { it.me })
     }
 
     fun sendersOf(chat: TelegramChat): List<TelegramSender> {

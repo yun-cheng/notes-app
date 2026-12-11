@@ -222,7 +222,7 @@ object Stream {
     /** Whether an entry passes a filter. Tags aren't entries, so none does. */
     fun matcher(f: StreamFilter, today: String, sharedInto: SharedInto = emptyMap()): (Card, String?) -> Boolean {
         val type = f.effectiveType
-        val (from, to) = f.`when`?.let { whenRange(it, today) } ?: ("" to "9999")
+        val range = f.`when`?.let { whenRange(it, today) }
         val within = if (f.vaultId == null) f.vaultIds else null
         return { card, dayIn ->
             var ok = card.isEntry
@@ -234,15 +234,23 @@ object Stream {
             if (ok && f.has != null) ok = contains(card, f.has)
             if (ok && f.archived) ok = card.archived
             if (ok && f.template) ok = card.template
-            val d = dayIn ?: entryDay(card)
-            ok && d >= from && d <= to
+            if (!ok) false
+            else if (range == null) true
+            else {
+                val d = dayIn ?: entryDay(card)
+                d >= range.first && d <= range.second
+            }
         }
     }
 
     fun items(index: CardIndex, f: StreamFilter = StreamFilter(), today: String = DateKey.today(), sharedInto: SharedInto = emptyMap()): List<StreamItem> {
         val keep = matcher(f, today, sharedInto)
-        val items = index.live.filter { it.isEntry && it.archived == f.archived && it.template == f.template }
-            .mapNotNull { c -> val day = entryDay(c); if (keep(c, day)) StreamItem(c, day, c.createdAt) else null }
+        val items = ArrayList<StreamItem>()
+        for (c in index.live) {
+            if (!c.isEntry || c.archived != f.archived || c.template != f.template) continue
+            if (!keep(c, null)) continue
+            items.add(StreamItem(c, entryDay(c), c.createdAt))
+        }
         val sort = f.sort
         if (sort is StreamFilter.Sort.Group) {
             val group = index.tagGroups.groups.firstOrNull { it.id == sort.id }
@@ -294,19 +302,19 @@ class CardSearch private constructor(
         val words = tokenize(query).map { it.lowercase() }
         if (words.isEmpty() || docs.isEmpty()) return emptyList()
         var candidates: HashSet<Int>? = null
-        val matchedTermsPerWord = ArrayList<List<String>>(words.size)
+        val matchedPerWord = ArrayList<Map<String, Double>>(words.size)
         for (w in words) {
-            val matchedTerms = matchingTerms(w)
-            if (matchedTerms.isEmpty()) return emptyList()
-            matchedTermsPerWord.add(matchedTerms)
+            val matched = matchingTerms(w)
+            if (matched.isEmpty()) return emptyList()
+            matchedPerWord.add(matched)
             if (candidates == null) {
                 val first = HashSet<Int>()
-                for (t in matchedTerms) postings[t]?.forEach { first.add(it) }
+                for (t in matched.keys) postings[t]?.forEach { first.add(it) }
                 if (first.isEmpty()) return emptyList()
                 candidates = first
             } else {
                 val next = HashSet<Int>()
-                for (t in matchedTerms) postings[t]?.forEach { id -> if (id in candidates) next.add(id) }
+                for (t in matched.keys) postings[t]?.forEach { id -> if (id in candidates) next.add(id) }
                 if (next.isEmpty()) return emptyList()
                 candidates = next
             }
@@ -316,8 +324,8 @@ class CardSearch private constructor(
             val d = docs[docIdx]
             var score = 0.0
             var all = true
-            for (w in words) {
-                val s = match(w, d.title) * 3.0 + match(w, d.body) + match(w, d.tags) * 2.0
+            for (matched in matchedPerWord) {
+                val s = scoreField(matched, d.title) * 3.0 + scoreField(matched, d.body) + scoreField(matched, d.tags) * 2.0
                 if (s == 0.0) { all = false; break }
                 score += s
             }
@@ -327,16 +335,17 @@ class CardSearch private constructor(
         return scored.map { it.first }
     }
 
-    private fun matchingTerms(w: String): List<String> {
-        val out = ArrayList<String>()
-        val seen = HashSet<String>()
-        if (postings.containsKey(w)) { out.add(w); seen.add(w) }
+    private fun matchingTerms(w: String): Map<String, Double> {
+        val scores = HashMap<String, Double>()
+        if (postings.containsKey(w)) scores[w] = 1.0
         // Binary search sorted uniqueTerms for prefix matches.
         var idx = Arrays.binarySearch(uniqueTerms, w)
         if (idx < 0) idx = -idx - 1
         while (idx < uniqueTerms.size && uniqueTerms[idx].startsWith(w)) {
             val t = uniqueTerms[idx]
-            if (seen.add(t)) out.add(t)
+            val s = if (t == w) 1.0 else 0.375 * w.length / t.length + 0.25
+            val prev = scores[t]
+            if (prev == null || s > prev) scores[t] = s
             idx++
         }
         val fuzz = Math.round(w.length * 0.15).toInt()
@@ -344,11 +353,11 @@ class CardSearch private constructor(
             val minLen = w.length - fuzz
             val maxLen = w.length + fuzz
             for (t in uniqueTerms) {
-                if (t.length !in minLen..maxLen || t in seen) continue
-                if (distance(w, t, fuzz) <= fuzz) { out.add(t); seen.add(t) }
+                if (t.length !in minLen..maxLen || t in scores) continue
+                if (distance(w, t, fuzz) <= fuzz) scores[t] = 0.2
             }
         }
-        return out
+        return scores
     }
 
     companion object {
@@ -511,28 +520,39 @@ class CardSearch private constructor(
         private fun distance(a: String, b: String, limit: Int): Int {
             if (kotlin.math.abs(a.length - b.length) > limit) return limit + 1
             var prev = IntArray(b.length + 1) { it }
+            var curr = IntArray(b.length + 1)
             for (i in 1..a.length) {
-                val row = IntArray(b.length + 1)
-                row[0] = i
-                var best = row[0]
+                curr[0] = i
+                var best = i
                 for (k in 1..b.length) {
-                    row[k] = minOf(prev[k] + 1, row[k - 1] + 1, prev[k - 1] + if (a[i - 1] == b[k - 1]) 0 else 1)
-                    best = minOf(best, row[k])
+                    val v = minOf(prev[k] + 1, curr[k - 1] + 1, prev[k - 1] + if (a[i - 1] == b[k - 1]) 0 else 1)
+                    curr[k] = v
+                    if (v < best) best = v
                 }
                 if (best > limit) return limit + 1
-                prev = row
+                val tmp = prev; prev = curr; curr = tmp
             }
             return prev[b.length]
         }
 
-        private fun match(q: String, terms: Set<String>): Double {
-            if (terms.isEmpty()) return 0.0
-            if (q in terms) return 1.0
+        private fun scoreField(matched: Map<String, Double>, terms: Set<String>): Double {
+            if (terms.isEmpty() || matched.isEmpty()) return 0.0
             var best = 0.0
-            val fuzz = Math.round(q.length * 0.15).toInt()
-            for (t in terms) {
-                if (t.startsWith(q)) best = maxOf(best, 0.375 * q.length / t.length + 0.25)
-                else if (fuzz > 0 && distance(q, t, fuzz) <= fuzz) best = maxOf(best, 0.2)
+            if (terms.size <= matched.size) {
+                for (t in terms) {
+                    val s = matched[t] ?: continue
+                    if (s > best) {
+                        best = s
+                        if (best >= 1.0) return 1.0
+                    }
+                }
+            } else {
+                for ((t, s) in matched) {
+                    if (s > best && t in terms) {
+                        best = s
+                        if (best >= 1.0) return 1.0
+                    }
+                }
             }
             return best
         }

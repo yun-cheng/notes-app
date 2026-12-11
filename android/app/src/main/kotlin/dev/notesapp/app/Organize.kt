@@ -388,14 +388,16 @@ fun HistoryPage(
         (mine + theirs).sortedByDescending { it.at }
     }
     val q = query.trim().lowercase()
-    val shownRows = if (q.isEmpty()) rows else rows.filter { row ->
-        row.changes.any { c ->
-            c.after.displayTitle.lowercase().contains(q) ||
-                Changes.describe(c).lowercase().contains(q) ||
-                dev.notesapp.core.Doc.plainText(c.after.content).lowercase().contains(q)
+    val shownRows = remember(rows, q) {
+        if (q.isEmpty()) rows else rows.filter { row ->
+            row.changes.any { c ->
+                c.after.displayTitle.lowercase().contains(q) ||
+                    Changes.describe(c).lowercase().contains(q) ||
+                    dev.notesapp.core.Doc.plainText(c.after.content).lowercase().contains(q)
+            }
         }
     }
-    val days = shownRows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder())
+    val days = remember(shownRows) { shownRows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder()) }
     val baseTitle = if (showSettings) "Settings history" else "History"
     val barTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · $baseTitle" } } ?: baseTitle
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
@@ -569,9 +571,13 @@ fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
 @Composable
 fun BoardView(filter: StreamFilter, board: String) {
     val model = LocalModel.current
-    val items = Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto)
-    val group = model.index.tagGroups.groups.firstOrNull { it.id == board }
-    val columns = if (board == Board.STATE) Board.stateColumns(items) else group?.let { Board.columns(items, it) } ?: emptyList()
+    val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+        Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto)
+    }
+    val group = remember(model.index, board) { model.index.tagGroups.groups.firstOrNull { it.id == board } }
+    val columns = remember(items, board, group) {
+        if (board == Board.STATE) Board.stateColumns(items) else group?.let { Board.columns(items, it) } ?: emptyList()
+    }
     if (columns.isEmpty()) { FormText("The tag group for this board is gone."); return }
     // A card held by its grip, as the web's on a phone: a copy follows the finger, and it's dropped in the column and
     // at the place under it.
@@ -592,8 +598,10 @@ fun BoardView(filter: StreamFilter, board: String) {
             for (column in columns) BoardColumnView(column, columns, group, filter, drag)
         }
         drag.card?.let { held ->
-            val at = drag.point - drag.origin - drag.grab
-            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }.graphicsLayer(alpha = 0.9f, shadowElevation = 12f)) {
+            Box(Modifier.offset {
+                val at = drag.point - drag.origin - drag.grab
+                androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt())
+            }.graphicsLayer(alpha = 0.9f, shadowElevation = 12f)) {
                 BubbleView(held, 280.dp)
             }
         }

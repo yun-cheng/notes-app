@@ -33,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -82,10 +84,12 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
     val latestAt by rememberUpdatedState(at)
     val density = LocalDensity.current
     // Scrolled lately: the handle shows.
-    LaunchedEffect(at) {
-        awake = true
-        delay(AWAKE_MS)
-        awake = false
+    LaunchedEffect(Unit) {
+        snapshotFlow { latestAt }.collectLatest {
+            awake = true
+            delay(AWAKE_MS)
+            awake = false
+        }
     }
     val marks = remember(keys, height, spacing) { Rail.marks(keys, height.toDouble(), name, spacing = spacing) }
     fun goTo(to: Float) {
@@ -234,13 +238,23 @@ fun LaidRail(state: ScrollState, keys: List<String>, tops: List<Float>, bottoms:
     val viewport = state.viewportSize.toDouble()
     val scrollable = state.maxValue.toDouble()
     if (n < 2 || viewport <= 0 || scrollable <= viewport / 2) return
-    val scrolled = state.value.toDouble()
-    val line = Rail.readingLine(scrolled, scrollable, scrolled, viewport)
-    val found = tops.indexOfLast { it <= line }
-    val x = if (found < 0) 0.0 else {
-        val (first, count, stretch) = row(found)
-        val down = if (stretch.second > 0) (line - stretch.first) / stretch.second else 0.0
-        first + down.coerceIn(0.0, 1.0) * count
+    val x by remember(state, tops, bottoms, viewport, scrollable) {
+        androidx.compose.runtime.derivedStateOf {
+            val scrolled = state.value.toDouble()
+            val line = Rail.readingLine(scrolled, scrollable, scrolled, viewport)
+            var lo = 0
+            var hi = n - 1
+            var found = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (tops[mid] <= line) { found = mid; lo = mid + 1 } else hi = mid - 1
+            }
+            if (found < 0) 0.0 else {
+                val (first, count, stretch) = row(found)
+                val down = if (stretch.second > 0) (line - stretch.first) / stretch.second else 0.0
+                first + down.coerceIn(0.0, 1.0) * count
+            }
+        }
     }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }

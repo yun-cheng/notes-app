@@ -293,18 +293,30 @@ class AppModel(private val context: Context, val site: String) {
 
     data class VaultPreview(val lastAt: Long, val preview: String, val timeLabel: String)
 
+    private var otherAuthorsIndex: CardIndex? = null
+    private var otherAuthorsByVault: Map<String, Int> = emptyMap()
+
+    private fun otherAuthorCount(vaultId: String): Int {
+        val idx = index
+        if (idx !== otherAuthorsIndex) {
+            val sets = HashMap<String, HashSet<String>>()
+            for (c in idx.live) {
+                val aid = c.author?.id ?: continue
+                if (aid == accountId) continue
+                val s = sets.getOrPut(c.vaultId) { HashSet(2) }
+                if (s.size < 2) s.add(aid)
+            }
+            otherAuthorsByVault = sets.mapValues { it.value.size }
+            otherAuthorsIndex = idx
+        }
+        return otherAuthorsByVault[vaultId] ?: 0
+    }
+
     /** Whether a vault is a 1-on-1 chat (no sender names over entries, pinned bar, or chat list). */
     fun isOneOnOne(vault: Vault): Boolean {
         if (!vault.isChatSpace || vault.isSavedMessages) return false
         if (vault.chat?.telegram?.personal != null) return vault.isOneOnOne(0)
-        val others = HashSet<String>()
-        for (c in index.byId.values) {
-            if (c.vaultId == vault.id && !c.deleted && c.author != null && c.author!!.id != accountId) {
-                others.add(c.author!!.id)
-                if (others.size > 1) break
-            }
-        }
-        return vault.isOneOnOne(others.size)
+        return vault.isOneOnOne(otherAuthorCount(vault.id))
     }
 
     /** Cached server events for shared spaces so re-opening shows them immediately. */
@@ -351,14 +363,26 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private fun computeVaultPreviews(): Map<String, VaultPreview> {
-        // The newest entry in each vault, its own or shared into it.
+        // The newest entry in each vault, its own or shared into it, plus non-self author counts in one pass.
         val latestByVault = mutableMapOf<String, Card>()
+        val authorSets = HashMap<String, HashSet<String>>()
         for (card in index.live) {
+            val aid = card.author?.id
+            if (aid != null && aid != accountId) {
+                val s = authorSets.getOrPut(card.vaultId) { HashSet(2) }
+                if (s.size < 2) s.add(aid)
+            }
             if (!card.isEntry || card.archived || card.template) continue
-            for (vid in listOf(card.vaultId) + (sharedInto[card.id] ?: emptyList())) {
-                if (card.createdAt > (latestByVault[vid]?.createdAt ?: Long.MIN_VALUE)) latestByVault[vid] = card
+            if (card.createdAt > (latestByVault[card.vaultId]?.createdAt ?: Long.MIN_VALUE)) latestByVault[card.vaultId] = card
+            val extra = sharedInto[card.id]
+            if (extra != null) {
+                for (vid in extra) {
+                    if (card.createdAt > (latestByVault[vid]?.createdAt ?: Long.MIN_VALUE)) latestByVault[vid] = card
+                }
             }
         }
+        otherAuthorsIndex = index
+        otherAuthorsByVault = authorSets.mapValues { it.value.size }
         val nowMs = System.currentTimeMillis()
         val zone = java.time.ZoneId.systemDefault()
         val nowZdt = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)

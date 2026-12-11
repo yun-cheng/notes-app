@@ -224,8 +224,10 @@ class ServerApi(
     }
 
     suspend fun <T> json(ser: KSerializer<T>, path: String, method: String = "GET", body: JsonElement? = null): T {
-        val o = obj(path, method, body)
-        return withContext(Dispatchers.Default) { json.decodeFromJsonElement(ser, o) }
+        val r = ok(if (body == null && method == "GET") send(path) else send(path, method, body ?: JsonObject(emptyMap())))
+        return withContext(Dispatchers.Default) {
+            runCatching { json.decodeFromString(ser, r.body.decodeToString()) }.getOrNull()
+        } ?: throw ApiError.Status(200, "unreadable")
     }
 
     private suspend fun <T> list(ser: KSerializer<T>, key: String, path: String, method: String = "GET", body: JsonElement? = null): List<T> {

@@ -191,8 +191,11 @@ object VoicePlayback {
             }
             val mp = MediaPlayer()
             runCatching {
-                mp.setDataSource(f.path)
-                mp.prepare()
+                withContext(Dispatchers.IO) {
+                    mp.setDataSource(f.path)
+                    mp.prepare()
+                }
+                if (!isCurrent(file.id)) { mp.release(); return@launch }
                 mp.setOnCompletionListener { finished() }
                 if (mp.duration > 0) total = mp.duration / 1000.0
                 at?.let { mp.seekTo((it * 1000).toInt()) }
@@ -256,6 +259,9 @@ object VoicePlayback {
         stop()
         levels.clear()
         curves.clear()
+        cachedIndex = null
+        cachedEntries = emptyList()
+        cachedAll = emptyList()
         model = null
     }
 
@@ -283,10 +289,30 @@ object VoicePlayback {
         if (!playAfter()) stop()
     }
 
-    private fun entries(): List<Card> = model?.index?.live.orEmpty().filter { it.type != dev.notesapp.core.CardType.tag && !it.archived }.sortedBy { it.createdAt }
+    private var cachedIndex: dev.notesapp.core.CardIndex? = null
+    private var cachedEntries: List<Card> = emptyList()
+    private var cachedAll: List<Item> = emptyList()
+
+    private fun ensureCache() {
+        val idx = model?.index
+        if (idx == null) {
+            cachedIndex = null
+            cachedEntries = emptyList()
+            cachedAll = emptyList()
+            return
+        }
+        if (idx === cachedIndex) return
+        val entries = idx.live.filter { it.type != dev.notesapp.core.CardType.tag && !it.archived }.sortedBy { it.createdAt }
+        val built = entries.flatMap { c -> Doc.files(c.content).filter { it.isAudio }.map { Item(it, c.id, c.vaultId) } }
+        cachedIndex = idx
+        cachedEntries = entries
+        cachedAll = built
+    }
+
+    private fun entries(): List<Card> { ensureCache(); return cachedEntries }
 
     /** The voice messages on show, in the journal's order (oldest first), each with its entry. */
-    private fun all(): List<Item> = entries().flatMap { c -> Doc.files(c.content).filter { it.isAudio }.map { Item(it, c.id, c.vaultId) } }
+    private fun all(): List<Item> { ensureCache(); return cachedAll }
 
     /** The previous or next voice message, if any. */
     fun beside(after: Boolean): Item? {
@@ -477,12 +503,14 @@ fun VoiceBar() {
     val playback = VoicePlayback
     val item = playback.item ?: return
     val card = item.cardId?.let { model.card(it) }
-    val name = card?.let { c -> c.title.ifBlank { Doc.previewLines(c.content).firstOrNull() ?: "Voice message" } } ?: item.file.name
+    val name = remember(card?.id, card?.updatedAt, item.file.name) {
+        card?.let { c -> c.title.ifBlank { Doc.firstLine(c.content).ifBlank { "Voice message" } } } ?: item.file.name
+    }
+    val before = remember(item.file.id, model.index) { playback.beside(false) != null }
+    val after = remember(item.file.id, model.index) { playback.beside(true) != null }
     val saying = item.file.cues.indexOfLast { it.start <= playback.time }.takeIf { it >= 0 }?.let { item.file.cues[it].text }
     Column(Modifier.fillMaxWidth().background(Theme.surface)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val before = playback.beside(false) != null
-            val after = playback.beside(true) != null
             Icon(Icons.Outlined.SkipPrevious, "Previous voice message", Modifier.size(28.dp).clip(CircleShape).clickable(enabled = before) { playback.skip(false) }.padding(3.dp), tint = if (before) Theme.text else Theme.muted.copy(alpha = 0.4f))
             Icon(if (playback.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playback.playing) "Pause" else "Play", Modifier.size(28.dp).clip(CircleShape).clickable { playback.toggle() }.padding(2.dp), tint = Theme.text)
             Icon(Icons.Outlined.SkipNext, "Next voice message", Modifier.size(28.dp).clip(CircleShape).clickable(enabled = after) { playback.skip(true) }.padding(3.dp), tint = if (after) Theme.text else Theme.muted.copy(alpha = 0.4f))

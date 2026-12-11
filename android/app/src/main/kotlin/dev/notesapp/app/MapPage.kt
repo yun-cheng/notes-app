@@ -375,7 +375,9 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                                 }
                             }
                         }
-                        LazyRail(list, entries.map { it.first }, entries.map { it.second.id }, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
+                        val railDays = remember(entries) { entries.map { it.first } }
+                        val railIds = remember(entries) { entries.map { it.second.id } }
+                        LazyRail(list, railDays, railIds, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
                     }
                 }
             }

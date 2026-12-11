@@ -105,17 +105,23 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
     LaunchedEffect(Unit) { AttachmentKeeper.sweep(model, now = true) }
-    val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
     val q = query.trim().lowercase()
-    val items = model.index.trash.filter { c ->
-        c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || dev.notesapp.core.Doc.plainText(c.content).lowercase().contains(q))
-    }.sortedByDescending { it.updatedAt }
-    val tags = if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
+    val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, q) {
+        val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
+        model.index.trash.filter { c ->
+            c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || dev.notesapp.core.Doc.plainText(c.content).lowercase().contains(q))
+        }.sortedByDescending { it.updatedAt }
+    }
+    val tags = remember(model.index, filter, q) {
+        if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
+    }
     fun restore(ids: List<String>) {
         val ok = ids.filter { id -> model.card(id)?.let { model.canWrite(it) } == true }
         if (ok.isNotEmpty()) model.performEach(ok, if (ok.size == 1) "Restored" else "Restored ${ok.size}") { repo, id, group -> repo.setDeleted(id, false, group) }
     }
-    val days = items.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.updatedAt)) }.toSortedMap(reverseOrder())
+    val days = remember(items) { items.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.updatedAt)) }.toSortedMap(reverseOrder()) }
+    val railDays = remember(days) { days.flatMap { (day, cards) -> cards.map { day } } }
+    val railIds = remember(days) { days.flatMap { (_, cards) -> cards.map { it.id } } }
     val baseTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · Trash" } } ?: "Trash"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -176,7 +182,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 }
             }
             // By the day each entry was trashed, newest first, as the web's.
-            LazyRail(list, days.flatMap { (day, cards) -> cards.map { day } }, days.flatMap { (_, cards) -> cards.map { it.id } },
+            LazyRail(list, railDays, railIds,
                 { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
         }
         if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

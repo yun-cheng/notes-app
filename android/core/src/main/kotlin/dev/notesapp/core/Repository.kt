@@ -621,18 +621,23 @@ class Repository(
         // This account's own vault, not merely the oldest here, which may be someone else's shared one.
         val target = runCatching { defaultVaultId() }.getOrNull()
         var added = 0; var updated = 0; var skipped = 0
+        val pending = LinkedHashMap<String, Pair<Card, CardRecord>>()
         for (c0 in cards) {
             var c = if (c0.vaultId !in known && target != null) c0.copy(vaultId = target) else c0
             if (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId)) { skipped++; continue }
-            val current = read(c.id)
+            val current = pending[c.id]?.first ?: read(c.id)
             if (current != null) {
                 if (current.updatedAt >= c.updatedAt) { skipped++; continue }
                 c = c.copy(seq = current.seq); updated++
             } else added++
             val rec = encode(c)
-            store.putCards(listOf(rec))
-            mirrorPut(listOf(rec))
+            pending[c.id] = c to rec
             parsed.remove(c.id)
+        }
+        if (pending.isNotEmpty()) {
+            val batch = pending.values.map { it.second }
+            store.putCards(batch)
+            mirrorPut(batch)
         }
         onChange?.invoke()
         Triple(added, updated, skipped)

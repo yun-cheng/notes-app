@@ -132,7 +132,9 @@ object LinkPreviews {
                 if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
                 snapshot = kept.toMap()
             }
-            prefs?.edit()?.putString("kept", json.encodeToString(ser, snapshot))?.apply()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                prefs?.edit()?.putString("kept", json.encodeToString(ser, snapshot))?.apply()
+            }
             return entry.preview
         } finally {
             synchronized(this) { asking.remove(url) }

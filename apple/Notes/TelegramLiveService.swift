@@ -905,8 +905,13 @@ final class TelegramLiveService {
         guard let model = boundModel, let item = linkedChat(forChatId: chatId), !item.unlinked else { return true }
         let cardId = findExistingCardId(vaultId: item.vaultId, chatId: chatId, msgId: msgId, model: model)
             ?? TelegramImport.cardId(vaultId: item.vaultId, chatId: chatId, messageId: msgId)
-        guard let card = (model.index.byId[cardId] ?? (try? await model.repo.card(cardId))),
-              let coming = card.telegram?.coming else {
+        let resolvedCard: Card?
+        if let cached = model.index.byId[cardId] {
+            resolvedCard = cached
+        } else {
+            resolvedCard = try? await model.repo.card(cardId)
+        }
+        guard let card = resolvedCard, let coming = card.telegram?.coming else {
             return true
         }
         let key = TelegramFileOrder.fileKey(chatId: chatId, msgId: msgId)

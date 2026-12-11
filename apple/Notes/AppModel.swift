@@ -201,11 +201,11 @@ final class AppModel {
     }
     @ObservationIgnored private var lastPeopleSearch: (key: PeopleSearchKey, hits: [CardSearch.Hit])?
 
-    /// Photo ID -> first live entry card holding it, built off the main actor when first needed after `index` changes.
-    private(set) var readyPhotoCardIndex: [String: Card]? {
+    /// Photo ID -> first live entry card ID holding it, built off the main actor when first needed after `index` changes.
+    private var readyPhotoCardIndex: [String: String]? {
         didSet { photoCardIndexVersion += 1 }
     }
-    @ObservationIgnored private(set) var photoCardIndexVersion = 0
+    @ObservationIgnored private var photoCardIndexVersion = 0
     @ObservationIgnored private var photoCardIndexFor = -1
     @ObservationIgnored private var photoCardIndexTask: Task<Void, Never>?
 
@@ -239,8 +239,8 @@ final class AppModel {
             var seenCards = Set<String>()
             for p in matchedPeople {
                 for pid in p.photoIds {
-                    guard let cached = photoToCard[pid],
-                          let card = index.byId[cached.id],
+                    guard let cardId = photoToCard[pid],
+                          let card = index.byId[cardId],
                           !card.deleted, !card.isBlank, card.isEntry,
                           seenCards.insert(card.id).inserted else { continue }
                     hits.append(CardSearch.Hit(card: card, snippet: "Person: \(p.name)"))
@@ -251,22 +251,22 @@ final class AppModel {
         return hits
     }
 
-    private func photoIdToCardIndex() -> [String: Card] {
+    private func photoIdToCardIndex() -> [String: String] {
         let snapshot = index
         let target = indexVersion
         if photoCardIndexFor != target {
             photoCardIndexFor = target
             photoCardIndexTask?.cancel()
             photoCardIndexTask = Task.detached(priority: .userInitiated) { [weak self] in
-                var map: [String: Card] = [:]
+                var map: [String: String] = [:]
                 for card in snapshot.live where card.isEntry {
                     if Task.isCancelled { return }
                     for pid in Doc.photoIds(card.content) where map[pid] == nil {
-                        map[pid] = card
+                        map[pid] = card.id
                     }
                     for page in card.morePages {
                         for pid in Doc.photoIds(page) where map[pid] == nil {
-                            map[pid] = card
+                            map[pid] = card.id
                         }
                     }
                 }
@@ -281,7 +281,10 @@ final class AppModel {
         return readyPhotoCardIndex ?? [:]
     }
     /// The vaults each card is shared into besides its own.
-    private(set) var sharedInto: SharedInto = [:]
+    private(set) var sharedInto: SharedInto = [:] {
+        didSet { sharedIntoVersion += 1 }
+    }
+    @ObservationIgnored private var sharedIntoVersion = 0
     /// Open comments on each card.
     private(set) var commentCounts: [String: Int] = [:]
     /// Custom chat folders grouping vaults, synced offline-first.
@@ -373,7 +376,7 @@ final class AppModel {
         }
     }
 
-    func onVaultDeleted(_ vault: Vault) async {
+    func onVaultDeleted(_ vault: Vault) {
         telegram.unlinkVault(vault.id)
     }
 
@@ -472,14 +475,25 @@ final class AppModel {
         }
     }
 
-    @ObservationIgnored private var authorNamesMemo: (version: Int, byVault: [String: [String: String]]) = (-1, [:])
+    private struct AuthorNamesKey: Equatable {
+        let index: Int
+        let sharedInto: Int
+    }
+    @ObservationIgnored private var authorNamesMemo: (key: AuthorNamesKey, byVault: [String: [String: String]])?
 
-    /// `author.id -> author.name` for everyone who has written in `vaultId`, cached until `indexVersion` changes.
+    /// `author.id -> author.name` for everyone who has written in `vaultId`, cached until `index` or `sharedInto` changes.
     func authorNames(in vaultId: String) -> [String: String] {
-        if authorNamesMemo.version != indexVersion { authorNamesMemo = (indexVersion, [:]) }
-        if let names = authorNamesMemo.byVault[vaultId] { return names }
+        // Read tracked properties before checking the cache so views redraw when either changes.
+        _ = index
+        _ = sharedInto
+        let key = AuthorNamesKey(index: indexVersion, sharedInto: sharedIntoVersion)
+        if let memo = authorNamesMemo, memo.key == key {
+            if let names = memo.byVault[vaultId] { return names }
+        } else {
+            authorNamesMemo = (key, [:])
+        }
         let names = ChatDisplay.authorNamesById(index.live.filter { $0.vaultId == vaultId || sharedInto[$0.id]?.contains(vaultId) == true })
-        authorNamesMemo.byVault[vaultId] = names
+        authorNamesMemo?.byVault[vaultId] = names
         return names
     }
 
@@ -689,7 +703,7 @@ final class AppModel {
         openVaults = []
         openStacks = []
         spaceEventsByVault = [:]
-        authorNamesMemo = (-1, [:])
+        authorNamesMemo = nil
         forgetPhotoCardIndex()
         rawPhotoPlaces = []
         Attachments.shared.forgetTempFiles()
@@ -814,7 +828,7 @@ final class AppModel {
         openVaults = []
         openStacks = []
         spaceEventsByVault = [:]
-        authorNamesMemo = (-1, [:])
+        authorNamesMemo = nil
         forgetPhotoCardIndex()
         rawPhotoPlaces = []
         photoPlaces = [:]

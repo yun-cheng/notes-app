@@ -51,6 +51,7 @@ struct JournalView: View {
     @State private var railPlace = RailPlace()
     /// Briefly rings an entry scrolled to from a quoted reply.
     @State private var highlightedEntry: String?
+    @State private var earlierScrollTask: Task<Void, Never>?
 
     static let pageSize = 150
     private static let bottomPinTolerance: CGFloat = 44
@@ -61,15 +62,19 @@ struct JournalView: View {
      * while they come in above, pushing what's being read down by a page.
      */
     private func showEarlier(_ proxy: ScrollViewProxy, keep: String?) {
+        earlierScrollTask?.cancel()
+        earlierScrollTask = nil
         railPlace.hold()
         shown += Self.pageSize
         if let keep {
-            DispatchQueue.main.async {
+            earlierScrollTask = Task {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
                 withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
                 // Re-anchor once newly prepended LazyVStack rows settle their heights.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
-                }
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                withAnimation(nil) { proxy.scrollTo(keep, anchor: .top) }
             }
         }
     }
@@ -445,15 +450,18 @@ struct JournalView: View {
                             if need > shown { shown = min(all.count, need + Self.pageSize / 2) }
                             for wait in [60, 150] {
                                 try? await Task.sleep(for: .milliseconds(wait))
+                                guard !Task.isCancelled else { return }
                                 withAnimation(nil) { proxy.scrollTo(kept.id, anchor: KeptPlaces.anchor(kept, height: railPlace.height)) }
                             }
                         } else if chat, let last = visible.last.map({ scrollTarget(for: $0.card.id, batchLead: batchLead) }) {
                             try? await Task.sleep(for: .milliseconds(60))
+                            guard !Task.isCancelled else { return }
                             withAnimation(nil) { proxy.scrollTo(last, anchor: .bottom) }
                         }
                         // Not while it opens: a list drawn from its top for a moment would draw hundreds more.
                         try? await Task.sleep(for: .milliseconds(400))
-                        if !Task.isCancelled { settled = true }
+                        guard !Task.isCancelled else { return }
+                        settled = true
                     }
                     // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
                     .onChange(of: all.first?.card.id) { prev, next in
@@ -489,7 +497,13 @@ struct JournalView: View {
                         }
                     }
                     .onChange(of: filter) { _, _ in
+                        earlierScrollTask?.cancel()
+                        earlierScrollTask = nil
                         model.replyingTo = nil
+                    }
+                    .onDisappear {
+                        earlierScrollTask?.cancel()
+                        earlierScrollTask = nil
                     }
                     #if os(iOS)
                     // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
@@ -620,10 +634,10 @@ struct JournalView: View {
         .onAppear { if settled { model.telegram.loadEarlierIfNeeded(vaultId: vaultId) } }
     }
 
-    private func leadItem(of unit: MediaEntry.StreamUnit) -> StreamItem {
+    private func leadItem(of unit: MediaEntry.StreamUnit) -> StreamItem? {
         switch unit {
         case .single(let item): item
-        case .batch(_, let items): items[0]
+        case .batch(_, let items): items.first
         }
     }
 
@@ -641,27 +655,28 @@ struct JournalView: View {
         hideSender: Bool,
         pickableVisibleIds: [String]
     ) -> some View {
-        let lead = leadItem(of: unit)
-        let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
-        let grouped = isGrouped(lead, after: prev)
-        switch unit {
-        case .single(let item):
-            singleUnitRow(
-                item,
-                mine: mine,
-                grouped: grouped,
-                hideSender: hideSender,
-                pickableVisibleIds: pickableVisibleIds
-            )
-        case .batch(_, let batchItems):
-            batchUnitRow(
-                batchItems,
-                lead: lead,
-                mine: mine,
-                grouped: grouped,
-                hideSender: hideSender,
-                pickableVisibleIds: pickableVisibleIds
-            )
+        if let lead = leadItem(of: unit) {
+            let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
+            let grouped = isGrouped(lead, after: prev)
+            switch unit {
+            case .single(let item):
+                singleUnitRow(
+                    item,
+                    mine: mine,
+                    grouped: grouped,
+                    hideSender: hideSender,
+                    pickableVisibleIds: pickableVisibleIds
+                )
+            case .batch(_, let batchItems):
+                batchUnitRow(
+                    batchItems,
+                    lead: lead,
+                    mine: mine,
+                    grouped: grouped,
+                    hideSender: hideSender,
+                    pickableVisibleIds: pickableVisibleIds
+                )
+            }
         }
     }
 

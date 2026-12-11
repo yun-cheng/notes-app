@@ -1778,6 +1778,7 @@ struct Reactions: View {
     var large = false
     @State private var picking = false
     @State private var inspectingEmoji: String? = nil
+    @State private var suppressTapEmoji: String? = nil
 
     var body: some View {
         // The payload's object keeps no order, so they go by emoji, the same on every redraw.
@@ -1787,31 +1788,57 @@ struct Reactions: View {
             let by = card.reactions[emoji] ?? []
             let mine = by.contains(model.accountId)
             let who = ChatDisplay.reactedBy(by: by, me: model.accountId, nameOf: { names[$0] })
-            let chip = HStack(spacing: 3) {
-                Text(emoji).font(.system(size: large ? 16 : 13))
-                Text("\(by.count)").font(.system(size: large ? 13 : 11, weight: .medium)).monospacedDigit()
-            }
-            .padding(.leading, large ? 8 : 5).padding(.trailing, large ? 10 : 7)
-            .frame(height: large ? 28 : 20)
-            .background(Capsule().fill(mine ? Theme.accentSoft : Theme.surface))
-            .overlay(Capsule().stroke(mine ? Theme.accent.opacity(0.55) : Theme.line))
-            .foregroundStyle(mine ? Theme.text : Theme.muted)
-
-            chip
-                .contentShape(Capsule())
-                .onTapGesture { if canReact { toggle(emoji) } }
-                .onLongPressGesture(minimumDuration: 0.35) { inspectingEmoji = emoji }
-                .popover(isPresented: Binding(get: { inspectingEmoji == emoji }, set: { if !$0 { inspectingEmoji = nil } })) {
-                    HStack(spacing: 6) {
-                        Text(emoji)
-                        Text(who).font(.caption).foregroundStyle(Theme.text)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .presentationCompactAdaptation(.popover)
+            Button {
+                if suppressTapEmoji == emoji {
+                    suppressTapEmoji = nil
+                    return
                 }
-                .help("\(who)\(canReact ? (mine ? ". Press to take yours off" : ". Press to add yours") : "")")
-                .accessibilityLabel("\(emoji) \(by.count): \(who)")
+                if canReact {
+                    toggle(emoji)
+                } else {
+                    inspectingEmoji = emoji
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(emoji).font(.system(size: large ? 16 : 13))
+                    Text("\(by.count)").font(.system(size: large ? 13 : 11, weight: .medium)).monospacedDigit()
+                }
+                .padding(.leading, large ? 8 : 5).padding(.trailing, large ? 10 : 7)
+                .frame(height: large ? 28 : 20)
+                .background(Capsule().fill(mine ? Theme.accentSoft : Theme.surface))
+                .overlay(Capsule().stroke(mine ? Theme.accent.opacity(0.55) : Theme.line))
+                .foregroundStyle(mine ? Theme.text : Theme.muted)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                    suppressTapEmoji = emoji
+                    inspectingEmoji = emoji
+                }
+            )
+            .popover(isPresented: Binding(
+                get: { inspectingEmoji == emoji },
+                set: { isPresented in
+                    if !isPresented, inspectingEmoji == emoji {
+                        inspectingEmoji = nil
+                        if suppressTapEmoji == emoji { suppressTapEmoji = nil }
+                    }
+                }
+            )) {
+                HStack(spacing: 6) {
+                    Text(emoji)
+                    Text(who).font(.caption).foregroundStyle(Theme.text)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .presentationCompactAdaptation(.popover)
+            }
+            .help("\(who)\(canReact ? (mine ? ". Press to take yours off" : ". Press to add yours") : "")")
+            .accessibilityLabel("\(emoji) \(by.count): \(who)")
+            .accessibilityAction(named: "Show who reacted") {
+                inspectingEmoji = emoji
+            }
         }
         if canReact {
             Button { picking = true } label: {
@@ -2150,21 +2177,11 @@ enum PickKeys {
 #endif
 
 /// Placeholder preview for Telegram media still downloading in the background.
-struct ComingMediaPreview: View {
+private struct ComingMediaPreview: View {
     @Environment(AppModel.self) private var model
     let tg: TelegramSource
     let coming: TelegramComing
-
-    private var previewImage: PlatformImage? {
-        guard let dataURL = coming.thumb,
-              let comma = dataURL.firstIndex(of: ","),
-              let raw = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])) else { return nil }
-        #if os(macOS)
-        return NSImage(data: raw)
-        #else
-        return UIImage(data: raw)
-        #endif
-    }
+    @State private var previewImage: PlatformImage?
 
     var body: some View {
         Group {
@@ -2224,6 +2241,13 @@ struct ComingMediaPreview: View {
                 .padding(.vertical, 10)
                 .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 10))
             }
+        }
+        .task(id: coming.thumb) {
+            guard let dataURL = coming.thumb, let raw = Doc.decodeDataImage(dataURL) else {
+                previewImage = nil
+                return
+            }
+            previewImage = PlatformImage(data: raw)
         }
         .onAppear {
             model.telegram.reportOnScreen(chatId: tg.chat, msgId: tg.id)

@@ -90,8 +90,8 @@ public enum ChatDisplay {
             return count == 1 ? "1 person" : "\(count) people"
         }
         if others <= 0 {
-            if shown.count == 1 { return shown[0] }
-            return "\(shown.dropLast().joined(separator: ", ")) and \(shown.last!)"
+            guard let last = shown.last else { return "" }
+            return shown.count == 1 ? last : "\(shown.dropLast().joined(separator: ", ")) and \(last)"
         }
         return "\(shown.joined(separator: ", ")) and \(others) \(others == 1 ? "other" : "others")"
     }

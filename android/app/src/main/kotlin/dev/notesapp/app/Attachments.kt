@@ -120,6 +120,11 @@ object Attachments {
         if (::cache.isInitialized) runCatching { File(cache, "open").deleteRecursively() }
     }
 
+    /** Clears decoded bitmaps from RAM (called on vault lock and account switches so sealed photos don't linger). */
+    fun evictBitmaps() {
+        bitmaps.evictAll()
+    }
+
     /** Deletes an account's photos and files from this device as it signs out, with any still waiting to go up. */
     fun forget(accountId: String, ids: Set<String>) {
         val leaving = pending.filter { it.account == accountId }

@@ -43,7 +43,7 @@ object Reminders {
         val day = DateKey.parse(card.due) ?: return null
         val time = card.dueTime ?: at(c)
         val parts = time.split(":").mapNotNull { it.toIntOrNull() }
-        if (parts.size != 2) return null
+        if (parts.size != 2 || parts[0] !in 0..23 || parts[1] !in 0..59) return null
         var ms = day.atTime(LocalTime.of(parts[0], parts[1])).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         if (card.dueTime != null) ms -= lead(c) * 60_000L
         return ms
@@ -78,8 +78,8 @@ object Reminders {
         if (signature == scheduled) return
         scheduled = signature
         val alarms = c.getSystemService(AlarmManager::class.java)
-        for (id in scheduledIds(c)) alarms.cancel(pending(c, id))
-        for ((card, at) in soon) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c, card.id, card))
+        for (id in scheduledIds(c)) runCatching { alarms.cancel(pending(c, id)) }
+        for ((card, at) in soon) runCatching { alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c, card.id, card)) }
         // Kept on the device, so the next run of the app can cancel what this one set, for todos it may not see then.
         prefs(c).edit().putStringSet("ids", soon.map { it.first.id }.toSet()).apply()
     }
@@ -89,9 +89,9 @@ object Reminders {
     /** Cancels every reminder this device set, as an account signs out. */
     fun cancelAll(c: Context) {
         val alarms = c.getSystemService(AlarmManager::class.java)
-        for (id in scheduledIds(c)) alarms.cancel(pending(c, id))
+        for (id in scheduledIds(c)) runCatching { alarms.cancel(pending(c, id)) }
         prefs(c).edit().remove("ids").apply()
-        scheduled = ""
+        scheduled = null
     }
 
     fun channel(c: Context) {

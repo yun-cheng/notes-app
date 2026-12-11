@@ -108,7 +108,23 @@ object Updates {
         step = Step.checking
         said = null
         try {
-            val text = withContext(Dispatchers.IO) { open(BuildConfig.UPDATES) { it.inputStream.bufferedReader().readText() } }
+            val text = withContext(Dispatchers.IO) {
+                open(BuildConfig.UPDATES) { http ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    http.inputStream.use { stream ->
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > 1024 * 1024) throw IOException("Update manifest too large")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.toString("UTF-8")
+                }
+            }
             val release = AppUpdate.parse(text, local) ?: throw IOException("Not a release")
             found = release.takeIf(::newer)
             prefs(c).edit().putLong("looked", System.currentTimeMillis()).putString("found", text).apply()
@@ -129,16 +145,31 @@ object Updates {
     }
 
     private fun <T> open(url: String, read: (HttpURLConnection) -> T): T {
-        val http = URL(url).openConnection() as HttpURLConnection
-        http.connectTimeout = 15_000
-        http.readTimeout = 30_000
-        http.useCaches = false
-        try {
-            if (http.responseCode != 200) throw IOException("Answered ${http.responseCode}")
-            return read(http)
-        } finally {
-            http.disconnect()
+        var current = url
+        for (hop in 0 until 5) {
+            val parsed = URL(current)
+            if (!local && !parsed.protocol.equals("https", ignoreCase = true)) {
+                throw IOException("Refusing non-HTTPS update URL")
+            }
+            val http = parsed.openConnection() as HttpURLConnection
+            http.connectTimeout = 15_000
+            http.readTimeout = 30_000
+            http.useCaches = false
+            http.instanceFollowRedirects = false
+            try {
+                val code = http.responseCode
+                if (code in 301..303 || code == 307 || code == 308) {
+                    val loc = http.getHeaderField("Location") ?: throw IOException("Missing redirect Location")
+                    current = URL(parsed, loc).toString()
+                    continue
+                }
+                if (code != 200) throw IOException("Answered $code")
+                return read(http)
+            } finally {
+                http.disconnect()
+            }
         }
+        throw IOException("Too many redirects")
     }
 
     /** Downloads the release straight into an install, checks it, and asks Android to put it in. */

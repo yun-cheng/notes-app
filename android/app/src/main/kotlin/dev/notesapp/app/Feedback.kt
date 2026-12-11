@@ -150,19 +150,27 @@ suspend fun screenPicture(activity: Activity): Shot? = runCatching {
     val windows = WindowInspector.getGlobalWindowViews().filter { it !is FeedbackButton.Tab && it.isShown && it.width > 0 && it.height > 0 }
     val base = activity.window.decorView
     val all = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(all)
-    val origin = IntArray(2).also { base.getLocationOnScreen(it) }
-    // Asked for all at once, before anything on screen can change.
-    val pictures = kotlinx.coroutines.coroutineScope { windows.map { view -> async { view to windowPicture(view, if (view === base) activity.window else null) } } }
-    for (one in pictures) {
-        val (view, picture) = one.await()
-        val params = view.layoutParams as? WindowManager.LayoutParams
-        if (params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) canvas.drawColor(Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0))
-        if (picture == null) continue
-        val at = IntArray(2).also { view.getLocationOnScreen(it) }
-        canvas.drawBitmap(picture, (at[0] - origin[0]).toFloat(), (at[1] - origin[1]).toFloat(), null)
+    try {
+        val canvas = Canvas(all)
+        val origin = IntArray(2).also { base.getLocationOnScreen(it) }
+        // Asked for all at once, before anything on screen can change.
+        val pictures = kotlinx.coroutines.coroutineScope { windows.map { view -> async { view to windowPicture(view, if (view === base) activity.window else null) } } }
+        for (one in pictures) {
+            val (view, picture) = one.await()
+            val params = view.layoutParams as? WindowManager.LayoutParams
+            if (params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) canvas.drawColor(Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0))
+            if (picture == null) continue
+            try {
+                val at = IntArray(2).also { view.getLocationOnScreen(it) }
+                canvas.drawBitmap(picture, (at[0] - origin[0]).toFloat(), (at[1] - origin[1]).toFloat(), null)
+            } finally {
+                if (!picture.isRecycled) picture.recycle()
+            }
+        }
+        Shot.of(all)
+    } finally {
+        if (!all.isRecycled) all.recycle()
     }
-    Shot.of(all)
 }.getOrNull()
 
 private suspend fun windowPicture(view: View, window: Window?): Bitmap? {
@@ -177,14 +185,19 @@ private suspend fun windowPicture(view: View, window: Window?): Bitmap? {
         else -> false
     }
     // A menu's window can't be asked for before Android 14: drawn again instead.
-    if (!copied && runCatching { view.draw(Canvas(bitmap)) }.isFailure) return null
+    if (!copied && runCatching { view.draw(Canvas(bitmap)) }.isFailure) { bitmap.recycle(); return null }
     // A video is in a surface of its own, seen through a hole in the window.
     val video = view.find { it is SurfaceView && it.isShown && it.width > 0 } as? SurfaceView ?: return bitmap
     val playing = Bitmap.createBitmap(video.width, video.height, Bitmap.Config.ARGB_8888)
-    if (!copied { done -> PixelCopy.request(video, playing, { done(it) }, Handler(Looper.getMainLooper())) }) return bitmap
+    if (!copied { done -> PixelCopy.request(video, playing, { done(it) }, Handler(Looper.getMainLooper())) }) { playing.recycle(); return bitmap }
     val at = Rect().also { video.getDrawingRect(it); (view as ViewGroup).offsetDescendantRectToMyCoords(video, it) }
-    return Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
-        Canvas(it).apply { drawBitmap(playing, at.left.toFloat(), at.top.toFloat(), null); drawBitmap(bitmap, 0f, 0f, null) }
+    return try {
+        Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).apply { drawBitmap(playing, at.left.toFloat(), at.top.toFloat(), null); drawBitmap(bitmap, 0f, 0f, null) }
+        }
+    } finally {
+        if (!playing.isRecycled) playing.recycle()
+        if (!bitmap.isRecycled) bitmap.recycle()
     }
 }
 
@@ -214,6 +227,10 @@ object FeedbackButton {
     fun stop(a: ComponentActivity) {
         if (activity !== a) return
         hide()
+        for ((view, listener) in heard.toMap()) {
+            runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
+        }
+        heard.clear()
         activity = null
     }
 

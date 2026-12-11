@@ -85,13 +85,23 @@ class MainActivity : FragmentActivity() {
 
     override fun startActivity(intent: Intent, options: Bundle?) {
         ownScreen = true
-        super.startActivity(intent, options)
+        try {
+            super.startActivity(intent, options)
+        } catch (e: Exception) {
+            ownScreen = false
+            throw e
+        }
     }
 
     @Deprecated("Called by the activity result launchers, which open the pickers")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
         ownScreen = true
-        @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
+        try {
+            @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
+        } catch (e: Exception) {
+            ownScreen = false
+            throw e
+        }
     }
 
     // Leaving the app (Home, or switching to another) locks every private vault, as the web's do when the page is
@@ -104,6 +114,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        ownScreen = false
         model.setLiveActive(false)
         // The screen going off locks them too.
         if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) model.lockAll()

@@ -49,10 +49,18 @@ struct TelegramConnectSheet: View {
                 }
             }
         }
+        #if os(macOS)
         .frame(minWidth: 460, minHeight: 500)
+        #endif
         .onDisappear { tg.stopQRLogin() }
         .confirmationDialog("Sign out of Telegram?", isPresented: $confirmSignOut) {
             Button("Sign out of Telegram", role: .destructive) {
+                phoneStep = .phone
+                code = ""
+                password = ""
+                authError = nil
+                selectedChatIds = []
+                modeByChat = [:]
                 Task { await tg.signOut() }
             }
         } message: {
@@ -85,10 +93,6 @@ struct TelegramConnectSheet: View {
                     ForEach(AuthTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: authTab) { _, next in
-                    authError = nil
-                    if next == .qr { tg.startQRLogin() } else { tg.stopQRLogin() }
-                }
             }
 
             if authTab == .qr {
@@ -118,7 +122,6 @@ struct TelegramConnectSheet: View {
                 } footer: {
                     Text("Your Telegram session stays only on this device and is never sent to the Notes server.")
                 }
-                .onAppear { tg.startQRLogin() }
             } else {
                 Section {
                     if phoneStep == .phone {
@@ -157,6 +160,10 @@ struct TelegramConnectSheet: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: authTab) {
+            authError = nil
+            if authTab == .qr { tg.startQRLogin() } else { tg.stopQRLogin() }
+        }
     }
 
     // MARK: - 2FA Password
@@ -168,9 +175,19 @@ struct TelegramConnectSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                 SecureField("Telegram password", text: $password)
-                Button("Continue") { verifyPassword() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(password.isEmpty || busy)
+                HStack {
+                    Button("Continue") { verifyPassword() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(password.isEmpty || busy)
+                    Button("Start over") {
+                        phoneStep = .phone
+                        code = ""
+                        password = ""
+                        authError = nil
+                        tg.resetAuthFlow()
+                    }
+                    .disabled(busy)
+                }
                 if let authError {
                     Text(authError).foregroundStyle(Theme.alert).font(.caption)
                 }

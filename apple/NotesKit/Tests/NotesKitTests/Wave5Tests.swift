@@ -164,9 +164,13 @@ struct Wave5Tests {
         // Factorize 64-bit semiprime: 1000003 * 1000033 = 1000036000099
         let pqVal: UInt64 = 1_000_003 * 1_000_033
         let pqData = BigNat(pqVal).toBigEndianData()
-        let (pData, qData) = MtProtoCrypto.factorizePq(pqData)
+        let (pData, qData) = try MtProtoCrypto.factorizePq(pqData)
         #expect(BigNat(bigEndianData: pData) == BigNat(1_000_003))
         #expect(BigNat(bigEndianData: qData) == BigNat(1_000_033))
+        // Cross-DC auth constructors present in bundled Layer 236 schema
+        #expect(TlSchema.shared.byName["auth.exportAuthorization"] != nil)
+        #expect(TlSchema.shared.byName["auth.exportedAuthorization"] != nil)
+        #expect(TlSchema.shared.byName["auth.importAuthorization"] != nil)
 
         // AES-256-IGE round-trip
         let key = MtProtoCrypto.randomBytes(32)
@@ -191,5 +195,27 @@ struct Wave5Tests {
         #expect(msgKey.count == 16)
         let (mk, mi) = MtProtoCrypto.mtp2KeyIv(authKey: authKey, msgKey: msgKey, fromClient: true)
         #expect(mk.count == 32 && mi.count == 32)
+
+        // Constant-time equality & DH parameter rejection & prime factorization failure
+        #expect(MtProtoCrypto.constantTimeEquals(Data([1, 2, 3]), Data([1, 2, 3])))
+        #expect(!MtProtoCrypto.constantTimeEquals(Data([1, 2, 3]), Data([1, 2, 4])))
+        #expect(!MtProtoCrypto.constantTimeEquals(Data([1, 2]), Data([1, 2, 3])))
+        #expect(!MtProtoCrypto.validateDhParameters(p: BigNat(23), g: 2))
+        #expect(throws: Error.self) {
+            _ = try MtProtoCrypto.factorizePq(BigNat(1_000_003).toBigEndianData())
+        }
+    }
+
+    @Test func liveMapperAttributesOutgoingOneToOneToSelf() {
+        let msg = TlObject("message", [
+            "id": .int(7),
+            "date": .int(1_700_000_000),
+            "out": .bool(true),
+            "message": .string("hello"),
+        ])
+        let names = TelegramLiveMapper.PeerNames(users: [100: "Me", 200: "Alice"])
+        let mapped = TelegramLiveMapper.mapMessage(msg, chatId: "user200", peerType: "user", peerId: 200, names: names, selfId: 100)
+        #expect(mapped?.raw["from_id"]?.stringValue == "user100")
+        #expect(mapped?.raw["from"]?.stringValue == "Me")
     }
 }

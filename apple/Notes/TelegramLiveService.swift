@@ -2,6 +2,7 @@ import CoreImage
 import Foundation
 import NotesKit
 import Observation
+import Security
 
 #if os(macOS)
 import AppKit
@@ -9,9 +10,39 @@ import AppKit
 import UIKit
 #endif
 
+/// Keychain storage for Telegram MTProto 2.0 auth keys (`ThisDeviceOnly`, never backed up or sent to the Notes server).
+private enum TelegramKeychain {
+    private static let service = AppBuild.kept(AppBuild.id + ".telegram")
+
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    static func authKey(for account: String) -> String? {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ authKeyBase64: String, for account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+        var q = query(account)
+        q[kSecValueData as String] = Data(authKeyBase64.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func clear(for account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+    }
+}
+
 /// Account-scoped local link state for a single live Telegram chat.
 struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
-    var id: String { chatId }
+    var id: String { "\(peerType):\(peerId)" }
     var chatId: String
     var vaultId: String
     var peerType: String // "user" | "chat" | "channel"
@@ -57,15 +88,19 @@ final class TelegramLiveService {
     private(set) var loadingEarlierVaultIds: Set<String> = []
 
     @ObservationIgnored private var client: TelegramMtProtoClient?
+    @ObservationIgnored private var clientSetupTask: Task<TelegramMtProtoClient, Error>?
     @ObservationIgnored private weak var boundModel: AppModel?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var qrPollTask: Task<Void, Never>?
     @ObservationIgnored private var backfillTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var downloadWorkers: [Task<Void, Never>] = []
+    @ObservationIgnored private var downloadWorkers: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var comingQueues: [String: ComingChatQueue] = [:]
     @ObservationIgnored private var mediaRefsByKey: [String: LiveMediaRef] = [:]
+    @ObservationIgnored private var failedRetryAfter: [String: Date] = [:]
     @ObservationIgnored private var busyFiles: Set<String> = []
     @ObservationIgnored private var screenWant: TelegramFileOrder.Want?
-    @ObservationIgnored private var writeBackEchoKeys: Set<String> = []
+    @ObservationIgnored private var writeBackInFlight: Set<String> = []
 
     var isConfigured: Bool { AppBuild.telegramKeys != nil }
 
@@ -92,59 +127,124 @@ final class TelegramLiveService {
         linked.first { $0.chatId == chatId }
     }
 
+    func linkedChat(peerType: String, peerId: Int64) -> TelegramLinkedChat? {
+        linked.first { $0.peerType == peerType && $0.peerId == peerId }
+    }
+
     // MARK: - Account Lifecycle & Local Persistence
 
     func load(accountId: String, model: AppModel) {
         if self.accountId == accountId && self.boundModel === model { return }
-        stopTasks()
+        stopBackgroundTasks()
+        closeClient()
         self.accountId = accountId
         self.boundModel = model
         self.dialogs = []
         self.qrTokenURL = nil
         self.qrImage = nil
         self.state = .disconnected
+        self.session = TelegramSessionState()
+        self.linked = []
 
-        guard !accountId.isEmpty else {
-            self.session = TelegramSessionState()
-            self.linked = []
-            return
-        }
-        if let data = try? Data(contentsOf: storeURL(for: accountId)),
-           let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
-            self.session = decoded.session
-            self.linked = decoded.linked
-            if decoded.session.authKeyBase64 != nil, decoded.session.userId != nil {
-                Task { await reconnectIfPossible() }
+        guard !accountId.isEmpty else { return }
+        let url = storeURL(for: accountId)
+        let targetAccount = accountId
+        loadTask = Task {
+            let loaded: (PersistedState?, String?) = await Task.detached(priority: .utility) {
+                let state: PersistedState? = {
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return try? JSONDecoder().decode(PersistedState.self, from: data)
+                }()
+                let kcKey = TelegramKeychain.authKey(for: targetAccount)
+                return (state, kcKey)
+            }.value
+            guard !Task.isCancelled, self.accountId == targetAccount else { return }
+            if var decoded = loaded.0 {
+                // Migrate legacy plaintext authKeyBase64 into Keychain on load.
+                if let kc = loaded.1 {
+                    decoded.session.authKeyBase64 = kc
+                } else if let legacy = decoded.session.authKeyBase64, !legacy.isEmpty {
+                    TelegramKeychain.save(legacy, for: targetAccount)
+                    self.session = decoded.session
+                    self.linked = decoded.linked
+                    self.persist()
+                }
+                self.session = decoded.session
+                self.linked = decoded.linked
+                if decoded.session.authKeyBase64 != nil, decoded.session.userId != nil {
+                    self.scheduleReconnect(delaySeconds: 0)
+                }
             }
-        } else {
-            self.session = TelegramSessionState()
-            self.linked = []
         }
     }
 
+    func forget(accountId: String) {
+        if self.accountId == accountId {
+            stopBackgroundTasks()
+            closeClient()
+            self.accountId = ""
+            self.session = TelegramSessionState()
+            self.linked = []
+            self.dialogs = []
+            self.state = .disconnected
+        }
+        TelegramKeychain.clear(for: accountId)
+        try? FileManager.default.removeItem(at: storeURL(for: accountId))
+    }
+
     private func storeURL(for accountId: String) -> URL {
-        let safe = accountId.replacingOccurrences(of: "/", with: "_")
+        let safe = accountId.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
         return AppBuild.folder.appending(path: "telegram-live-\(safe).json")
     }
 
     private func persist() {
         guard !accountId.isEmpty else { return }
-        let payload = PersistedState(session: session, linked: linked)
-        if let data = try? JSONEncoder().encode(payload) {
-            try? data.write(to: storeURL(for: accountId), options: .atomic)
+        let targetAccount = accountId
+        if let key = session.authKeyBase64, !key.isEmpty {
+            TelegramKeychain.save(key, for: targetAccount)
+        } else {
+            TelegramKeychain.clear(for: targetAccount)
+        }
+        // Never write authKeyBase64 to disk JSON — Keychain holds it exclusively.
+        var redacted = session
+        redacted.authKeyBase64 = nil
+        let payload = PersistedState(session: redacted, linked: linked)
+        let url = storeURL(for: targetAccount)
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            #if os(iOS)
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try? data.write(to: url, options: .atomic)
+            #endif
+            var target = url
+            var vals = URLResourceValues()
+            vals.isExcludedFromBackup = true
+            try? target.setResourceValues(vals)
         }
     }
 
-    private func stopTasks() {
+    private func stopBackgroundTasks() {
+        loadTask?.cancel()
+        loadTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
         qrPollTask?.cancel()
         qrPollTask = nil
         for t in backfillTasks.values { t.cancel() }
         backfillTasks.removeAll()
-        for t in downloadWorkers { t.cancel() }
+        for t in downloadWorkers.values { t.cancel() }
         downloadWorkers.removeAll()
         comingQueues.removeAll()
         mediaRefsByKey.removeAll()
+        failedRetryAfter.removeAll()
         busyFiles.removeAll()
+        activeDownloads = 0
+    }
+
+    private func closeClient() {
+        clientSetupTask?.cancel()
+        clientSetupTask = nil
         let old = client
         client = nil
         if let old { Task { await old.close() } }
@@ -152,6 +252,7 @@ final class TelegramLiveService {
 
     private func ensureClient() async throws -> TelegramMtProtoClient {
         if let existing = client { return existing }
+        if let inFlight = clientSetupTask { return try await inFlight.value }
         guard let keys = AppBuild.telegramKeys else {
             throw NSError(domain: "TelegramLive", code: 1, userInfo: [NSLocalizedDescriptionKey: "Telegram API keys are not set in this build."])
         }
@@ -169,41 +270,78 @@ final class TelegramLiveService {
             systemVersion: sys,
             appVersion: AppBuild.version.isEmpty ? "1.0" : AppBuild.version
         )
-        await c.restoreSession(session)
-        await c.setCallbacks(
-            onSessionChanged: { [weak self] snap in
-                await MainActor.run {
-                    guard let self else { return }
-                    self.session.dcId = snap.dcId
-                    self.session.authKeyBase64 = snap.authKeyBase64
-                    self.session.serverSalt = snap.serverSalt
-                    self.session.timeOffset = snap.timeOffset
-                    self.persist()
+        let currentSession = self.session
+        let expectedAccount = self.accountId
+        let setup = Task<TelegramMtProtoClient, Error> {
+            await c.restoreSession(currentSession)
+            await c.setCallbacks(
+                onSessionChanged: { [weak self] snap in
+                    await MainActor.run {
+                        guard let self, self.accountId == expectedAccount else { return }
+                        self.session.dcId = snap.dcId
+                        self.session.authKeyBase64 = snap.authKeyBase64
+                        self.session.serverSalt = snap.serverSalt
+                        self.session.timeOffset = snap.timeOffset
+                        self.persist()
+                    }
+                },
+                onUpdate: { [weak self] update in
+                    await MainActor.run {
+                        guard let self, self.accountId == expectedAccount else { return }
+                        Task { await self.handleIncomingUpdate(update) }
+                    }
+                },
+                onDisconnect: { [weak self] authInvalidated in
+                    await MainActor.run {
+                        guard let self, self.accountId == expectedAccount else { return }
+                        if authInvalidated {
+                            self.session.authKeyBase64 = nil
+                            self.session.userId = nil
+                            self.persist()
+                            self.state = .disconnected
+                            self.boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
+                        } else if self.isConnected {
+                            self.scheduleReconnect(delaySeconds: 5)
+                        }
+                    }
                 }
-            },
-            onUpdate: { [weak self] update in
-                await MainActor.run {
-                    guard let self else { return }
-                    Task { await self.handleIncomingUpdate(update) }
-                }
-            }
-        )
+            )
+            return c
+        }
         self.client = c
-        return c
+        self.clientSetupTask = setup
+        defer { self.clientSetupTask = nil }
+        return try await setup.value
+    }
+
+    private func scheduleReconnect(delaySeconds: Int) {
+        reconnectTask?.cancel()
+        let targetAccount = accountId
+        reconnectTask = Task {
+            if delaySeconds > 0 { try? await Task.sleep(for: .seconds(delaySeconds)) }
+            guard !Task.isCancelled, self.accountId == targetAccount else { return }
+            await self.reconnectIfPossible()
+        }
     }
 
     func reconnectIfPossible() async {
         guard isConfigured, session.authKeyBase64 != nil else { return }
+        let targetAccount = accountId
         state = .connecting
         do {
             let c = try await ensureClient()
             try await c.connect()
+            guard accountId == targetAccount else { return }
             if let me = try await c.getSelf() {
+                guard accountId == targetAccount else { return }
                 finishAuth(user: me)
             } else {
                 state = .disconnected
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard accountId == targetAccount else { return }
             state = .error(error.localizedDescription)
         }
     }
@@ -218,7 +356,13 @@ final class TelegramLiveService {
         qrPollTask = nil
         qrTokenURL = nil
         qrImage = nil
+        rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
+    }
+
+    func resetAuthFlow() {
+        stopQRLogin()
+        state = .disconnected
     }
 
     // MARK: - Auth: QR Code
@@ -228,11 +372,12 @@ final class TelegramLiveService {
         qrTokenURL = nil
         qrImage = nil
         state = .connecting
+        let targetAccount = accountId
         qrPollTask = Task {
             do {
                 let c = try await ensureClient()
                 try await c.connect()
-                while !Task.isCancelled {
+                while !Task.isCancelled && self.accountId == targetAccount {
                     let res = try await c.exportLoginToken()
                     switch res.name {
                     case "auth.loginToken":
@@ -268,7 +413,9 @@ final class TelegramLiveService {
             } catch is CancellationError {
                 return
             } catch {
-                state = .error(error.localizedDescription)
+                if self.accountId == targetAccount {
+                    state = .error(error.localizedDescription)
+                }
             }
         }
     }
@@ -276,6 +423,7 @@ final class TelegramLiveService {
     func stopQRLogin() {
         qrPollTask?.cancel()
         qrPollTask = nil
+        if case .connecting = state { state = .disconnected }
     }
 
     private static func makeQRImage(_ text: String) -> PlatformImage? {
@@ -327,8 +475,12 @@ final class TelegramLiveService {
     }
 
     func signOut() async {
+        // Cancel background workers first, then logOut while authKey is still valid on the client.
+        stopBackgroundTasks()
         let c = client
-        stopTasks()
+        client = nil
+        clientSetupTask?.cancel()
+        clientSetupTask = nil
         if let c { await c.logOut() }
         session = TelegramSessionState()
         dialogs = []
@@ -358,7 +510,7 @@ final class TelegramLiveService {
 
         for (chat, mode) in picks {
             let vaultId: String
-            if let existing = model.vaults.first(where: { $0.chat?.telegram?.chat == chat.chatId }) {
+            if let existing = model.vaults.first(where: { !$0.isWithheld && $0.chat?.telegram?.chat == chat.chatId }) {
                 vaultId = existing.id
             } else {
                 let meta = Vault.TelegramMeta(
@@ -374,10 +526,8 @@ final class TelegramLiveService {
             }
             linkedVaultIds.append(vaultId)
 
-            if let idx = linked.firstIndex(where: { $0.chatId == chat.chatId }) {
+            if let idx = linked.firstIndex(where: { $0.peerType == chat.peerType && $0.peerId == chat.peerId }) {
                 linked[idx].vaultId = vaultId
-                linked[idx].peerType = chat.peerType
-                linked[idx].peerId = chat.peerId
                 linked[idx].accessHash = chat.accessHash
                 linked[idx].name = chat.name
                 linked[idx].mode = mode
@@ -408,24 +558,26 @@ final class TelegramLiveService {
         }
         persist()
         model.sync?.schedule(after: 0)
+        rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
         model.say("Linked \(picks.count) Telegram \(picks.count == 1 ? "chat" : "chats")")
     }
 
     func unlink(chatId: String) {
-        if let idx = linked.firstIndex(where: { $0.chatId == chatId }) {
+        for idx in linked.indices where linked[idx].chatId == chatId {
+            let key = linked[idx].id
             linked[idx].unlinked = true
+            backfillTasks[key]?.cancel()
+            backfillTasks.removeValue(forKey: key)
+            comingQueues.removeValue(forKey: linked[idx].chatId)
         }
-        backfillTasks[chatId]?.cancel()
-        backfillTasks.removeValue(forKey: chatId)
-        comingQueues.removeValue(forKey: chatId)
         persist()
     }
 
     func unlinkVault(_ vaultId: String) {
         for item in linked where item.vaultId == vaultId {
-            backfillTasks[item.chatId]?.cancel()
-            backfillTasks.removeValue(forKey: item.chatId)
+            backfillTasks[item.id]?.cancel()
+            backfillTasks.removeValue(forKey: item.id)
             comingQueues.removeValue(forKey: item.chatId)
         }
         linked.removeAll { $0.vaultId == vaultId }
@@ -438,18 +590,20 @@ final class TelegramLiveService {
         linked[idx].mode = mode
         if mode == "all" { linked[idx].complete = false }
         persist()
+        rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
     }
 
     func setMode(chatId: String, mode: String) {
         guard let idx = linked.firstIndex(where: { $0.chatId == chatId }) else { return }
         linked[idx].mode = mode
+        let key = linked[idx].id
         if mode == "all" && !linked[idx].unlinked {
             linked[idx].complete = false
             startBackfill(for: linked[idx])
         } else {
-            backfillTasks[chatId]?.cancel()
-            backfillTasks.removeValue(forKey: chatId)
+            backfillTasks[key]?.cancel()
+            backfillTasks.removeValue(forKey: key)
         }
         persist()
     }
@@ -464,25 +618,45 @@ final class TelegramLiveService {
     }
 
     private func startBackfill(for item: TelegramLinkedChat) {
-        backfillTasks[item.chatId]?.cancel()
-        backfillTasks[item.chatId] = Task { [weak self] in
+        let taskKey = item.id
+        backfillTasks[taskKey]?.cancel()
+        let prevNewest = item.newestId
+        backfillTasks[taskKey] = Task { [weak self] in
             guard let self else { return }
             self.syncingChatIds.insert(item.chatId)
             defer { self.syncingChatIds.remove(item.chatId) }
 
-            // Always fetch newest 50 first to catch up.
-            _ = await self.fetchPage(chatId: item.chatId, offsetId: 0, limit: 50)
+            // 1. Catch up from newest downward until reaching prevNewest (handles >50 offline messages).
+            var cursor: Int32 = 0
+            for _ in 0..<20 {
+                if Task.isCancelled { return }
+                guard let page = await self.fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: cursor, limit: 50) else {
+                    return // Transient error: do not mark complete
+                }
+                if page.count < 50 {
+                    if prevNewest == 0, let idx = self.linked.firstIndex(where: { $0.id == taskKey }) {
+                        self.linked[idx].complete = true
+                        self.persist()
+                    }
+                    break
+                }
+                guard let minId = page.minId, prevNewest > 0, minId > prevNewest else { break }
+                cursor = minId
+                try? await Task.sleep(for: .milliseconds(250))
+            }
 
-            // If mode == "all", continue paging backward until history ends.
+            // 2. If mode == "all", continue paging backward until history ends.
             while !Task.isCancelled {
-                guard let current = self.linkedChat(forChatId: item.chatId),
+                guard let current = self.linkedChat(peerType: item.peerType, peerId: item.peerId),
                       !current.unlinked,
                       current.mode == "all",
                       !current.complete,
                       current.oldestId > 0 else { break }
-                let count = await self.fetchPage(chatId: item.chatId, offsetId: current.oldestId, limit: 50)
-                if count < 50 {
-                    if let idx = self.linked.firstIndex(where: { $0.chatId == item.chatId }) {
+                guard let page = await self.fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: current.oldestId, limit: 50) else {
+                    break // Transient error: retry next time
+                }
+                if page.count < 50 {
+                    if let idx = self.linked.firstIndex(where: { $0.id == taskKey }) {
                         self.linked[idx].complete = true
                         self.persist()
                     }
@@ -503,39 +677,48 @@ final class TelegramLiveService {
         loadingEarlierVaultIds.insert(vaultId)
         Task {
             defer { loadingEarlierVaultIds.remove(vaultId) }
-            let count = await fetchPage(chatId: item.chatId, offsetId: item.oldestId, limit: 50)
-            if count < 50, let idx = linked.firstIndex(where: { $0.chatId == item.chatId }) {
+            guard let page = await fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: item.oldestId, limit: 50) else {
+                return // Transient error: leave complete = false
+            }
+            if page.count < 50, let idx = linked.firstIndex(where: { $0.id == item.id }) {
                 linked[idx].complete = true
                 persist()
             }
         }
     }
 
-    @discardableResult
-    private func fetchPage(chatId: String, offsetId: Int32, limit: Int32) async -> Int {
-        guard let item = linkedChat(forChatId: chatId), !item.unlinked, let model = boundModel else { return 0 }
+    private func fetchPage(peerType: String, peerId: Int64, offsetId: Int32, limit: Int32) async -> (count: Int, minId: Int32?)? {
+        guard let item = linkedChat(peerType: peerType, peerId: peerId), !item.unlinked, let model = boundModel else { return nil }
         do {
             let c = try await ensureClient()
             let (tlMsgs, names) = try await c.getHistory(
                 peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
                 offsetId: offsetId, limit: limit
             )
-            if tlMsgs.isEmpty { return 0 }
+            if tlMsgs.isEmpty { return (0, nil) }
             let ids = tlMsgs.compactMap { $0.int("id") }
             if let minId = ids.min(), let maxId = ids.max(),
-               let idx = linked.firstIndex(where: { $0.chatId == chatId }) {
+               let idx = linked.firstIndex(where: { $0.id == item.id }) {
                 if linked[idx].oldestId == 0 || minId < linked[idx].oldestId { linked[idx].oldestId = minId }
                 if maxId > linked[idx].newestId { linked[idx].newestId = maxId }
                 persist()
             }
             await ingest(tlMessages: tlMsgs, names: names, item: item, model: model)
-            return tlMsgs.count
+            return (tlMsgs.count, ids.min())
         } catch {
-            return 0
+            return nil
         }
     }
 
-    // MARK: - Ingesting TL Messages into Notes Cards
+    // MARK: - Card Lookup & Ingesting TL Messages
+
+    private func findExistingCardId(vaultId: String, chatId: String, msgId: Int64, model: AppModel) -> String? {
+        let deterministic = TelegramImport.cardId(vaultId: vaultId, chatId: chatId, messageId: msgId)
+        if model.index.byId[deterministic] != nil { return deterministic }
+        return model.index.live.first { c in
+            c.vaultId == vaultId && c.telegram?.chat == chatId && c.telegram?.id == msgId
+        }?.id
+    }
 
     private func ingest(
         tlMessages: [TlObject],
@@ -552,7 +735,7 @@ final class TelegramLiveService {
         var refsByMsgId: [Int64: LiveMediaRef] = [:]
         for tl in tlMessages {
             if let mapped = TelegramLiveMapper.mapMessage(
-                tl, chatId: item.chatId, peerType: item.peerType, peerId: item.peerId, names: names
+                tl, chatId: item.chatId, peerType: item.peerType, peerId: item.peerId, names: names, selfId: selfUid
             ) {
                 rawList.append(mapped.raw)
                 if let ref = mapped.mediaRef, let mid = mapped.raw["id"]?.intValue {
@@ -570,6 +753,8 @@ final class TelegramLiveService {
         for msg in parsed {
             let cardId = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: msg.id)
             if (try? await model.repo.isKept(cardId)) == true { continue }
+            // Also skip if already present under a local UUID (e.g. written locally via syncLocalSend).
+            if findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: msg.id, model: model) != nil { continue }
 
             var blocks: [JSONValue] = []
             var coming: TelegramComing? = nil
@@ -578,6 +763,7 @@ final class TelegramLiveService {
                 mediaRefsByKey[key] = ref
                 coming = TelegramComing(
                     kind: med.kind.rawValue,
+                    look: med.look?.rawValue,
                     width: med.width,
                     height: med.height,
                     thumb: med.thumb
@@ -598,7 +784,8 @@ final class TelegramLiveService {
             if let album = msg.album { extra["batch"] = .string("tg-\(item.chatId)-\(album)") }
             if msg.service { extra["service"] = msg.pins != nil ? .string("pinned") : .bool(true) }
             if let replyId = msg.replyTo {
-                let targetId = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: replyId)
+                let targetId = findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: replyId, model: model)
+                    ?? TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: replyId)
                 extra["replyTo"] = CardReply(id: targetId).json
             }
             if let fwd = msg.forwardedFrom { extra["forwardedFrom"] = .string(fwd) }
@@ -611,26 +798,46 @@ final class TelegramLiveService {
             if (try? await model.repo.createNote(
                 id: cardId, title: "",
                 content: ["type": "doc", "content": .array(blocks)],
-                vaultId: item.vaultId, createdAt: msg.at, extra: extra, group: nil
+                vaultId: item.vaultId, createdAt: msg.at, extra: extra, group: nil, log: false
             )) != nil {
                 addedAny = true
             }
         }
 
-        if !newComingIds.isEmpty {
-            var q = comingQueues[item.chatId] ?? ComingChatQueue(
-                chatId: item.chatId, peerType: item.peerType, peerId: item.peerId,
-                accessHash: item.accessHash, name: item.name, vaultId: item.vaultId, ids: []
-            )
-            let merged = Set(q.ids).union(newComingIds)
-            q.ids = Array(merged).sorted(by: >)
-            comingQueues[item.chatId] = q
-            ensureDownloadWorkers()
-        }
-
+        // Refresh index BEFORE waking download workers so cards are visible in model.index.byId.
         if addedAny {
             await model.refresh()
             model.sync?.schedule(after: 1.5)
+        }
+
+        if !newComingIds.isEmpty {
+            enqueueComingIds(newComingIds, for: item)
+        }
+    }
+
+    private func enqueueComingIds(_ ids: [Int64], for item: TelegramLinkedChat) {
+        guard !ids.isEmpty else { return }
+        var q = comingQueues[item.chatId] ?? ComingChatQueue(
+            chatId: item.chatId, peerType: item.peerType, peerId: item.peerId,
+            accessHash: item.accessHash, name: item.name, vaultId: item.vaultId, ids: []
+        )
+        let merged = Set(q.ids).union(ids)
+        q.ids = Array(merged).sorted(by: >)
+        comingQueues[item.chatId] = q
+        ensureDownloadWorkers()
+    }
+
+    /// Rebuilds coming-media download queues from persisted cards after app restart or reconnect.
+    private func rebuildPendingComingQueues() {
+        guard let model = boundModel else { return }
+        for item in linked where !item.unlinked {
+            let pendingIds: [Int64] = model.index.live.compactMap { c in
+                guard c.vaultId == item.vaultId, let tg = c.telegram, tg.coming != nil else { return nil }
+                return tg.id
+            }
+            if !pendingIds.isEmpty {
+                enqueueComingIds(pendingIds, for: item)
+            }
         }
     }
 
@@ -643,69 +850,112 @@ final class TelegramLiveService {
         ids.insert(msgId, at: 0)
         if ids.count > 24 { ids = Array(ids.prefix(24)) }
         screenWant = TelegramFileOrder.Want(chatId: chatId, ids: ids, at: now)
-        ensureDownloadWorkers()
-    }
-
-    private func ensureDownloadWorkers() {
-        downloadWorkers.removeAll { $0.isCancelled }
-        guard isConnected, !comingQueues.isEmpty else { return }
-        while downloadWorkers.count < TelegramFileOrder.downloadsAtOnce {
-            let worker = Task<Void, Never> { [weak self] in
-                guard let self else { return }
-                await self.downloadLoop()
-            }
-            downloadWorkers.append(worker)
+        if let item = linkedChat(forChatId: chatId), !item.unlinked {
+            let key = TelegramFileOrder.fileKey(chatId: chatId, msgId: msgId)
+            failedRetryAfter.removeValue(forKey: key)
+            enqueueComingIds([msgId], for: item)
+        } else {
+            ensureDownloadWorkers()
         }
     }
 
-    private func downloadLoop() async {
-        while !Task.isCancelled {
-            let now = Int64(Date().timeIntervalSince1970 * 1000)
+    private func ensureDownloadWorkers() {
+        guard isConnected, !comingQueues.isEmpty else { return }
+        while downloadWorkers.count < TelegramFileOrder.downloadsAtOnce {
+            let wid = UUID()
+            let worker = Task<Void, Never> { [weak self] in
+                await self?.downloadLoop(workerId: wid)
+            }
+            downloadWorkers[wid] = worker
+        }
+    }
+
+    private func downloadLoop(workerId: UUID) async {
+        defer { downloadWorkers.removeValue(forKey: workerId) }
+        while !Task.isCancelled && isConnected {
+            let nowDate = Date()
+            let now = Int64(nowDate.timeIntervalSince1970 * 1000)
+            let throttled = Set(failedRetryAfter.compactMap { $0.value > nowDate ? $0.key : nil })
+            let unavailable = busyFiles.union(throttled)
             guard let pick = TelegramFileOrder.nextFiles(
-                coming: comingQueues, want: screenWant, now: now, busy: busyFiles
+                coming: comingQueues, want: screenWant, now: now, busy: unavailable
             ), let msgId = pick.ids.first else {
                 break
             }
             let key = TelegramFileOrder.fileKey(chatId: pick.chatId, msgId: msgId)
             busyFiles.insert(key)
             activeDownloads = busyFiles.count
-            defer {
-                busyFiles.remove(key)
-                activeDownloads = busyFiles.count
-            }
-            await downloadComingMedia(chatId: pick.chatId, msgId: msgId)
-            if var q = comingQueues[pick.chatId] {
-                q.ids.removeAll { $0 == msgId }
-                if q.ids.isEmpty { comingQueues.removeValue(forKey: pick.chatId) } else { comingQueues[pick.chatId] = q }
+            let finished = await downloadComingMedia(chatId: pick.chatId, msgId: msgId)
+            busyFiles.remove(key)
+            activeDownloads = busyFiles.count
+            if finished {
+                failedRetryAfter.removeValue(forKey: key)
+                if var q = comingQueues[pick.chatId] {
+                    q.ids.removeAll { $0 == msgId }
+                    if q.ids.isEmpty { comingQueues.removeValue(forKey: pick.chatId) } else { comingQueues[pick.chatId] = q }
+                }
+            } else {
+                failedRetryAfter[key] = Date().addingTimeInterval(30)
             }
         }
     }
 
-    private func downloadComingMedia(chatId: String, msgId: Int64) async {
-        guard let model = boundModel, let item = linkedChat(forChatId: chatId), !item.unlinked else { return }
-        let key = TelegramFileOrder.fileKey(chatId: chatId, msgId: msgId)
-        guard let ref = mediaRefsByKey[key] else { return }
-        let cardId = TelegramImport.cardId(vaultId: item.vaultId, chatId: chatId, messageId: msgId)
-        guard let card = model.index.byId[cardId], let coming = card.telegram?.coming else {
-            mediaRefsByKey.removeValue(forKey: key)
-            return
+    /// Returns `true` if the item is complete or no longer needed; `false` on transient error to retry later.
+    private func downloadComingMedia(chatId: String, msgId: Int64) async -> Bool {
+        guard let model = boundModel, let item = linkedChat(forChatId: chatId), !item.unlinked else { return true }
+        let cardId = findExistingCardId(vaultId: item.vaultId, chatId: chatId, msgId: msgId, model: model)
+            ?? TelegramImport.cardId(vaultId: item.vaultId, chatId: chatId, messageId: msgId)
+        guard let card = (model.index.byId[cardId] ?? (try? await model.repo.card(cardId))),
+              let coming = card.telegram?.coming else {
+            return true
         }
+        let key = TelegramFileOrder.fileKey(chatId: chatId, msgId: msgId)
+
         do {
             let c = try await ensureClient()
-            let bytes = try await c.downloadFile(dcId: ref.dcId, location: ref.location)
-            let fileName = ref.path.split(separator: "/").last.map(String.init) ?? "file"
+            var ref = mediaRefsByKey[key]
+            if ref == nil {
+                ref = try await refreshMediaRef(client: c, item: item, msgId: Int32(msgId))
+                if let ref { mediaRefsByKey[key] = ref }
+            }
+            guard let activeRef = ref else { return true }
+
+            let bytes: Data
+            do {
+                bytes = try await c.downloadFile(dcId: activeRef.dcId, location: activeRef.location)
+            } catch let rpc as TelegramRpcError where rpc.rpcMessage.contains("FILE_REFERENCE") {
+                guard let fresh = try await refreshMediaRef(client: c, item: item, msgId: Int32(msgId)) else { return false }
+                mediaRefsByKey[key] = fresh
+                bytes = try await c.downloadFile(dcId: fresh.dcId, location: fresh.location)
+            }
+
+            let fileName = activeRef.path.split(separator: "/").last.map(String.init) ?? "file"
             let mime = TelegramImport.mimeOf(fileName)
-            let node: JSONValue
+            var node: JSONValue
+            let storedMediaKind: String
             switch coming.kind {
             case "photo":
                 node = try await Attachments.shared.addPhoto(bytes, vaultId: item.vaultId, model: model, fileName: fileName, keepOriginal: false)
+                storedMediaKind = "photo"
             case "video":
                 node = try await Attachments.shared.addVideo(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model)
+                storedMediaKind = "video"
             case "voice":
                 node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model, extra: ["voice": .bool(true)])
+                storedMediaKind = "audio"
+            case "audio":
+                node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model)
+                storedMediaKind = "audio"
             default:
                 node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model)
+                storedMediaKind = "file"
             }
+            if let look = coming.look {
+                var attrs = node["attrs"]?.objectValue ?? [:]
+                attrs["look"] = .string(look)
+                node["attrs"] = .object(attrs)
+            }
+            let finalNode = node
             mediaRefsByKey.removeValue(forKey: key)
             _ = try? await model.repo.update(cardId, auto: true) { card in
                 var blocks = card.content["content"]?.arrayValue ?? []
@@ -713,9 +963,9 @@ final class TelegramLiveService {
                     block["type"]?.stringValue == "paragraph" &&
                     Doc.plainText(["type": "doc", "content": [block]]).wholeMatch(of: TelegramToText.standInPattern) != nil
                 }
-                blocks.insert(node, at: 0)
+                blocks.insert(finalNode, at: 0)
                 card.content = ["type": "doc", "content": .array(blocks)]
-                card.media = coming.kind
+                card.media = storedMediaKind
                 if var src = card.telegram {
                     src.coming = nil
                     card.telegram = src
@@ -723,9 +973,20 @@ final class TelegramLiveService {
             }
             await model.refresh()
             model.sync?.schedule(after: 1.5)
+            return true
         } catch {
-            // Keep placeholder if download fails or file reference expires; will retry next sync.
+            return false
         }
+    }
+
+    private func refreshMediaRef(client: TelegramMtProtoClient, item: TelegramLinkedChat, msgId: Int32) async throws -> LiveMediaRef? {
+        let (msgs, names) = try await client.getMessages(
+            peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash, ids: [msgId]
+        )
+        guard let tl = msgs.first(where: { $0.int("id") == msgId }) else { return nil }
+        return TelegramLiveMapper.mapMessage(
+            tl, chatId: item.chatId, peerType: item.peerType, peerId: item.peerId, names: names, selfId: connectedUserId
+        )?.mediaRef
     }
 
     // MARK: - Live Incoming Updates
@@ -743,11 +1004,11 @@ final class TelegramLiveService {
                 await processSingleUpdate(u, names: TelegramLiveMapper.PeerNames(), model: model)
             }
         case "updateShortMessage":
-            guard let uid = tl.long("user_id"), let item = linkedChat(forChatId: String(uid)), !item.unlinked else { return }
-            _ = await fetchPage(chatId: item.chatId, offsetId: 0, limit: 10)
+            guard let uid = tl.long("user_id"), let item = linkedChat(peerType: "user", peerId: uid), !item.unlinked else { return }
+            _ = await fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: 0, limit: 10)
         case "updateShortChatMessage":
-            guard let cid = tl.long("chat_id"), let item = linkedChat(forChatId: String(cid)), !item.unlinked else { return }
-            _ = await fetchPage(chatId: item.chatId, offsetId: 0, limit: 10)
+            guard let cid = tl.long("chat_id"), let item = linkedChat(peerType: "chat", peerId: cid), !item.unlinked else { return }
+            _ = await fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: 0, limit: 10)
         default:
             break
         }
@@ -757,33 +1018,45 @@ final class TelegramLiveService {
         switch u.name {
         case "updateNewMessage", "updateNewChannelMessage":
             guard let msg = u.obj("message"), let peer = msg.obj("peer_id"),
-                  let chatId = Self.chatId(from: peer),
-                  let item = linkedChat(forChatId: chatId), !item.unlinked else { return }
+                  let (pType, pId) = Self.peerKey(from: peer),
+                  let item = linkedChat(peerType: pType, peerId: pId), !item.unlinked else { return }
             await ingest(tlMessages: [msg], names: names, item: item, model: model)
         case "updateEditMessage", "updateEditChannelMessage":
             guard let msg = u.obj("message"), let peer = msg.obj("peer_id"),
-                  let chatId = Self.chatId(from: peer),
-                  let item = linkedChat(forChatId: chatId), !item.unlinked,
+                  let (pType, pId) = Self.peerKey(from: peer),
+                  let item = linkedChat(peerType: pType, peerId: pId), !item.unlinked,
                   let msgId = msg.int("id").map(Int64.init),
-                  let mapped = TelegramLiveMapper.mapMessage(msg, chatId: chatId, peerType: item.peerType, peerId: item.peerId, names: names) else { return }
-            let cardId = TelegramImport.cardId(vaultId: item.vaultId, chatId: chatId, messageId: msgId)
-            let newText = msg.str("message") ?? ""
+                  let mapped = TelegramLiveMapper.mapMessage(msg, chatId: item.chatId, peerType: item.peerType, peerId: item.peerId, names: names, selfId: connectedUserId),
+                  let cardId = findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: msgId, model: model) else { return }
             let newBlocks = TelegramImport.textBlocks(text: mapped.raw["text"], entities: mapped.raw["text_entities"])
             let editAt = msg.int("edit_date").map { Int64($0) * 1000 }
             _ = try? await model.repo.update(cardId, auto: true) { card in
-                if !newBlocks.isEmpty || !newText.isEmpty {
-                    card.content = ["type": "doc", "content": .array(newBlocks)]
+                let existing = card.content["content"]?.arrayValue ?? []
+                let preservedMedia = existing.filter { block in
+                    let t = block["type"]?.stringValue ?? ""
+                    if t == "photo" || t == "image" || t == "file" || t == "video" || t == "audio" { return true }
+                    if t == "paragraph", card.telegram?.coming != nil,
+                       Doc.plainText(["type": "doc", "content": [block]]).wholeMatch(of: TelegramToText.standInPattern) != nil {
+                        return true
+                    }
+                    return false
+                }
+                let combined = preservedMedia + newBlocks
+                if !combined.isEmpty {
+                    card.content = ["type": "doc", "content": .array(combined)]
                 }
                 if let editAt { card.editedAt = editAt }
             }
             await model.refresh()
         case "updateMessageReactions":
             guard let peer = u.obj("peer"),
-                  let chatId = Self.chatId(from: peer),
-                  let item = linkedChat(forChatId: chatId), !item.unlinked,
+                  let (pType, pId) = Self.peerKey(from: peer),
+                  let item = linkedChat(peerType: pType, peerId: pId), !item.unlinked,
                   let msgId = u.int("msg_id").map(Int64.init),
-                  let reactionsObj = u.obj("reactions") else { return }
-            let cardId = TelegramImport.cardId(vaultId: item.vaultId, chatId: chatId, messageId: msgId)
+                  let reactionsObj = u.obj("reactions"),
+                  let cardId = findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: msgId, model: model) else { return }
+            let selfUid = connectedUserId
+            let recent = reactionsObj.objects("recent_reactions")
             var next: [String: [String]] = [:]
             for r in reactionsObj.objects("results") {
                 let reac = r.obj("reaction")
@@ -791,8 +1064,19 @@ final class TelegramLiveService {
                 guard let emoji else { continue }
                 let count = Int(r.int("count") ?? 1)
                 var by: [String] = []
-                if r.bool("chosen_order") || r.int("chosen_order") != nil {
-                    by.append(model.accountId)
+                for rec in recent {
+                    let rr = rec.obj("reaction")
+                    let re = rr?.name == "reactionEmoji" ? rr?.str("emoticon") : (rr?.name == "reactionPaid" ? "⭐" : nil)
+                    guard re == emoji, let p = rec.obj("peer_id") else { continue }
+                    if let uid = p.long("user_id"), uid == selfUid {
+                        if !by.contains(model.accountId) { by.append(model.accountId) }
+                    } else if let pidStr = TelegramLiveMapper.PeerNames.peerIdString(p) {
+                        let key = "telegram:\(pidStr)"
+                        if !by.contains(key) { by.append(key) }
+                    }
+                }
+                if (r.bool("chosen_order") || r.int("chosen_order") != nil), !by.contains(model.accountId) {
+                    by.insert(model.accountId, at: 0)
                 }
                 while by.count < count { by.append("telegram:someone-\(by.count)") }
                 next[emoji] = by
@@ -802,20 +1086,25 @@ final class TelegramLiveService {
                 card.setReactions(updatedReactions)
             }
             await model.refresh()
-        case "updateDeleteMessages", "updateDeleteChannelMessages":
+        case "updateDeleteMessages":
             let ids = u.list("messages").compactMap(\.intValue).map(Int64.init)
             guard !ids.isEmpty else { return }
-            let targetItems: [TelegramLinkedChat]
-            if let cid = u.long("channel_id") {
-                targetItems = linked.filter { $0.chatId == String(cid) && !$0.unlinked }
-            } else {
-                targetItems = linked.filter { !$0.unlinked }
-            }
-            for item in targetItems {
+            // Non-channel messages share the account's global message ID space; never touch channels/supergroups here.
+            for item in linked where !item.unlinked && item.peerType != "channel" {
                 for mid in ids {
-                    let cid = TelegramImport.cardId(vaultId: item.vaultId, chatId: item.chatId, messageId: mid)
-                    if model.index.byId[cid] != nil {
+                    if let cid = findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: mid, model: model) {
                         _ = try? await model.repo.setDeleted(cid, true)
+                    }
+                }
+            }
+            await model.refresh()
+        case "updateDeleteChannelMessages":
+            let ids = u.list("messages").compactMap(\.intValue).map(Int64.init)
+            guard !ids.isEmpty, let cid = u.long("channel_id") else { return }
+            for item in linked where !item.unlinked && item.peerType == "channel" && item.peerId == cid {
+                for mid in ids {
+                    if let cardId = findExistingCardId(vaultId: item.vaultId, chatId: item.chatId, msgId: mid, model: model) {
+                        _ = try? await model.repo.setDeleted(cardId, true)
                     }
                 }
             }
@@ -825,11 +1114,11 @@ final class TelegramLiveService {
         }
     }
 
-    private static func chatId(from peer: TlObject) -> String? {
+    private static func peerKey(from peer: TlObject) -> (type: String, id: Int64)? {
         switch peer.name {
-        case "peerUser": return peer.long("user_id").map(String.init)
-        case "peerChat": return peer.long("chat_id").map(String.init)
-        case "peerChannel": return peer.long("channel_id").map(String.init)
+        case "peerUser": return peer.long("user_id").map { ("user", $0) }
+        case "peerChat": return peer.long("chat_id").map { ("chat", $0) }
+        case "peerChannel": return peer.long("channel_id").map { ("channel", $0) }
         default: return nil
         }
     }
@@ -850,9 +1139,9 @@ final class TelegramLiveService {
         }
         let randId = TelegramToText.randomId(card.id)
         let key = "send:\(card.id)"
-        guard writeBackEchoKeys.insert(key).inserted else { return }
+        guard writeBackInFlight.insert(key).inserted else { return }
         Task {
-            defer { writeBackEchoKeys.remove(key) }
+            defer { writeBackInFlight.remove(key) }
             do {
                 let c = try await ensureClient()
                 if let sentId = try await c.sendMessage(
@@ -864,35 +1153,32 @@ final class TelegramLiveService {
                     }
                     await model.refresh()
                 }
-            } catch {
-                // Non-fatal: stays in Notes even if Telegram send fails offline.
-            }
+            } catch {}
         }
     }
 
-    func syncLocalEdit(cardId: String, model: AppModel) {
+    func syncLocalEdit(before: Card?, after: Card, model: AppModel) {
         guard isConnected,
-              let card = model.index.byId[cardId],
-              let tg = card.telegram,
-              let item = linkedChat(forVault: card.vaultId),
+              let tg = after.telegram,
+              let item = linkedChat(forVault: after.vaultId),
               !item.unlinked,
-              card.author?.id == model.accountId else { return }
-        let tgText = TelegramToText.fromCard(card)
-        guard !tgText.text.isEmpty else { return }
+              after.author?.id == model.accountId else { return }
+        let nextText = TelegramToText.fromCard(after)
+        guard !nextText.text.isEmpty else { return }
+        if let before, TelegramToText.fromCard(before) == nextText { return }
         Task {
             do {
                 let c = try await ensureClient()
                 try await c.editMessage(
                     peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
-                    msgId: Int32(tg.id), text: tgText.text, entities: tgText.entities
+                    msgId: Int32(tg.id), text: nextText.text, entities: nextText.entities
                 )
             } catch {}
         }
     }
 
-    func syncLocalReaction(cardId: String, model: AppModel) {
+    func syncLocalReaction(card: Card, model: AppModel) {
         guard isConnected,
-              let card = model.index.byId[cardId],
               let tg = card.telegram,
               let item = linkedChat(forVault: card.vaultId),
               !item.unlinked else { return }

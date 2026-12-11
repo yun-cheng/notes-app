@@ -175,7 +175,7 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
         return BigNat(limbs: out)
     }
 
-    private func shiftedLeft(bits: Int) -> BigNat {
+    func shiftedLeft(bits: Int) -> BigNat {
         if isZero || bits == 0 { return self }
         let wordShift = bits / 32
         let bitShift = bits % 32
@@ -194,7 +194,7 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
         return BigNat(limbs: out)
     }
 
-    private func shiftedRight(bits: Int) -> BigNat {
+    func shiftedRight(bits: Int) -> BigNat {
         if isZero || bits == 0 { return self }
         let wordShift = bits / 32
         let bitShift = bits % 32
@@ -446,9 +446,93 @@ public enum MtProtoCrypto {
         return out
     }
 
+    /// Constant-time equality for cryptographic MACs and hashes.
+    public static func constantTimeEquals(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count {
+            diff |= a[a.startIndex + i] ^ b[b.startIndex + i]
+        }
+        return diff == 0
+    }
+
+    /// Deterministic + probabilistic Miller-Rabin primality test for 2048-bit DH/SRP safe primes.
+    public static func isProbablePrime(_ n: BigNat, rounds: Int = 8) -> Bool {
+        if n < BigNat(2) { return false }
+        let smallPrimes: [UInt64] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]
+        for sp in smallPrimes {
+            let p = BigNat(sp)
+            if n == p { return true }
+            if (n % p).isZero { return false }
+        }
+        let nMinus1 = n - .one
+        var d = nMinus1
+        var s = 0
+        while d.isEven {
+            d = d.shiftedRight(bits: 1)
+            s += 1
+        }
+        let witnesses: [UInt64] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+        for idx in 0..<min(rounds, witnesses.count) {
+            let a = BigNat(witnesses[idx])
+            if a >= n { break }
+            var x = a.modPow(exponent: d, modulus: n)
+            if x == .one || x == nMinus1 { continue }
+            var composite = true
+            if s > 1 {
+                for _ in 1..<s {
+                    x = (x * x) % n
+                    if x == nMinus1 { composite = false; break }
+                }
+            }
+            if composite { return false }
+        }
+        return true
+    }
+
+    /// Validates MTProto 2.0 / SRP-6a 2048-bit safe prime `p` and generator `g` (2...7 with Telegram quadratic-residue checks).
+    public static func validateDhParameters(p: BigNat, g: Int32) -> Bool {
+        guard p.bitLength == 2048, g >= 2, g <= 7 else { return false }
+        switch g {
+        case 2:
+            if (p % BigNat(8)) != BigNat(7) { return false }
+        case 3:
+            if (p % BigNat(3)) != BigNat(2) { return false }
+        case 4:
+            break
+        case 5:
+            let r = p % BigNat(5)
+            if r != BigNat(1) && r != BigNat(4) { return false }
+        case 6:
+            let r = p % BigNat(24)
+            if r != BigNat(19) && r != BigNat(23) { return false }
+        case 7:
+            let r = p % BigNat(7)
+            if r != BigNat(3) && r != BigNat(5) && r != BigNat(6) { return false }
+        default:
+            return false
+        }
+        guard isProbablePrime(p, rounds: 8) else { return false }
+        let q = (p - .one).shiftedRight(bits: 1)
+        return isProbablePrime(q, rounds: 8)
+    }
+
+    /// Validates DH public value `v` (`g_a` or `g_b`) lies strictly within `[2^(2048-64), p - 2^(2048-64)]`.
+    public static func validateDhValue(_ v: BigNat, p: BigNat) -> Bool {
+        guard p.bitLength == 2048 else { return false }
+        let bound = BigNat.one.shiftedLeft(bits: 2048 - 64)
+        return v >= bound && v + bound <= p
+    }
+
     /// Factors 64-bit semiprime `pq` into `(p, q)` with `p <= q` using Brent's Pollard-rho.
-    public static func factorizePq(_ pqBytes: Data) -> (p: Data, q: Data) {
+    public static func factorizePq(_ pqBytes: Data) throws -> (p: Data, q: Data) {
+        guard !pqBytes.isEmpty, pqBytes.count <= 8 else {
+            throw NSError(domain: "MtProtoCrypto", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid pq length"])
+        }
         let n = BigNat(bigEndianData: pqBytes)
+        guard n >= BigNat(4) else {
+            throw NSError(domain: "MtProtoCrypto", code: 3, userInfo: [NSLocalizedDescriptionKey: "pq must be >= 4"])
+        }
         if n.isEven {
             let p = BigNat.two
             let q = n / p
@@ -456,7 +540,7 @@ public enum MtProtoCrypto {
         }
         var g = BigNat.one
         var seed: UInt64 = 1
-        while g == .one || g == n {
+        while (g == .one || g == n) && seed < 1000 {
             var y = BigNat(seed + 1) % n
             let c = BigNat(seed) % n
             let m = 128
@@ -465,7 +549,7 @@ public enum MtProtoCrypto {
             var qAcc = BigNat.one
             var x = y
             var ys = y
-            while g == .one {
+            while g == .one && r < (1 << 20) {
                 x = y
                 for _ in 0..<r { y = (y * y + c) % n }
                 var k = 0
@@ -482,14 +566,22 @@ public enum MtProtoCrypto {
                 r *= 2
             }
             if g == n {
+                var backSteps = 0
                 repeat {
                     ys = (ys * ys + c) % n
                     g = BigNat.gcd(BigNat.absDiff(x, ys), n)
-                } while g == .one
+                    backSteps += 1
+                } while g == .one && backSteps < 100_000
             }
             seed += 1
         }
+        guard g > .one, g < n else {
+            throw NSError(domain: "MtProtoCrypto", code: 4, userInfo: [NSLocalizedDescriptionKey: "Could not factorize pq"])
+        }
         let other = n / g
+        guard g * other == n, other > .one else {
+            throw NSError(domain: "MtProtoCrypto", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid pq factorization"])
+        }
         let p = min(g, other)
         let q = max(g, other)
         return (p.toBigEndianData(), q.toBigEndianData())
@@ -604,6 +696,18 @@ public enum MtProtoCrypto {
         salt1: Data,
         salt2: Data
     ) throws -> TlObject {
+        guard gInt >= 2, gInt <= 7, pBytes.count <= 256, srpB.count <= 256 else {
+            throw NSError(domain: "MtProtoCrypto", code: 5, userInfo: [NSLocalizedDescriptionKey: "Invalid SRP parameters"])
+        }
+        let p = BigNat(bigEndianData: pBytes)
+        guard validateDhParameters(p: p, g: gInt) else {
+            throw NSError(domain: "MtProtoCrypto", code: 6, userInfo: [NSLocalizedDescriptionKey: "Unsafe SRP prime or generator"])
+        }
+        let gB = BigNat(bigEndianData: srpB)
+        guard gB > .zero && gB < p else {
+            throw NSError(domain: "MtProtoCrypto", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid SRP B parameter"])
+        }
+
         func sh(_ data: Data, _ salt: Data) -> Data { sha256(salt, data, salt) }
         let pwdBytes = Data(password.utf8)
         let ph1 = sh(sh(pwdBytes, salt1), salt2)
@@ -612,14 +716,20 @@ public enum MtProtoCrypto {
 
         let g = BigNat(UInt64(gInt))
         let gBytes = g.toBigEndianData(fixedLength: 256)
-        let p = BigNat(bigEndianData: pBytes)
-        let gB = BigNat(bigEndianData: srpB)
+        let pPadded = p.toBigEndianData(fixedLength: 256)
+        let srpBPadded = gB.toBigEndianData(fixedLength: 256)
         let a = BigNat(bigEndianData: randomBytes(256))
         let gA = g.modPow(exponent: a, modulus: p)
+        guard gA > .zero && gA < p else {
+            throw NSError(domain: "MtProtoCrypto", code: 8, userInfo: [NSLocalizedDescriptionKey: "Invalid SRP A parameter"])
+        }
         let gABytes = gA.toBigEndianData(fixedLength: 256)
 
-        let k = BigNat(bigEndianData: sha256(pBytes, gBytes))
-        let u = BigNat(bigEndianData: sha256(gABytes, srpB))
+        let k = BigNat(bigEndianData: sha256(pPadded, gBytes))
+        let u = BigNat(bigEndianData: sha256(gABytes, srpBPadded))
+        guard !u.isZero else {
+            throw NSError(domain: "MtProtoCrypto", code: 9, userInfo: [NSLocalizedDescriptionKey: "Invalid SRP u parameter"])
+        }
         let x = BigNat(bigEndianData: xBytes)
         let v = g.modPow(exponent: x, modulus: p)
         let kV = (k * v) % p
@@ -627,13 +737,13 @@ public enum MtProtoCrypto {
         let sA = t.modPow(exponent: a + u * x, modulus: p)
         let kA = sha256(sA.toBigEndianData(fixedLength: 256))
 
-        let hp = sha256(pBytes)
+        let hp = sha256(pPadded)
         let hg = sha256(gBytes)
         var hpXorHg = Data(capacity: 32)
         for i in 0..<32 {
             hpXorHg.append(hp[hp.startIndex + i] ^ hg[hg.startIndex + i])
         }
-        let m1 = sha256(hpXorHg, sha256(salt1), sha256(salt2), gABytes, srpB, kA)
+        let m1 = sha256(hpXorHg, sha256(salt1), sha256(salt2), gABytes, srpBPadded, kA)
 
         return TlObject("inputCheckPasswordSRP", [
             "srp_id": .long(srpId),
@@ -763,32 +873,50 @@ private final class TcpFrameSocket: @unchecked Sendable {
         }
     }
 
-    func connect() async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let once = OnceBox()
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if once.claim() { cont.resume() }
-                case .failed(let err):
-                    if once.claim() { cont.resume(throwing: err) }
-                case .cancelled:
+    func connect(timeoutSeconds: Int = 20) async throws {
+        let once = OnceBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let timer = DispatchWorkItem { [weak self] in
                     if once.claim() {
-                        cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection cancelled"]))
+                        self?.connection.cancel()
+                        cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connection timed out"]))
                     }
-                default:
-                    break
                 }
+                queue.asyncAfter(deadline: .now() + .seconds(timeoutSeconds), execute: timer)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        timer.cancel()
+                        if once.claim() { cont.resume() }
+                    case .failed(let err):
+                        timer.cancel()
+                        if once.claim() { cont.resume(throwing: err) }
+                    case .cancelled:
+                        timer.cancel()
+                        if once.claim() {
+                            cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection cancelled"]))
+                        }
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: queue)
             }
-            connection.start(queue: queue)
+        } onCancel: {
+            connection.cancel()
         }
     }
 
     func send(_ data: Data) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            connection.send(content: data, completion: .contentProcessed { err in
-                if let err { cont.resume(throwing: err) } else { cont.resume() }
-            })
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                connection.send(content: data, completion: .contentProcessed { err in
+                    if let err { cont.resume(throwing: err) } else { cont.resume() }
+                })
+            }
+        } onCancel: {
+            connection.cancel()
         }
     }
 
@@ -796,19 +924,24 @@ private final class TcpFrameSocket: @unchecked Sendable {
         guard length > 0 else { return Data() }
         var acc = Data(capacity: length)
         while acc.count < length {
+            try Task.checkCancellation()
             let need = length - acc.count
-            let chunk: Data = try await withCheckedThrowingContinuation { cont in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: need) { data, _, isComplete, err in
-                    if let err {
-                        cont.resume(throwing: err)
-                    } else if let data, !data.isEmpty {
-                        cont.resume(returning: data)
-                    } else if isComplete {
-                        cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 2, userInfo: [NSLocalizedDescriptionKey: "Connection closed"]))
-                    } else {
-                        cont.resume(returning: Data())
+            let chunk: Data = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { cont in
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: need) { data, _, isComplete, err in
+                        if let err {
+                            cont.resume(throwing: err)
+                        } else if let data, !data.isEmpty {
+                            cont.resume(returning: data)
+                        } else if isComplete {
+                            cont.resume(throwing: NSError(domain: "TcpFrameSocket", code: 2, userInfo: [NSLocalizedDescriptionKey: "Connection closed"]))
+                        } else {
+                            cont.resume(returning: Data())
+                        }
                     }
                 }
+            } onCancel: {
+                connection.cancel()
             }
             if chunk.isEmpty {
                 throw NSError(domain: "TcpFrameSocket", code: 2, userInfo: [NSLocalizedDescriptionKey: "EOF"])
@@ -853,13 +986,20 @@ public actor TelegramMtProtoClient {
     private var layerInitialized = false
 
     private var socket: TcpFrameSocket?
+    private var connectTask: Task<Void, Error>?
     private var readerTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
+    private var ackFlushTask: Task<Void, Never>?
+    private var writeChain: Task<Void, Never>?
     private var pending: [Int64: CheckedContinuation<TlValue, Error>] = [:]
     private var ackQueue: [Int64] = []
+    private var seenServerMsgIds: [Int64] = []
+    private var seenServerMsgSet: Set<Int64> = []
+    private var mediaClients: [Int: TelegramMtProtoClient] = [:]
 
     private var onSessionChanged: (@Sendable (TelegramSessionState) async -> Void)?
     private var onUpdate: (@Sendable (TlObject) async -> Void)?
+    private var onDisconnect: (@Sendable (Bool) async -> Void)?
 
     public init(
         apiId: Int32,
@@ -879,10 +1019,12 @@ public actor TelegramMtProtoClient {
 
     public func setCallbacks(
         onSessionChanged: (@Sendable (TelegramSessionState) async -> Void)? = nil,
-        onUpdate: (@Sendable (TlObject) async -> Void)? = nil
+        onUpdate: (@Sendable (TlObject) async -> Void)? = nil,
+        onDisconnect: (@Sendable (Bool) async -> Void)? = nil
     ) {
         self.onSessionChanged = onSessionChanged
         self.onUpdate = onUpdate
+        self.onDisconnect = onDisconnect
     }
 
     public func restoreSession(_ s: TelegramSessionState) {
@@ -913,6 +1055,19 @@ public actor TelegramMtProtoClient {
     public func connect(targetDc: Int? = nil) async throws {
         let dc = targetDc ?? dcId
         if socket != nil && dc == dcId && authKey != nil { return }
+        if let existing = connectTask, dc == dcId {
+            try await existing.value
+            return
+        }
+        let task = Task<Void, Error> {
+            try await self.performConnect(dc: dc)
+        }
+        connectTask = task
+        defer { connectTask = nil }
+        try await task.value
+    }
+
+    private func performConnect(dc: Int) async throws {
         disconnectSocket()
         if dc != dcId {
             dcId = dc
@@ -930,6 +1085,9 @@ public actor TelegramMtProtoClient {
         socket = sock
         sessionId = Self.randomInt64()
         seqNo = 0
+        lastMsgId = 0
+        seenServerMsgIds.removeAll()
+        seenServerMsgSet.removeAll()
         layerInitialized = false
 
         if authKey == nil {
@@ -941,7 +1099,12 @@ public actor TelegramMtProtoClient {
     }
 
     public func close() {
+        connectTask?.cancel()
+        connectTask = nil
         disconnectSocket()
+        let pool = mediaClients
+        mediaClients.removeAll()
+        for mc in pool.values { Task { await mc.close() } }
         authKey = nil
         authKeyId = 0
         serverSalt = 0
@@ -953,6 +1116,9 @@ public actor TelegramMtProtoClient {
         readerTask = nil
         pingTask?.cancel()
         pingTask = nil
+        ackFlushTask?.cancel()
+        ackFlushTask = nil
+        ackQueue.removeAll()
         socket?.close()
         socket = nil
         layerInitialized = false
@@ -981,8 +1147,11 @@ public actor TelegramMtProtoClient {
     }
 
     private func nextMsgId() -> Int64 {
-        let nowSec = Double(Date().timeIntervalSince1970) + Double(timeOffset)
-        var mid = Int64(nowSec * Double(Int64(1) << 32)) & ~3
+        let t = Date().timeIntervalSince1970
+        let wholeSec = Int64(floor(t)) + timeOffset
+        let frac = UInt64(max(0, min(0.999_999_999, t - floor(t))) * Double(1 << 30)) << 2
+        let raw = (UInt64(bitPattern: wholeSec) << 32) | (frac & ~UInt64(3))
+        var mid = Int64(bitPattern: raw)
         if mid <= lastMsgId { mid = lastMsgId + 4 }
         lastMsgId = mid
         return mid
@@ -1008,12 +1177,20 @@ public actor TelegramMtProtoClient {
         let lenBytes = try await sock.readExact(4)
         let rawLen = lenBytes.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
         if rawLen < 0 {
-            throw TelegramRpcError(code: -rawLen, rpcMessage: "TRANSPORT_ERROR_\(-rawLen)")
+            let absCode = Int64(rawLen) == Int64(Int32.min) ? Int32(400) : Int32(abs(Int64(rawLen)))
+            throw TelegramRpcError(code: absCode, rpcMessage: "TRANSPORT_ERROR_\(absCode)")
         }
         guard rawLen > 0 && rawLen < 64 * 1024 * 1024 else {
             throw NSError(domain: "TelegramMtProto", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid MTProto frame length \(rawLen)"])
         }
-        return try await sock.readExact(Int(rawLen))
+        let body = try await sock.readExact(Int(rawLen))
+        // MTProto Intermediate transport errors (e.g. -404 revoked key, -429 flood) arrive as 4-byte negative Int32 payloads.
+        if body.count == 4 {
+            let code = body.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
+            let absCode = Int64(code) == Int64(Int32.min) ? Int32(400) : Int32(abs(Int64(code)))
+            throw TelegramRpcError(code: absCode, rpcMessage: "TRANSPORT_ERROR_\(absCode)")
+        }
+        return body
     }
 
     private func sendUnencrypted(_ obj: TlObject) async throws -> TlObject {
@@ -1042,7 +1219,9 @@ public actor TelegramMtProtoClient {
     private func createAuthKey() async throws {
         let nonce = MtProtoCrypto.randomBytes(16)
         let resPq = try await sendUnencrypted(TlObject("mt_req_pq_multi", ["nonce": .bytes(nonce)]))
-        guard let serverNonce = resPq.bytes("server_nonce"), let pq = resPq.bytes("pq") else {
+        guard resPq.bytes("nonce") == nonce,
+              let serverNonce = resPq.bytes("server_nonce"), serverNonce.count == 16,
+              let pq = resPq.bytes("pq") else {
             throw NSError(domain: "TelegramMtProto", code: 7, userInfo: [NSLocalizedDescriptionKey: "Malformed resPQ"])
         }
         let fps = resPq.list("server_public_key_fingerprints").compactMap(\.longValue)
@@ -1050,7 +1229,7 @@ public actor TelegramMtProtoClient {
             throw NSError(domain: "TelegramMtProto", code: 8, userInfo: [NSLocalizedDescriptionKey: "No matching Telegram RSA public key"])
         }
 
-        let (p, q) = MtProtoCrypto.factorizePq(pq)
+        let (p, q) = try MtProtoCrypto.factorizePq(pq)
         let newNonce = MtProtoCrypto.randomBytes(32)
         let innerData = try schema.encode(TlObject("mt_p_q_inner_data_dc", [
             "pq": .bytes(pq), "p": .bytes(p), "q": .bytes(q),
@@ -1064,53 +1243,91 @@ public actor TelegramMtProtoClient {
             "public_key_fingerprint": .long(rsaKey.fingerprint),
             "encrypted_data": .bytes(encData),
         ]))
-        guard dhParams.name == "mt_server_DH_params_ok", let encAns = dhParams.bytes("encrypted_answer") else {
+        guard dhParams.name == "mt_server_DH_params_ok",
+              dhParams.bytes("nonce") == nonce,
+              dhParams.bytes("server_nonce") == serverNonce,
+              let encAns = dhParams.bytes("encrypted_answer") else {
             throw NSError(domain: "TelegramMtProto", code: 9, userInfo: [NSLocalizedDescriptionKey: "DH handshake failed: \(dhParams.name)"])
         }
         let (tmpKey, tmpIv) = MtProtoCrypto.dhKeyIv(serverNonce: serverNonce, newNonce: newNonce)
         let answerWithHash = try AesIge.decrypt(encAns, key: tmpKey, iv: tmpIv)
+        guard answerWithHash.count > 20 else {
+            throw NSError(domain: "TelegramMtProto", code: 10, userInfo: [NSLocalizedDescriptionKey: "Truncated server_DH_inner_data"])
+        }
         var off = 20
         guard case .object(let innerDh) = try schema.readObject(from: answerWithHash, offset: &off, expectedCtorId: nil),
+              innerDh.name == "mt_server_DH_inner_data",
+              innerDh.bytes("nonce") == nonce,
+              innerDh.bytes("server_nonce") == serverNonce,
+              answerWithHash.count - off < 16,
+              MtProtoCrypto.constantTimeEquals(MtProtoCrypto.sha1(answerWithHash.subdata(in: 20..<off)), answerWithHash.subdata(in: 0..<20)),
               let gVal = innerDh.int("g"),
               let dhPrimeBytes = innerDh.bytes("dh_prime"),
               let gABytes = innerDh.bytes("g_a"),
               let serverTime = innerDh.int("server_time") else {
-            throw NSError(domain: "TelegramMtProto", code: 10, userInfo: [NSLocalizedDescriptionKey: "Malformed server_DH_inner_data"])
+            throw NSError(domain: "TelegramMtProto", code: 10, userInfo: [NSLocalizedDescriptionKey: "Invalid server_DH_inner_data"])
+        }
+        let dhPrime = BigNat(bigEndianData: dhPrimeBytes)
+        let gA = BigNat(bigEndianData: gABytes)
+        guard MtProtoCrypto.validateDhParameters(p: dhPrime, g: gVal),
+              MtProtoCrypto.validateDhValue(gA, p: dhPrime) else {
+            throw NSError(domain: "TelegramMtProto", code: 10, userInfo: [NSLocalizedDescriptionKey: "Unsafe DH parameters"])
         }
         timeOffset = Int64(serverTime) - Int64(Date().timeIntervalSince1970)
 
         let g = BigNat(UInt64(gVal))
-        let dhPrime = BigNat(bigEndianData: dhPrimeBytes)
-        let gA = BigNat(bigEndianData: gABytes)
-        let b = BigNat(bigEndianData: MtProtoCrypto.randomBytes(256))
-        let gB = g.modPow(exponent: b, modulus: dhPrime)
-        let keyBytes = gA.modPow(exponent: b, modulus: dhPrime).toBigEndianData(fixedLength: 256)
+        var retryId: Int64 = 0
+        for _ in 0..<3 {
+            let b = BigNat(bigEndianData: MtProtoCrypto.randomBytes(256))
+            let gB = g.modPow(exponent: b, modulus: dhPrime)
+            guard MtProtoCrypto.validateDhValue(gB, p: dhPrime) else { continue }
+            let keyBytes = gA.modPow(exponent: b, modulus: dhPrime).toBigEndianData(fixedLength: 256)
 
-        let clientDh = try schema.encode(TlObject("mt_client_DH_inner_data", [
-            "nonce": .bytes(nonce), "server_nonce": .bytes(serverNonce),
-            "retry_id": .long(0), "g_b": .bytes(gB.toBigEndianData(fixedLength: 256)),
-        ]))
-        let clientHash = MtProtoCrypto.sha1(clientDh)
-        let unpaddedLen = clientHash.count + clientDh.count
-        let padLen = (16 - (unpaddedLen % 16)) % 16
-        var clientPadded = Data(capacity: unpaddedLen + padLen)
-        clientPadded.append(clientHash)
-        clientPadded.append(clientDh)
-        if padLen > 0 { clientPadded.append(MtProtoCrypto.randomBytes(padLen)) }
-        let clientEnc = try AesIge.encrypt(clientPadded, key: tmpKey, iv: tmpIv)
+            let clientDh = try schema.encode(TlObject("mt_client_DH_inner_data", [
+                "nonce": .bytes(nonce), "server_nonce": .bytes(serverNonce),
+                "retry_id": .long(retryId), "g_b": .bytes(gB.toBigEndianData(fixedLength: 256)),
+            ]))
+            let clientHash = MtProtoCrypto.sha1(clientDh)
+            let unpaddedLen = clientHash.count + clientDh.count
+            let padLen = (16 - (unpaddedLen % 16)) % 16
+            var clientPadded = Data(capacity: unpaddedLen + padLen)
+            clientPadded.append(clientHash)
+            clientPadded.append(clientDh)
+            if padLen > 0 { clientPadded.append(MtProtoCrypto.randomBytes(padLen)) }
+            let clientEnc = try AesIge.encrypt(clientPadded, key: tmpKey, iv: tmpIv)
 
-        let genAns = try await sendUnencrypted(TlObject("mt_set_client_DH_params", [
-            "nonce": .bytes(nonce), "server_nonce": .bytes(serverNonce), "encrypted_data": .bytes(clientEnc),
-        ]))
-        guard genAns.name == "mt_dh_gen_ok" else {
-            throw NSError(domain: "TelegramMtProto", code: 11, userInfo: [NSLocalizedDescriptionKey: "DH gen failed: \(genAns.name)"])
+            let genAns = try await sendUnencrypted(TlObject("mt_set_client_DH_params", [
+                "nonce": .bytes(nonce), "server_nonce": .bytes(serverNonce), "encrypted_data": .bytes(clientEnc),
+            ]))
+            guard genAns.bytes("nonce") == nonce, genAns.bytes("server_nonce") == serverNonce else {
+                throw NSError(domain: "TelegramMtProto", code: 11, userInfo: [NSLocalizedDescriptionKey: "DH gen nonce mismatch"])
+            }
+            let authAuxHash = MtProtoCrypto.sha1(keyBytes).prefix(8)
+            if genAns.name == "mt_dh_gen_ok" {
+                let expectedHash1 = MtProtoCrypto.sha1(newNonce, Data([1]), Data(authAuxHash)).subdata(in: 4..<20)
+                guard let gotHash1 = genAns.bytes("new_nonce_hash1"),
+                      MtProtoCrypto.constantTimeEquals(gotHash1, expectedHash1) else {
+                    throw NSError(domain: "TelegramMtProto", code: 11, userInfo: [NSLocalizedDescriptionKey: "DH new_nonce_hash1 mismatch"])
+                }
+                authKey = keyBytes
+                authKeyId = MtProtoCrypto.authKeyId(keyBytes)
+                let n0 = newNonce.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(as: Int64.self)) }
+                let s0 = serverNonce.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(as: Int64.self)) }
+                serverSalt = n0 ^ s0
+                return
+            } else if genAns.name == "mt_dh_gen_retry" {
+                let expectedHash2 = MtProtoCrypto.sha1(newNonce, Data([2]), Data(authAuxHash)).subdata(in: 4..<20)
+                guard let gotHash2 = genAns.bytes("new_nonce_hash2"),
+                      MtProtoCrypto.constantTimeEquals(gotHash2, expectedHash2) else {
+                    throw NSError(domain: "TelegramMtProto", code: 11, userInfo: [NSLocalizedDescriptionKey: "DH new_nonce_hash2 mismatch"])
+                }
+                retryId = authAuxHash.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(as: Int64.self)) }
+                continue
+            } else {
+                throw NSError(domain: "TelegramMtProto", code: 11, userInfo: [NSLocalizedDescriptionKey: "DH gen failed: \(genAns.name)"])
+            }
         }
-
-        authKey = keyBytes
-        authKeyId = MtProtoCrypto.authKeyId(keyBytes)
-        let n0 = newNonce.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(as: Int64.self)) }
-        let s0 = serverNonce.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(as: Int64.self)) }
-        serverSalt = n0 ^ s0
+        throw NSError(domain: "TelegramMtProto", code: 11, userInfo: [NSLocalizedDescriptionKey: "DH handshake exceeded retries"])
     }
 
     private func startReader() {
@@ -1118,15 +1335,23 @@ public actor TelegramMtProtoClient {
         pingTask?.cancel()
         guard let sock = socket else { return }
         readerTask = Task { [weak self] in
+            var authInvalidated = false
             while !Task.isCancelled {
                 guard let self else { break }
                 do {
                     let frame = try await self.readFrameRaw(sock)
                     await self.handleEncryptedFrame(frame)
+                } catch let rpc as TelegramRpcError where rpc.code == 404 {
+                    authInvalidated = true
+                    await self.handleReaderExit(error: rpc, authInvalidated: true)
+                    return
                 } catch {
-                    await self.failAllPending(error)
-                    break
+                    await self.handleReaderExit(error: error, authInvalidated: false)
+                    return
                 }
+            }
+            if !authInvalidated, let self {
+                await self.handleReaderExit(error: nil, authInvalidated: false)
             }
         }
         pingTask = Task { [weak self] in
@@ -1142,8 +1367,19 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    @discardableResult
-    private func sendEncrypted(_ obj: TlObject, contentRelated: Bool) async throws -> Int64 {
+    private func handleReaderExit(error: Error?, authInvalidated: Bool) async {
+        if authInvalidated {
+            authKey = nil
+            authKeyId = 0
+            serverSalt = 0
+        }
+        disconnectSocket()
+        if let cb = onDisconnect, error != nil || authInvalidated {
+            await cb(authInvalidated)
+        }
+    }
+
+    private func prepareEncryptedFrame(_ obj: TlObject, contentRelated: Bool) throws -> (msgId: Int64, frame: Data) {
         guard let key = authKey else {
             throw NSError(domain: "TelegramMtProto", code: 12, userInfo: [NSLocalizedDescriptionKey: "Missing auth key"])
         }
@@ -1169,33 +1405,84 @@ public actor TelegramMtProtoClient {
         frame.append(Self.le64(authKeyId))
         frame.append(msgKey)
         frame.append(enc)
-        try await writeFrameRaw(frame)
-        return msgId
+        return (msgId, frame)
+    }
+
+    @discardableResult
+    private func sendEncrypted(_ obj: TlObject, contentRelated: Bool) async throws -> Int64 {
+        let prepared = try prepareEncryptedFrame(obj, contentRelated: contentRelated)
+        try await sendFrameSerialized(prepared.frame)
+        return prepared.msgId
+    }
+
+    private func sendFrameSerialized(_ frame: Data) async throws {
+        let prev = writeChain
+        let next = Task<Error?, Never> {
+            await prev?.value
+            do {
+                try await self.writeFrameRaw(frame)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        writeChain = Task<Void, Never> { _ = await next.value }
+        if let err = await next.value { throw err }
     }
 
     private func handleEncryptedFrame(_ frame: Data) async {
-        guard let key = authKey, frame.count >= 40 else { return }
+        guard let key = authKey, frame.count >= 40, (frame.count - 24) % 16 == 0 else { return }
+        let frameAuthKeyId = frame.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 0, as: Int64.self)) }
+        guard frameAuthKeyId == authKeyId else { return }
         let msgKey = frame.subdata(in: 8..<24)
         let enc = frame.subdata(in: 24..<frame.count)
         let (aesKey, aesIv) = MtProtoCrypto.mtp2KeyIv(authKey: key, msgKey: msgKey, fromClient: false)
-        guard let plain = try? AesIge.decrypt(enc, key: aesKey, iv: aesIv), plain.count >= 32 else { return }
+        guard let plain = try? AesIge.decrypt(enc, key: aesKey, iv: aesIv), plain.count >= 44 else { return }
+        let expectedMsgKey = MtProtoCrypto.mtp2MsgKey(authKey: key, paddedPlain: plain, fromClient: false)
+        guard MtProtoCrypto.constantTimeEquals(msgKey, expectedMsgKey) else { return }
+        let frameSessionId = plain.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 8, as: Int64.self)) }
+        guard frameSessionId == sessionId else { return }
         let msgId = plain.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 16, as: Int64.self)) }
         let seq = plain.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 24, as: Int32.self)) }
         let len = plain.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 28, as: Int32.self)) }
-        guard len > 0, 32 + Int(len) <= plain.count else { return }
+        let padLen = plain.count - (32 + Int(len))
+        guard len > 0, (len % 4) == 0, padLen >= 12, padLen <= 1024 else { return }
+        // Server msg_id must have low 2 bits == 1 (RPC response/push) or 3 (content-unrelated response).
+        guard (msgId & 3) == 1 || (msgId & 3) == 3 else { return }
+        guard seenServerMsgSet.insert(msgId).inserted else { return }
+        seenServerMsgIds.append(msgId)
+        if seenServerMsgIds.count > 512 {
+            let old = seenServerMsgIds.removeFirst()
+            seenServerMsgSet.remove(old)
+        }
+
         if (seq & 1) != 0 { ackQueue.append(msgId) }
         var off = 32
-        if let decoded = try? schema.readObject(from: plain, offset: &off, expectedCtorId: nil) {
-            await dispatchIncoming(decoded)
+        let bodySlice = plain.subdata(in: 0..<(32 + Int(len)))
+        if let decoded = try? schema.readObject(from: bodySlice, offset: &off, expectedCtorId: nil) {
+            await dispatchIncoming(decoded, frameMsgId: msgId)
         }
         if ackQueue.count >= 8 {
-            let toAck = ackQueue.map { TlValue.long($0) }
-            ackQueue.removeAll()
-            _ = try? await sendEncrypted(TlObject("mt_msgs_ack", ["msg_ids": .vector(toAck)]), contentRelated: false)
+            await flushAcks()
+        } else if !ackQueue.isEmpty && ackFlushTask == nil {
+            ackFlushTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self else { return }
+                await self.flushAcks()
+            }
         }
     }
 
-    private func dispatchIncoming(_ val: TlValue) async {
+    private func flushAcks() async {
+        ackFlushTask?.cancel()
+        ackFlushTask = nil
+        guard !ackQueue.isEmpty else { return }
+        let toAck = ackQueue.map { TlValue.long($0) }
+        ackQueue.removeAll()
+        _ = try? await sendEncrypted(TlObject("mt_msgs_ack", ["msg_ids": .vector(toAck)]), contentRelated: false)
+    }
+
+    private func dispatchIncoming(_ val: TlValue, frameMsgId: Int64) async {
         guard case .object(let tl) = val else { return }
         switch tl.name {
         case "mt_msg_container":
@@ -1203,7 +1490,7 @@ public actor TelegramMtProtoClient {
                 let seq = m.int("seqno") ?? 0
                 let mid = m.long("msg_id") ?? 0
                 if (seq & 1) != 0 && mid != 0 { ackQueue.append(mid) }
-                if let body = m.fields["body"] { await dispatchIncoming(body) }
+                if let body = m.fields["body"] { await dispatchIncoming(body, frameMsgId: mid != 0 ? mid : frameMsgId) }
             }
         case "mt_rpc_result":
             guard let reqId = tl.long("req_msg_id"), let cont = pending.removeValue(forKey: reqId) else { return }
@@ -1221,8 +1508,17 @@ public actor TelegramMtProtoClient {
                 cont.resume(throwing: TelegramRpcError(code: 48, rpcMessage: "BAD_SERVER_SALT"))
             }
         case "mt_bad_msg_notification":
+            let code = tl.int("error_code") ?? 0
+            if code == 16 || code == 17 {
+                let serverSec = frameMsgId >> 32
+                timeOffset = serverSec - Int64(Date().timeIntervalSince1970)
+                lastMsgId = 0
+                let snap = snapshotSession()
+                if let cb = onSessionChanged { await cb(snap) }
+            }
             if let badId = tl.long("bad_msg_id"), let cont = pending.removeValue(forKey: badId) {
-                cont.resume(throwing: TelegramRpcError(code: tl.int("error_code") ?? 0, rpcMessage: "BAD_MSG"))
+                let msg = (code == 32 || code == 33) ? "BAD_SEQ" : "BAD_MSG"
+                cont.resume(throwing: TelegramRpcError(code: code, rpcMessage: msg))
             }
         case "mt_new_session_created":
             if let s = tl.long("server_salt") { serverSalt = s }
@@ -1266,7 +1562,11 @@ public actor TelegramMtProtoClient {
                 layerInitialized = true
                 return res
             } catch let rpc as TelegramRpcError {
-                if rpc.rpcMessage == "BAD_SERVER_SALT" && attempts < 3 { continue }
+                if (rpc.rpcMessage == "BAD_SERVER_SALT" || rpc.rpcMessage == "BAD_MSG") && attempts < 3 { continue }
+                if rpc.rpcMessage == "BAD_SEQ" && attempts < 3 {
+                    try await connect(targetDc: dcId)
+                    continue
+                }
                 if allowDcMigrate, let dc = Self.parseMigrateDc(rpc.rpcMessage), attempts < 4 {
                     try await connect(targetDc: dc)
                     continue
@@ -1282,16 +1582,34 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    private func sendRpcOnce(_ obj: TlObject) async throws -> TlValue {
-        try await withCheckedThrowingContinuation { cont in
-            Task {
-                do {
-                    let msgId = try await self.sendEncrypted(obj, contentRelated: true)
-                    self.pending[msgId] = cont
-                } catch {
-                    cont.resume(throwing: error)
+    private func cancelPendingRpc(_ msgId: Int64, error: Error) {
+        if let cont = pending.removeValue(forKey: msgId) {
+            cont.resume(throwing: error)
+        }
+    }
+
+    private func sendRpcOnce(_ obj: TlObject, timeoutSeconds: Int = 30) async throws -> TlValue {
+        let prepared = try prepareEncryptedFrame(obj, contentRelated: true)
+        let msgId = prepared.msgId
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            guard !Task.isCancelled, let self else { return }
+            await self.cancelPendingRpc(msgId, error: NSError(domain: "TelegramMtProto", code: 13, userInfo: [NSLocalizedDescriptionKey: "Telegram request timed out"]))
+        }
+        defer { timeoutTask.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                self.pending[msgId] = cont
+                Task {
+                    do {
+                        try await self.sendFrameSerialized(prepared.frame)
+                    } catch {
+                        self.cancelPendingRpc(msgId, error: error)
+                    }
                 }
             }
+        } onCancel: {
+            Task { await self.cancelPendingRpc(msgId, error: CancellationError()) }
         }
     }
 
@@ -1363,6 +1681,7 @@ public actor TelegramMtProtoClient {
     public func checkPassword(_ password: String) async throws -> TlObject {
         guard case .object(let info) = try await invoke(TlObject("account.getPassword")),
               let algo = info.obj("current_algo"),
+              algo.name == "passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow",
               let srpId = info.long("srp_id"),
               let srpB = info.bytes("srp_B"),
               let pBytes = algo.bytes("p"),
@@ -1417,8 +1736,20 @@ public actor TelegramMtProtoClient {
 
             let dialogs = res.objects("dialogs")
             if dialogs.isEmpty { break }
-            var msgsById: [Int32: TlObject] = [:]
-            for m in res.objects("messages") { if let id = m.int("id") { msgsById[id] = m } }
+            func peerKey(_ p: TlObject?) -> String {
+                switch p?.name {
+                case "peerUser": return "user:\(p?.long("user_id") ?? 0)"
+                case "peerChat": return "chat:\(p?.long("chat_id") ?? 0)"
+                case "peerChannel": return "channel:\(p?.long("channel_id") ?? 0)"
+                default: return ""
+                }
+            }
+            var msgsByKey: [String: TlObject] = [:]
+            for m in res.objects("messages") {
+                if let id = m.int("id") {
+                    msgsByKey["\(peerKey(m.obj("peer_id"))):\(id)"] = m
+                }
+            }
             var usersById: [Int64: TlObject] = [:]
             for u in res.objects("users") { if let id = u.long("id") { usersById[id] = u } }
             var chatsById: [Int64: TlObject] = [:]
@@ -1431,7 +1762,7 @@ public actor TelegramMtProtoClient {
             for d in dialogs where d.name == "dialog" {
                 guard let peer = d.obj("peer") else { continue }
                 let topId = d.int("top_message") ?? 0
-                let last = msgsById[topId]
+                let last = msgsByKey["\(peerKey(peer)):\(topId)"]
                 let lastAt = last?.int("date").map { Int64($0) * 1000 }
                 let preview = last?.str("message") ?? ""
                 let unread = Int(d.int("unread_count") ?? 0)
@@ -1480,7 +1811,8 @@ public actor TelegramMtProtoClient {
                 }
 
                 let chatId = String(peerId)
-                if seen.insert(chatId).inserted {
+                let seenKey = "\(peerType):\(peerId)"
+                if seen.insert(seenKey).inserted {
                     out.append(TelegramLiveChat(
                         chatId: chatId,
                         name: name,
@@ -1629,10 +1961,27 @@ public actor TelegramMtProtoClient {
     }
 
     public func downloadFile(dcId targetDc: Int, location: TlObject, maxBytes: Int = 100 * 1024 * 1024) async throws -> Data {
-        if targetDc == self.dcId {
-            return try await downloadFileHere(location: location, maxBytes: maxBytes)
+        var currentDc = targetDc
+        for _ in 0..<2 {
+            do {
+                if currentDc == self.dcId {
+                    return try await downloadFileHere(location: location, maxBytes: maxBytes)
+                }
+                let mediaClient = try await pooledMediaClient(for: currentDc)
+                return try await mediaClient.downloadFileHere(location: location, maxBytes: maxBytes)
+            } catch let rpc as TelegramRpcError where rpc.rpcMessage.hasPrefix("FILE_MIGRATE_") {
+                if let migrated = Int(rpc.rpcMessage.dropFirst("FILE_MIGRATE_".count)), migrated != currentDc {
+                    currentDc = migrated
+                    continue
+                }
+                throw rpc
+            }
         }
-        // Export authorization to target DC on a short-lived client
+        throw NSError(domain: "TelegramMtProto", code: 32, userInfo: [NSLocalizedDescriptionKey: "Too many FILE_MIGRATE redirects"])
+    }
+
+    private func pooledMediaClient(for targetDc: Int) async throws -> TelegramMtProtoClient {
+        if let existing = mediaClients[targetDc] { return existing }
         guard case .object(let exported) = try await invoke(TlObject("auth.exportAuthorization", ["dc_id": .int(Int32(targetDc))])),
               let eid = exported.long("id"), let ebytes = exported.bytes("bytes") else {
             throw NSError(domain: "TelegramMtProto", code: 30, userInfo: [NSLocalizedDescriptionKey: "Failed to export DC auth"])
@@ -1641,19 +1990,24 @@ public actor TelegramMtProtoClient {
             apiId: apiId, apiHash: apiHash,
             deviceModel: deviceModel, systemVersion: systemVersion, appVersion: appVersion, schema: schema
         )
-        defer { Task { await mediaClient.close() } }
-        try await mediaClient.connect(targetDc: targetDc)
-        _ = try await mediaClient.invoke(TlObject("auth.importAuthorization", [
-            "id": .long(eid), "bytes": .bytes(ebytes),
-        ]), allowDcMigrate: false)
-        return try await mediaClient.downloadFileHere(location: location, maxBytes: maxBytes)
+        do {
+            try await mediaClient.connect(targetDc: targetDc)
+            _ = try await mediaClient.invoke(TlObject("auth.importAuthorization", [
+                "id": .long(eid), "bytes": .bytes(ebytes),
+            ]), allowDcMigrate: false)
+            mediaClients[targetDc] = mediaClient
+            return mediaClient
+        } catch {
+            await mediaClient.close()
+            throw error
+        }
     }
 
     private func downloadFileHere(location: TlObject, maxBytes: Int) async throws -> Data {
         var out = Data()
         var offset: Int64 = 0
         let chunkSize: Int32 = 512 * 1024
-        while out.count < maxBytes {
+        while true {
             guard case .object(let res) = try await invoke(TlObject("upload.getFile", [
                 "location": .object(location),
                 "offset": .long(offset),
@@ -1663,6 +2017,9 @@ public actor TelegramMtProtoClient {
                 throw NSError(domain: "TelegramMtProto", code: 31, userInfo: [NSLocalizedDescriptionKey: "CDN redirect not supported"])
             }
             guard let bytes = res.bytes("bytes"), !bytes.isEmpty else { break }
+            if out.count + bytes.count > maxBytes {
+                throw NSError(domain: "TelegramMtProto", code: 33, userInfo: [NSLocalizedDescriptionKey: "Telegram file exceeds \(maxBytes) byte limit"])
+            }
             out.append(bytes)
             offset += Int64(bytes.count)
             if bytes.count < Int(chunkSize) { break }

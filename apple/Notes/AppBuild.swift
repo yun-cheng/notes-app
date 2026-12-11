@@ -31,11 +31,15 @@ enum AppBuild {
 
     /// Telegram live sync API credentials supplied at build time via `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`.
     static var telegramKeys: (id: Int32, hash: String)? {
-        let rawId = (Bundle.main.object(forInfoDictionaryKey: "TelegramApiId") as? String ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawObj = Bundle.main.object(forInfoDictionaryKey: "TelegramApiId")
+        let id: Int32? = {
+            if let s = rawObj as? String { return Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            if let n = rawObj as? NSNumber { return n.int32Value }
+            return nil
+        }()
         let hash = (Bundle.main.object(forInfoDictionaryKey: "TelegramApiHash") as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = Int32(rawId), id > 0, !hash.isEmpty else { return nil }
+        guard let id, id > 0, !hash.isEmpty else { return nil }
         return (id, hash)
     }
 }

@@ -123,10 +123,10 @@ public enum TelegramToText {
                 for child in children {
                     if first && child["type"]?.stringValue == "paragraph" {
                         inline(child["content"]?.arrayValue ?? [], extra: extra)
-                        first = false
                     } else {
                         block(child, prefix: "", extra: extra)
                     }
+                    first = false
                 }
                 if utf16Len > start {
                     entities.append(TelegramEntity(type: "messageEntityBlockquote", offset: start, length: utf16Len - start))
@@ -143,14 +143,12 @@ public enum TelegramToText {
                     }
                 }
             default:
-                if children.contains(where: { $0["type"]?.stringValue == "text" || $0["content"] != nil }) {
-                    for child in children {
-                        let ct = child["type"]?.stringValue
-                        if ct == "text" || ct == "hardBreak" {
-                            newLine()
-                            inline(children, extra: extra)
-                            return
-                        }
+                let hasInline = children.contains { let ct = $0["type"]?.stringValue; return ct == "text" || ct == "hardBreak" }
+                if hasInline {
+                    newLine()
+                    inline(children, extra: extra)
+                } else {
+                    for child in children where child["content"] != nil {
                         block(child, prefix: prefix, extra: extra)
                     }
                 }
@@ -186,11 +184,12 @@ public enum TelegramToText {
         for e in sorted {
             if let last = out.last,
                last.type == e.type,
-               last.offset + last.length == e.offset,
+               e.offset <= last.offset + last.length,
                last.url == e.url,
                e.type != "messageEntityPre",
                e.type != "messageEntityBlockquote" {
-                out[out.count - 1].length += e.length
+                let end = max(last.offset + last.length, e.offset + e.length)
+                out[out.count - 1].length = end - last.offset
             } else {
                 out.append(e)
             }
@@ -704,8 +703,18 @@ public final class TlSchema: Sendable {
             return .object(TlObject("mt_msg_container", ["messages": .vector(msgs)]))
         case Self.rpcResultId:
             let reqMsgId = try readLong(from: d, offset: &offset)
-            let result = try readObject(from: d, offset: &offset, expectedCtorId: nil)
-            return .object(TlObject("mt_rpc_result", ["req_msg_id": .long(reqMsgId), "result": result]))
+            do {
+                let result = try readObject(from: d, offset: &offset, expectedCtorId: nil)
+                return .object(TlObject("mt_rpc_result", ["req_msg_id": .long(reqMsgId), "result": result]))
+            } catch {
+                return .object(TlObject("mt_rpc_result", [
+                    "req_msg_id": .long(reqMsgId),
+                    "result": .object(TlObject("mt_rpc_error", [
+                        "error_code": .int(500),
+                        "error_message": .string("TL_DECODE_ERROR: \(error.localizedDescription)"),
+                    ])),
+                ]))
+            }
         case Self.vectorId:
             let count = Int(try readInt(from: d, offset: &offset))
             var items: [TlValue] = []
@@ -748,8 +757,9 @@ public final class TlSchema: Sendable {
                     }
                 }
                 let count = Int(try readInt(from: d, offset: &offset))
+                let maxReasonable = max(0, (d.count - offset) / 4)
                 var items: [TlValue] = []
-                items.reserveCapacity(max(0, count))
+                items.reserveCapacity(min(max(0, count), maxReasonable))
                 for _ in 0..<max(0, count) {
                     items.append(try readValue(type: arg.type, bare: arg.isBareType, bareCtorId: arg.bareCtorId, from: d, offset: &offset))
                 }
@@ -977,10 +987,17 @@ public enum TelegramLiveMapper {
         chatId: String,
         peerType: String,
         peerId: Int64,
-        names: PeerNames
+        names: PeerNames,
+        selfId: Int64? = nil
     ) -> (raw: [String: JSONValue], mediaRef: LiveMediaRef?)? {
         guard let id = msg.int("id").map(Int64.init), let date = msg.int("date").map(Int64.init) else { return nil }
-        let fromPeer = msg.obj("from_id") ?? (peerType == "user" ? TlObject("peerUser", ["user_id": .long(peerId)]) : nil)
+        let fromPeer: TlObject? = {
+            if let explicit = msg.obj("from_id") { return explicit }
+            if msg.bool("out"), let selfId { return TlObject("peerUser", ["user_id": .long(selfId)]) }
+            if peerType == "user" { return TlObject("peerUser", ["user_id": .long(peerId)]) }
+            if peerType == "channel" { return TlObject("peerChannel", ["channel_id": .long(peerId)]) }
+            return nil
+        }()
         let fromId = PeerNames.peerIdString(fromPeer)
         let fromName = names.peerName(fromPeer)
 
@@ -1063,11 +1080,17 @@ public enum TelegramLiveMapper {
                 let emoji: String? = reac?.name == "reactionEmoji" ? reac?.str("emoticon") : (reac?.name == "reactionPaid" ? "⭐" : nil)
                 guard let emoji else { continue }
                 let count = Int64(r.int("count") ?? 1)
-                let matchingRecent: [JSONValue] = recent.compactMap { rec in
+                var matchingRecent: [JSONValue] = recent.compactMap { rec in
                     let rr = rec.obj("reaction")
                     let re = rr?.name == "reactionEmoji" ? rr?.str("emoticon") : (rr?.name == "reactionPaid" ? "⭐" : nil)
                     guard re == emoji, let p = rec.obj("peer_id"), let pid = PeerNames.peerIdString(p) else { return nil }
                     return ["from_id": .string(pid), "from": .string(names.peerName(p))]
+                }
+                if r.int("chosen_order") != nil, let selfId {
+                    let myPid = "user\(selfId)"
+                    if !matchingRecent.contains(where: { $0["from_id"]?.stringValue == myPid }) {
+                        matchingRecent.insert(["from_id": .string(myPid), "from": .string(names.users[selfId] ?? "You")], at: 0)
+                    }
                 }
                 mapped.append(["emoji": .string(emoji), "count": .int(count), "recent": .array(matchingRecent)])
             }

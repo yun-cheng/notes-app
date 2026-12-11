@@ -103,6 +103,12 @@ public struct PhotoFacts: Sendable, Hashable {
     public var isEmpty: Bool {
         taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil && place == nil && look == nil
     }
+
+    /// Companion motion video for a Live Photo or Motion Photo (excluding animated sticker attachments).
+    public var livePhotoMotion: PhotoMotion? {
+        guard let motion, look != .sticker, motion.mime != StickerFile.animationMime else { return nil }
+        return motion
+    }
 }
 
 extension Doc {

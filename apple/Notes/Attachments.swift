@@ -1212,7 +1212,7 @@ struct MediaViewer: View {
                                 .padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.black.opacity(0.55)))
                                 .help("Fit the photo to the screen (0)")
                         }
-                        if let motion = currentFacts?.motion, currentFacts?.look != .sticker, motion.mime != StickerFile.animationMime, case .photo = currentMedia {
+                        if currentFacts?.livePhotoMotion != nil, case .photo = currentMedia {
                             Button {
                                 scale = 1
                                 liveReplayToken += 1
@@ -1373,7 +1373,7 @@ struct MediaViewer: View {
                         editingPhoto = true
                     }
                 case "l", "L":
-                    if let motion = currentFacts?.motion, currentFacts?.look != .sticker, motion.mime != StickerFile.animationMime {
+                    if currentFacts?.livePhotoMotion != nil {
                         scale = 1
                         liveReplayToken += 1
                     }
@@ -1661,7 +1661,7 @@ struct PhotoInfoPanel: View {
                         let mp = PhotoInfo.megapixels(width: w, height: h)
                         infoRow(icon: "photo", title: "\(w) × \(h)", detail: mp)
                     }
-                    if let motion = liveFacts?.motion {
+                    if let motion = liveFacts?.livePhotoMotion {
                         let dur = motion.duration.map { String(format: "%.1fs", $0) }
                         infoRow(icon: "livephoto", title: "Live Photo", detail: [dur, PhotoInfo.fileSize(motion.size)].compactMap { $0 }.joined(separator: " · "))
                     }
@@ -1941,17 +1941,12 @@ struct MediaPage: View {
     @State private var motionPlayer: AVPlayer?
     @State private var motionEndObserver: NSObjectProtocol?
 
-    private var isLivePhotoMotion: Bool {
-        guard let motion = facts?.motion else { return false }
-        return facts?.look != .sticker && motion.mime != StickerFile.animationMime
-    }
-
     var body: some View {
         Group {
             switch media {
             case .photo(let pid):
                 if facts?.look == .sticker {
-                    StickerMediaView(photoId: pid, facts: facts, vaultId: vaultId)
+                    StickerMediaView(photoId: pid, facts: facts)
                         .scaleEffect(scale)
                 } else if livePlaying, let motionPlayer, scale <= 1 {
                     VideoPlayer(player: motionPlayer)
@@ -1976,7 +1971,7 @@ struct MediaPage: View {
             case .photo(let id):
                 let displayId = Doc.displayPhotoId(id, facts: facts)
                 if let data = await Attachments.shared.data(displayId, model: model) { image = PlatformImage(data: data) }
-                if isLivePhotoMotion, let motion = facts?.motion, facts?.edited == nil, scale <= 1 {
+                if let motion = facts?.livePhotoMotion, facts?.edited == nil, scale <= 1 {
                     await startMotion(motion)
                 }
             case .video(let file):
@@ -1988,7 +1983,7 @@ struct MediaPage: View {
             }
         }
         .onChange(of: liveReplayToken) { _, _ in
-            guard case .photo = media, isLivePhotoMotion, let motion = facts?.motion else { return }
+            guard case .photo = media, let motion = facts?.livePhotoMotion else { return }
             if livePlaying { stopMotion() }
             else { Task { await startMotion(motion) } }
         }

@@ -15,7 +15,6 @@ struct LoopingMutedVideoView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let file: Doc.FileInfo
-    let vaultId: String
     @State private var poster: PlatformImage?
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
@@ -169,7 +168,6 @@ struct StickerMediaView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let photoId: String
     let facts: PhotoFacts?
-    let vaultId: String
     @State private var still: PlatformImage?
     @State private var animation: LottieAnimation?
     @State private var loaded = false
@@ -247,15 +245,8 @@ struct StreamAlbumGrid: View {
 
     private let gap: CGFloat = 2
 
-    private func ratioOf(_ tile: Tile) -> Double? {
-        if let r = PhotoShapes.shared.ratios[tile.media.id], r > 0 { return r }
-        if let w = tile.facts?.width, let h = tile.facts?.height, h > 0 { return Double(w) / Double(h) }
-        if case .video(let f) = tile.media, let w = f.width, let h = f.height, h > 0 { return w / h }
-        return nil
-    }
-
     var body: some View {
-        let ratios = tiles.map(ratioOf)
+        let ratios = tiles.map { PhotoShapes.ratio(for: $0.media, facts: $0.facts) }
         let layout = StreamPhotoLayout.albumLayout(ratios)
         let targetWidth = min(maxWidth, CGFloat(layout.width))
         let clampedShapes = ratios.map { r -> CGFloat in

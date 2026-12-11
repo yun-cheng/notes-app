@@ -121,22 +121,48 @@ final class PhotoPeopleService {
         return (true, nil)
     }
 
-    func load(accountId: String) {
+    private func resetInMemoryState(accountId: String, preserveOpenPrivateVaults: Bool = false) {
         stopScan()
-        AvatarCache.clear()
-        clearCaches()
         storageGen &+= 1
         persistGen &+= 1
         dataMutationGen &+= 1
         pendingDemotedURLs = []
-        let gen = storageGen
         self.accountId = accountId
-        self.loadedPrivateVaults = []
-        self.loadingPrivateVaults = []
-        self.scannedByVault = [:]
+        if preserveOpenPrivateVaults {
+            // Every vault file is deleted on reset, so a vault that is open now starts again from an empty file.
+            loadedPrivateVaults.formUnion(loadingPrivateVaults)
+        } else {
+            loadedPrivateVaults = []
+        }
+        loadingPrivateVaults = []
+        scannedByVault = [:]
         _data = .empty
+        clearCaches()
+        AvatarCache.clear()
         version += 1
+    }
+
+    private func deleteStoredFiles(for accountId: String) {
         guard !accountId.isEmpty else { return }
+        let openURL = openStorageURL(for: accountId)
+        let prefix = "people-\(Self.safeKey(accountId))-vault-"
+        let folder = AppBuild.folder
+        enqueueStorage {
+            let fm = FileManager.default
+            try? fm.removeItem(at: openURL)
+            // Locked vaults' files go too, or their faces come back on the next unlock.
+            if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                for f in files where f.lastPathComponent.hasPrefix(prefix) {
+                    try? fm.removeItem(at: f)
+                }
+            }
+        }
+    }
+
+    func load(accountId: String) {
+        resetInMemoryState(accountId: accountId)
+        guard !accountId.isEmpty else { return }
+        let gen = storageGen
 
         let url = openStorageURL(for: accountId)
         let targetAccount = accountId
@@ -213,35 +239,12 @@ final class PhotoPeopleService {
     }
 
     func unload() {
-        stopScan()
-        storageGen &+= 1
-        persistGen &+= 1
-        dataMutationGen &+= 1
-        pendingDemotedURLs = []
-        accountId = ""
-        loadedPrivateVaults = []
-        loadingPrivateVaults = []
-        scannedByVault = [:]
-        _data = .empty
-        clearCaches()
-        AvatarCache.clear()
-        version += 1
+        resetInMemoryState(accountId: "")
     }
 
     func forget(accountId: String) {
         if self.accountId == accountId { unload() }
-        let openURL = openStorageURL(for: accountId)
-        let prefix = "people-\(Self.safeKey(accountId))-vault-"
-        let folder = AppBuild.folder
-        enqueueStorage {
-            let fm = FileManager.default
-            try? fm.removeItem(at: openURL)
-            if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-                for f in files where f.lastPathComponent.hasPrefix(prefix) {
-                    try? fm.removeItem(at: f)
-                }
-            }
-        }
+        deleteStoredFiles(for: accountId)
     }
 
     /// Drops a deleted space's faces and removes its People file from this device.
@@ -317,35 +320,9 @@ final class PhotoPeopleService {
     }
 
     func reset() {
-        stopScan()
-        storageGen &+= 1
-        persistGen &+= 1
-        dataMutationGen &+= 1
-        pendingDemotedURLs = []
-        _data = .empty
-        scannedByVault = [:]
-        // Every vault file is deleted below, so a vault that is open now starts again from an empty file.
-        loadedPrivateVaults.formUnion(loadingPrivateVaults)
-        loadingPrivateVaults = []
-        clearCaches()
-        AvatarCache.clear()
         let acct = accountId
-        if !acct.isEmpty {
-            let openURL = openStorageURL(for: acct)
-            let prefix = "people-\(Self.safeKey(acct))-vault-"
-            let folder = AppBuild.folder
-            enqueueStorage {
-                let fm = FileManager.default
-                try? fm.removeItem(at: openURL)
-                // Locked vaults' files go too, or their faces come back on the next unlock.
-                if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-                    for f in files where f.lastPathComponent.hasPrefix(prefix) {
-                        try? fm.removeItem(at: f)
-                    }
-                }
-            }
-        }
-        version += 1
+        resetInMemoryState(accountId: acct, preserveOpenPrivateVaults: true)
+        deleteStoredFiles(for: acct)
     }
 
     func visiblePeople(allowed: Set<String>, includeHidden: Bool = false) -> [PersonSummary] {

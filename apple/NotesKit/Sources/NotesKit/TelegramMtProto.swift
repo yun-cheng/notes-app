@@ -996,6 +996,8 @@ public actor TelegramMtProtoClient {
     private var seenServerMsgIds: [Int64] = []
     private var seenServerMsgSet: Set<Int64> = []
     private var mediaClients: [Int: TelegramMtProtoClient] = [:]
+    /// Media clients still being set up, so concurrent downloads from one DC share a single client.
+    private var mediaClientTasks: [Int: Task<TelegramMtProtoClient, Error>] = [:]
 
     private var onSessionChanged: (@Sendable (TelegramSessionState) async -> Void)?
     private var onUpdate: (@Sendable (TlObject) async -> Void)?
@@ -1105,6 +1107,8 @@ public actor TelegramMtProtoClient {
         let pool = mediaClients
         mediaClients.removeAll()
         for mc in pool.values { Task { await mc.close() } }
+        for t in mediaClientTasks.values { t.cancel() }
+        mediaClientTasks.removeAll()
         authKey = nil
         authKeyId = 0
         serverSalt = 0
@@ -1564,7 +1568,7 @@ public actor TelegramMtProtoClient {
             } catch let rpc as TelegramRpcError {
                 if (rpc.rpcMessage == "BAD_SERVER_SALT" || rpc.rpcMessage == "BAD_MSG") && attempts < 3 { continue }
                 if rpc.rpcMessage == "BAD_SEQ" && attempts < 3 {
-                    try await connect(targetDc: dcId)
+                    startFreshSession()
                     continue
                 }
                 if allowDcMigrate, let dc = Self.parseMigrateDc(rpc.rpcMessage), attempts < 4 {
@@ -1580,6 +1584,17 @@ public actor TelegramMtProtoClient {
                 throw rpc
             }
         }
+    }
+
+    /// Starts a new MTProto session on the same connection (new session id, seq_no from 0), as the server asks
+    /// after a bad seq_no. Replies to the old session are dropped by the reader, so its pending calls fail now.
+    private func startFreshSession() {
+        sessionId = Self.randomInt64()
+        seqNo = 0
+        seenServerMsgIds.removeAll()
+        seenServerMsgSet.removeAll()
+        layerInitialized = false
+        failAllPending(NSError(domain: "TelegramMtProto", code: 14, userInfo: [NSLocalizedDescriptionKey: "Telegram session was reset"]))
     }
 
     private func cancelPendingRpc(_ msgId: Int64, error: Error) {
@@ -1982,6 +1997,24 @@ public actor TelegramMtProtoClient {
 
     private func pooledMediaClient(for targetDc: Int) async throws -> TelegramMtProtoClient {
         if let existing = mediaClients[targetDc] { return existing }
+        if let inFlight = mediaClientTasks[targetDc] { return try await inFlight.value }
+        let setup = Task<TelegramMtProtoClient, Error> { try await self.makeMediaClient(for: targetDc) }
+        mediaClientTasks[targetDc] = setup
+        let result = await setup.result
+        // close() drops the task; a client that finishes after that is not kept.
+        let stillWanted = mediaClientTasks[targetDc] == setup
+        if stillWanted { mediaClientTasks[targetDc] = nil }
+        let mediaClient = try result.get()
+        guard stillWanted else {
+            await mediaClient.close()
+            throw CancellationError()
+        }
+        mediaClients[targetDc] = mediaClient
+        return mediaClient
+    }
+
+    /// Makes and authorizes a client for another DC by exporting this account's authorization to it.
+    private func makeMediaClient(for targetDc: Int) async throws -> TelegramMtProtoClient {
         guard case .object(let exported) = try await invoke(TlObject("auth.exportAuthorization", ["dc_id": .int(Int32(targetDc))])),
               let eid = exported.long("id"), let ebytes = exported.bytes("bytes") else {
             throw NSError(domain: "TelegramMtProto", code: 30, userInfo: [NSLocalizedDescriptionKey: "Failed to export DC auth"])
@@ -1995,7 +2028,6 @@ public actor TelegramMtProtoClient {
             _ = try await mediaClient.invoke(TlObject("auth.importAuthorization", [
                 "id": .long(eid), "bytes": .bytes(ebytes),
             ]), allowDcMigrate: false)
-            mediaClients[targetDc] = mediaClient
             return mediaClient
         } catch {
             await mediaClient.close()

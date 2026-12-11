@@ -40,6 +40,20 @@ private enum TelegramKeychain {
     }
 }
 
+/// History backfill mode for a linked live Telegram chat.
+/// Wire values (`"scroll"`, `"all"`) match persisted `telegram-live-*.json` files.
+enum TelegramSyncMode: String, Codable, Sendable, CaseIterable {
+    case scroll
+    case all
+
+    var label: String {
+        switch self {
+        case .scroll: "As I scroll"
+        case .all: "Everything"
+        }
+    }
+}
+
 /// Account-scoped local link state for a single live Telegram chat.
 struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
     var id: String { "\(peerType):\(peerId)" }
@@ -49,8 +63,7 @@ struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
     var peerId: Int64
     var accessHash: Int64
     var name: String
-    /// `"all"` ("Everything") or `"scroll"` ("As I scroll").
-    var mode: String
+    var mode: TelegramSyncMode
     var complete: Bool
     var oldestId: Int32
     var newestId: Int32
@@ -569,7 +582,7 @@ final class TelegramLiveService {
         }
     }
 
-    func linkChats(_ picks: [(chat: TelegramLiveChat, mode: String)], model: AppModel) async {
+    func linkChats(_ picks: [(chat: TelegramLiveChat, mode: TelegramSyncMode)], model: AppModel) async {
         guard !picks.isEmpty, let uid = connectedUserId else { return }
         self.boundModel = model
         var linkedVaultIds: [String] = []
@@ -601,7 +614,7 @@ final class TelegramLiveService {
                 linked[idx].name = chat.name
                 linked[idx].mode = mode
                 linked[idx].unlinked = false
-                if mode == "all" { linked[idx].complete = false }
+                if mode == .all { linked[idx].complete = false }
             } else {
                 linked.append(TelegramLinkedChat(
                     chatId: chat.chatId,
@@ -658,22 +671,22 @@ final class TelegramLiveService {
         persist()
     }
 
-    func linkAgain(chatId: String, mode: String) {
+    func linkAgain(chatId: String, mode: TelegramSyncMode) {
         guard let idx = linked.firstIndex(where: { $0.chatId == chatId }) else { return }
         if linked[idx].unlinked { linked[idx].linkedAt = Int64(Date().timeIntervalSince1970 * 1000) }
         linked[idx].unlinked = false
         linked[idx].mode = mode
-        if mode == "all" { linked[idx].complete = false }
+        if mode == .all { linked[idx].complete = false }
         persist()
         rebuildPendingComingQueues()
         startBackgroundSyncForLinked()
     }
 
-    func setMode(chatId: String, mode: String) {
+    func setMode(chatId: String, mode: TelegramSyncMode) {
         guard let idx = linked.firstIndex(where: { $0.chatId == chatId }) else { return }
         linked[idx].mode = mode
         let key = linked[idx].id
-        if mode == "all" && !linked[idx].unlinked {
+        if mode == .all && !linked[idx].unlinked {
             linked[idx].complete = false
             startBackfill(for: linked[idx])
         } else {
@@ -728,11 +741,11 @@ final class TelegramLiveService {
                 self.persist()
             }
 
-            // 2. If mode == "all", continue paging backward until history ends.
+            // 2. If mode == .all, continue paging backward until history ends.
             while !Task.isCancelled {
                 guard let current = self.linkedChat(peerType: item.peerType, peerId: item.peerId),
                       !current.unlinked,
-                      current.mode == "all",
+                      current.mode == .all,
                       !current.complete,
                       current.oldestId > 0 else { break }
                 guard let page = await self.fetchPage(peerType: item.peerType, peerId: item.peerId, offsetId: current.oldestId, limit: 50) else {
@@ -1066,113 +1079,171 @@ final class TelegramLiveService {
                 break
             }
             busyFiles[pick.chatId, default: []].insert(msgId)
-            let finished = await downloadComingMedia(chatId: pick.chatId, msgId: msgId)
+            let outcome = await downloadComingMedia(chatId: pick.chatId, msgId: msgId)
             if var set = busyFiles[pick.chatId] {
                 set.remove(msgId)
                 if set.isEmpty { busyFiles.removeValue(forKey: pick.chatId) } else { busyFiles[pick.chatId] = set }
             }
-            if finished {
+            switch outcome {
+            case .completed:
                 if var retries = failedRetryAfter[pick.chatId] {
                     retries.removeValue(forKey: msgId)
                     if retries.isEmpty { failedRetryAfter.removeValue(forKey: pick.chatId) } else { failedRetryAfter[pick.chatId] = retries }
                 }
                 removeComingId(msgId, chatId: pick.chatId)
-            } else if !Task.isCancelled {
-                failedRetryAfter[pick.chatId, default: [:]][msgId] = Date().addingTimeInterval(30)
+            case .retryLater:
+                if !Task.isCancelled {
+                    failedRetryAfter[pick.chatId, default: [:]][msgId] = Date().addingTimeInterval(30)
+                }
             }
         }
     }
 
-    /// Returns `true` if the item is complete or no longer needed; `false` on transient error to retry later.
-    private func downloadComingMedia(chatId: String, msgId: Int64) async -> Bool {
-        guard let model = boundModel, let item = linkedChat(forChatId: chatId), !item.unlinked else { return true }
+    private enum MediaDownloadOutcome {
+        case completed
+        case retryLater
+    }
+
+    private enum FetchedComingMedia {
+        case ready(bytes: Data, fileName: String)
+        case noLongerPresent
+        case retryLater
+    }
+
+    private func downloadComingMedia(chatId: String, msgId: Int64) async -> MediaDownloadOutcome {
+        guard let model = boundModel, let item = linkedChat(forChatId: chatId), !item.unlinked else {
+            return .completed
+        }
         let cardId = findExistingCardId(vaultId: item.vaultId, chatId: chatId, msgId: msgId, model: model)
             ?? TelegramImport.cardId(vaultId: item.vaultId, chatId: chatId, messageId: msgId)
-        let resolvedCard: Card?
-        if let cached = model.index.byId[cardId] {
-            resolvedCard = cached
-        } else {
-            resolvedCard = try? await model.repo.card(cardId)
-        }
-        guard let card = resolvedCard, let coming = card.telegram?.coming else {
-            return true
+        guard let coming = await loadPendingComing(cardId: cardId, model: model) else {
+            return .completed
         }
         let key = TelegramFileOrder.fileKey(chatId: chatId, msgId: msgId)
 
         do {
-            let c = try await ensureClient()
-            var ref = mediaRefsByKey[key]
-            if ref == nil {
-                ref = try await refreshMediaRef(client: c, item: item, msgId: Int32(msgId))
-                if let ref { mediaRefsByKey[key] = ref }
+            let fetched = try await fetchComingMediaBytes(key: key, item: item, msgId: Int32(msgId))
+            switch fetched {
+            case .noLongerPresent:
+                return .completed
+            case .retryLater:
+                return .retryLater
+            case .ready(let bytes, let fileName):
+                let stored = try await storeComingAttachment(
+                    bytes: bytes, fileName: fileName, coming: coming, vaultId: item.vaultId, model: model
+                )
+                mediaRefsByKey.removeValue(forKey: key)
+                await applyDownloadedMedia(cardId: cardId, node: stored.node, mediaKind: stored.mediaKind, model: model)
+                return .completed
             }
-            guard let activeRef = ref else { return true }
-
-            let bytes: Data
-            do {
-                bytes = try await c.downloadFile(dcId: activeRef.dcId, location: activeRef.location, expectedSize: activeRef.size)
-            } catch let rpc as TelegramRpcError where rpc.rpcMessage.contains("FILE_REFERENCE") {
-                guard let fresh = try await refreshMediaRef(client: c, item: item, msgId: Int32(msgId)) else { return false }
-                mediaRefsByKey[key] = fresh
-                bytes = try await c.downloadFile(dcId: fresh.dcId, location: fresh.location, expectedSize: fresh.size)
-            }
-
-            let fileName = activeRef.path.split(separator: "/").last.map(String.init) ?? "file"
-            let mime = TelegramImport.mimeOf(fileName)
-            var node: JSONValue
-            let storedMediaKind: String
-            switch coming.kind {
-            case "photo":
-                do {
-                    node = try await Attachments.shared.addPhoto(bytes, vaultId: item.vaultId, model: model, fileName: fileName, keepOriginal: false)
-                    storedMediaKind = "photo"
-                } catch Attachments.AddError.notAPicture {
-                    // Animated (.tgs) and video stickers aren't pictures: keep them as files, like the export import
-                    // does, instead of failing (and downloading again) every time.
-                    let fileMime = StickerFile.readLottieJSON(bytes) != nil ? StickerFile.animationMime : mime
-                    node = try await Attachments.shared.addFile(bytes, name: fileName, mime: fileMime, vaultId: item.vaultId, model: model)
-                    storedMediaKind = "file"
-                }
-            case "video":
-                node = try await Attachments.shared.addVideo(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model)
-                storedMediaKind = "video"
-            case "voice":
-                node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model, extra: ["voice": .bool(true)])
-                storedMediaKind = "audio"
-            case "audio":
-                node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model)
-                storedMediaKind = "audio"
-            default:
-                node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: item.vaultId, model: model)
-                storedMediaKind = "file"
-            }
-            if let look = coming.look {
-                var attrs = node["attrs"]?.objectValue ?? [:]
-                attrs["look"] = .string(look)
-                node["attrs"] = .object(attrs)
-            }
-            let finalNode = node
-            mediaRefsByKey.removeValue(forKey: key)
-            _ = try? await model.repo.update(cardId, auto: true) { card in
-                var blocks = card.content["content"]?.arrayValue ?? []
-                blocks.removeAll { block in
-                    block["type"]?.stringValue == "paragraph" &&
-                    Doc.plainText(["type": "doc", "content": [block]]).wholeMatch(of: TelegramToText.standInPattern) != nil
-                }
-                blocks.insert(finalNode, at: 0)
-                card.content = ["type": "doc", "content": .array(blocks)]
-                card.media = storedMediaKind
-                if var src = card.telegram {
-                    src.coming = nil
-                    card.telegram = src
-                }
-            }
-            await model.caughtUp()
-            model.sync?.schedule(after: 1.5)
-            return true
         } catch {
-            return false
+            return .retryLater
         }
+    }
+
+    private func loadPendingComing(cardId: String, model: AppModel) async -> TelegramComing? {
+        let card: Card?
+        if let cached = model.index.byId[cardId] {
+            card = cached
+        } else {
+            card = try? await model.repo.card(cardId)
+        }
+        return card?.telegram?.coming
+    }
+
+    private func fetchComingMediaBytes(
+        key: String,
+        item: TelegramLinkedChat,
+        msgId: Int32
+    ) async throws -> FetchedComingMedia {
+        let c = try await ensureClient()
+        var ref = mediaRefsByKey[key]
+        if ref == nil {
+            ref = try await refreshMediaRef(client: c, item: item, msgId: msgId)
+            if let ref { mediaRefsByKey[key] = ref }
+        }
+        guard let activeRef = ref else { return .noLongerPresent }
+
+        let bytes: Data
+        do {
+            bytes = try await c.downloadFile(dcId: activeRef.dcId, location: activeRef.location, expectedSize: activeRef.size)
+        } catch let rpc as TelegramRpcError where rpc.rpcMessage.contains("FILE_REFERENCE") {
+            guard let fresh = try await refreshMediaRef(client: c, item: item, msgId: msgId) else {
+                return .retryLater
+            }
+            mediaRefsByKey[key] = fresh
+            bytes = try await c.downloadFile(dcId: fresh.dcId, location: fresh.location, expectedSize: fresh.size)
+        }
+
+        let fileName = activeRef.path.split(separator: "/").last.map(String.init) ?? "file"
+        return .ready(bytes: bytes, fileName: fileName)
+    }
+
+    private func storeComingAttachment(
+        bytes: Data,
+        fileName: String,
+        coming: TelegramComing,
+        vaultId: String,
+        model: AppModel
+    ) async throws -> (node: JSONValue, mediaKind: String) {
+        let mime = TelegramImport.mimeOf(fileName)
+        var node: JSONValue
+        let mediaKind: String
+        switch coming.kind {
+        case "photo":
+            do {
+                node = try await Attachments.shared.addPhoto(bytes, vaultId: vaultId, model: model, fileName: fileName, keepOriginal: false)
+                mediaKind = "photo"
+            } catch Attachments.AddError.notAPicture {
+                // Animated (.tgs) and video stickers aren't pictures: keep them as files, like the export import
+                // does, instead of failing (and downloading again) every time.
+                let fileMime = StickerFile.readLottieJSON(bytes) != nil ? StickerFile.animationMime : mime
+                node = try await Attachments.shared.addFile(bytes, name: fileName, mime: fileMime, vaultId: vaultId, model: model)
+                mediaKind = "file"
+            }
+        case "video":
+            node = try await Attachments.shared.addVideo(bytes, name: fileName, mime: mime, vaultId: vaultId, model: model)
+            mediaKind = "video"
+        case "voice":
+            node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: vaultId, model: model, extra: ["voice": .bool(true)])
+            mediaKind = "audio"
+        case "audio":
+            node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: vaultId, model: model)
+            mediaKind = "audio"
+        default:
+            node = try await Attachments.shared.addFile(bytes, name: fileName, mime: mime, vaultId: vaultId, model: model)
+            mediaKind = "file"
+        }
+        if let look = coming.look {
+            var attrs = node["attrs"]?.objectValue ?? [:]
+            attrs["look"] = .string(look)
+            node["attrs"] = .object(attrs)
+        }
+        return (node, mediaKind)
+    }
+
+    private func applyDownloadedMedia(
+        cardId: String,
+        node: JSONValue,
+        mediaKind: String,
+        model: AppModel
+    ) async {
+        _ = try? await model.repo.update(cardId, auto: true) { card in
+            var blocks = card.content["content"]?.arrayValue ?? []
+            blocks.removeAll { block in
+                block["type"]?.stringValue == "paragraph" &&
+                Doc.plainText(["type": "doc", "content": [block]]).wholeMatch(of: TelegramToText.standInPattern) != nil
+            }
+            blocks.insert(node, at: 0)
+            card.content = ["type": "doc", "content": .array(blocks)]
+            card.media = mediaKind
+            if var src = card.telegram {
+                src.coming = nil
+                card.telegram = src
+            }
+        }
+        await model.caughtUp()
+        model.sync?.schedule(after: 1.5)
     }
 
     private func refreshMediaRef(client: TelegramMtProtoClient, item: TelegramLinkedChat, msgId: Int32) async throws -> LiveMediaRef? {

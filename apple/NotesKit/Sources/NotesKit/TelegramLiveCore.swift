@@ -1098,57 +1098,15 @@ public enum TelegramLiveMapper {
         selfId: Int64? = nil
     ) -> (raw: [String: JSONValue], mediaRef: LiveMediaRef?)? {
         guard let id = msg.int("id").map(Int64.init), let date = msg.int("date").map(Int64.init) else { return nil }
-        let fromPeer: TlObject? = {
-            if let explicit = msg.obj("from_id") { return explicit }
-            if msg.bool("out"), let selfId { return TlObject("peerUser", ["user_id": .long(selfId)]) }
-            if peerType == "user" { return TlObject("peerUser", ["user_id": .long(peerId)]) }
-            if peerType == "channel" { return TlObject("peerChannel", ["channel_id": .long(peerId)]) }
-            return nil
-        }()
+        let fromPeer = resolveFromPeer(msg, peerType: peerType, peerId: peerId, selfId: selfId)
         let fromId = PeerNames.peerIdString(fromPeer)
         let fromName = names.peerName(fromPeer)
 
         if msg.name == "messageService" {
-            let action = msg.obj("action")
-            var out: [String: JSONValue] = [
-                "id": .int(id), "type": "service", "date_unixtime": .int(date),
-                "actor": .string(fromName),
-            ]
-            if let fromId { out["actor_id"] = .string(fromId) }
-            switch action?.name {
-            case "messageActionChatCreate":
-                out["action"] = "create_group"
-                if let t = action?.str("title") { out["title"] = .string(t) }
-            case "messageActionChatEditTitle":
-                out["action"] = "edit_group_title"
-                if let t = action?.str("title") { out["title"] = .string(t) }
-            case "messageActionChatEditPhoto": out["action"] = "edit_group_photo"
-            case "messageActionChatDeletePhoto": out["action"] = "delete_group_photo"
-            case "messageActionChatAddUser":
-                out["action"] = "invite_members"
-                let uids = action?.list("users").compactMap(\.longValue) ?? []
-                out["members"] = .array(uids.map { .string(names.users[$0] ?? "Deleted Account") })
-            case "messageActionChatDeleteUser":
-                out["action"] = "remove_members"
-                let uid = action?.long("user_id") ?? 0
-                out["members"] = .array([.string(names.users[uid] ?? "Deleted Account")])
-            case "messageActionChatJoinedByLink": out["action"] = "join_group_by_link"
-            case "messageActionPinMessage":
-                out["action"] = "pin_message"
-                if let rid = msg.obj("reply_to")?.int("reply_to_msg_id").map(Int64.init) {
-                    out["message_id"] = .int(rid)
-                }
-            case "messageActionContactSignUp": out["action"] = "joined_telegram"
-            case "messageActionPhoneCall":
-                out["action"] = "phone_call"
-                if let dur = action?.int("duration") { out["duration_seconds"] = .int(Int64(dur)) }
-                let reason = action?.obj("reason")?.name
-                if reason == "phoneCallDiscardReasonMissed" { out["discard_reason"] = "missed" }
-                else if reason == "phoneCallDiscardReasonBusy" { out["discard_reason"] = "busy" }
-            default:
-                return nil
-            }
-            return (out, nil)
+            guard let raw = mapServiceMessage(
+                msg, id: id, date: date, fromId: fromId, fromName: fromName, names: names
+            ) else { return nil }
+            return (raw, nil)
         }
 
         guard msg.name == "message" else { return nil }
@@ -1158,6 +1116,83 @@ public enum TelegramLiveMapper {
         ]
         if let fromId { out["from_id"] = .string(fromId) }
 
+        applyTextAndMetadata(from: msg, names: names, selfId: selfId, into: &out)
+        var mediaRef: LiveMediaRef? = nil
+        if let media = msg.obj("media") {
+            mediaRef = mapMedia(media, chatId: chatId, msgId: id, into: &out)
+        }
+        return (out, mediaRef)
+    }
+
+    private static func resolveFromPeer(
+        _ msg: TlObject,
+        peerType: String,
+        peerId: Int64,
+        selfId: Int64?
+    ) -> TlObject? {
+        if let explicit = msg.obj("from_id") { return explicit }
+        if msg.bool("out"), let selfId { return TlObject("peerUser", ["user_id": .long(selfId)]) }
+        if peerType == "user" { return TlObject("peerUser", ["user_id": .long(peerId)]) }
+        if peerType == "channel" { return TlObject("peerChannel", ["channel_id": .long(peerId)]) }
+        return nil
+    }
+
+    private static func mapServiceMessage(
+        _ msg: TlObject,
+        id: Int64,
+        date: Int64,
+        fromId: String?,
+        fromName: String,
+        names: PeerNames
+    ) -> [String: JSONValue]? {
+        let action = msg.obj("action")
+        var out: [String: JSONValue] = [
+            "id": .int(id), "type": "service", "date_unixtime": .int(date),
+            "actor": .string(fromName),
+        ]
+        if let fromId { out["actor_id"] = .string(fromId) }
+        switch action?.name {
+        case "messageActionChatCreate":
+            out["action"] = "create_group"
+            if let t = action?.str("title") { out["title"] = .string(t) }
+        case "messageActionChatEditTitle":
+            out["action"] = "edit_group_title"
+            if let t = action?.str("title") { out["title"] = .string(t) }
+        case "messageActionChatEditPhoto": out["action"] = "edit_group_photo"
+        case "messageActionChatDeletePhoto": out["action"] = "delete_group_photo"
+        case "messageActionChatAddUser":
+            out["action"] = "invite_members"
+            let uids = action?.list("users").compactMap(\.longValue) ?? []
+            out["members"] = .array(uids.map { .string(names.users[$0] ?? "Deleted Account") })
+        case "messageActionChatDeleteUser":
+            out["action"] = "remove_members"
+            let uid = action?.long("user_id") ?? 0
+            out["members"] = .array([.string(names.users[uid] ?? "Deleted Account")])
+        case "messageActionChatJoinedByLink": out["action"] = "join_group_by_link"
+        case "messageActionPinMessage":
+            out["action"] = "pin_message"
+            if let rid = msg.obj("reply_to")?.int("reply_to_msg_id").map(Int64.init) {
+                out["message_id"] = .int(rid)
+            }
+        case "messageActionContactSignUp": out["action"] = "joined_telegram"
+        case "messageActionPhoneCall":
+            out["action"] = "phone_call"
+            if let dur = action?.int("duration") { out["duration_seconds"] = .int(Int64(dur)) }
+            let reason = action?.obj("reason")?.name
+            if reason == "phoneCallDiscardReasonMissed" { out["discard_reason"] = "missed" }
+            else if reason == "phoneCallDiscardReasonBusy" { out["discard_reason"] = "busy" }
+        default:
+            return nil
+        }
+        return out
+    }
+
+    private static func applyTextAndMetadata(
+        from msg: TlObject,
+        names: PeerNames,
+        selfId: Int64?,
+        into out: inout [String: JSONValue]
+    ) {
         let text = msg.str("message") ?? ""
         let ents = msg.objects("entities")
         if !text.isEmpty {
@@ -1176,123 +1211,163 @@ public enum TelegramLiveMapper {
             let fwdName = fwd.str("from_name") ?? fwd.obj("from_id").map { names.peerName($0) }
             if let fwdName, !fwdName.isEmpty { out["forwarded_from"] = .string(fwdName) }
         }
-
-        // Reactions
         if let reactionsObj = msg.obj("reactions") {
             let mapped = exportReactions(reactionsObj, names: names, selfId: selfId)
             if !mapped.isEmpty { out["reactions"] = .array(mapped) }
         }
+    }
 
-        // Media
-        var mediaRef: LiveMediaRef? = nil
-        if let media = msg.obj("media") {
-            switch media.name {
-            case "messageMediaPhoto":
-                if let photo = media.obj("photo"), photo.name == "photo",
-                   let pid = photo.long("id"), let hash = photo.long("access_hash"),
-                   let fileRef = photo.bytes("file_reference"), let dc = photo.int("dc_id") {
-                    let sizes = photo.objects("sizes")
-                    let best = sizes.filter { $0.name == "photoSize" || $0.name == "photoSizeProgressive" }
-                        .max { Int($0.int("w") ?? 0) * Int($0.int("h") ?? 0) < Int($1.int("w") ?? 0) * Int($1.int("h") ?? 0) }
-                    let path = "tg/\(chatId)/\(id)/photo.jpg"
-                    out["photo"] = .string(path)
-                    if let w = best?.int("w"), let h = best?.int("h"), w > 0, h > 0 {
-                        out["width"] = .int(Int64(w))
-                        out["height"] = .int(Int64(h))
-                    }
-                    if let thumb = StrippedPhoto.dataURL(from: sizes) {
-                        out["thumb_data"] = .string(thumb)
-                    }
-                    let loc = TlObject("inputPhotoFileLocation", [
-                        "id": .long(pid), "access_hash": .long(hash),
-                        "file_reference": .bytes(fileRef), "thumb_size": .string(best?.str("type") ?? "x"),
-                    ])
-                    let photoSize: Int? = best?.int("size").map(Int.init)
-                        ?? best?.list("sizes").compactMap(\.intValue).last.map(Int.init)
-                    mediaRef = LiveMediaRef(path: path, dcId: Int(dc), location: loc, size: photoSize)
-                }
-            case "messageMediaDocument":
-                if let doc = media.obj("document"), doc.name == "document",
-                   let did = doc.long("id"), let hash = doc.long("access_hash"),
-                   let fileRef = doc.bytes("file_reference"), let dc = doc.int("dc_id") {
-                    let size = doc.long("size") ?? 0
-                    let mime = doc.str("mime_type") ?? "application/octet-stream"
-                    let attrs = doc.objects("attributes")
-                    let fileName = attrs.first(where: { $0.name == "documentAttributeFilename" })?.str("file_name")
-                    let isSticker = attrs.contains { $0.name == "documentAttributeSticker" }
-                    let isAnim = attrs.contains { $0.name == "documentAttributeAnimated" }
-                    let videoAttr = attrs.first { $0.name == "documentAttributeVideo" }
-                    let audioAttr = attrs.first { $0.name == "documentAttributeAudio" }
-                    let imgSize = attrs.first { $0.name == "documentAttributeImageSize" }
-                    let isRound = videoAttr?.bool("round_message") == true
-                    let isVoice = audioAttr?.bool("voice") == true
-
-                    let mediaType: String
-                    if isSticker { mediaType = "sticker" }
-                    else if isRound { mediaType = "video_message" }
-                    else if isAnim { mediaType = "animation" }
-                    else if isVoice { mediaType = "voice_message" }
-                    else if audioAttr != nil { mediaType = "audio_file" }
-                    else if videoAttr != nil || mime.hasPrefix("video/") { mediaType = "video_file" }
-                    else { mediaType = "file" }
-
-                    let defaultExt: String = {
-                        switch mime {
-                        case "image/jpeg": return "jpg"
-                        case "image/png": return "png"
-                        case "image/webp": return "webp"
-                        case "video/mp4": return "mp4"
-                        case "audio/ogg": return "ogg"
-                        case "audio/mpeg": return "mp3"
-                        case "application/x-tgsticker": return "tgs"
-                        default: return "bin"
-                        }
-                    }()
-                    let name = fileName ?? "file.\(defaultExt)"
-                    out["media_type"] = .string(mediaType)
-                    out["mime_type"] = .string(mime)
-                    out["file_name"] = .string(name)
-                    if let stickerEmoji = attrs.first(where: { $0.name == "documentAttributeSticker" })?.str("alt"), !stickerEmoji.isEmpty {
-                        out["sticker_emoji"] = .string(stickerEmoji)
-                    }
-                    if let dur = videoAttr?.double("duration") ?? audioAttr?.double("duration"), dur > 0 {
-                        out["duration_seconds"] = .double(dur)
-                    }
-                    if let w = videoAttr?.int("w") ?? imgSize?.int("w"), let h = videoAttr?.int("h") ?? imgSize?.int("h"), w > 0, h > 0 {
-                        out["width"] = .int(Int64(w))
-                        out["height"] = .int(Int64(h))
-                    }
-                    if let thumb = StrippedPhoto.dataURL(from: doc.objects("thumbs")) {
-                        out["thumb_data"] = .string(thumb)
-                    }
-                    if size > mostLiveFileBytes {
-                        out["file"] = .string(tooBig)
-                    } else {
-                        let path = "tg/\(chatId)/\(id)/\(name)"
-                        out["file"] = .string(path)
-                        let loc = TlObject("inputDocumentFileLocation", [
-                            "id": .long(did), "access_hash": .long(hash),
-                            "file_reference": .bytes(fileRef), "thumb_size": .string(""),
-                        ])
-                        mediaRef = LiveMediaRef(path: path, dcId: Int(dc), location: loc, size: size > 0 ? Int(size) : nil)
-                    }
-                }
-            case "messageMediaGeo", "messageMediaVenue", "messageMediaGeoLive":
-                if let geo = media.obj("geo"), let lat = geo.double("lat"), let lng = geo.double("long") {
-                    out["location_information"] = ["latitude": .double(lat), "longitude": .double(lng)]
-                    if let title = media.str("title") { out["place_name"] = .string(title) }
-                    if let addr = media.str("address") { out["address"] = .string(addr) }
-                }
-            case "messageMediaContact":
-                var c: [String: JSONValue] = [:]
-                if let fn = media.str("first_name") { c["first_name"] = .string(fn) }
-                if let ln = media.str("last_name") { c["last_name"] = .string(ln) }
-                if let ph = media.str("phone_number") { c["phone_number"] = .string(ph) }
-                out["contact_information"] = .object(c)
-            default:
-                break
+    private static func mapMedia(
+        _ media: TlObject,
+        chatId: String,
+        msgId: Int64,
+        into out: inout [String: JSONValue]
+    ) -> LiveMediaRef? {
+        switch media.name {
+        case "messageMediaPhoto":
+            return mapPhotoMedia(media, chatId: chatId, msgId: msgId, into: &out)
+        case "messageMediaDocument":
+            return mapDocumentMedia(media, chatId: chatId, msgId: msgId, into: &out)
+        case "messageMediaGeo", "messageMediaVenue", "messageMediaGeoLive":
+            if let geo = media.obj("geo"), let lat = geo.double("lat"), let lng = geo.double("long") {
+                out["location_information"] = ["latitude": .double(lat), "longitude": .double(lng)]
+                if let title = media.str("title") { out["place_name"] = .string(title) }
+                if let addr = media.str("address") { out["address"] = .string(addr) }
             }
+            return nil
+        case "messageMediaContact":
+            var contact: [String: JSONValue] = [:]
+            if let fn = media.str("first_name") { contact["first_name"] = .string(fn) }
+            if let ln = media.str("last_name") { contact["last_name"] = .string(ln) }
+            if let ph = media.str("phone_number") { contact["phone_number"] = .string(ph) }
+            out["contact_information"] = .object(contact)
+            return nil
+        default:
+            return nil
         }
-        return (out, mediaRef)
+    }
+
+    private static func mapPhotoMedia(
+        _ media: TlObject,
+        chatId: String,
+        msgId: Int64,
+        into out: inout [String: JSONValue]
+    ) -> LiveMediaRef? {
+        guard let photo = media.obj("photo"), photo.name == "photo",
+              let pid = photo.long("id"), let hash = photo.long("access_hash"),
+              let fileRef = photo.bytes("file_reference"), let dc = photo.int("dc_id") else {
+            return nil
+        }
+        let sizes = photo.objects("sizes")
+        let best = sizes
+            .filter { $0.name == "photoSize" || $0.name == "photoSizeProgressive" }
+            .max { Int($0.int("w") ?? 0) * Int($0.int("h") ?? 0) < Int($1.int("w") ?? 0) * Int($1.int("h") ?? 0) }
+        let path = "tg/\(chatId)/\(msgId)/photo.jpg"
+        out["photo"] = .string(path)
+        if let w = best?.int("w"), let h = best?.int("h"), w > 0, h > 0 {
+            out["width"] = .int(Int64(w))
+            out["height"] = .int(Int64(h))
+        }
+        if let thumb = StrippedPhoto.dataURL(from: sizes) {
+            out["thumb_data"] = .string(thumb)
+        }
+        let loc = TlObject("inputPhotoFileLocation", [
+            "id": .long(pid), "access_hash": .long(hash),
+            "file_reference": .bytes(fileRef), "thumb_size": .string(best?.str("type") ?? "x"),
+        ])
+        let photoSize: Int? = best?.int("size").map(Int.init)
+            ?? best?.list("sizes").compactMap(\.intValue).last.map(Int.init)
+        return LiveMediaRef(path: path, dcId: Int(dc), location: loc, size: photoSize)
+    }
+
+    private static func mapDocumentMedia(
+        _ media: TlObject,
+        chatId: String,
+        msgId: Int64,
+        into out: inout [String: JSONValue]
+    ) -> LiveMediaRef? {
+        guard let doc = media.obj("document"), doc.name == "document",
+              let did = doc.long("id"), let hash = doc.long("access_hash"),
+              let fileRef = doc.bytes("file_reference"), let dc = doc.int("dc_id") else {
+            return nil
+        }
+        let size = doc.long("size") ?? 0
+        let mime = doc.str("mime_type") ?? "application/octet-stream"
+        let attrs = doc.objects("attributes")
+        let fileName = attrs.first(where: { $0.name == "documentAttributeFilename" })?.str("file_name")
+        let stickerAttr = attrs.first { $0.name == "documentAttributeSticker" }
+        let isAnim = attrs.contains { $0.name == "documentAttributeAnimated" }
+        let videoAttr = attrs.first { $0.name == "documentAttributeVideo" }
+        let audioAttr = attrs.first { $0.name == "documentAttributeAudio" }
+        let imgSize = attrs.first { $0.name == "documentAttributeImageSize" }
+
+        let mediaType = documentMediaType(
+            isSticker: stickerAttr != nil,
+            isRound: videoAttr?.bool("round_message") == true,
+            isAnimated: isAnim,
+            isVoice: audioAttr?.bool("voice") == true,
+            hasAudio: audioAttr != nil,
+            hasVideo: videoAttr != nil,
+            mime: mime
+        )
+        let name = fileName ?? "file.\(defaultExtension(forMime: mime))"
+        out["media_type"] = .string(mediaType)
+        out["mime_type"] = .string(mime)
+        out["file_name"] = .string(name)
+        if let stickerEmoji = stickerAttr?.str("alt"), !stickerEmoji.isEmpty {
+            out["sticker_emoji"] = .string(stickerEmoji)
+        }
+        if let dur = videoAttr?.double("duration") ?? audioAttr?.double("duration"), dur > 0 {
+            out["duration_seconds"] = .double(dur)
+        }
+        if let w = videoAttr?.int("w") ?? imgSize?.int("w"), let h = videoAttr?.int("h") ?? imgSize?.int("h"), w > 0, h > 0 {
+            out["width"] = .int(Int64(w))
+            out["height"] = .int(Int64(h))
+        }
+        if let thumb = StrippedPhoto.dataURL(from: doc.objects("thumbs")) {
+            out["thumb_data"] = .string(thumb)
+        }
+        guard size <= mostLiveFileBytes else {
+            out["file"] = .string(tooBig)
+            return nil
+        }
+        let path = "tg/\(chatId)/\(msgId)/\(name)"
+        out["file"] = .string(path)
+        let loc = TlObject("inputDocumentFileLocation", [
+            "id": .long(did), "access_hash": .long(hash),
+            "file_reference": .bytes(fileRef), "thumb_size": .string(""),
+        ])
+        return LiveMediaRef(path: path, dcId: Int(dc), location: loc, size: size > 0 ? Int(size) : nil)
+    }
+
+    private static func documentMediaType(
+        isSticker: Bool,
+        isRound: Bool,
+        isAnimated: Bool,
+        isVoice: Bool,
+        hasAudio: Bool,
+        hasVideo: Bool,
+        mime: String
+    ) -> String {
+        if isSticker { return "sticker" }
+        if isRound { return "video_message" }
+        if isAnimated { return "animation" }
+        if isVoice { return "voice_message" }
+        if hasAudio { return "audio_file" }
+        if hasVideo || mime.hasPrefix("video/") { return "video_file" }
+        return "file"
+    }
+
+    private static func defaultExtension(forMime mime: String) -> String {
+        switch mime {
+        case "image/jpeg": return "jpg"
+        case "image/png": return "png"
+        case "image/webp": return "webp"
+        case "video/mp4": return "mp4"
+        case "audio/ogg": return "ogg"
+        case "audio/mpeg": return "mp3"
+        case "application/x-tgsticker": return "tgs"
+        default: return "bin"
+        }
     }
 }

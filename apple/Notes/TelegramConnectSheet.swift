@@ -23,7 +23,7 @@ struct TelegramConnectSheet: View {
     @State private var searchText = ""
     @State private var sortBy: SortBy = .telegram
     @State private var selectedChatIds: Set<String> = []
-    @State private var modeByChat: [String: String] = [:]
+    @State private var modeByChat: [String: TelegramSyncMode] = [:]
     @State private var confirmSignOut = false
 
     private var tg: TelegramLiveService { model.telegram }
@@ -291,11 +291,12 @@ struct TelegramConnectSheet: View {
                             }
                             if selectedChatIds.contains(d.chatId) && !isAlreadyLinked {
                                 Picker("History", selection: Binding(
-                                    get: { modeByChat[d.chatId] ?? "scroll" },
+                                    get: { modeByChat[d.chatId] ?? .scroll },
                                     set: { modeByChat[d.chatId] = $0 }
                                 )) {
-                                    Text("As I scroll").tag("scroll")
-                                    Text("Everything").tag("all")
+                                    ForEach(TelegramSyncMode.allCases, id: \.self) { mode in
+                                        Text(mode.label).tag(mode)
+                                    }
                                 }
                                 .pickerStyle(.segmented)
                                 .controlSize(.small)
@@ -373,9 +374,9 @@ struct TelegramConnectSheet: View {
     }
 
     private func linkSelected() {
-        let picks: [(TelegramLiveChat, String)] = tg.dialogs.compactMap { d in
+        let picks: [(chat: TelegramLiveChat, mode: TelegramSyncMode)] = tg.dialogs.compactMap { d in
             guard selectedChatIds.contains(d.chatId), d.importable else { return nil }
-            return (d, modeByChat[d.chatId] ?? "scroll")
+            return (chat: d, mode: modeByChat[d.chatId] ?? .scroll)
         }
         guard !picks.isEmpty else { return }
         busy = true

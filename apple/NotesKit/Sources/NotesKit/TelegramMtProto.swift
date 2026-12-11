@@ -1004,6 +1004,44 @@ public actor TelegramMtProtoClient {
         5: ("149.154.171.5", 443),
     ]
 
+    /// MTProto 2.0 `bad_msg_notification` error codes.
+    private enum BadMsgErrorCode {
+        static let msgIdTooLow: Int32 = 16
+        static let msgIdTooHigh: Int32 = 17
+        static let seqNoTooLow: Int32 = 32
+        static let seqNoTooHigh: Int32 = 33
+        static let incorrectServerSalt: Int32 = 48
+
+        static func isTimeSkew(_ code: Int32) -> Bool {
+            code == msgIdTooLow || code == msgIdTooHigh
+        }
+
+        static func isSeqMismatch(_ code: Int32) -> Bool {
+            code == seqNoTooLow || code == seqNoTooHigh
+        }
+    }
+
+    /// MTProto Intermediate transport error code indicating a revoked or unknown auth key.
+    private static let transportAuthKeyNotFound: Int32 = 404
+
+    /// Internal retry signal passed from `dispatchIncoming` to `invoke` without overloading `TelegramRpcError`.
+    private enum MtProtoRetry: Error {
+        case badServerSalt
+        case badMsg(code: Int32)
+        case badSeq(code: Int32)
+
+        var asRpcError: TelegramRpcError {
+            switch self {
+            case .badServerSalt:
+                return TelegramRpcError(code: BadMsgErrorCode.incorrectServerSalt, rpcMessage: "BAD_SERVER_SALT")
+            case .badMsg(let code):
+                return TelegramRpcError(code: code, rpcMessage: "BAD_MSG")
+            case .badSeq(let code):
+                return TelegramRpcError(code: code, rpcMessage: "BAD_SEQ")
+            }
+        }
+    }
+
     private let apiId: Int32
     private let apiHash: String
     private let deviceModel: String
@@ -1381,7 +1419,7 @@ public actor TelegramMtProtoClient {
                 do {
                     let frame = try await self.readFrameRaw(sock)
                     await self.handleEncryptedFrame(frame)
-                } catch let rpc as TelegramRpcError where rpc.code == 404 {
+                } catch let rpc as TelegramRpcError where rpc.code == Self.transportAuthKeyNotFound {
                     authInvalidated = true
                     await self.handleReaderExit(error: rpc, authInvalidated: true)
                     return
@@ -1547,11 +1585,11 @@ public actor TelegramMtProtoClient {
             let snap = snapshotSession()
             if let cb = onSessionChanged { await cb(snap) }
             if let badId = tl.long("bad_msg_id"), let cont = pending.removeValue(forKey: badId) {
-                cont.resume(throwing: TelegramRpcError(code: 48, rpcMessage: "BAD_SERVER_SALT"))
+                cont.resume(throwing: MtProtoRetry.badServerSalt)
             }
         case "mt_bad_msg_notification":
             let code = tl.int("error_code") ?? 0
-            if code == 16 || code == 17 {
+            if BadMsgErrorCode.isTimeSkew(code) {
                 let serverSec = frameMsgId >> 32
                 timeOffset = serverSec - Int64(Date().timeIntervalSince1970)
                 lastMsgId = 0
@@ -1559,8 +1597,8 @@ public actor TelegramMtProtoClient {
                 if let cb = onSessionChanged { await cb(snap) }
             }
             if let badId = tl.long("bad_msg_id"), let cont = pending.removeValue(forKey: badId) {
-                let msg = (code == 32 || code == 33) ? "BAD_SEQ" : "BAD_MSG"
-                cont.resume(throwing: TelegramRpcError(code: code, rpcMessage: msg))
+                let retry: MtProtoRetry = BadMsgErrorCode.isSeqMismatch(code) ? .badSeq(code: code) : .badMsg(code: code)
+                cont.resume(throwing: retry)
             }
         case "mt_new_session_created":
             if let s = tl.long("server_salt") { serverSalt = s }
@@ -1603,12 +1641,13 @@ public actor TelegramMtProtoClient {
                 let res = try await sendRpcOnce(wrapped)
                 layerInitialized = true
                 return res
-            } catch let rpc as TelegramRpcError {
-                if (rpc.rpcMessage == "BAD_SERVER_SALT" || rpc.rpcMessage == "BAD_MSG") && attempts < 3 { continue }
-                if rpc.rpcMessage == "BAD_SEQ" && attempts < 3 {
+            } catch let retry as MtProtoRetry {
+                guard attempts < 3 else { throw retry.asRpcError }
+                if case .badSeq = retry {
                     startFreshSession()
-                    continue
                 }
+                continue
+            } catch let rpc as TelegramRpcError {
                 if allowDcMigrate, let dc = Self.parseMigrateDc(rpc.rpcMessage), attempts < 4 {
                     try await connect(targetDc: dc)
                     continue
@@ -1771,122 +1810,171 @@ public actor TelegramMtProtoClient {
         }
     }
 
+    private struct DialogCursor {
+        var date: Int32 = 0
+        var messageId: Int32 = 0
+        var peer = TlObject("inputPeerEmpty")
+    }
+
+    private struct DialogPageIndex {
+        let msgsByKey: [String: TlObject]
+        let usersById: [Int64: TlObject]
+        let chatsById: [Int64: TlObject]
+
+        init(response res: TlObject) {
+            var msgs: [String: TlObject] = [:]
+            for m in res.objects("messages") {
+                if let id = m.int("id") {
+                    msgs["\(TelegramMtProtoClient.dialogPeerKey(m.obj("peer_id"))):\(id)"] = m
+                }
+            }
+            var users: [Int64: TlObject] = [:]
+            for u in res.objects("users") {
+                if let id = u.long("id") { users[id] = u }
+            }
+            var chats: [Int64: TlObject] = [:]
+            for c in res.objects("chats") {
+                if let id = c.long("id") { chats[id] = c }
+            }
+            self.msgsByKey = msgs
+            self.usersById = users
+            self.chatsById = chats
+        }
+    }
+
+    private struct ResolvedDialogPeer {
+        let peerType: String
+        let peerId: Int64
+        let accessHash: Int64
+        let name: String
+        let exportType: String
+    }
+
+    private struct ParsedDialog {
+        let seenKey: String
+        let chat: TelegramLiveChat
+        let lastDate: Int32?
+        let topMessageId: Int32
+        let inputPeer: TlObject
+    }
+
+    private static func dialogPeerKey(_ peer: TlObject?) -> String {
+        switch peer?.name {
+        case "peerUser": return "user:\(peer?.long("user_id") ?? 0)"
+        case "peerChat": return "chat:\(peer?.long("chat_id") ?? 0)"
+        case "peerChannel": return "channel:\(peer?.long("channel_id") ?? 0)"
+        default: return ""
+        }
+    }
+
+    private static func resolveDialogPeer(
+        _ peer: TlObject,
+        index: DialogPageIndex,
+        selfId: Int64
+    ) -> ResolvedDialogPeer? {
+        switch peer.name {
+        case "peerUser":
+            guard let uid = peer.long("user_id") else { return nil }
+            let u = index.usersById[uid]
+            let parts = [u?.str("first_name"), u?.str("last_name")].compactMap { $0 }.filter { !$0.isEmpty }
+            let name = uid == selfId ? "Saved Messages" : (parts.isEmpty ? "User \(uid)" : parts.joined(separator: " "))
+            let exportType = TelegramLiveMapper.exportChatType(
+                peerType: "user", peerId: uid, selfId: selfId, isBot: u?.bool("bot") == true
+            )
+            return ResolvedDialogPeer(
+                peerType: "user", peerId: uid, accessHash: u?.long("access_hash") ?? 0,
+                name: name, exportType: exportType
+            )
+        case "peerChat":
+            guard let cid = peer.long("chat_id") else { return nil }
+            let c = index.chatsById[cid]
+            return ResolvedDialogPeer(
+                peerType: "chat", peerId: cid, accessHash: 0,
+                name: c?.str("title") ?? "Group \(cid)", exportType: "private_group"
+            )
+        case "peerChannel":
+            guard let cid = peer.long("channel_id") else { return nil }
+            let c = index.chatsById[cid]
+            let exportType = TelegramLiveMapper.exportChatType(
+                peerType: "channel",
+                peerId: cid,
+                selfId: selfId,
+                isMegagroup: c?.bool("megagroup") == true,
+                isBroadcast: c?.bool("broadcast") == true,
+                hasUsername: !(c?.str("username") ?? "").isEmpty
+            )
+            return ResolvedDialogPeer(
+                peerType: "channel", peerId: cid, accessHash: c?.long("access_hash") ?? 0,
+                name: c?.str("title") ?? "Channel \(cid)", exportType: exportType
+            )
+        default:
+            return nil
+        }
+    }
+
+    private static func parseDialog(
+        _ dialog: TlObject,
+        index: DialogPageIndex,
+        selfId: Int64
+    ) -> ParsedDialog? {
+        guard let peer = dialog.obj("peer"),
+              let resolved = resolveDialogPeer(peer, index: index, selfId: selfId) else {
+            return nil
+        }
+        let topId = dialog.int("top_message") ?? 0
+        let last = index.msgsByKey["\(dialogPeerKey(peer)):\(topId)"]
+        let lastDate = last?.int("date")
+        let chat = TelegramLiveChat(
+            chatId: String(resolved.peerId),
+            name: resolved.name,
+            type: resolved.exportType,
+            importable: TelegramImport.canBringIn(type: resolved.exportType),
+            peerType: resolved.peerType,
+            peerId: resolved.peerId,
+            accessHash: resolved.accessHash,
+            lastAt: lastDate.map { Int64($0) * 1000 },
+            preview: last?.str("message") ?? "",
+            unread: Int(dialog.int("unread_count") ?? 0)
+        )
+        return ParsedDialog(
+            seenKey: "\(resolved.peerType):\(resolved.peerId)",
+            chat: chat,
+            lastDate: lastDate,
+            topMessageId: topId,
+            inputPeer: inputPeer(peerType: resolved.peerType, peerId: resolved.peerId, accessHash: resolved.accessHash)
+        )
+    }
+
     public func getDialogs(selfId: Int64, limit: Int32 = 100) async throws -> [TelegramLiveChat] {
         var out: [TelegramLiveChat] = []
-        var offsetDate: Int32 = 0
-        var offsetId: Int32 = 0
-        var offsetPeer = TlObject("inputPeerEmpty")
+        var cursor = DialogCursor()
         var seen = Set<String>()
 
         for _ in 0..<5 {
             guard case .object(let res) = try await invoke(TlObject("messages.getDialogs", [
-                "offset_date": .int(offsetDate),
-                "offset_id": .int(offsetId),
-                "offset_peer": .object(offsetPeer),
+                "offset_date": .int(cursor.date),
+                "offset_id": .int(cursor.messageId),
+                "offset_peer": .object(cursor.peer),
                 "limit": .int(limit),
                 "hash": .long(0),
             ])) else { break }
 
             let dialogs = res.objects("dialogs")
             if dialogs.isEmpty { break }
-            func peerKey(_ p: TlObject?) -> String {
-                switch p?.name {
-                case "peerUser": return "user:\(p?.long("user_id") ?? 0)"
-                case "peerChat": return "chat:\(p?.long("chat_id") ?? 0)"
-                case "peerChannel": return "channel:\(p?.long("channel_id") ?? 0)"
-                default: return ""
+            let index = DialogPageIndex(response: res)
+            var nextCursor = cursor
+
+            for dialog in dialogs where dialog.name == "dialog" {
+                guard let parsed = Self.parseDialog(dialog, index: index, selfId: selfId) else { continue }
+                if seen.insert(parsed.seenKey).inserted {
+                    out.append(parsed.chat)
                 }
-            }
-            var msgsByKey: [String: TlObject] = [:]
-            for m in res.objects("messages") {
-                if let id = m.int("id") {
-                    msgsByKey["\(peerKey(m.obj("peer_id"))):\(id)"] = m
-                }
-            }
-            var usersById: [Int64: TlObject] = [:]
-            for u in res.objects("users") { if let id = u.long("id") { usersById[id] = u } }
-            var chatsById: [Int64: TlObject] = [:]
-            for c in res.objects("chats") { if let id = c.long("id") { chatsById[id] = c } }
-
-            var lastMsgDate: Int32 = offsetDate
-            var lastMsgId: Int32 = offsetId
-            var lastInputPeer: TlObject? = nil
-
-            for d in dialogs where d.name == "dialog" {
-                guard let peer = d.obj("peer") else { continue }
-                let topId = d.int("top_message") ?? 0
-                let last = msgsByKey["\(peerKey(peer)):\(topId)"]
-                let lastAt = last?.int("date").map { Int64($0) * 1000 }
-                let preview = last?.str("message") ?? ""
-                let unread = Int(d.int("unread_count") ?? 0)
-
-                let peerType: String
-                let peerId: Int64
-                let accessHash: Int64
-                let name: String
-                let exportType: String
-
-                switch peer.name {
-                case "peerUser":
-                    guard let uid = peer.long("user_id") else { continue }
-                    let u = usersById[uid]
-                    peerType = "user"
-                    peerId = uid
-                    accessHash = u?.long("access_hash") ?? 0
-                    let parts = [u?.str("first_name"), u?.str("last_name")].compactMap { $0 }.filter { !$0.isEmpty }
-                    name = uid == selfId ? "Saved Messages" : (parts.isEmpty ? "User \(uid)" : parts.joined(separator: " "))
-                    exportType = TelegramLiveMapper.exportChatType(peerType: "user", peerId: uid, selfId: selfId, isBot: u?.bool("bot") == true)
-                case "peerChat":
-                    guard let cid = peer.long("chat_id") else { continue }
-                    let c = chatsById[cid]
-                    peerType = "chat"
-                    peerId = cid
-                    accessHash = 0
-                    name = c?.str("title") ?? "Group \(cid)"
-                    exportType = "private_group"
-                case "peerChannel":
-                    guard let cid = peer.long("channel_id") else { continue }
-                    let c = chatsById[cid]
-                    peerType = "channel"
-                    peerId = cid
-                    accessHash = c?.long("access_hash") ?? 0
-                    name = c?.str("title") ?? "Channel \(cid)"
-                    exportType = TelegramLiveMapper.exportChatType(
-                        peerType: "channel",
-                        peerId: cid,
-                        selfId: selfId,
-                        isMegagroup: c?.bool("megagroup") == true,
-                        isBroadcast: c?.bool("broadcast") == true,
-                        hasUsername: !(c?.str("username") ?? "").isEmpty
-                    )
-                default:
-                    continue
-                }
-
-                let chatId = String(peerId)
-                let seenKey = "\(peerType):\(peerId)"
-                if seen.insert(seenKey).inserted {
-                    out.append(TelegramLiveChat(
-                        chatId: chatId,
-                        name: name,
-                        type: exportType,
-                        importable: TelegramImport.canBringIn(type: exportType),
-                        peerType: peerType,
-                        peerId: peerId,
-                        accessHash: accessHash,
-                        lastAt: lastAt,
-                        preview: preview,
-                        unread: unread
-                    ))
-                }
-                if let dSec = last?.int("date") { lastMsgDate = dSec }
-                lastMsgId = topId
-                lastInputPeer = Self.inputPeer(peerType: peerType, peerId: peerId, accessHash: accessHash)
+                if let date = parsed.lastDate { nextCursor.date = date }
+                nextCursor.messageId = parsed.topMessageId
+                nextCursor.peer = parsed.inputPeer
             }
             if dialogs.count < Int(limit) { break }
-            offsetDate = lastMsgDate
-            offsetId = lastMsgId
-            if let lip = lastInputPeer { offsetPeer = lip }
+            cursor = nextCursor
         }
         return out
     }

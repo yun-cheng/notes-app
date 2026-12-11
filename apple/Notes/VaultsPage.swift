@@ -1066,8 +1066,9 @@ private struct TelegramSpaceSection: View {
                     get: { link.mode },
                     set: { next in tg.setMode(chatId: link.chatId, mode: next) }
                 )) {
-                    Text("As I scroll").tag("scroll")
-                    Text("Everything").tag("all")
+                    ForEach(TelegramSyncMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
                 }
                 Button("Unlink from Telegram", role: .destructive) { confirmUnlink = true }
             } else if let link, link.unlinked {
@@ -1075,9 +1076,9 @@ private struct TelegramSpaceSection: View {
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
                 HStack(spacing: 10) {
-                    Button("Link again (As I scroll)") { tg.linkAgain(chatId: link.chatId, mode: "scroll") }
+                    Button("Link again (\(TelegramSyncMode.scroll.label))") { tg.linkAgain(chatId: link.chatId, mode: .scroll) }
                         .buttonStyle(.bordered)
-                    Button("Link again (Everything)") { tg.linkAgain(chatId: link.chatId, mode: "all") }
+                    Button("Link again (\(TelegramSyncMode.all.label))") { tg.linkAgain(chatId: link.chatId, mode: .all) }
                         .buttonStyle(.bordered)
                 }
             } else {

@@ -37,6 +37,13 @@ function placeOf(records: readonly CardRecord[], id: string): { at: number; foun
 
 /** Records in ID order with these written and those removed, as a new list. */
 function withWrite(records: readonly CardRecord[], put: readonly CardRecord[], removed: readonly string[]): CardRecord[] {
+  // Large batches (initial pull, imports) merge in one pass rather than splicing repeatedly into a large array.
+  if (put.length + removed.length > 16) {
+    const byId = new Map(records.map((r) => [r.id, r]));
+    for (const record of put) byId.set(record.id, record);
+    for (const id of removed) byId.delete(id);
+    return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
   const next = records.slice();
   for (const record of put) {
     const { at, found } = placeOf(next, record.id);
@@ -50,6 +57,7 @@ function withWrite(records: readonly CardRecord[], put: readonly CardRecord[], r
 }
 
 export class DexieStore implements CardStore, PhotoStore, TranslationStore {
+  private readonly dbName: string;
   private db: NotesDb;
   /**
    * Every card, in ID order, as `subscribe` gives them: read in full once, then kept up to date with this store's own
@@ -64,22 +72,33 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
   private channel: BroadcastChannel | null = null;
 
   constructor(name = 'notes-app') {
+    this.dbName = name;
     this.db = new NotesDb(name);
-    if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(`notes-app:cards:${name}`);
-      this.channel.onmessage = () => {
-        if (this.cardListeners.size) void this.readAll().catch((err: unknown) => console.error('Reading cards failed', err));
-      };
-      // Where it can be (Node, in tests), it doesn't keep the process going.
-      (this.channel as BroadcastChannel & { unref?: () => void }).unref?.();
-    }
+    this.attachChannel();
+  }
+
+  private attachChannel() {
+    if (this.channel || typeof BroadcastChannel === 'undefined') return;
+    this.channel = new BroadcastChannel(`notes-app:cards:${this.dbName}`);
+    this.channel.onmessage = () => {
+      if (this.cardListeners.size) void this.readAll().catch((err: unknown) => console.error('Reading cards failed', err));
+    };
+    // Where it can be (Node, in tests), it doesn't keep the process going.
+    (this.channel as BroadcastChannel & { unref?: () => void }).unref?.();
   }
 
   /** Reads every card again, with what's written meanwhile put on top, and tells subscribers. */
   private async readAll(): Promise<void> {
     const run = ++this.reads;
     this.during = [];
-    const all = await this.db.cards.toArray();
+    let all: CardRecord[];
+    try {
+      all = await this.db.cards.toArray();
+    } catch (err) {
+      if (run !== this.reads || !this.cardListeners.size) return;
+      this.during = null;
+      throw err;
+    }
     if (run !== this.reads || !this.cardListeners.size) return;
     const during = this.during;
     this.during = null;
@@ -118,6 +137,8 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     this.channel?.close();
     this.channel = null;
     this.db.close();
+    // Fresh lazy handle: opens nothing if this store is discarded, and reopens cleanly on StrictMode remount.
+    this.db = new NotesDb(this.dbName);
   }
   getCard(id: string) {
     if (this.mirror && !this.during) {
@@ -152,7 +173,9 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     const changed = await this.db.transaction('rw', cards, dirty, async () => {
       const ids = records.map((r) => r.id);
       const [pending, current] = await Promise.all([dirty.bulkGet(ids), cards.bulkGet(ids)]);
-      const changed = records.filter((r, i) => !pending[i] && current[i]?.seq !== r.seq);
+      const changed = records.filter(
+        (r, i) => !pending[i] && (current[i]?.seq !== r.seq || current[i]?.payload !== r.payload || current[i]?.vault_id !== r.vault_id || current[i]?.deleted !== r.deleted),
+      );
       if (changed.length) await cards.bulkPut(changed);
       return changed;
     });
@@ -246,6 +269,7 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     await this.db.delete();
   }
   subscribe(listener: (records: CardRecord[]) => void) {
+    this.attachChannel();
     this.cardListeners.add(listener);
     if (this.cardListeners.size === 1) {
       void this.readAll().catch((err: unknown) => console.error('Reading cards failed', err));

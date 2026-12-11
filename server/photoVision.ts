@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { toBase64 } from '../src/domain/base64';
 import { cleanLabels, parseVisionResponse, quantizeEmbedding, visionSearchText } from '../src/domain/photoVision';
-import { writableVault } from './access';
+import { EDITABLE_VAULTS, writableVault } from './access';
 import type { AppEnv, Database } from './db';
 import { PHOTOS_CHANGED, photosVersion } from './photoVersions';
 import { utcDay, type AiBinding } from './translate';
@@ -112,8 +112,10 @@ async function countOne(db: Database, userId: string, day: string, most: number)
   return !!row;
 }
 
-const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1 JOIN vaults v ON v.id = pv.vault_id
-  WHERE v.encryption IS NULL AND v.lock != 'pin'`;
+const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
+  JOIN vault_members m ON m.vault_id = pv.vault_id AND m.user_id = ?1
+  JOIN vaults v ON v.id = pv.vault_id
+  WHERE v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL`;
 
 /** The photo vision rows `userId` may read, in spaces neither encrypted nor locked by a PIN: those changed since `since`. */
 export async function visibleVision(db: Database, userId: string, since = 0): Promise<VisionRow[]> {
@@ -171,14 +173,15 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!vault) return c.json({ error: 'Space not found' }, 404);
     if (vault.encrypted) return c.json({ error: 'Photos in an encrypted space aren’t sent to the server' }, 403);
 
-    if (vault.pinned) return c.json({ error: 'Photos in a space locked by a PIN aren’t scanned' }, 403);
-    // A photo already here, or read already, is this account's to read only in a space it's in: an ID alone, seen
-    // in a shared entry, doesn't let its description be replaced or taken elsewhere.
+    const personalPin = await c.env.DB.prepare(`SELECT 1 AS yes FROM vault_members WHERE vault_id = ? AND user_id = ? AND pin_hash IS NOT NULL`).bind(vaultId, userId).first();
+    if (vault.pinned || personalPin) return c.json({ error: 'Photos in a space locked by a PIN aren’t scanned' }, 403);
+    // A photo already here, or read already, is this account's to read only in a space it can edit: an ID alone, seen
+    // in a shared entry or read-only space, doesn't let its description be replaced or taken elsewhere.
     const elsewhere = await c.env.DB.prepare(
-      `SELECT 1 AS yes FROM (SELECT vault_id, sealed FROM attachments WHERE id = ?1 UNION ALL SELECT vault_id, 0 FROM photo_vision WHERE photo_id = ?1)
-       WHERE sealed = 1 OR vault_id NOT IN (SELECT vault_id FROM vault_access WHERE user_id = ?2)`,
+      `SELECT 1 AS yes FROM (SELECT vault_id, sealed FROM attachments WHERE id = ? UNION ALL SELECT vault_id, 0 FROM photo_vision WHERE photo_id = ?)
+       WHERE sealed = 1 OR vault_id NOT IN (${EDITABLE_VAULTS})`,
     )
-      .bind(id, userId)
+      .bind(id, id, userId)
       .first();
     if (elsewhere) return c.json({ error: 'Photo not found' }, 404);
 
@@ -240,9 +243,12 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
       c.env.DB.prepare(
         `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
          -- Not if the space was made private while the photo was being read.
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ?2 AND encryption IS NULL AND lock != 'pin')
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (
+           SELECT 1 FROM vaults v JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?8
+           WHERE v.id = ?2 AND v.encryption IS NULL AND v.lock != 'pin' AND m.pin_hash IS NULL
+         )
          ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
-      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt),
+      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt, userId),
     ]);
 
     return c.json<VisionRow>({

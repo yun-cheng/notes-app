@@ -106,6 +106,15 @@ export async function listVaults(db: Database, userId: string): Promise<Vault[]>
   return results.map(toVault);
 }
 
+/** One vault as `userId` sees it, or null if they are not a member. */
+export async function getVault(db: Database, userId: string, id: string): Promise<Vault | null> {
+  const row = await db
+    .prepare(`SELECT ${COLUMNS} FROM vaults v JOIN vault_members m ON m.vault_id = v.id JOIN users o ON o.id = v.owner_id WHERE m.user_id = ? AND v.id = ?`)
+    .bind(userId, id)
+    .first<VaultRow>();
+  return row ? toVault(row) : null;
+}
+
 export async function getAiDefaultAccess(db: Database, userId: string): Promise<AiAccess> {
   const row = await db.prepare(`SELECT ai_default_access FROM users WHERE id = ?`).bind(userId).first<{ ai_default_access: AiAccess }>();
   return row?.ai_default_access ?? 'off';
@@ -155,6 +164,7 @@ export interface VaultInput {
 }
 
 const CLIENT_VAULT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const RESERVED_VAULT_PREFIXES = ['vault-', 'diary-', 'notes-', 'reports-'] as const;
 
 export async function createVault(db: Database, userId: string, input: VaultInput, now: number): Promise<Vault | { error: 'conflict' }> {
   const id = input.id ?? crypto.randomUUID();
@@ -162,7 +172,7 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
     const existing = await db.prepare(`SELECT owner_id FROM vaults WHERE id = ?`).bind(id).first<{ owner_id: string }>();
     if (existing) {
       if (existing.owner_id !== userId) return { error: 'conflict' };
-      const own = (await listVaults(db, userId)).find((v) => v.id === id);
+      const own = await getVault(db, userId, id);
       if (own) return own;
     }
   }
@@ -198,10 +208,10 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
       .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at) VALUES (?, ?, 'owner', ?, ?)`)
       .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null),
   ]);
-  return (await listVaults(db, userId)).find((v) => v.id === id)!;
+  return (await getVault(db, userId, id))!;
 }
 
-export type VaultUpdate = Partial<VaultInput> & { ai_access?: AiAccessSetting; members_need_pin?: boolean; notify?: VaultNotify | null; chat?: VaultChatSettings | null; pinned_at?: number | null };
+export type VaultUpdate = Partial<VaultInput>;
 
 export type UpdateResult = { vault: Vault } | { error: 'not_found' | 'default_vault' | 'private_ai' | 'needs_key' | 'encrypted_open' | 'not_owner' };
 
@@ -219,7 +229,7 @@ function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null,
  * A member's own lock & notifications, plus room name & chat settings if they are an admin.
  */
 async function updateOwnLock(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
-  const isAdmin = current.role === 'admin';
+  const isAdmin = current.role === 'admin' && !current.withheld;
   const { pin: newPin, hidden: newHidden, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, name: newName, chat: newChat, ...rest } = update;
   if (Object.values(rest).some((v) => v !== undefined)) return { error: 'not_owner' };
   if (!isAdmin && (newName !== undefined || newChat !== undefined)) return { error: 'not_owner' };
@@ -250,7 +260,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
     );
   }
   await db.batch(stmts);
-  return { vault: (await listVaults(db, userId)).find((v) => v.id === current.id)! };
+  return { vault: (await getVault(db, userId, current.id))! };
 }
 
 /**
@@ -258,7 +268,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
  * member's lock is their own; in an encrypted vault, so is their copy of its key, which the owner gives them.
  */
 export async function updateVault(db: Database, userId: string, id: string, update: VaultUpdate, actor: Actor = { id: userId }, at = Date.now()): Promise<UpdateResult> {
-  const current = (await listVaults(db, userId)).find((v) => v.id === id);
+  const current = await getVault(db, userId, id);
   if (!current) return { error: 'not_found' };
   const result = await changeVault(db, userId, current, update);
   // What changed, kept for the History (settings_changes), whoever made it and through whatever.
@@ -331,7 +341,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       : []),
   ];
   await db.batch([save, ...ending, ...copies, ...memberUpdates]);
-  return { vault: (await listVaults(db, userId)).find((v) => v.id === id)! };
+  return { vault: (await getVault(db, userId, id))! };
 }
 
 function isPin(value: unknown): value is VaultPin {
@@ -357,9 +367,17 @@ function isEncryption(value: unknown): boolean {
   if (!e || e.version !== 1 || JSON.stringify(e).length > 4000) return false;
   if (e.member !== undefined) {
     const m = e.member;
-    return !!m && typeof m.kdf === 'object' && !!m.kdf && typeof m.wrapped === 'string' && typeof m.public === 'string' && (m.grant === null || m.grant === undefined || typeof m.grant === 'string');
+    return (
+      !!m &&
+      typeof m.kdf === 'object' &&
+      !!m.kdf &&
+      !Array.isArray(m.kdf) &&
+      typeof m.wrapped === 'string' &&
+      typeof m.public === 'string' &&
+      (m.grant === null || m.grant === undefined || typeof m.grant === 'string')
+    );
   }
-  return typeof e.kdf === 'object' && typeof e.wrapped === 'string' && typeof e.recovery === 'string';
+  return typeof e.kdf === 'object' && !!e.kdf && !Array.isArray(e.kdf) && typeof e.wrapped === 'string' && typeof e.recovery === 'string';
 }
 
 /** Reads the fields of a vault create or update, or returns null if any is invalid. */
@@ -367,7 +385,7 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
   if (!body) return null;
   const out: VaultUpdate = {};
   if (allowId && body.id !== undefined) {
-    if (typeof body.id !== 'string' || !CLIENT_VAULT_ID.test(body.id) || body.id.startsWith('vault-') || body.id.startsWith('diary-')) return null;
+    if (typeof body.id !== 'string' || !CLIENT_VAULT_ID.test(body.id) || RESERVED_VAULT_PREFIXES.some((p) => (body.id as string).startsWith(p))) return null;
     out.id = body.id;
   }
   if (body.name !== undefined) {
@@ -447,23 +465,30 @@ export async function deleteVault(
   at: number,
   { files = false }: { files?: boolean } = {},
 ): Promise<{ deleted: true; files: number } | { error: 'not_found' | 'not_owner' | 'built_in' }> {
-  const vault = (await listVaults(db, userId)).find((v) => v.id === id);
+  const vault = await getVault(db, userId, id);
   if (!vault) return { error: 'not_found' };
   if (vault.owner_id !== userId) return { error: 'not_owner' };
   if (builtInVault(userId, id)) return { error: 'built_in' };
-  const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
+  const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
   await db.batch(
     [
       // Photos and files of entries moved out of it go along, with where they were taken and what was read in them.
       `UPDATE attachments SET vault_id = (${MOVED_HOLDER}) WHERE vault_id = ?1 AND EXISTS (${MOVED_HOLDER})`,
+      PHOTOS_CHANGED('places', `SELECT a.vault_id FROM photo_places p JOIN attachments a ON a.id = p.photo_id WHERE p.vault_id = ?1 AND a.vault_id <> ?1`),
       `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
-      `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id)
+      PHOTOS_CHANGED('vision', `SELECT a.vault_id FROM photo_vision v JOIN attachments a ON a.id = v.photo_id WHERE v.vault_id = ?1 AND a.vault_id <> ?1`),
+      `DELETE FROM photo_vision WHERE vault_id = ?1 AND photo_id IN (
+        SELECT a.id FROM attachments a JOIN vaults v ON v.id = a.vault_id
+        WHERE a.vault_id <> ?1 AND (v.encryption IS NOT NULL OR v.lock = 'pin')
+      )`,
+      `UPDATE photo_vision SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_vision.photo_id), updated_at = ?2
         WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
       ...(files
         ? [
+            // Only the deleting owner's own Drive files; an attachment moved in from someone else's space stays in their Drive.
             `INSERT INTO drive_deletions (owner_id, drive_file_id, queued_at)
-              SELECT owner_id, drive_file_id, ?2 FROM attachments WHERE vault_id = ?1 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
+              SELECT owner_id, drive_file_id, ?2 FROM attachments WHERE vault_id = ?1 AND owner_id = ?3 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
           ]
         : []),
       `DELETE FROM reminders WHERE vault_id = ?1`,
@@ -474,7 +499,7 @@ export async function deleteVault(
       `DELETE FROM cards WHERE vault_id = ?1`,
       // With the vault go its members, invites and the rest kept for it.
       `DELETE FROM vaults WHERE id = ?1`,
-    ].map((sql) => (sql.includes('?2') ? db.prepare(sql).bind(id, at) : db.prepare(sql).bind(id))),
+    ].map((sql) => (sql.includes('?3') ? db.prepare(sql).bind(id, at, userId) : sql.includes('?2') ? db.prepare(sql).bind(id, at) : db.prepare(sql).bind(id))),
   );
   await logSettings(db, { id: userId }, at, [accountChange(userId, 'space_deleted', vault.name, null)]);
   await wakeUsers(db, members.map((m) => m.user_id));
@@ -544,7 +569,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
 
   /** After a vault is encrypted, its history's plaintext versions are removed. */
   app.post('/vaults/:id/purge-plaintext', async (c) => {
-    const vault = (await listVaults(c.env.DB, c.get('user').id)).find((v) => v.id === c.req.param('id'));
+    const vault = await getVault(c.env.DB, c.get('user').id, c.req.param('id'));
     if (!vault || vault.owner_id !== c.get('user').id || !vault.encryption) return c.json({ error: 'Space not found' }, 404);
     await c.env.DB.prepare(
       `DELETE FROM card_versions WHERE payload NOT LIKE 'e1:%' AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`,

@@ -18,11 +18,29 @@ export interface TextFile {
 export const IMPORTABLE = /\.(md|markdown|mdown|txt)$/i;
 /** More files than this in one go is more likely a mistake than a notebook. */
 export const IMPORT_LIMIT = 5000;
+/** Maximum total uncompressed text read from one zip archive, to protect browser memory. */
+export const MAX_ZIP_BYTES = 100 * 1024 * 1024;
 
 /** The Markdown and text files in a zip, like an export from this app, Obsidian or Bear. Hidden files and macOS's extras are left out. */
-export function filesFromZip(bytes: Uint8Array): TextFile[] {
+export function filesFromZip(bytes: Uint8Array, { maxFiles = IMPORT_LIMIT, maxBytes = MAX_ZIP_BYTES } = {}): TextFile[] {
   const hidden = (name: string) => name.split('/').some((part) => part.startsWith('.') || part === '__MACOSX');
-  const files = unzipSync(bytes, { filter: (f) => IMPORTABLE.test(f.name) && !hidden(f.name) });
+  let count = 0;
+  let total = 0;
+  const files = unzipSync(bytes, {
+    filter: (f) => {
+      if (!IMPORTABLE.test(f.name) || hidden(f.name)) return false;
+      count++;
+      if (count > maxFiles) throw new Error(`That archive has more than ${maxFiles.toLocaleString()} notes.`);
+      total += f.originalSize;
+      if (total > maxBytes) throw new Error('That archive is too large to import at once.');
+      return true;
+    },
+  });
+  let actual = 0;
+  for (const data of Object.values(files)) {
+    actual += data.byteLength;
+    if (actual > maxBytes) throw new Error('That archive is too large to import at once.');
+  }
   return Object.entries(files).map(([path, data]) => ({ path, text: strFromU8(data) }));
 }
 

@@ -57,6 +57,8 @@ export function webPushSender(keys: VapidKeys, subject: string, now: () => numbe
       const body: Uint8Array<ArrayBuffer> = message instanceof Uint8Array ? new Uint8Array(message) : await encryptPayload(text.encode(JSON.stringify(message)), target.p256dh, target.auth);
       const res = await fetcher(target.endpoint, {
         method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
         headers: {
           authorization: await vapidAuthorization(target.endpoint, keys, subject, now()),
           'content-encoding': 'aes128gcm',

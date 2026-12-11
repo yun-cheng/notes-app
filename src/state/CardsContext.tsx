@@ -349,6 +349,15 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     }
   }, [vaults, locked, repo, engine, keyring]);
 
+  // Guards deferred sync/reseal timers against firing after an account switch.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // Comments sealed as each encrypted vault open here seals its cards: once a session for each (an entry moved in
   // from another device, or while this one was away), and again a moment after an entry moves into one, once the
   // move has reached the server. Turning encryption on seals them too (see `finishEncrypting`).
@@ -367,13 +376,16 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     }
     if (!due.size) return;
     due.forEach((id) => commentsSealed.current.add(id));
-    // Not cancelled by the next change: what's due is already marked, so it must run.
+    // Not cancelled by the next change: what's due is already marked, so it must run while mounted.
     // One that couldn't be done (locked since, offline) is tried again at the next change.
     const retry = (id: string) => commentsSealed.current.delete(id);
     setTimeout(() => {
+      if (!mounted.current) return;
       void engine.sync().then(
         async () => {
+          if (!mounted.current) return;
           for (const id of due) {
+            if (!mounted.current) return;
             const key = keyring.key(id);
             if (!key) retry(id);
             else await sealComments(id, key).catch(() => retry(id));
@@ -386,7 +398,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
   // Photos and files kept as each vault open here keeps them: sealed in an encrypted vault (one encrypted before
   // photos were, or an entry moved in), as they are in any other (an entry moved out of one). Once a session for
-  // each, after a sync, and again while some couldn't be done. Without an encrypted vault, nothing is sealed.
+  // each, after a sync, again when a card moves across an encryption boundary, and again while some couldn't be done.
   // Keyed by what's due, not the vault list itself, which every sync stores again: that would put it off and off.
   const resealing = useMemo(
     () =>
@@ -398,15 +410,37 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     [vaults, locked],
   );
   const resealed = useRef(new Set<string>());
+  const resealHomes = useRef(new Map<string, string>());
+  const [resealTick, setResealTick] = useState(0);
+  useEffect(() => {
+    if (!index || !vaults?.some((v) => v.encryption)) return;
+    const vaultById = new Map(vaults.map((v) => [v.id, v]));
+    const enc = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
+    const homes = resealHomes.current;
+    let moved = false;
+    for (const [id, card] of index.byId) {
+      const was = homes.get(id);
+      if (was !== undefined && was !== card.vaultId && (enc.has(was) || enc.has(card.vaultId))) {
+        const dest = vaultById.get(card.vaultId);
+        if (dest) {
+          resealed.current.delete(`${dest.id}:${!!dest.encryption}`);
+          if (canWriteIn(dest, locked)) moved = true;
+        }
+      }
+      homes.set(id, card.vaultId);
+    }
+    if (moved) setResealTick((n) => n + 1);
+  }, [index, vaults, locked]);
   useEffect(() => {
     const due = (JSON.parse(resealing) as { vaultId: string; seal: boolean }[]).filter((t) => !resealed.current.has(`${t.vaultId}:${t.seal}`));
     if (!due.length) return;
     const timer = setTimeout(() => {
+      if (!mounted.current) return;
       const keys = due.map((t) => `${t.vaultId}:${t.seal}`);
       keys.forEach((k) => resealed.current.add(k));
       void engine
         .sync()
-        .then(() => reseal(due))
+        .then(() => (mounted.current ? reseal(due) : { failed: 0, unknown: 0 }))
         .then(
           (left) => {
             if (left.failed || left.unknown) keys.forEach((k) => resealed.current.delete(k));
@@ -418,7 +452,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         );
     }, 5000);
     return () => clearTimeout(timer);
-  }, [resealing, engine, reseal]);
+  }, [resealing, resealTick, engine, reseal]);
 
   // Reminders for todos in encrypted vaults open here, sealed for each of this account's browsers: a moment after their
   // cards change, and every half hour, as browsers turn reminders on elsewhere and reminders pass.
@@ -460,7 +494,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         setSharedInto(byCard);
         setCommentCounts(new Map(((counts as CommentCount[] | undefined) ?? []).map((k) => [k.card_id, k.open])));
         setChatFolders((folders as ChatFolder[] | undefined) ?? []);
-      });
+      }).catch(() => undefined);
     read();
     const stop = engine.subscribe(() => engine.getStatus().state !== 'syncing' && read());
     const stopRepo = repo.subscribeMeta(read);
@@ -488,7 +522,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       const misses: Promise<void>[] = [];
       records.forEach((r, i) => {
         const hit = decoded.get(r.id);
-        if (hit && hit.at === r.updated_at && hit.payload === r.payload && hit.deleted === r.deleted && hit.generation === generation) loaded[i] = hit.card;
+        if (hit && hit.at === r.updated_at && hit.payload === r.payload && hit.deleted === r.deleted && hit.card.vaultId === r.vault_id && hit.generation === generation) loaded[i] = hit.card;
         else
           misses.push(
             repo.decode(r).then((card) => {
@@ -498,23 +532,32 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
           );
       });
       if (misses.length) await Promise.all(misses);
+      if (decoded.size > records.length) {
+        const keep = new Set(records.map((r) => r.id));
+        for (const id of decoded.keys()) if (!keep.has(id)) decoded.delete(id);
+      }
       // A sync that only marked cards as sent changes none of them: nothing to redraw.
       if (active && run === latest) setCards((prev) => (prev && prev.length === loaded.length && prev.every((card, i) => card === loaded[i]) ? prev : loaded));
     };
     // Opening or forgetting a key changes what can be read.
-    const stopKeys = keyring.subscribe(() => load(lastRecords).catch((e: unknown) => setError(String(e))));
+    const stopKeys = keyring.subscribe(() => load(lastRecords).catch((e: unknown) => active && setError(String(e))));
 
     let stopSync: (() => void) | null = null;
     let stopPhotos: (() => void) | null = null;
     let stopLive: (() => void) | null = null;
-    const live = new LiveSync(accountId, () => repo.getCursor(), async (news) => {
-      // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
-      // nothing more to fetch, so it doesn't sync all over again.
-      await engine.settled();
-      if (!news.comments && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
-      await engine.sync();
-      return engine.getStatus().state === 'idle';
-    });
+    const live = new LiveSync(
+      accountId,
+      () => repo.getCursor(),
+      async (news) => {
+        // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
+        // nothing more to fetch, so it doesn't sync all over again.
+        await engine.settled();
+        if (!news.comments && !news.changed && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
+        await engine.sync();
+        return engine.getStatus().state === 'idle';
+      },
+      () => engine.getStatus().state !== 'expired',
+    );
     repo
       .init()
       .then(() => {
@@ -525,16 +568,16 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         void photos.vision?.loadCached();
         void photos.people?.loadCached();
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => active && setError(String(e)));
     void navigator.storage?.persist?.();
     const stop = repo.store.subscribe((records) => {
-      load(records).catch((e: unknown) => setError(String(e)));
+      load(records).catch((e: unknown) => active && setError(String(e)));
     });
     // Only the latest list counts, if an earlier one is still being checked.
     let dirtyRound = 0;
     const stopDirty = repo.store.subscribeDirty((ids) => {
       const round = ++dirtyRound;
-      void repo.waiting(ids).then((waiting) => round === dirtyRound && unsynced.set(waiting));
+      void repo.waiting(ids).then((waiting) => round === dirtyRound && unsynced.set(waiting), () => undefined);
     });
     const stopVaults = repo.store.subscribeVaults((list) => {
       keyring.setVaults(list);
@@ -546,6 +589,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       setVaults((was) => (was && JSON.stringify(was) === JSON.stringify(sorted) ? was : sorted));
     });
     const stopLocks = locks.start();
+    const stopDrafts = drafts.start();
     // How long private spaces stay open, as set on this device (Settings, Privacy and security).
     const lockAsSet = () => locks.setAutoLock(lockAfterMs(getDisplayPrefs()));
     lockAsSet();
@@ -558,11 +602,13 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       stopLockPrefs();
       stopDirty();
       stopLocks();
+      stopDrafts();
       stopSync?.();
       stopPhotos?.();
       stopLive?.();
+      store.close();
     };
-  }, [repo, engine, locks, photos, unsynced, accountId]);
+  }, [store, repo, engine, locks, photos, unsynced, drafts, accountId]);
 
   current.current = value;
   // Told after the change is drawn, so what reads it sees the same cards as what's drawn around it.

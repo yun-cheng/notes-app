@@ -14,6 +14,7 @@ interface SharedVaultInfo {
   id: string;
   name: string;
   encrypted: boolean;
+  pinned: boolean;
 }
 
 interface RecipientRow extends PushTarget {
@@ -23,11 +24,12 @@ interface RecipientRow extends PushTarget {
   notify: string | null;
   notify_default: string | null;
   last_notified_at: number | null;
+  pinned: number;
 }
 
 /** What the server says of a vault to tell whether, and how, its members are told of something new in it. */
-const VAULT_INFO = `v.id, v.name, v.encryption, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members`;
-type VaultInfoRow = { id: string; name: string; encryption: string | null; members: number };
+const VAULT_INFO = `v.id, v.name, v.encryption, v.lock, (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = v.id) AS members`;
+type VaultInfoRow = { id: string; name: string; encryption: string | null; lock: string; members: number };
 
 type PushEnv = Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'PUSH_SUBJECT'>;
 
@@ -57,7 +59,7 @@ async function authorOfCard(db: Database, cardId: string): Promise<string | null
 }
 
 interface DispatchMessage {
-  vault: Pick<SharedVaultInfo, 'id' | 'name'>;
+  vault: Pick<SharedVaultInfo, 'id' | 'name' | 'encrypted' | 'pinned'>;
   senderId: string;
   senderName: string;
   snippet: string;
@@ -74,7 +76,8 @@ async function dispatchVaultPush(
   // Query recipients who currently have access to the vault (not withheld) and at least one push subscription.
   const { results } = await db
     .prepare(
-      `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, u.notify_default, m.last_notified_at
+      `SELECT s.id AS sub_id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, m.notify, u.notify_default, m.last_notified_at,
+              (m.pin_hash IS NOT NULL) AS pinned
        FROM vault_access a
        JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
        JOIN users u ON u.id = a.user_id
@@ -111,11 +114,18 @@ async function dispatchVaultPush(
         ? `${msg.senderName} replied in ${msg.vault.name}`
         : `${msg.senderName} in ${msg.vault.name}`;
 
+    const hidden = msg.vault.encrypted || msg.vault.pinned || !!subs[0].pinned;
+    const body = hidden
+      ? msg.vault.encrypted
+        ? (msg.isComment ? 'New encrypted comment' : 'New encrypted message')
+        : (msg.isComment ? 'New private comment' : 'New private message')
+      : msg.snippet;
+
     let userSent = false;
     for (const sub of subs) {
       if (gone.has(sub.sub_id)) continue;
       if (!shouldNotifyVault(notify, { isReplyToMe, lastNotifiedAt, now, timeZone: sub.time_zone || 'UTC' })) continue;
-      const outcome = await send(sub, { title, body: msg.snippet, url, tag });
+      const outcome = await send(sub, { title, body, url, tag });
       if (outcome === 'gone') {
         gone.add(sub.sub_id);
         continue;
@@ -158,15 +168,13 @@ export async function notifyNewMessages(
 
   const vaultIds = [...new Set(fresh.map((w) => w.record.vault_id))];
   const { results: vaultRows } = await db
-    .prepare(
-      `SELECT ${VAULT_INFO} FROM vaults v WHERE v.id IN (${vaultIds.map(() => '?').join(',')})`,
-    )
-    .bind(...vaultIds)
+    .prepare(`SELECT ${VAULT_INFO} FROM vaults v WHERE v.id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(vaultIds))
     .all<VaultInfoRow>();
 
   const sharedVaults = new Map<string, SharedVaultInfo>();
   for (const v of vaultRows) {
-    if (v.members > 1) sharedVaults.set(v.id, { id: v.id, name: v.name, encrypted: !!v.encryption });
+    if (v.members > 1) sharedVaults.set(v.id, { id: v.id, name: v.name, encrypted: !!v.encryption, pinned: v.lock === 'pin' });
   }
   if (!sharedVaults.size) return 0;
 
@@ -253,7 +261,7 @@ export async function notifyNewComment(
   return dispatchVaultPush(
     db,
     {
-      vault: row,
+      vault: { id: row.id, name: row.name, encrypted: !!row.encryption, pinned: row.lock === 'pin' },
       senderId: sender.id,
       senderName: sender.name,
       snippet,

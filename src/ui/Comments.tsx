@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { formatMoment } from '../domain/dates';
 import type { Card } from '../domain/types';
 import { useCards, useCardsSelect } from '../state/CardsContext';
@@ -69,6 +69,9 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
   };
   const [showResolved, setShowResolved] = useState(false);
   const synced = card.seq > 0;
+  const vaultKey = useSyncExternalStore(keyring.subscribe, () => keyring.key(card.vaultId));
+  const cardIdRef = useRef(card.id);
+  cardIdRef.current = card.id;
 
   // One from another device shows, unless something is being written here.
   const box = useRef<HTMLTextAreaElement>(null);
@@ -84,6 +87,8 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
   );
 
   useEffect(() => {
+    setComments(null);
+    setOffline(false);
     if (!synced) return;
     let live = true;
     fetchComments(card.id)
@@ -92,12 +97,14 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
     return () => {
       live = false;
     };
-    // The card's vault, not every change to the card, decides how they're opened.
-  }, [card.id, card.vaultId, synced, keyring]);
+    // The card's vault and its key, not every edit or other vaults' locks, decide how comments are opened.
+  }, [card.id, card.vaultId, synced, keyring, vaultKey]);
 
   const run = async (work: () => Promise<CardComment[]>) => {
+    const targetId = card.id;
     try {
-      setComments(await opened(await work(), card, keyring));
+      const next = await opened(await work(), card, keyring);
+      if (cardIdRef.current === targetId) setComments(next);
       // The count on the entry's card comes with the next sync: ask for it now.
       void engine.sync();
       return true;

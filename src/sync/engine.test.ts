@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server/app';
 import { createTestDb } from '../../server/testDb';
+import { Keyring } from '../crypto/keyring';
 import type { JSONNode, TodoCard, Vault } from '../domain/types';
 import { MemoryStore } from '../storage/memoryStore';
 import { CardRepository } from '../storage/repository';
@@ -404,6 +405,22 @@ describe('safety while syncing', () => {
     await first;
     expect(spy).toHaveBeenCalledTimes(2);
   });
+
+  it('cancels a pending scheduled sync when sync() runs immediately', async () => {
+    const server = createServer();
+    const { info, cookie } = await server.signIn('ann');
+    const store = new MemoryStore();
+    await store.putVaults(info.vaults);
+    const repo = new CardRepository(store, jsonCodec, () => clock++, () => `id-${++ids}`);
+    await repo.init();
+    const transport = server.transport(cookie);
+    const engine = new SyncEngine(repo, transport, 50, () => clock);
+    const spy = vi.spyOn(transport, 'pull');
+    engine.schedule();
+    await engine.sync();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('vaults across devices', () => {
@@ -538,6 +555,76 @@ describe('sharing', () => {
     await b.engine.sync();
     expect(await b.titles()).toEqual(['Ben note']);
     expect((await b.store.listVaults()).map((v) => v.id)).toEqual(ben.info.vaults.map((v) => v.id));
+  });
+  it('rescues unsynced offline edits as a conflict copy in the user’s own vault when removed from a shared space', async () => {
+    const { ann, ben, a, b, call } = await annAndBen();
+    const shared = ann.info.vaults[0].id;
+    await call(ann.cookie, 'POST', `/api/vaults/${shared}/members`, { email: 'ben@x.y', role: 'editor' });
+    const existing = await a.repo.createNote({ title: 'Shared plan', content: doc('v1') });
+    await a.engine.sync();
+    await b.engine.sync();
+
+    // Ben writes a new note and edits the shared note while offline; meanwhile Ann removes him from the space.
+    await b.repo.createNote({ title: 'Offline draft', content: doc('dont lose me'), vaultId: shared });
+    await b.repo.update(existing.id, { content: doc('my offline edit') });
+    await call(ann.cookie, 'DELETE', `/api/vaults/${shared}/members/${ben.info.user.id}`);
+
+    await b.engine.sync();
+    const rescued = (await b.cards()).filter((c) => !c.deleted);
+    expect(rescued.map((c) => c.title).sort()).toEqual(['Offline draft (conflict copy)', 'Shared plan (conflict copy)']);
+    expect(rescued.every((c) => c.vaultId === ben.info.vaults[0].id)).toBe(true);
+    // The rescued copies sync cleanly to Ben's own space on the next sync.
+    await b.engine.sync();
+    expect(b.engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+  });
+  it('completes sync without wedging when rescuing dirty cards while the default vault is encrypted and locked', async () => {
+    const { ann, ben, a, call, server } = await annAndBen();
+    const shared = ann.info.vaults[0].id;
+    await call(ann.cookie, 'POST', `/api/vaults/${shared}/members`, { email: 'ben@x.y', role: 'editor' });
+    await a.repo.createNote({ title: 'Shared plan', content: doc('v1') });
+    await a.engine.sync();
+
+    const keyring = new Keyring();
+    const store = new MemoryStore();
+    const benDefault = ben.info.vaults[0].id;
+    await store.putVaults(ben.info.vaults);
+    const repo = new CardRepository(store, keyring, () => clock++, () => `id-${++ids}`, undefined, benDefault);
+    await repo.init();
+    const engine = new SyncEngine(repo, server.transport(ben.cookie), 10, () => clock);
+    await engine.sync();
+
+    await repo.createNote({ title: 'Offline draft', content: doc('unsynced'), vaultId: shared });
+    // Mark Ben's own default space as encrypted in the keyring without unlocking its key.
+    keyring.setVaults([{ ...ben.info.vaults[0], encryption: { version: 1, kdf: { name: 'argon2id', salt: 's', memory: 1, iterations: 1, parallelism: 1 }, wrapped: 'w', recovery: 'r' } }]);
+    await call(ann.cookie, 'DELETE', `/api/vaults/${shared}/members/${ben.info.user.id}`);
+
+    await engine.sync();
+    expect(engine.getStatus().pending).toBe(0);
+    await engine.sync();
+    expect(engine.getStatus()).toMatchObject({ state: 'idle', pending: 0 });
+  });
+  it('rescues unsynced offline edits to an individually shared card when the share is revoked, and never leaks from a newly encrypted space', async () => {
+    const { ann, ben, a, b, call } = await annAndBen();
+    const sharedCard = await a.repo.createNote({ title: 'Collab', content: doc('v1') });
+    await a.engine.sync();
+    await call(ann.cookie, 'POST', `/api/cards/${sharedCard.id}/shares`, { email: 'ben@x.y', role: 'edit' });
+    const room = ((await (await call(ann.cookie, 'POST', '/api/vaults', { name: 'Secret' })).json()) as Vault).id;
+    await call(ann.cookie, 'POST', `/api/vaults/${room}/members`, { email: 'ben@x.y', role: 'editor' });
+    const roomCard = await a.repo.createNote({ title: 'Private', content: doc('before'), vaultId: room });
+    await a.engine.sync();
+    await b.engine.sync();
+
+    // Ben edits both offline; Ann revokes the card share AND encrypts `room`.
+    await b.repo.update(sharedCard.id, { content: doc('ben offline edit') });
+    await b.repo.update(roomCard.id, { content: doc('should not leak to default') });
+    await call(ann.cookie, 'DELETE', `/api/cards/${sharedCard.id}/shares/user/${ben.info.user.id}`);
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'd3JhcHBlZA==', recovery: 'cmVjb3Zlcnk=' };
+    await call(ann.cookie, 'PATCH', `/api/vaults/${room}`, { pin, encryption });
+
+    await b.engine.sync();
+    const titles = (await b.cards()).filter((c) => !c.deleted).map((c) => c.title);
+    expect(titles).toEqual(['Collab (conflict copy)']);
   });
   it('removes a card that someone moved to a vault this account is not in', async () => {
     const { ann, a, b, call } = await annAndBen();

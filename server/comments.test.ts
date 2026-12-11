@@ -48,13 +48,15 @@ describe('comments', () => {
     await push(ann.cookie, [rec(family.id, 'f1')]);
     await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: 'ben@example.com', role: 'editor' });
     const { comments } = await json<{ comments: Comment[] }>(send(ben.cookie, 'POST', '/api/cards/f1/comments', { body: 'Readable' }));
+    const { comments: withUpper } = await json<{ comments: Comment[] }>(send(ben.cookie, 'POST', '/api/cards/f1/comments', { body: 'E1: check this' }));
+    const upperId = withUpper.find((k) => k.body === 'E1: check this')!.id;
 
     await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { pin, encryption });
     expect((await send(ann.cookie, 'POST', '/api/cards/f1/comments', { body: 'Plain' })).status).toBe(400);
     expect((await send(ann.cookie, 'POST', '/api/cards/f1/comments', { body: 'e1:c2VhbGVk' })).status).toBe(201);
     // Its owner's device seals the ones from before; only the owner, and only sealed.
     const listed = await json<{ comments: { id: string; card_id: string; body: string }[] }>(send(ann.cookie, 'GET', `/api/vaults/${family.id}/comments`));
-    expect(listed.comments.map((k) => k.body).sort()).toEqual(['Readable', 'e1:c2VhbGVk']);
+    expect(listed.comments.map((k) => k.body).sort()).toEqual(['E1: check this', 'Readable', 'e1:c2VhbGVk']);
     // Ben can't, until he's let in, nor can anyone outside it.
     expect((await send(ben.cookie, 'GET', `/api/vaults/${family.id}/comments`)).status).toBe(404);
     const cat = await signIn('cat');
@@ -65,7 +67,16 @@ describe('comments', () => {
     // Let in, as an editor he can: an entry he moves in has its comments sealed from his device.
     expect((await send(ben.cookie, 'GET', `/api/vaults/${family.id}/comments`)).status).toBe(200);
     expect((await send(ann.cookie, 'PUT', `/api/vaults/${family.id}/comments`, { comments: [{ id: comments[0].id, body: 'Still plain' }] })).status).toBe(400);
-    expect((await send(ann.cookie, 'PUT', `/api/vaults/${family.id}/comments`, { comments: [{ id: comments[0].id, body: 'e1:bm93' }] })).status).toBe(200);
+    expect(
+      (
+        await send(ann.cookie, 'PUT', `/api/vaults/${family.id}/comments`, {
+          comments: [
+            { id: comments[0].id, body: 'e1:bm93' },
+            { id: upperId, body: 'e1:dXBwZXI=' },
+          ],
+        })
+      ).status,
+    ).toBe(200);
     const sealed = await json<{ comments: { body: string }[] }>(send(ann.cookie, 'GET', `/api/vaults/${family.id}/comments`));
     expect(sealed.comments.every((k) => k.body.startsWith('e1:'))).toBe(true);
     // One already sealed isn't sealed again: this route can't put other words in someone's comment.

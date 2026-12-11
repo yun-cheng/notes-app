@@ -200,17 +200,22 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
   /** The account's AI defaults: access for open spaces, and whether AI apps may change settings (off unless turned on). */
   app.patch('/ai/settings', async (c) => {
     const body = await c.req.json<{ default_access?: unknown; settings?: unknown }>().catch(() => null);
+    if (!body || (body.settings === undefined && body.default_access === undefined)) return c.json({ error: 'Choose off, read or write' }, 400);
+    if (body.settings !== undefined && typeof body.settings !== 'boolean') return c.json({ error: 'Invalid settings flag' }, 400);
+    const access = body.default_access;
+    if (access !== undefined && access !== 'off' && access !== 'read' && access !== 'write') return c.json({ error: 'Choose off, read or write' }, 400);
     const userId = c.get('user').id;
-    if (typeof body?.settings === 'boolean') {
+    const at = now();
+    if (typeof body.settings === 'boolean') {
       const row = await c.env.DB.prepare(`SELECT ai_settings FROM users WHERE id = ?`).bind(userId).first<{ ai_settings: number }>();
       await c.env.DB.prepare(`UPDATE users SET ai_settings = ? WHERE id = ?`).bind(body.settings ? 1 : 0, userId).run();
-      await logSettings(c.env.DB, { id: userId }, now(), [accountChange(userId, 'ai_settings', !!row?.ai_settings, body.settings)]);
-      if (body.default_access === undefined) return c.json({ settings: body.settings });
+      await logSettings(c.env.DB, { id: userId }, at, [accountChange(userId, 'ai_settings', !!row?.ai_settings, body.settings)]);
     }
-    const access = body?.default_access;
-    if (access !== 'off' && access !== 'read' && access !== 'write') return c.json({ error: 'Choose off, read or write' }, 400);
-    const vaults = await setAiDefaultAccess(c.env.DB, userId, access as AiAccess, { id: userId }, now());
-    return c.json({ default_access: access, vaults });
+    const vaults = access !== undefined ? await setAiDefaultAccess(c.env.DB, userId, access as AiAccess, { id: userId }, at) : undefined;
+    return c.json({
+      ...(typeof body.settings === 'boolean' ? { settings: body.settings } : {}),
+      ...(access !== undefined ? { default_access: access, vaults } : {}),
+    });
   });
 
   app.delete('/ai/apps/:id', async (c) =>

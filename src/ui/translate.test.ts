@@ -128,4 +128,29 @@ describe('translating', () => {
     expect(rows.size).toBe(0);
     await keepTranslationsIn(null);
   });
+
+  it('drops an in-flight translation if the account switches before it finishes', async () => {
+    const rowsA = new Map<string, SavedTranslation>();
+    const rowsB = new Map<string, SavedTranslation>();
+    const makeDb = (rows: Map<string, SavedTranslation>): TranslationStore => ({
+      listTranslations: async () => [...rows.values()],
+      putTranslation: async (t) => void rows.set(t.cardId, t),
+      deleteTranslations: async (ids) => ids.forEach((id) => rows.delete(id)),
+    });
+    const dbA = makeDb(rowsA);
+    const dbB = makeDb(rowsB);
+    await keepTranslationsIn(dbA);
+    let release!: () => void;
+    vi.stubGlobal('fetch', async () => {
+      await new Promise<void>((r) => (release = r));
+      return Response.json({ kind: 'done', from: 'ja', to: 'en', pieces: ['Secret from A'] });
+    });
+    const pending = translateEntry('card-a', ['秘密'], { server: true, keep: true });
+    await keepTranslationsIn(dbB);
+    release();
+    await pending;
+    expect(translationOf('card-a')).toBeUndefined();
+    expect(rowsB.size).toBe(0);
+    await keepTranslationsIn(null);
+  });
 });

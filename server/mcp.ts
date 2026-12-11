@@ -17,7 +17,8 @@ import { CARD_COLORS, EMPTY_DOC, isCardColor, type Card, type CardColor, type Ca
 import type { Database } from './db';
 import { answerMcp, ToolError, type Json } from './mcpRpc';
 import type { AiCaller } from './oauth';
-import { listVaults, setNotifyDefault, updateVault } from './vaults';
+import { PUSH_LIMIT } from '../src/sync/protocol';
+import { getVault, setNotifyDefault, updateVault } from './vaults';
 import { isVaultAdmin, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { NOTIFY_MODES, parseVaultNotify } from '../src/domain/notifications';
 import { pushRecords } from './sync';
@@ -64,7 +65,7 @@ interface VaultMeta {
   closedSet: Set<string>;
 }
 
-const marks = (ids: readonly unknown[]) => ids.map(() => '?').join(',');
+const IN_JSON = '(SELECT value FROM json_each(?))';
 const jsonField = (path: string) => `CASE WHEN substr(payload, 1, 1) = '{' THEN json_extract(payload, '${path}') END`;
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
 
@@ -125,12 +126,12 @@ async function loadOpenShares(
        FROM card_shares s
        JOIN cards c ON c.id = s.card_id
        JOIN vaults v ON v.id = c.vault_id
-       WHERE s.target_type = 'vault' AND s.target_id IN (${marks(open)})
+       WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}
          AND v.encryption IS NULL
          AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write'))
        ORDER BY s.card_id, s.target_id`,
     )
-    .bind(...open)
+    .bind(JSON.stringify(open))
     .all<{ card_id: string; vault_id: string; home_vault_id: string }>();
   const sharedInto = new Map<string, string[]>();
   const sharedCardIds: string[] = [];
@@ -180,6 +181,11 @@ const byId = (a: Card, b: Card) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /** `cards` (sorted by ID) with `changed` put in their places, as a new array. */
 function withChanged(cards: readonly Card[], changed: readonly Card[]): Card[] {
+  if (changed.length > 16) {
+    const map = new Map(cards.map((c) => [c.id, c]));
+    for (const card of changed) map.set(card.id, card);
+    return [...map.values()].sort(byId);
+  }
   const out = cards.slice();
   for (const card of changed) {
     let lo = 0;
@@ -222,9 +228,9 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
                SUM(CASE WHEN v.encryption IS NULL AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write')) THEN 1 ELSE 0 END) AS readable,
                GROUP_CONCAT(DISTINCT c.vault_id) AS homes
              FROM card_shares s JOIN cards c ON c.id = s.card_id JOIN vaults v ON v.id = c.vault_id
-             WHERE s.target_type = 'vault' AND s.target_id IN (${marks(open)})`,
+             WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}`,
           )
-          .bind(...open)
+          .bind(JSON.stringify(open))
           .first<{ n: number; at: number | null; readable: number | null; homes: string | null }>()
       : Promise.resolve(null),
   ]);
@@ -242,12 +248,12 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
       ? await db
           .prepare(
             `SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards
-             WHERE vault_id IN (${marks(ids)})
-                OR id IN (SELECT card_id FROM card_shares WHERE target_type = 'vault' AND target_id IN (${marks(open)}))`,
+             WHERE vault_id IN ${IN_JSON}
+                OR id IN (SELECT card_id FROM card_shares WHERE target_type = 'vault' AND target_id IN ${IN_JSON})`,
           )
-          .bind(...ids, ...open)
+          .bind(JSON.stringify(ids), JSON.stringify(open))
           .first<{ seq: number | null; n: number }>()
-      : await db.prepare(`SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards WHERE vault_id IN (${marks(ids)})`).bind(...ids).first<{ seq: number | null; n: number }>()
+      : await db.prepare(`SELECT MAX(seq) AS seq, COUNT(*) AS n FROM cards WHERE vault_id IN ${IN_JSON}`).bind(JSON.stringify(ids)).first<{ seq: number | null; n: number }>()
     : null;
   const latestSeq = latest?.seq ?? 0;
   const latestCount = latest?.n ?? 0;
@@ -263,12 +269,12 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
     const clauses: string[] = [];
     const binds: unknown[] = [kept.maxSeq];
     if (ids.length) {
-      clauses.push(`vault_id IN (${marks(ids)})`);
-      binds.push(...ids);
+      clauses.push(`vault_id IN ${IN_JSON}`);
+      binds.push(JSON.stringify(ids));
     }
     if (sharedIds.length) {
-      clauses.push(`id IN (${marks(sharedIds)})`);
-      binds.push(...sharedIds);
+      clauses.push(`id IN ${IN_JSON}`);
+      binds.push(JSON.stringify(sharedIds));
     }
     const { results: delta } = clauses.length
       ? await db
@@ -307,10 +313,10 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
 
   const [{ results: rows }, { results: hidden }, { sharedInto, sharedCardIds }] = await Promise.all([
     open.length
-      ? db.prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE vault_id IN (${marks(open)})`).bind(...open).all<RawCardRow>()
+      ? db.prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE vault_id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'`).bind(JSON.stringify(open)).all<RawCardRow>()
       : Promise.resolve({ results: [] as RawCardRow[] }),
     closed.length
-      ? db.prepare(`SELECT id, vault_id FROM cards WHERE vault_id IN (${marks(closed)})`).bind(...closed).all<{ id: string; vault_id: string }>()
+      ? db.prepare(`SELECT id, vault_id FROM cards WHERE vault_id IN ${IN_JSON}`).bind(JSON.stringify(closed)).all<{ id: string; vault_id: string }>()
       : Promise.resolve({ results: [] as { id: string; vault_id: string }[] }),
     loadOpenShares(db, open, closedSet),
   ]);
@@ -318,8 +324,8 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
   const extraRows = sharedCardIds.length
     ? (
         await db
-          .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN (${marks(sharedCardIds)}) AND payload NOT LIKE 'e1:%'`)
-          .bind(...sharedCardIds)
+          .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'`)
+          .bind(JSON.stringify(sharedCardIds))
           .all<RawCardRow>()
       ).results
     : [];
@@ -327,6 +333,7 @@ async function loadScope(db: Database, userId: string, withCards = true): Promis
   const records = new Map<string, CardRecord>();
   const cardsById = new Map<string, Card>();
   for (const row of [...rows, ...extraRows]) {
+    if (row.payload.startsWith('e1:')) continue;
     const { record, card } = rowToCard(row);
     records.set(row.id, record);
     cardsById.set(row.id, card);
@@ -378,12 +385,12 @@ function visibleWhere(open: string[], sharedCardIds: string[]): { sql: string; b
   const clauses: string[] = [];
   const binds: unknown[] = [];
   if (open.length) {
-    clauses.push(`vault_id IN (${marks(open)})`);
-    binds.push(...open);
+    clauses.push(`vault_id IN ${IN_JSON}`);
+    binds.push(JSON.stringify(open));
   }
   if (sharedCardIds.length) {
-    clauses.push(`id IN (${marks(sharedCardIds)})`);
-    binds.push(...sharedCardIds);
+    clauses.push(`id IN ${IN_JSON}`);
+    binds.push(JSON.stringify(sharedCardIds));
   }
   return clauses.length ? { sql: `(${clauses.join(' OR ')}) AND payload NOT LIKE 'e1:%'`, binds } : { sql: '0', binds: [] };
 }
@@ -405,8 +412,8 @@ async function fetchVisibleByIds(db: Database, ids: string[], open: string[], sh
   if (!unique.length || (!open.length && !sharedCardIds.length)) return [];
   const vis = visibleWhere(open, sharedCardIds);
   const { results } = await db
-    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN (${marks(unique)}) AND ${vis.sql}`)
-    .bind(...unique, ...vis.binds)
+    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN ${IN_JSON} AND ${vis.sql}`)
+    .bind(JSON.stringify(unique), ...vis.binds)
     .all<RawCardRow>();
   return results;
 }
@@ -415,8 +422,8 @@ async function fetchLockedByIds(db: Database, ids: string[], closed: string[]): 
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length || !closed.length) return [];
   const { results } = await db
-    .prepare(`SELECT id, vault_id FROM cards WHERE id IN (${marks(unique)}) AND vault_id IN (${marks(closed)})`)
-    .bind(...unique, ...closed)
+    .prepare(`SELECT id, vault_id FROM cards WHERE id IN ${IN_JSON} AND vault_id IN ${IN_JSON}`)
+    .bind(JSON.stringify(unique), JSON.stringify(closed))
     .all<{ id: string; vault_id: string }>();
   return results;
 }
@@ -443,9 +450,9 @@ async function fetchWikiTargets(db: Database, titles: string[], open: string[], 
   const { results } = await db
     .prepare(
       `SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards
-       WHERE deleted = 0 AND LOWER(TRIM(COALESCE(${jsonField('$.title')}, ''))) IN (${marks(titles)}) AND ${vis.sql}`,
+       WHERE deleted = 0 AND LOWER(TRIM(COALESCE(${jsonField('$.title')}, ''))) IN ${IN_JSON} AND ${vis.sql}`,
     )
-    .bind(...titles, ...vis.binds)
+    .bind(JSON.stringify(titles), ...vis.binds)
     .all<RawCardRow>();
   return results;
 }
@@ -624,8 +631,8 @@ async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: 
       if (matchedVault) {
         const sharedHere = [...sharedInto.entries()].filter(([, vs]) => vs.includes(matchedVault!.id)).map(([cid]) => cid);
         if (sharedHere.length) {
-          where.push(`(vault_id = ? OR id IN (${marks(sharedHere)}))`);
-          binds.push(matchedVault.id, ...sharedHere);
+          where.push(`(vault_id = ? OR id IN ${IN_JSON})`);
+          binds.push(matchedVault.id, JSON.stringify(sharedHere));
         } else {
           where.push(`vault_id = ?`);
           binds.push(matchedVault.id);
@@ -635,12 +642,13 @@ async function loadScopeForTool(db: Database, userId: string, tool: Tool, args: 
 
     const tagRef = typeof args.tag === 'string' && args.tag.trim() ? args.tag.trim() : '';
     const tagRows = tagRef ? await fetchVisibleTags(db, open, sharedCardIds) : [];
-    if (tagRef && tagRows.length) {
+    if (tagRef) {
       const tempScope = buildTargetedScope(meta, sharedInto, tagRows);
+      if (!tagRows.length) return tempScope;
       try {
         const wanted = [...filterTagIds(tempScope, tagRef, matchedVault)];
-        where.push(`(${wanted.map(() => `payload LIKE ? ESCAPE '\\'`).join(' OR ')})`);
-        binds.push(...wanted.map((id) => `%"${escapeLike(id)}"%`));
+        where.push(`substr(payload, 1, 1) = '{' AND EXISTS (SELECT 1 FROM json_each(payload, '$.tags') WHERE value IN ${IN_JSON})`);
+        binds.push(JSON.stringify(wanted));
       } catch {
         // Let search_cards throw its normal ToolError.
         return tempScope;
@@ -910,9 +918,11 @@ async function save(w: Writer, cards: Card[]): Promise<void> {
     const { id, vaultId, updatedAt: _u, deleted, seq: _s, ...payload } = card;
     return { id, vault_id: vaultId, updated_at: at, deleted, seq: w.scope.records.get(id)?.seq ?? 0, payload: JSON.stringify(payload) };
   });
-  const results = await pushRecords(w.db, w.caller.user.id, records, at, w.caller.app);
-  const failed = results.find((r) => r.status !== 'ok' && r.status !== 'conflict_client_won');
-  if (failed) throw new ToolError(failed.status === 'too_large' ? 'That card would be too large.' : 'The card changed while saving. Read it again and retry.');
+  for (let i = 0; i < records.length; i += PUSH_LIMIT) {
+    const results = await pushRecords(w.db, w.caller.user.id, records.slice(i, i + PUSH_LIMIT), at, w.caller.app);
+    const failed = results.find((r) => r.status !== 'ok' && r.status !== 'conflict_client_won');
+    if (failed) throw new ToolError(failed.status === 'too_large' ? 'That card would be too large.' : 'The card changed while saving. Read it again and retry.');
+  }
 }
 
 /**
@@ -1136,7 +1146,7 @@ async function settingsVault(w: Writer, id: string, opts: { write?: boolean } = 
     if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
     if (!open.write) throw new ToolError(`"${open.name}" is open to AI to read only.`);
   }
-  const vault = (await listVaults(w.db, w.caller.user.id)).find((v) => v.id === id);
+  const vault = await getVault(w.db, w.caller.user.id, id);
   if (!vault) throw new ToolError(`No space with id "${id}" is open to AI.`);
   return vault;
 }
@@ -1369,6 +1379,7 @@ export const TOOLS: Tool[] = [
 
       if (templateId) {
         const tpl = visibleCard(w.scope, templateId);
+        if (tpl.deleted) throw new ToolError(`"${displayTitle(tpl)}" is in the Trash.`);
         if (!isTemplate(tpl)) throw new ToolError(`"${displayTitle(tpl)}" is not a template.`);
         const copy = fromTemplate(tpl, serverToday(w));
         const mergedTags = settleTags([...copy.tags, ...extraTagIds], w.scope.index.tagGroups.groupOf);
@@ -1447,12 +1458,14 @@ export const TOOLS: Tool[] = [
       const start = date(args, 'start', true);
       const waiting = bool(args, 'waiting');
       const color = colorArg(args, 'color');
+      const title = str(args, 'title', { max: 300 })!.trim();
+      if (!title) throw new ToolError('"title" cannot be empty.');
       const created: Card[] = [];
       const todo: TodoCard = {
         id: crypto.randomUUID(),
         vaultId: vault.id,
         type: 'todo',
-        title: str(args, 'title', { max: 300 })!.trim(),
+        title,
         content: fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)),
         tags: tagIds(w, names(args, 'tags') ?? [], vault, created),
         status: 'open',
@@ -1481,6 +1494,7 @@ export const TOOLS: Tool[] = [
     run: async (args, w) => {
       const card = visibleCard(w.scope, str(args, 'id'));
       if (card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo.`);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
       requireWrite(w.scope, card);
       const done = args.done !== false;
       const groups = w.scope.index.tagGroups.groups;
@@ -1582,7 +1596,9 @@ export const TOOLS: Tool[] = [
       const existingDocs = [card.content, ...cardPages(card)];
 
       if (title !== undefined) {
-        next.title = title.trim();
+        const trimmed = title.trim();
+        if (next.type === 'tag' && !trimmed) throw new ToolError('A tag needs a name.');
+        next.title = trimmed;
         changes.push('title');
       }
 

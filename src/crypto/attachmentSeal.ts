@@ -124,11 +124,33 @@ export function readHeader(start: Uint8Array): SealedHeader | null {
   return { vaultId, pieceBytes, bodyAt, facts: new Uint8Array(start.slice(factsAt + 4, bodyAt)) };
 }
 
-const startOf = async (blob: Blob): Promise<Bytes> => new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer());
+const MAX_HEADER_BYTES = 64 * 1024;
+
+const startOf = async (blob: Blob, bytes = HEADER_BYTES): Promise<Bytes> => new Uint8Array(await blob.slice(0, bytes).arrayBuffer());
+
+/** If `start` begins a sealed header truncated past `start.length`, returns the full header length (up to 64 KiB); otherwise null. */
+export function headerBytesNeeded(start: Uint8Array): number | null {
+  if (start.length < 14 || MAGIC.some((b, i) => start[i] !== b)) return null;
+  const view = new DataView(start.buffer, start.byteOffset, start.byteLength);
+  const factsAt = 10 + view.getUint16(8);
+  if (start.length < factsAt + 4) return null;
+  const bodyAt = factsAt + 4 + view.getUint32(factsAt);
+  return bodyAt > start.length && bodyAt <= MAX_HEADER_BYTES ? bodyAt : null;
+}
+
+/** Reads a sealed header from a Blob, growing past `HEADER_BYTES` (up to 64 KiB) for any legacy long-name header. */
+async function readHeaderFrom(blob: Blob): Promise<SealedHeader | null> {
+  const start = await startOf(blob);
+  const direct = readHeader(start);
+  if (direct) return direct;
+  const need = headerBytesNeeded(start);
+  if (!need || need > blob.size) return null;
+  return readHeader(await startOf(blob, need));
+}
 
 /** The vault a sealed file was sealed for, or null for one that isn't sealed. */
 export async function sealedVault(blob: Blob): Promise<string | null> {
-  return readHeader(await startOf(blob))?.vaultId ?? null;
+  return (await readHeaderFrom(blob))?.vaultId ?? null;
 }
 
 async function openFacts(vaultKey: CryptoKey, header: SealedHeader, id: string): Promise<{ key: CryptoKey; facts: SealedFacts } | null> {
@@ -153,12 +175,20 @@ export async function sealAttachment(vaultKey: CryptoKey, blob: Blob, id: string
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const json = JSON.stringify({ ...facts, size: blob.size, k: toBase64(raw) });
+  const enc = new TextEncoder();
+  const vault = enc.encode(vaultId);
+  const maxPlain = Math.max(FACTS_STEP, Math.floor((HEADER_BYTES - (10 + vault.length + 4 + 12 + TAG_BYTES)) / FACTS_STEP) * FACTS_STEP);
+  let name = facts.name;
+  const buildJson = () => JSON.stringify({ ...facts, ...(name !== undefined ? { name } : {}), size: blob.size, k: toBase64(raw) });
+  let json = buildJson();
+  while (name && enc.encode(json).length > maxPlain) {
+    name = name.slice(0, Math.max(0, Math.floor(name.length * 0.75) - 1));
+    json = buildJson();
+  }
   // Spaces after the JSON, which it reads past, so how long a name is doesn't show in the header's length.
-  const length = new TextEncoder().encode(json).length;
-  const told = new TextEncoder().encode(json + ' '.repeat(Math.ceil(length / FACTS_STEP) * FACTS_STEP - length));
+  const length = enc.encode(json).length;
+  const told = enc.encode(json + ' '.repeat(Math.ceil(length / FACTS_STEP) * FACTS_STEP - length));
   const sealedFacts = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: factsAad(id, vaultId) }, vaultKey, told));
-  const vault = new TextEncoder().encode(vaultId);
   const head = new Uint8Array(10 + vault.length + 4 + 12 + sealedFacts.length);
   const view = new DataView(head.buffer);
   head.set(MAGIC);
@@ -181,7 +211,7 @@ export async function sealAttachment(vaultKey: CryptoKey, blob: Blob, id: string
 
 /** A sealed photo or file opened, as its own type, with what it says of itself; null if it isn't sealed, or this key doesn't open it. */
 export async function openAttachment(vaultKey: CryptoKey, blob: Blob, id: string): Promise<{ blob: Blob; facts: SealedFacts } | null> {
-  const header = readHeader(await startOf(blob));
+  const header = await readHeaderFrom(blob);
   const opened = header && (await openFacts(vaultKey, header, id));
   if (!header || !opened) return null;
   const sealedPiece = header.pieceBytes + TAG_BYTES;

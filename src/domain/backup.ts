@@ -134,6 +134,22 @@ function isCard(value: unknown): value is Card {
   return true;
 }
 
+function isVault(value: unknown): value is Vault {
+  const v = value as Partial<Vault> | null;
+  return (
+    !!v &&
+    typeof v === 'object' &&
+    !Array.isArray(v) &&
+    typeof v.id === 'string' &&
+    !!v.id &&
+    typeof v.name === 'string' &&
+    optional(v.owner_id, (s) => typeof s === 'string') &&
+    optional(v.lock, (l) => l === 'none' || l === 'pin') &&
+    optional(v.created_at, isTime) &&
+    optional(v.hidden, (h) => typeof h === 'boolean')
+  );
+}
+
 /** Throws a user-readable error if `text` isn't a backup this app can restore. */
 export function parseBackup(text: string): Backup {
   let data: Partial<Backup>;
@@ -146,8 +162,8 @@ export function parseBackup(text: string): Backup {
   if (data.version !== 1) throw new Error(`This backup uses version ${String(data.version)}, which this app can't read.`);
   // A backup from before the diary was a vault holds diary cards, which come back as notes.
   const cards = Array.isArray(data.cards) ? data.cards.map((c) => (c && typeof c === 'object' ? modernCard(c) : c)) : null;
-  if (!cards || !cards.every(isCard) || !Array.isArray(data.vaults)) {
-    throw new Error('That backup is damaged: some cards are missing required fields.');
+  if (!cards || !cards.every(isCard) || !Array.isArray(data.vaults) || !data.vaults.every(isVault)) {
+    throw new Error('That backup is damaged: some cards or spaces are missing required fields.');
   }
   return { ...data, cards } as Backup;
 }

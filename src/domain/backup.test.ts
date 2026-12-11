@@ -70,6 +70,9 @@ describe('backup', () => {
     expect(() => parseBackup('{"format":"x"}')).toThrow(/not a backup/);
     expect(() => parseBackup(JSON.stringify({ ...b, version: 9 }))).toThrow(/version 9/);
     expect(() => parseBackup(JSON.stringify({ ...b, cards: [{ id: 1 }] }))).toThrow(/damaged/);
+    expect(() => parseBackup(JSON.stringify({ ...b, vaults: [null] }))).toThrow(/damaged/);
+    expect(() => parseBackup(JSON.stringify({ ...b, vaults: [{ id: '', name: 'Bad' }] }))).toThrow(/damaged/);
+    expect(() => parseBackup(JSON.stringify({ ...b, vaults: [{ id: 'v1', name: 'Bad', lock: 'magic' }] }))).toThrow(/damaged/);
   });
   it('refuses a card missing what the app reads from it', () => {
     const b = makeBackup([], [t, todo('x', '2026-11-12'), note('n', 'N')], 0);

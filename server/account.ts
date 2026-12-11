@@ -1,5 +1,6 @@
 import type { Database } from './db';
 import type { DriveConfig } from './drive';
+import { wakeUsers } from './live';
 import { PHOTOS_CHANGED } from './photoVersions';
 import type { AccountSummary } from '../src/sync/protocol';
 
@@ -30,8 +31,11 @@ export async function accountSummary(db: Database, userId: string): Promise<Acco
  * the app's access to them is given back to Google.
  */
 export async function deleteAccount(db: Database, drive: DriveConfig | null, userId: string): Promise<void> {
-  const token = await db.prepare(`SELECT refresh_token FROM drive_accounts WHERE user_id = ?`).bind(userId).first<{ refresh_token: string }>();
   const owned = `(SELECT id FROM vaults WHERE owner_id = ?1)`;
+  const [token, peers] = await Promise.all([
+    db.prepare(`SELECT refresh_token FROM drive_accounts WHERE user_id = ?`).bind(userId).first<{ refresh_token: string }>(),
+    db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id IN ${owned} AND user_id != ?1`).bind(userId).all<{ user_id: string }>(),
+  ]);
   await db.batch(
     [
       `DELETE FROM reminders WHERE vault_id IN ${owned}`,
@@ -41,6 +45,8 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
       `DELETE FROM photo_places WHERE user_id = ?1 OR vault_id IN ${owned}`,
       // Cards from elsewhere shared into its vaults stop being shared there.
       `DELETE FROM card_shares WHERE target_type = 'vault' AND target_id IN ${owned}`,
+      // Settings history for this account and its own spaces.
+      `DELETE FROM settings_changes WHERE (scope != 'space' AND user_id = ?1) OR vault_id IN ${owned}`,
       // With each card go its versions, shares, invites, public links, comments and moves.
       `DELETE FROM cards WHERE vault_id IN ${owned}`,
       // With each vault go its members and invites.
@@ -56,6 +62,7 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
       `DELETE FROM users WHERE id = ?1`,
     ].map((sql) => db.prepare(sql).bind(userId)),
   );
+  await wakeUsers(db, peers.results.map((m) => m.user_id));
   if (token && drive) {
     // Best effort: the app keeps nothing that could use it either way.
     await drive.fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token.refresh_token)}`, { method: 'POST' }).catch(() => undefined);

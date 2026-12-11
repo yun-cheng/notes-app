@@ -36,6 +36,7 @@ export function useTelegramLive() {
       const client = live.telegramClient(accountId);
       if (!client || stop.signal.aborted) return;
       const me = await live.signedInAs(client).catch(() => undefined);
+      if (stop.signal.aborted) return;
       if (me === null) {
         setTelegramOn(accountId, false);
         setStatus(accountId, { kind: 'problem', message: 'Telegram ended this device’s sign-in. Connect again to keep your chats up to date.' });
@@ -58,7 +59,7 @@ export function useTelegramLive() {
         tell: (text: string) => tellRef.current(text, { sticky: true }),
       };
       const unfollow = live.follow(client, me, deps, (err) => console.warn('Telegram:', err));
-      await new Promise((done) => stop.signal.addEventListener('abort', done));
+      if (!stop.signal.aborted) await new Promise((done) => stop.signal.addEventListener('abort', done, { once: true }));
       unfollow();
     };
     if (navigator.locks) void navigator.locks.request(`telegram-live:${accountId}`, { signal: stop.signal }, run).catch(() => undefined);

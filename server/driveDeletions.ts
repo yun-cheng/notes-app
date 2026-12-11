@@ -24,7 +24,7 @@ export function driveConfigFor(env: Bindings, fetcher: GoogleFetch = (input, ini
 export async function runDriveDeletions(db: Database, config: DriveConfig | null, now: number): Promise<number> {
   if (!config) return 0;
   const { results } = await db
-    .prepare(`SELECT owner_id, drive_file_id FROM drive_deletions ORDER BY queued_at LIMIT ?`)
+    .prepare(`SELECT owner_id, drive_file_id FROM drive_deletions ORDER BY tries, queued_at LIMIT ?`)
     .bind(BATCH)
     .all<{ owner_id: string; drive_file_id: string }>();
   const done: { owner_id: string; drive_file_id: string }[] = [];

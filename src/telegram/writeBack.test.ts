@@ -91,12 +91,46 @@ describe('writing back to Telegram', () => {
     expect(client.sendReaction).toHaveBeenCalledWith({ chatId: PEER, message: 6, emoji: ['👍'] });
   });
 
-  it('holds a photo back, saying so once', async () => {
-    const { client, told, pass } = setUp([note('pic', '', { media: 'photo', content: { type: 'doc', content: [{ type: 'image', attrs: { photoId: 'p' } }] } } as Partial<Card>)]);
+  it('holds a photo back, saying so once — including rich notes, nested blocks, and todos', async () => {
+    const { client, told, pass } = setUp([
+      note('pic', '', { media: 'photo', content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p1' } }] } } as Partial<Card>),
+      note('rich', '', {
+        title: 'Trip',
+        content: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'See photo' }] },
+            { type: 'blockquote', content: [{ type: 'photo', attrs: { id: 'p2' } }] },
+          ],
+        },
+      }),
+      {
+        ...note('todo-pic', ''),
+        type: 'todo',
+        title: 'Check receipt',
+        status: 'open',
+        content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p3' } }] },
+      } as Card,
+    ]);
     await pass();
     await pass();
     expect(client.sendText).not.toHaveBeenCalled();
-    expect(told).toHaveLength(1);
+    expect(told).toHaveLength(3);
+  });
+
+  it('preserves a concurrent Delete for everyone queued while another deletion is in flight', async () => {
+    const { meta, client, pass } = setUp([
+      note('gone1', 'First', { telegram: { chat: CHAT, id: 7 }, deleted: true }),
+      note('gone2', 'Second', { telegram: { chat: CHAT, id: 8 }, deleted: true }),
+    ]);
+    const t1 = Date.now() - 10_000;
+    const t2 = Date.now();
+    meta.set(DELETING_KEY, { gone1: t1 });
+    client.deleteMessagesById.mockImplementationOnce(async () => {
+      meta.set(DELETING_KEY, { ...(meta.get(DELETING_KEY) as Record<string, number>), gone2: t2 });
+    });
+    await pass();
+    expect(meta.get(DELETING_KEY)).toEqual({ gone2: t2 });
   });
 
   it('deletes for everyone only once Undo’s moment has passed, and not if it was brought back', async () => {

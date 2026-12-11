@@ -1,6 +1,6 @@
 import { TelegramClient, type DeleteMessageUpdate, type Message, type User } from '@mtcute/web';
 import { canBringIn, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
-import type { Card, CardAuthor, Vault } from '../domain/types';
+import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
 import type { PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
 import { LINKED_KEY } from './deleting';
@@ -10,6 +10,7 @@ import { chatSpace, fillFile, saveMessage, savePin, type Saving, type TelegramFi
 import { linksChanged, onLinkAsked, onLinksChanged, type LinkAnswer } from './spaceLink';
 import { DOWNLOADS_AT_ONCE, fileKey, nextFiles } from './fileOrder';
 import { onEarlierAsked, onFilesWanted, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
+import { STAND_IN } from './toTelegram';
 import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
 
 /**
@@ -350,7 +351,13 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
       const next = nextFiles(coming, wanted, Date.now(), busy);
       if (!next) {
         await new Promise<void>((wake) => {
-          const done = () => (wakers.delete(done), clearTimeout(timer), wake());
+          if (signal.aborted) return wake();
+          const done = () => {
+            wakers.delete(done);
+            clearTimeout(timer);
+            signal.removeEventListener('abort', done);
+            wake();
+          };
           const timer = setTimeout(done, 60_000);
           wakers.add(done);
           signal.addEventListener('abort', done);
@@ -387,7 +394,16 @@ async function fillFiles(client: TelegramClient, me: User, deps: LiveDeps, signa
       } catch (err) {
         onError?.(err);
         // Offline, or Telegram asks to wait: try again in a while rather than drop it.
-        await new Promise((wait) => setTimeout(wait, 30_000));
+        await new Promise<void>((wake) => {
+          if (signal.aborted) return wake();
+          const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', done);
+            wake();
+          };
+          const timer = setTimeout(done, 30_000);
+          signal.addEventListener('abort', done);
+        });
       } finally {
         busy.delete(key);
       }
@@ -435,8 +451,18 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     // reactions name this account as `user<id>`; here it's the account, as its own reactions are written.
     const card = await deps.repo.rewrite(id, (card) => {
       if (card.type !== 'note') return null;
-      const kept = card.media && card.content.content?.[0] ? [card.content.content[0]] : [];
-      return { content: { type: 'doc', content: [...kept, ...edited.content] }, editedAt: edited.editedAt ?? null, reactions: edited.reactions ?? {} };
+      const existing = card.content.content ?? [];
+      const mediaNodes = existing.filter((n) => n.type === 'photo' || n.type === 'file');
+      let nextContent: JSONNode[];
+      if (mediaNodes.length) {
+        nextContent = [...mediaNodes, ...edited.content];
+      } else {
+        const standIns = existing.filter((n) => n.type === 'paragraph' && STAND_IN.test((n.content ?? []).map((t) => t.text ?? '').join('')));
+        if (standIns.length) nextContent = [...edited.content, ...standIns];
+        else if (edited.content.length) nextContent = edited.content;
+        else nextContent = existing.length ? existing : [{ type: 'paragraph' }];
+      }
+      return { content: { type: 'doc', content: nextContent }, editedAt: edited.editedAt ?? null, reactions: edited.reactions ?? {} };
     });
     // What Telegram has now, so it isn't taken for a change to send back.
     await writing?.heard(card);
@@ -478,7 +504,10 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       const vault = deps.vaults().find((v) => v.id === link.vault && !v.withheld);
       if (!vault) continue;
       const messages: Message[] = [];
-      for await (const m of client.iterHistory(link.peer, { minId: link.last })) messages.push(m);
+      for await (const m of client.iterHistory(link.peer, { minId: link.last })) {
+        if (stopped) return;
+        messages.push(m);
+      }
       await saveLive(client, me, chatOf(id, link), vault, messages, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
     }
   });
@@ -517,7 +546,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
         const page = [...(await client.getHistory(link.peer, { limit: SCROLL_PAGE, ...(link.oldest ? { offset: { id: link.oldest, date: 0 } } : {}) }))];
         await saveLive(client, me, chatOf(id, link), vault, page, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
         const oldest = page.reduce((min, m) => Math.min(min, m.id), link.oldest ?? Infinity);
-        await setLinked(deps.repo, (l) => l[id] && Object.assign(l[id], { oldest, complete: page.length < SCROLL_PAGE }));
+        await setLinked(deps.repo, (l) => l[id] && Object.assign(l[id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: page.length < SCROLL_PAGE }));
       } catch (err) {
         onError?.(err);
       } finally {

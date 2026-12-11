@@ -19,8 +19,10 @@ const SHARE_LEVEL: Record<string, AccessLevel> = { edit: 'write', comment: 'comm
 
 export interface CardAccess {
   level: AccessLevel;
-  /** True when access comes from the card's own vault, which is needed to share or move it. */
+  /** True when access comes from the card's own vault. */
   member: boolean;
+  /** True when the user can write in the card's own vault, which is needed to share or move it. */
+  memberWrite: boolean;
 }
 
 /**
@@ -64,7 +66,7 @@ export async function cardAccess(db: Database, userId: string, cardId: string): 
     const level = SHARE_LEVEL[role];
     if (!best || RANK[level] > RANK[best]) best = level;
   }
-  return best ? { level: best, member: !!member } : null;
+  return best ? { level: best, member: !!member, memberWrite: !!member?.can_write } : null;
 }
 
 export const allows = (access: CardAccess | null, need: AccessLevel) => !!access && RANK[access.level] >= RANK[need];

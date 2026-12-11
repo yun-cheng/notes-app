@@ -81,6 +81,33 @@ describe('vaults', () => {
     expect(deleted).toEqual(['drive-b']);
     expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n).toBe(0);
   });
+  it('never deletes another user’s Drive files when deleting a space with ?files=1', async () => {
+    const deleted: string[] = [];
+    const googleFetch = async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') deleted.push(decodeURIComponent(url.split('/files/')[1]));
+      return new Response(null, { status: 204 });
+    };
+    const t = setup({ googleFetch, clientSecret: 'shh' });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const annSpace = ((await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Ann Trip' }) }, ann.cookie)).json()) as Vault).id;
+    const benSpace = ((await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Ben Trip' }) }, ben.cookie)).json()) as Vault).id;
+    await t.call(`/api/vaults/${benSpace}/members`, { method: 'POST', body: JSON.stringify({ email: 'ann@example.com', role: 'editor' }) }, ben.cookie);
+    for (const u of [ann, ben]) {
+      await t.db.prepare(`INSERT INTO drive_accounts (user_id, refresh_token, access_token, access_expires_at, connected_at) VALUES (?, 'r', 'tok', ?, 0)`).bind(u.user.id, 10 ** 13).run();
+    }
+    await t.db.prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES ('ann-photo-1', ?, ?, 'drive-ann', 'image/jpeg', 1, 0)`).bind(ann.user.id, annSpace).run();
+    await t.db.prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES ('ben-photo-1', ?, ?, 'drive-ben', 'image/jpeg', 1, 0)`).bind(ben.user.id, benSpace).run();
+    await t.push(ann.cookie, [rec(annSpace, 'trip', { payload: 'ann-photo-1' })]);
+    // Ann moves the entry into Ben's space, then deletes Ann's space: the attachment moves to Ben's space with owner_id = Ann.
+    await t.push(ann.cookie, [rec(benSpace, 'trip', { payload: 'ann-photo-1', updated_at: 200 })]);
+    expect((await t.call(`/api/vaults/${annSpace}`, { method: 'DELETE' }, ann.cookie)).status).toBe(200);
+    // Ben deletes his space with ?files=1: only Ben's Drive file is deleted, never Ann's.
+    const res = await t.call(`/api/vaults/${benSpace}?files=1`, { method: 'DELETE' }, ben.cookie);
+    expect(await res.json()).toEqual({ deleted: true, files: 1 });
+    expect(deleted).toEqual(['drive-ben']);
+    expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n).toBe(0);
+  });
   it('rejects invalid input', async () => {
     const { signIn, create, patch } = vaultApi();
     const { cookie, vault } = await signIn('ann');
@@ -107,11 +134,11 @@ describe('vaults', () => {
     expect((await patch(cookie, vault.id, { pin: null })).vault).toMatchObject({ lock: 'none', pin: null, hidden: false });
   });
   it('turns off AI access when a vault becomes private', async () => {
-    const { db, signIn, create, patch } = vaultApi();
+    const { signIn, create, patch } = vaultApi();
     const { cookie } = await signIn('ann');
     const { vault } = await create(cookie, { name: 'A' });
-    db.raw.prepare(`UPDATE vaults SET ai_access = 'write' WHERE id = ?`).run(vault.id);
-    expect((await patch(cookie, vault.id, { pin })).vault.ai_access).toBe('off');
+    expect((await patch(cookie, vault.id, { ai_access: 'write' })).vault.ai_access).toBe('write');
+    expect((await patch(cookie, vault.id, { pin })).vault).toMatchObject({ ai_access: 'off', ai_access_override: null });
   });
   it('sets AI access on open and non-encrypted private vaults, never encrypted ones', async () => {
     const { signIn, create, patch } = vaultApi();
@@ -197,5 +224,7 @@ describe('vaults', () => {
     expect((await create(bob.cookie, { id, name: 'Stolen' })).status).toBe(409);
     expect((await create(ann.cookie, { id: 'vault-spoof', name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'diary-spoof', name: 'Bad' })).status).toBe(400);
+    expect((await create(ann.cookie, { id: 'notes-spoof', name: 'Bad' })).status).toBe(400);
+    expect((await create(ann.cookie, { id: 'reports-spoof', name: 'Bad' })).status).toBe(400);
   });
 });

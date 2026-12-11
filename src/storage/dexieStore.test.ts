@@ -81,6 +81,20 @@ describe('DexieStore', () => {
     await vi.waitFor(() => expect(seen.at(-1)).toBe(2));
     stop();
   });
+  it('re-attaches cross-tab BroadcastChannel if re-subscribed after close (e.g. StrictMode)', async () => {
+    const name = `t-${Math.random()}`;
+    const here = new DexieStore(name);
+    const there = new DexieStore(name);
+    here.close();
+    const seen: number[] = [];
+    const stop = here.subscribe((records) => seen.push(records.length));
+    await vi.waitFor(() => expect(seen).toEqual([0]));
+    await there.putCards([rec('a')]);
+    await vi.waitFor(() => expect(seen.at(-1)).toBe(1));
+    stop();
+    here.close();
+    there.close();
+  });
   it('tracks unpushed changes and protects them from remote updates', async () => {
     const dx = new DexieStore(`t-${Math.random()}`);
     await dx.putCards([rec('a', 5)]);
@@ -89,6 +103,26 @@ describe('DexieStore', () => {
     expect((await dx.getCard('a'))?.updated_at).toBe(5);
     expect((await dx.getCard('b'))?.seq).toBe(4);
     expect((await dx.listDirty()).map((r) => r.id)).toEqual(['a']);
+  });
+  it('converges when the server adjusted payload at the same seq (e.g. preserved pinnedAt)', async () => {
+    const dx = new DexieStore(`t-${Math.random()}`);
+    await dx.putCards([rec('a', 5)]);
+    await dx.markSynced('a', 5, 3);
+    const pinned = { ...rec('a', 5), seq: 3, payload: JSON.stringify({ type: 'note', title: 'a', content: EMPTY_DOC, tags: [], createdAt: 1, pinnedAt: 999 }) };
+    await dx.applyRemote([pinned]);
+    expect((await dx.getCard('a'))?.payload).toBe(pinned.payload);
+  });
+  it('merges large batches into the subscriber mirror in ID order', async () => {
+    const dx = new DexieStore(`t-${Math.random()}`);
+    const seen: string[][] = [];
+    const stop = dx.subscribe((records) => seen.push(records.map((r) => r.id)));
+    await vi.waitFor(() => expect(seen).toEqual([[]]));
+    const batch = Array.from({ length: 30 }, (_, i) => ({ ...rec(`c-${String(29 - i).padStart(2, '0')}`), seq: i + 1 }));
+    await dx.applyRemote(batch);
+    expect(seen.at(-1)).toEqual(Array.from({ length: 30 }, (_, i) => `c-${String(i).padStart(2, '0')}`));
+    await dx.deleteCards(Array.from({ length: 20 }, (_, i) => `c-${String(i).padStart(2, '0')}`));
+    expect(seen.at(-1)).toEqual(Array.from({ length: 10 }, (_, i) => `c-${String(i + 20).padStart(2, '0')}`));
+    stop();
   });
   it('keeps a card dirty if it changed after the push began', async () => {
     const dx = new DexieStore(`t-${Math.random()}`);

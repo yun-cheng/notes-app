@@ -65,6 +65,8 @@ export class Drafts {
   private listeners = new Set<(kind: DraftKind, key: string) => void>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private sending: Promise<void> | null = null;
+  private disposed = false;
+  private onStorage: ((e: StorageEvent) => void) | null = null;
 
   constructor(
     private accountId: string,
@@ -72,11 +74,35 @@ export class Drafts {
     private store: DraftStorage = localStorage,
     private now: () => number = Date.now,
   ) {
-    // Another tab of this account writes the same storage: what's kept here is read again after it does.
-    if (typeof window !== 'undefined')
-      window.addEventListener('storage', (e) => {
-        if (e.key === draftsKey(this.accountId)) this.cached = null;
-      });
+    this.listen();
+  }
+
+  private listen() {
+    if (this.onStorage || typeof window === 'undefined') return;
+    this.onStorage = (e) => {
+      if (e.key === draftsKey(this.accountId)) this.cached = null;
+    };
+    window.addEventListener('storage', this.onStorage);
+  }
+
+  /** Attaches cross-tab storage sync; cleanup cancels pending sends across account switches. */
+  start(): () => void {
+    this.disposed = false;
+    this.listen();
+    return () => this.dispose();
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.cached = null;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.onStorage && typeof window !== 'undefined') {
+      window.removeEventListener('storage', this.onStorage);
+      this.onStorage = null;
+    }
   }
 
   /** The drafts as last read or written, so a keystroke doesn't parse them all again. */
@@ -132,6 +158,7 @@ export class Drafts {
    * and drops any copy kept or sent before.
    */
   set(kind: DraftKind, key: string, value: unknown, onlyHere = false) {
+    if (this.disposed) return;
     const k = id(kind, key);
     if (value != null && onlyHere) this.memory.set(k, value);
     else this.memory.delete(k);
@@ -151,10 +178,11 @@ export class Drafts {
   }
 
   private later() {
+    if (this.disposed) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.send().catch(() => undefined);
+      if (!this.disposed) void this.send().catch(() => undefined);
     }, SEND_AFTER_MS);
   }
 
@@ -164,19 +192,22 @@ export class Drafts {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.sending) return this.sending.then(() => this.send());
+    if (this.disposed) return Promise.resolve();
+    if (this.sending) return this.sending.then(() => (this.disposed ? undefined : this.send()));
     const dirty = Object.entries(this.read().entries).filter(([, e]) => e.dirty);
     if (!dirty.length) return Promise.resolve();
     const run = async () => {
       // A device long offline may have more than one request takes.
       for (let i = 0; i < dirty.length; i += 100) {
+        if (this.disposed) return;
         const batch = dirty.slice(i, i + 100);
         await this.api.send(batch.map(([k, e]) => ({ ...split(k), value: e.value })));
+        if (this.disposed) return;
         const kept = this.read();
         for (const [k, e] of batch) {
           const now = kept.entries[k];
-          // Changed again while it was sending: that one is still to send.
-          if (!now || now.at !== e.at || !now.dirty) continue;
+          // Changed again while it was sending (including within the same ms): that one is still to send.
+          if (!now || now.at !== e.at || !now.dirty || !same(now.value, e.value)) continue;
           if (now.value == null) delete kept.entries[k];
           else delete now.dirty;
         }
@@ -189,9 +220,12 @@ export class Drafts {
 
   /** Sends what's waiting, then takes in what other devices changed since the last time. */
   async sync(): Promise<void> {
+    if (this.disposed) return;
     await this.send();
+    if (this.disposed) return;
     const { fetched } = this.read();
     const answer = await this.api.fetch(fetched ? Math.max(0, fetched - OVERLAP_MS) : 0);
+    if (this.disposed) return;
     const kept = this.read();
     const changed: string[] = [];
     for (const d of answer.drafts) {

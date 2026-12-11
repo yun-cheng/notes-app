@@ -72,17 +72,19 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
   const vaultId = defaultVaultId(user.id);
   const diaryId = diaryVaultId(user.id);
   const quickId = quickNotesVaultId(user.id);
+  const ownMember = (id: string) =>
+    db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) SELECT ?, ?, 'owner' WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ? AND owner_id = ?)`).bind(id, user.id, id, user.id);
   await db.batch([
     db
       .prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Personal', ?)`)
       .bind(vaultId, user.id, now),
-    db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(vaultId, user.id),
+    ownMember(vaultId),
     // The diary, a moment younger so the default vault stays first. An account from before it existed gets it here.
     db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Diary', ?)`).bind(diaryId, user.id, now + 1),
-    db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(diaryId, user.id),
+    ownMember(diaryId),
     // Quick notes, for what's written outside any vault; an account from before it gets it here too.
     db.prepare(`INSERT OR IGNORE INTO vaults (id, owner_id, name, created_at) VALUES (?, ?, 'Quick notes', ?)`).bind(quickId, user.id, now + 2),
-    db.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'owner')`).bind(quickId, user.id),
+    ownMember(quickId),
     // Whatever was shared with this email before the account existed now belongs to it.
     db
       .prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role, is_admin) SELECT vault_id, ?, role, is_admin FROM vault_invites WHERE email = lower(?)`)

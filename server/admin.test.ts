@@ -149,4 +149,38 @@ describe('vault admin controls', () => {
     expect(saved.pinnedAt).toBe(startAt + 6_000);
     expect(JSON.stringify(saved.content)).toContain('edited');
   });
+
+  it('enforces onlyAdminsPin and slowModeSeconds when moving or restoring cards', async () => {
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({ startAt });
+    const ann = await t.signIn('ann');
+    const cara = await t.signIn('cara');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+    const room = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Team' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cara.user.email, role: 'editor' });
+    await send(ann.cookie, 'PATCH', `/api/vaults/${room.id}`, { chat: { onlyAdminsPin: true, slowModeSeconds: 60 } });
+
+    // Cara cannot bypass onlyAdminsPin by pinning a card in her own space and moving it in.
+    const [ownPinned] = await t.push(cara.cookie, [rec(cara.vault, 'p1', { updated_at: startAt, payload: notePayload('Sneaky pin', { pinnedAt: startAt }) })]);
+    const p1Seq = ownPinned.status === 'ok' ? ownPinned.seq : 0;
+    const movedPinned = await t.push(cara.cookie, [rec(room.id, 'p1', { seq: p1Seq, updated_at: startAt + 1000, payload: notePayload('Sneaky pin', { pinnedAt: startAt }) })]);
+    expect(movedPinned[0].status).toBe('forbidden');
+
+    // Moving an unpinned card in counts as a slow-mode post, blocking a second move or post right after.
+    const [own1, own2] = await t.push(cara.cookie, [
+      rec(cara.vault, 'm1', { updated_at: startAt, payload: notePayload('Moved 1') }),
+      rec(cara.vault, 'm2', { updated_at: startAt, payload: notePayload('Moved 2') }),
+    ]);
+    const m1Seq = own1.status === 'ok' ? own1.seq : 0;
+    const m2Seq = own2.status === 'ok' ? own2.seq : 0;
+    expect((await t.push(cara.cookie, [rec(room.id, 'm1', { seq: m1Seq, updated_at: startAt + 2000, payload: notePayload('Moved 1') })]))[0].status).toBe('ok');
+    t.advance(5_000);
+    expect((await t.push(cara.cookie, [rec(room.id, 'm2', { seq: m2Seq, updated_at: startAt + 7000, payload: notePayload('Moved 2') })]))[0].status).toBe('forbidden');
+
+    // Creating a card as deleted and immediately un-deleting it also respects slow mode.
+    const [trashed] = await t.push(cara.cookie, [rec(room.id, 'd1', { updated_at: startAt + 7000, deleted: true, payload: notePayload('Hidden') })]);
+    const d1Seq = trashed.status === 'ok' ? trashed.seq : 0;
+    expect((await t.push(cara.cookie, [rec(room.id, 'd1', { seq: d1Seq, updated_at: startAt + 8000, deleted: false, payload: notePayload('Hidden') })]))[0].status).toBe('forbidden');
+  });
 });

@@ -200,4 +200,34 @@ describe('photo vision indexing on the server', () => {
     expect(await changed()).toEqual([true, false]);
     expect((await ask('photo-vision')).items).toEqual([]);
   });
+
+  it('blocks read-only viewers from hijacking vision rows and hides personal-PIN spaces', async () => {
+    const { ai } = fakeAi();
+    const { ann, ben, analyze, list, db } = await signedIn(ai);
+    db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${ann.vault}', '${ben.user.id}', 'viewer')`);
+    db.raw.exec(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES ('photo-shared-1', '${ann.user.id}', '${ann.vault}', '', 'image/jpeg', 1, 1)`);
+    expect((await analyze(ann.cookie, 'photo-shared-1', ann.vault)).status).toBe(200);
+
+    // Read-only viewer cannot move or overwrite Ann's photo_vision row using their own writable vault.
+    expect((await analyze(ben.cookie, 'photo-shared-1', ben.vault)).status).toBe(404);
+    expect((await list(ann.cookie)).items.find((i) => i.photo_id === 'photo-shared-1')?.vault_id).toBe(ann.vault);
+
+    // Viewer sees the row while unlocked, but not once they set a personal PIN on that space.
+    expect((await list(ben.cookie)).items.map((i) => i.photo_id)).toEqual(['photo-shared-1']);
+    db.raw.exec(`UPDATE vault_members SET role = 'editor', pin_hash = 'hash', pin_salt = 'salt', pin_iterations = 300000 WHERE vault_id = '${ann.vault}' AND user_id = '${ben.user.id}'`);
+    expect((await list(ben.cookie)).items).toEqual([]);
+    expect((await analyze(ben.cookie, 'photo-shared-2', ann.vault)).status).toBe(403);
+  });
+
+  it('bumps photo_versions when removeExpired purges orphaned photo_vision rows', async () => {
+    const { ai } = fakeAi();
+    const { ann, analyze, call, db } = await signedIn(ai);
+    expect((await analyze(ann.cookie, 'photo-orphan-1', ann.vault)).status).toBe(200);
+    const before = (await (await call('/api/photo-vision', {}, ann.cookie)).json()) as { version: string; items: VisionRow[] };
+    expect(before.items.map((i) => i.photo_id)).toEqual(['photo-orphan-1']);
+    await removeExpired(db, 1_000_000 + 8 * DAY);
+    const after = (await (await call(`/api/photo-vision?version=${before.version}`, {}, ann.cookie)).json()) as { unchanged?: boolean; items?: VisionRow[] };
+    expect(after.unchanged).toBeUndefined();
+    expect(after.items).toEqual([]);
+  });
 });

@@ -45,9 +45,9 @@ describe('reading a page for its preview', () => {
       site: 'Example',
     });
   });
-  it('falls back to the title tag, and drops images that aren’t https', () => {
-    const preview = parsePreview('<title>Only &#39;this&#39;</title><meta property="og:image" content="http://insecure.example/x.png">', 'https://a.example/');
-    expect(preview).toEqual({ url: 'https://a.example/', title: "Only 'this'", description: undefined, image: undefined, site: undefined });
+  it('falls back to the title tag, drops non-https images, and tolerates out-of-range numeric entities', () => {
+    const preview = parsePreview('<title>Only &#39;this&#39; &#99999999; &#x110000;</title><meta property="og:image" content="http://insecure.example/x.png">', 'https://a.example/');
+    expect(preview).toEqual({ url: 'https://a.example/', title: "Only 'this' &#99999999; &#x110000;", description: undefined, image: undefined, site: undefined });
   });
 });
 
@@ -92,6 +92,39 @@ describe('the preview route', () => {
       expect(await res.json()).toEqual({ url });
     }
   });
+
+  it('does not cache transient fetch failures in the edge cache', async () => {
+    const store = new Map<string, Response>();
+    const prevCaches = (globalThis as { caches?: unknown }).caches;
+    (globalThis as { caches?: unknown }).caches = {
+      default: {
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => void store.set(req.url, res.clone()),
+      },
+    };
+    try {
+      let attempt = 0;
+      const webFetch = async () => {
+        attempt++;
+        if (attempt === 1) throw new TypeError('temporary timeout');
+        if (attempt === 2) return new Response('busy', { status: 503 });
+        return page('<title>Recovered</title>');
+      };
+      const { call, signIn } = setup({ webFetch });
+      const { cookie } = await signIn('ann');
+      const first = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
+      expect(await first.json()).toEqual({ url: 'https://flaky.example/' });
+      expect(store.size).toBe(0);
+      const second = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
+      expect(await second.json()).toEqual({ url: 'https://flaky.example/' });
+      expect(store.size).toBe(0);
+      const third = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://flaky.example/' }) }, cookie);
+      expect(await third.json()).toMatchObject({ url: 'https://flaky.example/', title: 'Recovered' });
+      expect(store.size).toBe(1);
+    } finally {
+      (globalThis as { caches?: unknown }).caches = prevCaches;
+    }
+  });
 });
 
 describe('fetching a pasted picture', () => {
@@ -118,6 +151,7 @@ describe('fetching a pasted picture', () => {
     const res = await fetchImage(call, cookie, 'https://cdn.example/short');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(png);
     expect((await fetchImage(call, cookie, 'https://evil.example/')).status).toBe(422);
   });

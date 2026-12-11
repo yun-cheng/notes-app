@@ -3,7 +3,7 @@ import { shownPhotoIds } from '../src/domain/content';
 import type { Vault } from '../src/domain/types';
 import type { PushResult } from '../src/sync/protocol';
 import type { CardShares } from './shares';
-import { DAY, notePayload as note, people, rec } from './testHarness';
+import { DAY, notePayload as note, people, rec, setup } from './testHarness';
 
 const seqOf = (r: PushResult) => (r as { seq: number }).seq;
 
@@ -59,6 +59,23 @@ describe('sharing one card', () => {
     await send(ann.cookie, 'POST', '/api/cards/a1/shares', { email: 'ben@example.com', role: 'edit' });
     expect((await send(ben.cookie, 'POST', '/api/cards/a1/shares', { email: 'cat@example.com', role: 'view' })).status).toBe(404);
     expect((await send(ben.cookie, 'GET', '/api/cards/a1/shares')).status).toBe(404);
+    // Even if Ben is also a viewer of Ann's vault, an edit share does not let him manage shares or links.
+    await send(ann.cookie, 'POST', `/api/vaults/${ann.vault}/members`, { email: 'ben@example.com', role: 'viewer' });
+    expect((await send(ben.cookie, 'GET', '/api/cards/a1/shares')).status).toBe(404);
+    expect((await send(ben.cookie, 'POST', '/api/cards/a1/links', {})).status).toBe(404);
+  });
+  it('blocks a viewer from sharing their own card into a vault they cannot post in', async () => {
+    const { ann, ben, push, send, json } = await people();
+    const family = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Family' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: 'ben@example.com', role: 'viewer' });
+    await push(ben.cookie, [rec(ben.vault, 'b1', { payload: note('Spam') })]);
+    expect((await send(ben.cookie, 'POST', '/api/cards/b1/shares', { vault_id: family.id, role: 'view' })).status).toBe(404);
+    // Promoting Ben to editor lets him share into it, unless broadcast mode is on.
+    await send(ann.cookie, 'POST', `/api/vaults/${family.id}/members`, { email: 'ben@example.com', role: 'editor' });
+    await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { chat: { onlyAdminsPost: true } });
+    expect((await send(ben.cookie, 'POST', '/api/cards/b1/shares', { vault_id: family.id, role: 'view' })).status).toBe(404);
+    await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { chat: { onlyAdminsPost: false } });
+    expect((await send(ben.cookie, 'POST', '/api/cards/b1/shares', { vault_id: family.id, role: 'view' })).status).toBe(200);
   });
   it('holds a share for an email until that person signs up', async () => {
     const { ann, push, send, signIn, ids } = await people();
@@ -122,5 +139,66 @@ describe('public links', () => {
     };
     expect(await pagesOf('a1')).toEqual([page('Two'), page('Three')]);
     expect(await pagesOf('a2')).toEqual([page('Back')]);
+  });
+  it('only serves unsealed display attachments from the card’s own vault (or a vault it moved from), never another vault’s or originals', async () => {
+    const googleFetch = async (url: string) => new Response(`bytes:${url.split('/files/')[1].split('?')[0]}`, { headers: { 'content-type': 'image/jpeg' } });
+    const t = setup({ googleFetch, clientSecret: 'shh' });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const other = ((await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Other' }) }, ann.cookie)).json()) as Vault).id;
+    for (const user of [ann, ben]) {
+      await t.db.prepare(`INSERT INTO drive_accounts (user_id, refresh_token, access_token, access_expires_at, connected_at) VALUES (?, 'r', 'tok', ?, 0)`).bind(user.user.id, 10 ** 13).run();
+    }
+    const addAttachment = (id: string, ownerId: string, vaultId: string, driveFileId: string, sealed = 0) =>
+      t.db
+        .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at, sealed) VALUES (?, ?, ?, ?, 'image/jpeg', 10, 0, ?)`)
+        .bind(id, ownerId, vaultId, driveFileId, sealed)
+        .run();
+    await addAttachment('ann-secret-1', ann.user.id, ann.vault, 'drive-ann-secret');
+    await addAttachment('ben-own-1', ben.user.id, ben.vault, 'drive-ben-own');
+    await addAttachment('ben-own-1-original', ben.user.id, ben.vault, 'drive-ben-orig');
+    await addAttachment('ben-sealed-1', ben.user.id, ben.vault, 'drive-ben-sealed', 1);
+    await addAttachment('ann-moved-1', ann.user.id, other, 'drive-ann-moved');
+
+    // Ben puts Ann's attachment ID, an original ID, and a sealed ID into his own publicly linked card.
+    const malContent = {
+      type: 'doc',
+      content: [
+        { type: 'photo', attrs: { id: 'ben-own-1' } },
+        { type: 'photo', attrs: { id: 'ben-own-1-original' } },
+        { type: 'photo', attrs: { id: 'ben-sealed-1' } },
+        { type: 'photo', attrs: { id: 'ann-secret-1' } },
+      ],
+    };
+    await t.push(ben.cookie, [rec(ben.vault, 'b1', { payload: note('Steal', { content: malContent }) })]);
+    const benShares = (await (await t.call('/api/cards/b1/links', { method: 'POST', body: '{}' }, ben.cookie)).json()) as CardShares;
+    const benToken = benShares.links[0].token;
+    expect((await t.call(`/api/public/${benToken}/photos/ben-own-1`)).status).toBe(200);
+    expect((await t.call(`/api/public/${benToken}/photos/ann-secret-1`)).status).toBe(404);
+    expect((await t.call(`/api/public/${benToken}/photos/ben-own-1-original`)).status).toBe(404);
+    expect((await t.call(`/api/public/${benToken}/photos/ben-sealed-1`)).status).toBe(404);
+
+    // A card moved from `other` into `ann.vault` can still serve its photo from `other`.
+    const movedContent = { type: 'doc', content: [{ type: 'photo', attrs: { id: 'ann-moved-1' } }] };
+    const [created] = await t.push(ann.cookie, [rec(other, 'm1', { payload: note('Moved', { content: movedContent }) })]);
+    await t.push(ann.cookie, [rec(ann.vault, 'm1', { seq: seqOf(created), updated_at: 200, payload: note('Moved', { content: movedContent }) })]);
+    const annShares = (await (await t.call('/api/cards/m1/links', { method: 'POST', body: '{}' }, ann.cookie)).json()) as CardShares;
+    expect((await t.call(`/api/public/${annShares.links[0].token}/photos/ann-moved-1`)).status).toBe(200);
+
+    // A removed member cannot inject another attachment from `other` into a moved card to exfiltrate it via public link.
+    await addAttachment('ann-other-secret', ann.user.id, other, 'drive-ann-other-secret');
+    await t.call(`/api/vaults/${ann.vault}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+    const [m1After] = await t.push(ben.cookie, [
+      rec(ann.vault, 'm1', {
+        seq: seqOf(created) + 1,
+        updated_at: 300,
+        payload: note('Moved', { content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'ann-moved-1' } }, { type: 'photo', attrs: { id: 'ann-other-secret' } }] } }),
+      }),
+    ]);
+    expect(m1After.status).toBe('ok');
+    expect((await t.call(`/api/public/${annShares.links[0].token}/photos/ann-other-secret`)).status).toBe(404);
+    const benNewLink = (await (await t.call('/api/cards/m1/links', { method: 'POST', body: '{}' }, ben.cookie)).json()) as CardShares;
+    const benLinkToken = benNewLink.links.find((l) => l.token !== annShares.links[0].token)!.token;
+    expect((await t.call(`/api/public/${benLinkToken}/photos/ann-other-secret`)).status).toBe(404);
   });
 });

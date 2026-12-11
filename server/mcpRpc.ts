@@ -23,11 +23,14 @@ const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.
 /** The answer to one message, or null for a notification, which has none. */
 export async function answerMcp<T extends { name: string; title: string; description: string; inputSchema: Json }>(server: McpServer<T>, message: unknown): Promise<Json | null> {
   if (Array.isArray(message)) return rpcError(null, -32600, 'Batches are not supported');
-  const msg = message as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown } | undefined;
-  if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+  const msg = message && typeof message === 'object' ? (message as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown }) : undefined;
+  if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
     return msg && 'result' in msg ? null : rpcError(msg?.id, -32600, 'Invalid request');
   }
   if (msg.id === undefined) return null; // A notification, such as notifications/initialized.
+  if (msg.params !== undefined && (typeof msg.params !== 'object' || msg.params === null || Array.isArray(msg.params))) {
+    return rpcError(msg.id, -32602, 'Invalid params');
+  }
   const params = (msg.params ?? {}) as Json;
   const reply = (result: Json) => ({ jsonrpc: '2.0', id: msg.id, result });
 

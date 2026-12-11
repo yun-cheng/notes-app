@@ -1,4 +1,4 @@
-import { detailsText, isReportStatus, isResolved, REPORT_KINDS, REPORT_STATUSES, REPORT_WORDS, type Report } from '../src/domain/reports';
+import { detailsText, isReportKind, isReportStatus, isResolved, REPORT_KINDS, REPORT_STATUSES, REPORT_WORDS, type Report } from '../src/domain/reports';
 import type { Bindings } from './db';
 import { answerMcp, ToolError, type Content, type Json } from './mcpRpc';
 import type { AiCaller } from './oauth';
@@ -71,6 +71,7 @@ export const REPORT_TOOLS: Tool[] = [
     run: async (args, { env, caller }) => {
       const status = args.status ?? 'unresolved';
       if (status !== 'unresolved' && status !== 'all' && !isReportStatus(status)) throw new ToolError('"status" isn’t one a report can have.');
+      if (args.kind !== undefined && !isReportKind(args.kind)) throw new ToolError(`"kind" must be ${Object.keys(REPORT_KINDS).join(' or ')}.`);
       const found = (await listReports(env.DB, caller.user.id, true)).filter(
         (r) => (status === 'all' || (status === 'unresolved' ? !isResolved(r.status) : r.status === status)) && (args.kind === undefined || r.kind === args.kind),
       );

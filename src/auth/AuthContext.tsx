@@ -99,9 +99,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const finish = useCallback(
     async ({ user, vaults }: SessionInfo) => {
       const { store, repo } = openAccountStorage(user.id);
-      await store.putVaults(vaults);
-      await repo.init();
-      await claimLegacyNotes(repo);
+      try {
+        await store.putVaults(vaults);
+        await repo.init();
+        await claimLegacyNotes(repo);
+      } finally {
+        store.close();
+      }
       open(user);
     },
     [open],

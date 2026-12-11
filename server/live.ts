@@ -76,15 +76,18 @@ export async function notifyVaultMembers(db: Database, vaultIds: string[], cardI
   await wakeUsers(db, targets);
 }
 
+const WAKE_BATCH = 80;
+
 /** Wakes these accounts' live streams, here and in other isolates, so their devices sync now. */
 export async function wakeUsers(db: Database, userIds: Iterable<string>): Promise<void> {
   const ids = [...new Set(userIds)];
   if (!ids.length) return;
-  await db
-    .prepare(`UPDATE users SET live_mark = live_mark + 1 WHERE id IN (${ids.map(() => '?').join(',')})`)
-    .bind(...ids)
-    .run()
-    .catch((err) => console.error('Could not mark live streams', err));
+  const statements = [];
+  for (let i = 0; i < ids.length; i += WAKE_BATCH) {
+    const chunk = ids.slice(i, i + WAKE_BATCH);
+    statements.push(db.prepare(`UPDATE users SET live_mark = live_mark + 1 WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(...chunk));
+  }
+  await db.batch(statements).catch((err) => console.error('Could not mark live streams', err));
   notifyUsers(ids);
 }
 
@@ -155,6 +158,7 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
       async start(controller) {
         let closed = false;
         let wake: (() => void) | null = null;
+        let pendingWake = false;
         const close = () => {
           if (closed) return;
           closed = true;
@@ -169,7 +173,8 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
         const unsub = subscribeUser(userId, () => {
           const fn = wake;
           wake = null;
-          fn?.();
+          if (fn) fn();
+          else pendingWake = true;
         });
         const onAbort = () => {
           const fn = wake;
@@ -186,6 +191,10 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
         const waitStep = (ms: number) =>
           new Promise<boolean>((resolve) => {
             if (closed || signal.aborted) return resolve(false);
+            if (pendingWake) {
+              pendingWake = false;
+              return resolve(true);
+            }
             const t = setTimeout(() => {
               wake = null;
               resolve(false);
@@ -197,7 +206,10 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
           });
 
         try {
-          const [first, mark] = await Promise.all([latestWatermark(db, userId, commentsSince, now()), liveMark(db, userId)]);
+          // Read liveMark BEFORE latestWatermark so a write landing between the two is either reflected in `first`
+          // or bumps live_mark past `mark` for the loop below (never missed for the full 25s timeout).
+          const mark = await liveMark(db, userId);
+          const first = await latestWatermark(db, userId, commentsSince, now());
           if (closed) return;
           controller.enqueue(sse('hello', first));
           if (first.seq > since || (commentsSince > 0 && first.comments > commentsSince)) {
@@ -212,7 +224,9 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
             if (closed || signal.aborted) break;
             if (woke || (await liveMark(db, userId)) !== mark) {
               if (closed || signal.aborted) break;
-              controller.enqueue(sse('sync', await latestWatermark(db, userId, first.comments, now())));
+              const next = await latestWatermark(db, userId, first.comments, now());
+              const changed = next.seq <= first.seq && next.comments <= first.comments;
+              controller.enqueue(sse('sync', changed ? { ...next, changed: true } : next));
               return close();
             }
           }

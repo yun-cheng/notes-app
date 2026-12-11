@@ -153,7 +153,9 @@ export class AttachmentKeeper {
       if (result === 'ok' || result === 'gone') await this.forget(id);
       if (result === 'ok' || result === 'gone' || result === 'in_use') done.add(id);
     }
-    await this.meta.set(REPLACED, pairs.filter((p) => !done.has(p.id)));
+    // Re-read before writing so pairs queued by resealVaults while deletions were in flight aren't dropped.
+    const latest = await this.pendingReplaced();
+    await this.meta.set(REPLACED, latest.filter((p) => !done.has(p.id)));
     return going.length > 0;
   }
 

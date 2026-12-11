@@ -29,6 +29,8 @@ const LOOK_EVERY = 5 * 60_000;
 let summary = NONE;
 let summaryOf: string | null = null;
 let lookedAt = 0;
+let lookingFor: string | null = null;
+let requestSeq = 0;
 const summaryListeners = new Set<() => void>();
 export const useReportsSummary = () =>
   useSyncExternalStore(
@@ -47,10 +49,18 @@ export async function lookForReports(accountId: string, now = false) {
     lookedAt = 0;
     setSummary(NONE);
   }
-  if (!now && Date.now() - lookedAt < LOOK_EVERY) return;
-  lookedAt = Date.now();
-  const next = await fetchReportsSummary().catch(() => null);
-  if (next && summaryOf === accountId) setSummary(next);
+  if (!now && (lookingFor === accountId || Date.now() - lookedAt < LOOK_EVERY)) return;
+  const seq = ++requestSeq;
+  lookingFor = accountId;
+  try {
+    const next = await fetchReportsSummary().catch(() => null);
+    if (next && seq === requestSeq && summaryOf === accountId) {
+      lookedAt = Date.now();
+      setSummary(next);
+    }
+  } finally {
+    if (seq === requestSeq && lookingFor === accountId) lookingFor = null;
+  }
 }
 
 /** Where reports wait on this device when they can't be sent, as a writer's account keeps its other things. */

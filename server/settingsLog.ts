@@ -83,7 +83,7 @@ export function settingsLogRoutes(app: Hono<AppEnv>) {
     const vaultId = c.req.query('vault');
     const cols = `s.id, s.at, s.scope, s.vault_id, v.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after`;
     const from = `FROM settings_changes s LEFT JOIN vaults v ON v.id = s.vault_id LEFT JOIN users u ON u.id = s.actor_id`;
-    const member = `SELECT 1 FROM vault_members m WHERE m.vault_id = s.vault_id AND m.user_id = ?`;
+    const member = `SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?`;
     const { results } = vaultId
       ? await c.env.DB.prepare(`SELECT ${cols} ${from} WHERE s.vault_id = ? AND ((s.scope = 'space' AND EXISTS (${member})) OR (s.scope = 'member' AND s.user_id = ?)) ORDER BY s.at DESC LIMIT 300`)
           .bind(vaultId, me, me)

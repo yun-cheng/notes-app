@@ -95,4 +95,14 @@ describe('OAuth for AI apps', () => {
     expect(allowedRedirect('javascript:alert(1)')).toBe(false);
     expect(allowedRedirect('https://claude.ai/cb#frag')).toBe(false);
   });
+  it('validates all AI settings fields before mutating state', async () => {
+    const { call, signIn } = setup();
+    const { cookie } = await signIn('ann');
+    expect((await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true, default_access: 'bad' }) }, cookie)).status).toBe(400);
+    expect(((await (await call('/api/ai/apps', {}, cookie)).json()) as { settings: boolean }).settings).toBe(false);
+    expect((await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: 'yes', default_access: 'read' }) }, cookie)).status).toBe(400);
+    const both = await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true, default_access: 'read' }) }, cookie);
+    expect(both.status).toBe(200);
+    expect(await both.json()).toMatchObject({ settings: true, default_access: 'read' });
+  });
 });

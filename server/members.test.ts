@@ -107,7 +107,8 @@ describe('sharing a vault', () => {
 
     const listed = await json<{ members: { email: string; key?: unknown }[] }>(send(ann.cookie, 'GET', `/api/vaults/${diary.id}/members`));
     expect(listed.members.map((m) => m.key)).toEqual([undefined, { public: asked.public, given: false }]);
-    // A key asked for again since isn't given what the old one was.
+    // A key asked for again since isn't given what the old one was, and an empty grant is refused.
+    expect((await send(ann.cookie, 'PUT', `/api/vaults/${diary.id}/members/${ben.user.id}/key`, { public: asked.public, grant: '' })).status).toBe(400);
     expect((await send(ann.cookie, 'PUT', `/api/vaults/${diary.id}/members/${ben.user.id}/key`, { public: 'b2xk', grant: 'Z3JhbnQ=' })).status).toBe(409);
     const given = await json<{ members: { key?: unknown }[] }>(send(ann.cookie, 'PUT', `/api/vaults/${diary.id}/members/${ben.user.id}/key`, { public: asked.public, grant: 'Z3JhbnQ=' }));
     expect(given.members[1].key).toEqual({ public: asked.public, given: true });
@@ -131,5 +132,33 @@ describe('sharing a vault', () => {
     await send(ann.cookie, 'PATCH', `/api/vaults/${diary.id}`, { encryption: null });
     expect(await bens()).toMatchObject({ withheld: false, lock: 'pin', encryption: null });
     expect((await json<{ members: { key?: unknown }[] }>(send(ann.cookie, 'GET', `/api/vaults/${diary.id}/members`))).members[1].key).toBeUndefined();
+  });
+
+  it('blocks a withheld admin from managing members, invites, settings, and space history while still letting them see members or leave', async () => {
+    const { ann, ben, send, signIn, json } = await people();
+    const cat = await signIn('cat');
+    const health = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Health', pin, members_need_pin: true }));
+    await send(ann.cookie, 'POST', `/api/vaults/${health.id}/members`, { email: 'ben@example.com', role: 'admin' });
+    await send(ann.cookie, 'POST', `/api/vaults/${health.id}/members`, { email: 'cat@example.com', role: 'editor' });
+    await send(ann.cookie, 'POST', `/api/vaults/${health.id}/members`, { email: 'dan@example.com', role: 'viewer' });
+
+    // Ben has no PIN yet (withheld): can see /members, but cannot read events/settings history or use admin powers.
+    expect((await send(ben.cookie, 'GET', `/api/vaults/${health.id}/members`)).status).toBe(200);
+    expect((await send(ben.cookie, 'GET', `/api/vaults/${health.id}/events`)).status).toBe(404);
+    expect(((await json<{ changes: { scope: string }[] }>(send(ben.cookie, 'GET', `/api/settings-history?vault=${health.id}`))).changes)).toEqual([]);
+    expect((await send(ben.cookie, 'PATCH', `/api/vaults/${health.id}`, { name: 'Hijacked' })).status).toBe(400);
+    expect((await send(ben.cookie, 'PATCH', `/api/vaults/${health.id}`, { chat: { sharePlaces: true } })).status).toBe(400);
+    expect((await send(ben.cookie, 'POST', `/api/vaults/${health.id}/members`, { email: 'eve@example.com', role: 'viewer' })).status).toBe(404);
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${health.id}/members/${cat.user.id}`)).status).toBe(404);
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${health.id}/invites/dan@example.com`)).status).toBe(404);
+
+    // Once Ben sets his PIN, his admin permissions and space history work.
+    expect((await send(ben.cookie, 'PATCH', `/api/vaults/${health.id}`, { pin })).status).toBe(200);
+    expect((await send(ben.cookie, 'GET', `/api/vaults/${health.id}/events`)).status).toBe(200);
+    expect((await send(ben.cookie, 'PATCH', `/api/vaults/${health.id}`, { name: 'Care' })).status).toBe(200);
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${health.id}/invites/dan@example.com`)).status).toBe(200);
+
+    // Cat is still withheld, and can still leave the space on her own.
+    expect((await send(cat.cookie, 'DELETE', `/api/vaults/${health.id}/members/${cat.user.id}`)).status).toBe(200);
   });
 });

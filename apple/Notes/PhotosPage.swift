@@ -184,6 +184,9 @@ final class PhotoShelf {
         /// Where photos were taken, and whether the towns are read, for trips.
         var places: [String: KnownPhotoPlace]
         var towns: Bool
+        /// Selected person filter and matched photo IDs from on-device People clustering.
+        var personId: String?
+        var personPhotoIds: Set<String>
     }
 
     struct Day {
@@ -273,7 +276,9 @@ final class PhotoShelf {
                 if seen.contains(m.id) { return false }
                 switch (key.kind, m) {
                 case (.photos, .video), (.videos, .photo): return false
-                default: return !searching || hits.contains(card.id) || read.contains(m.id) || key.semantic.contains(m.id)
+                default:
+                    if let _ = key.personId, !key.personPhotoIds.contains(m.id) { return false }
+                    return !searching || hits.contains(card.id) || read.contains(m.id) || key.semantic.contains(m.id) || key.personPhotoIds.contains(m.id)
                 }
             }
             guard !media.isEmpty else { continue }
@@ -368,6 +373,7 @@ struct PhotosPage: View {
     @State private var addingMedia = false
     @State private var addingPicked: [PhotosPickerItem] = []
     @State private var importingLibrary = false
+    @State private var selectedPersonId: String? = nil
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
@@ -391,12 +397,34 @@ struct PhotosPage: View {
         let _ = model.textSearchHits(q)
         let _ = model.photoTextMatches(q)
         let _ = model.index
+        let _ = model.people.version
+        let allowedVaultIds: Set<String> = {
+            if let vid = filter.vaultId {
+                return model.lockedVaults.contains(vid) ? [] : [vid]
+            }
+            if let scope = model.folderScope {
+                return scope.ids.subtracting(model.lockedVaults)
+            }
+            return Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+        }()
+        let visiblePeople = PhotoPeople.visiblePeople(model.people.data, allowedVaults: allowedVaultIds)
+        let personFilterIds: Set<String> = {
+            if let pid = selectedPersonId {
+                let match = PhotoPeople.visiblePeople(model.people.data, allowedVaults: allowedVaultIds, includeHidden: true).first { $0.id == pid }
+                return Set(match?.photoIds ?? [])
+            }
+            if !q.isEmpty {
+                return PhotoPeople.photosMatchingPersonQuery(model.people.data, allowedVaults: allowedVaultIds, query: q)
+            }
+            return []
+        }()
         let prefs = DisplayPrefs.shared
         let shown = shelf.content(PhotoShelf.Key(
             index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
             semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
-            looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil
+            looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil,
+            personId: selectedPersonId, personPhotoIds: personFilterIds
         ), model: model)
         let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
@@ -450,6 +478,9 @@ struct PhotosPage: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if !shown.memories.isEmpty {
                             memoriesStrip(shown.memories)
+                        }
+                        if !visiblePeople.isEmpty {
+                            PeopleStripView(people: visiblePeople, selectedPersonId: $selectedPersonId)
                         }
                         Text(shown.count)
                             .font(.subheadline).foregroundStyle(Theme.muted)
@@ -527,12 +558,22 @@ struct PhotosPage: View {
                 searching = true
                 model.pendingPhotosQuery = nil
             }
+            if let pid = model.pendingPhotosPersonId {
+                selectedPersonId = pid
+                model.pendingPhotosPersonId = nil
+            }
         }
         .onChange(of: model.pendingPhotosQuery) { _, next in
             if let next, !next.isEmpty {
                 query = next
                 searching = true
                 model.pendingPhotosQuery = nil
+            }
+        }
+        .onChange(of: model.pendingPhotosPersonId) { _, next in
+            if let next {
+                selectedPersonId = next
+                model.pendingPhotosPersonId = nil
             }
         }
         .task(id: query) {

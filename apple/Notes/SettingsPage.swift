@@ -279,6 +279,7 @@ private struct SettingsAppearancePage: View {
     @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
     @AppStorage("photoStyle") private var photoStyle = "large"
     @AppStorage(RailYears.key) private var railYears = "entries"
+    @State private var confirmResetPeople = false
 
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
@@ -321,6 +322,32 @@ private struct SettingsAppearancePage: View {
                         Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
+                let _ = model.people.version
+                let peopleCount = model.people.data.people.count
+                let scannedPeoplePhotos = model.people.data.scanned.count
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("People (on-device)")
+                        Text(model.people.scanning
+                            ? "Scanning \(model.people.scanDone) of \(model.people.scanTotal) photos…"
+                            : (scannedPeoplePhotos > 0
+                                ? "\(peopleCount) \(peopleCount == 1 ? "person" : "people") across \(scannedPeoplePhotos) scanned photos"
+                                : "Finds faces on this device with Apple Vision (works offline and in encrypted spaces)."))
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    Spacer()
+                    if model.people.scanning {
+                        Button("Stop") { model.people.stopScan() }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    } else {
+                        Button("Scan photos for people") { model.people.scanPhotos(model: model) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                if scannedPeoplePhotos > 0 && !model.people.scanning {
+                    Button("Reset people", role: .destructive) { confirmResetPeople = true }
+                }
             } header: {
                 Text("Photos")
             } footer: {
@@ -362,6 +389,14 @@ private struct SettingsAppearancePage: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Appearance")
+        .confirmationDialog("Reset people on this device?", isPresented: $confirmResetPeople) {
+            Button("Reset people", role: .destructive) {
+                model.people.reset()
+                model.say("People data cleared on this device")
+            }
+        } message: {
+            Text("Removes all detected face groups and names stored on this device. Your photos are not changed.")
+        }
     }
 }
 

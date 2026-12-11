@@ -1743,6 +1743,51 @@ struct PhotoInfoPanel: View {
                     }
                 }
 
+                // People (on-device Apple Vision face clusters)
+                let _ = model.people.version
+                let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+                let detectedPeople = PhotoPeople.peopleInPhoto(model.people.data, photoId: media.id, allowedVaults: unlockedVaults)
+                if !detectedPeople.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("People").font(.caption.weight(.semibold)).foregroundStyle(sub)
+                        FlowLayout(spacing: 6) {
+                            ForEach(detectedPeople, id: \.face.id) { entry in
+                                HStack(spacing: 6) {
+                                    Button {
+                                        dismiss()
+                                        model.viewer = nil
+                                        model.pendingPhotosPersonId = entry.person.id
+                                        model.page = .photos()
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            FaceAvatarView(dataURL: entry.face.avatar, size: 22)
+                                            Text(entry.person.name.isEmpty ? "Unnamed person" : entry.person.name)
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(fg)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button {
+                                        model.people.detachFace(faceId: entry.face.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(sub)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Not this person")
+                                    .accessibilityLabel("Not this person")
+                                }
+                                .padding(.leading, 4)
+                                .padding(.trailing, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(fieldBg))
+                                .overlay(Capsule().stroke(border))
+                            }
+                        }
+                    }
+                }
+
                 // Entry & Space
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Where").font(.caption.weight(.semibold)).foregroundStyle(sub)

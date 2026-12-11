@@ -16,6 +16,7 @@ final class AppModel {
         didSet {
             cachedAPI = nil
             loadVaultSeen()
+            people.load(accountId: account?.id ?? "")
         }
     }
     /// Last-seen entry timestamp per shared vault on this device, for unread badges.
@@ -164,12 +165,33 @@ final class AppModel {
     func searchHits(_ query: String) -> [CardSearch.Hit] {
         let base = textSearchHits(query)
         let photos = photoTextMatches(query)
-        guard !photos.isEmpty, let ready = readyPhotoText else { return base }
-        let seen = Set(base.map(\.card.id))
-        return base + ready.holders.compactMap { holder in
-            guard !seen.contains(holder.card.id), let row = holder.photos.first(where: photos.contains).flatMap({ photoVision[$0] }) else { return nil }
-            return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
+        let unlocked = Set(vaults.filter { !lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+        let matchedPeople = PhotoPeople.matchingPeople(people.data, allowedVaults: unlocked, query: query)
+        var out = base
+        var seen = Set(base.map(\.card.id))
+        if !photos.isEmpty, let ready = readyPhotoText {
+            out += ready.holders.compactMap { holder in
+                guard !seen.contains(holder.card.id), let row = holder.photos.first(where: photos.contains).flatMap({ photoVision[$0] }) else { return nil }
+                seen.insert(holder.card.id)
+                return CardSearch.Hit(card: holder.card, snippet: PhotoVision.snippet(row))
+            }
         }
+        if !matchedPeople.isEmpty {
+            var photoToPerson: [String: String] = [:]
+            for p in matchedPeople {
+                for pid in p.photoIds where photoToPerson[pid] == nil {
+                    photoToPerson[pid] = p.name
+                }
+            }
+            for card in index.live where card.isEntry && !seen.contains(card.id) {
+                let ids = ([card.content] + card.morePages).flatMap(Doc.photoIds)
+                if let name = ids.compactMap({ photoToPerson[$0] }).first {
+                    seen.insert(card.id)
+                    out.append(CardSearch.Hit(card: card, snippet: "Person: \(name)"))
+                }
+            }
+        }
+        return out
     }
     /// The vaults each card is shared into besides its own.
     private(set) var sharedInto: SharedInto = [:]
@@ -195,6 +217,10 @@ final class AppModel {
     @ObservationIgnored private var photoVisionVectors: [String: [Int8]] = [:]
     /// What photos taken moments apart look like, for stacking a shot retaken.
     let looks = PhotoLooks()
+    /// On-device People / face clustering backed by Apple Vision.
+    let people = PhotoPeopleService()
+    /// When a person chip is tapped in Photo Details, PhotosPage consumes this to filter by that person.
+    var pendingPhotosPersonId: String? = nil
     @ObservationIgnored private var visionQueryCache: [String: [Int8]?] = [:]
     @ObservationIgnored private var visionStopRequested = false
 

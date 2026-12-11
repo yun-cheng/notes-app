@@ -107,6 +107,9 @@ public enum PhotoPeople {
     /// Euclidean distance cutoff over L2-normalized 128-dim face descriptors.
     public static let defaultThreshold: Float = 0.54
 
+    /// A new random person ID; the default for every `newPersonId` parameter.
+    public static func makePersonId() -> String { "person-\(UUID().uuidString.lowercased())" }
+
     public static func encodeDescriptor(_ vec: [Float]) -> String {
         var bytes = Data(capacity: vec.count * 4)
         for v in vec {
@@ -149,7 +152,7 @@ public enum PhotoPeople {
         newFaces: [UnassignedFace],
         scannedPhotoIds: [String],
         now: Int64 = Repository.milliseconds(),
-        newPersonId: () -> String = { "person-\(UUID().uuidString.lowercased())" },
+        newPersonId: () -> String = PhotoPeople.makePersonId,
         threshold: Float = defaultThreshold
     ) -> PeopleData {
         var scannedSet = Set<String>()
@@ -285,7 +288,7 @@ public enum PhotoPeople {
             faces newFaces: [UnassignedFace],
             photoId: String,
             now: Int64 = Repository.milliseconds(),
-            newPersonId: () -> String = { "person-\(UUID().uuidString.lowercased())" },
+            newPersonId: () -> String = PhotoPeople.makePersonId,
             threshold: Float = PhotoPeople.defaultThreshold
         ) {
             if scanned.insert(photoId).inserted {
@@ -367,7 +370,7 @@ public enum PhotoPeople {
         _ data: PeopleData,
         faceId: String,
         now: Int64 = Repository.milliseconds(),
-        newPersonId: () -> String = { "person-\(UUID().uuidString.lowercased())" }
+        newPersonId: () -> String = PhotoPeople.makePersonId
     ) -> PeopleData {
         guard let target = data.faces.first(where: { $0.id == faceId }) else { return data }
         let siblings = data.faces.filter { $0.personId == target.personId }

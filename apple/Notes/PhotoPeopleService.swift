@@ -98,8 +98,28 @@ final class PhotoPeopleService {
             return try? JSONDecoder().decode(PeopleData.self, from: raw)
         }
 
+        /// Reads a private vault's People file, distinguishing a missing file from an unreadable one.
         func readVault(at url: URL, vaultId: String, key: SymmetricKey?) -> VaultReadResult {
-            PhotoPeopleService.readVaultFile(at: url, vaultId: vaultId, key: key)
+            let raw: Data
+            do {
+                raw = try Data(contentsOf: url)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return .missing
+            } catch let error as POSIXError where error.code == .ENOENT {
+                return .missing
+            } catch {
+                return .unreadable
+            }
+            let decoder = JSONDecoder()
+            if let plain = openVaultData(raw, vaultId: vaultId, key: key),
+               let decoded = try? decoder.decode(PeopleData.self, from: plain) {
+                return .loaded(decoded)
+            }
+            // Encryption may have been turned on after this file was saved as plain JSON.
+            if key != nil, let decoded = try? decoder.decode(PeopleData.self, from: raw) {
+                return .loaded(decoded)
+            }
+            return .unreadable
         }
 
         func deleteAccountFiles(openURL: URL, folder: URL, vaultPrefix: String) {
@@ -131,7 +151,7 @@ final class PhotoPeopleService {
             let encoder = JSONEncoder()
             var openWrote = false
             if let encoded = try? encoder.encode(openData),
-               PhotoPeopleService.writeProtected(encoded, to: openURL) {
+               writeProtected(encoded, to: openURL) {
                 openWrote = true
                 for u in demotedURLs {
                     try? FileManager.default.removeItem(at: u)
@@ -140,67 +160,43 @@ final class PhotoPeopleService {
             for item in privateSpecs {
                 let vData = PhotoPeople.subset(snapshot, vaults: [item.vaultId], scannedInVaults: item.scanned)
                 if let plain = try? encoder.encode(vData),
-                   let out = PhotoPeopleService.sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
-                    PhotoPeopleService.writeProtected(out, to: item.url)
+                   let out = sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
+                    writeProtected(out, to: item.url)
                 }
             }
             return openWrote
         }
-    }
 
-    @discardableResult
-    nonisolated private static func writeProtected(_ bytes: Data, to url: URL) -> Bool {
-        do {
-            #if os(iOS)
-            try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            #else
-            try bytes.write(to: url, options: .atomic)
-            #endif
-        } catch {
-            return false
+        @discardableResult
+        private func writeProtected(_ bytes: Data, to url: URL) -> Bool {
+            do {
+                #if os(iOS)
+                try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                #else
+                try bytes.write(to: url, options: .atomic)
+                #endif
+            } catch {
+                return false
+            }
+            var target = url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? target.setResourceValues(values)
+            return true
         }
-        var target = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? target.setResourceValues(values)
-        return true
-    }
 
-    nonisolated private static func sealVaultData(_ plain: Data, vaultId: String, key: SymmetricKey?) -> Data? {
-        guard let key else { return plain }
-        let aad = Data("people|\(vaultId)".utf8)
-        return try? AES.GCM.seal(plain, using: key, authenticating: aad).combined
-    }
+        private func sealVaultData(_ plain: Data, vaultId: String, key: SymmetricKey?) -> Data? {
+            guard let key else { return plain }
+            let aad = Data("people|\(vaultId)".utf8)
+            return try? AES.GCM.seal(plain, using: key, authenticating: aad).combined
+        }
 
-    nonisolated private static func openVaultData(_ stored: Data, vaultId: String, key: SymmetricKey?) -> Data? {
-        guard let key else { return stored }
-        let aad = Data("people|\(vaultId)".utf8)
-        guard let box = try? AES.GCM.SealedBox(combined: stored) else { return nil }
-        return try? AES.GCM.open(box, using: key, authenticating: aad)
-    }
-
-    /// Reads a private vault's People file, distinguishing a missing file from an unreadable one.
-    nonisolated private static func readVaultFile(at url: URL, vaultId: String, key: SymmetricKey?) -> VaultReadResult {
-        let raw: Data
-        do {
-            raw = try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return .missing
-        } catch let error as POSIXError where error.code == .ENOENT {
-            return .missing
-        } catch {
-            return .unreadable
+        private func openVaultData(_ stored: Data, vaultId: String, key: SymmetricKey?) -> Data? {
+            guard let key else { return stored }
+            let aad = Data("people|\(vaultId)".utf8)
+            guard let box = try? AES.GCM.SealedBox(combined: stored) else { return nil }
+            return try? AES.GCM.open(box, using: key, authenticating: aad)
         }
-        let decoder = JSONDecoder()
-        if let plain = openVaultData(raw, vaultId: vaultId, key: key),
-           let decoded = try? decoder.decode(PeopleData.self, from: plain) {
-            return .loaded(decoded)
-        }
-        // Encryption may have been turned on after this file was saved as plain JSON.
-        if key != nil, let decoded = try? decoder.decode(PeopleData.self, from: raw) {
-            return .loaded(decoded)
-        }
-        return .unreadable
     }
 
     private func resetInMemoryState(accountId: String, preserveOpenPrivateVaults: Bool = false) {
@@ -499,22 +495,10 @@ final class PhotoPeopleService {
         return true
     }
 
-    fileprivate nonisolated static func runDetached<T: Sendable>(
-        priority: TaskPriority? = .utility,
-        _ work: @escaping @Sendable () -> T
-    ) async -> T {
-        let task = Task.detached(priority: priority, operation: work)
-        return await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
     private func makeClusterState() async -> (state: PhotoPeople.ClusterState, mutGen: UInt64) {
         let snap = _data
         let mutGen = dataMutationGen
-        let state = await Self.runDetached {
+        let state = await runDetached(priority: .utility) {
             PhotoPeople.ClusterState(existing: snap)
         }
         return (state, mutGen)
@@ -584,7 +568,7 @@ final class PhotoPeopleService {
     private func detectFaces(for item: ScanTarget, model: AppModel) async -> [UnassignedFace]? {
         guard !Task.isCancelled else { return nil }
         guard let raw = await Attachments.shared.data(item.displayId, model: model), !Task.isCancelled else { return nil }
-        return await Self.runDetached { () -> [UnassignedFace]? in
+        return await runDetached(priority: .utility) { () -> [UnassignedFace]? in
             guard !Task.isCancelled else { return nil }
             return autoreleasepool {
                 Self.detectFaces(in: raw, photoId: item.photoId, vaultId: item.vaultId)
@@ -653,55 +637,64 @@ final class PhotoPeopleService {
         }
 
         for item in targets {
-            switch scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model) {
-            case .stop: return
-            case .skip:
-                scanDone += 1
-                continue
-            case .proceed: break
-            }
-
-            let faces = await detectFaces(for: item, model: model)
-            switch scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model) {
-            case .stop: return
-            case .skip:
-                scanDone += 1
-                continue
-            case .proceed: break
-            }
-            guard let faces else {
-                scanDone += 1
-                continue
-            }
-
-            switch await syncClusterStateIfMutated(
-                currentMutGen: clusterMutGen,
-                vaultId: item.vaultId,
+            switch await scanOne(
+                item,
+                cluster: &cluster,
+                clusterMutGen: &clusterMutGen,
+                progress: &progress,
                 runId: runId,
                 accountId: accountId,
                 model: model
             ) {
             case .stop: return
-            case .skip:
-                scanDone += 1
-                continue
-            case .unchanged: break
-            case .updated(let state, let mutGen):
-                cluster = state
-                clusterMutGen = mutGen
+            case .skip, .proceed: scanDone += 1
             }
-
-            if model.vault(item.vaultId)?.isPrivate == true {
-                scannedByVault[item.vaultId, default: []].insert(item.photoId)
-            }
-            cluster.assign(into: &_data, faces: faces, photoId: item.photoId)
-            flushScanProgress(model: model, progress: &progress)
-            scanDone += 1
         }
 
         if isScanActive(runId: runId, accountId: accountId) {
             model.say("Finished scanning photos for people.")
         }
+    }
+
+    /// Detects one photo's faces and assigns them to people; returns early on .stop or .skip.
+    private func scanOne(
+        _ item: ScanTarget,
+        cluster: inout PhotoPeople.ClusterState,
+        clusterMutGen: inout UInt64,
+        progress: inout ScanProgressState,
+        runId: UUID,
+        accountId: String,
+        model: AppModel
+    ) async -> ScanStepGuard {
+        let before = scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model)
+        guard case .proceed = before else { return before }
+
+        let faces = await detectFaces(for: item, model: model)
+        let after = scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model)
+        guard case .proceed = after else { return after }
+        guard let faces else { return .skip }
+
+        switch await syncClusterStateIfMutated(
+            currentMutGen: clusterMutGen,
+            vaultId: item.vaultId,
+            runId: runId,
+            accountId: accountId,
+            model: model
+        ) {
+        case .stop: return .stop
+        case .skip: return .skip
+        case .unchanged: break
+        case .updated(let state, let mutGen):
+            cluster = state
+            clusterMutGen = mutGen
+        }
+
+        if model.vault(item.vaultId)?.isPrivate == true {
+            scannedByVault[item.vaultId, default: []].insert(item.photoId)
+        }
+        cluster.assign(into: &_data, faces: faces, photoId: item.photoId)
+        flushScanProgress(model: model, progress: &progress)
+        return .proceed
     }
 
     func scanPhotos(model: AppModel) {
@@ -973,6 +966,14 @@ final class PhotoPeopleService {
     }
 }
 
+extension AppModel {
+    /// Vaults whose cards can be read now: not locked and not withheld. People only shows faces from these.
+    var readableVaultIds: Set<String> {
+        let locked = lockedVaults
+        return Set(vaults.filter { !locked.contains($0.id) && !$0.isWithheld }.map(\.id))
+    }
+}
+
 @MainActor
 private enum AvatarCache {
     private static let cache: NSCache<NSString, PlatformImage> = {
@@ -1045,7 +1046,7 @@ struct FaceAvatarView: View {
             loaded = nil
             let gen = AvatarCache.generation
             let url = dataURL
-            let cg = await PhotoPeopleService.runDetached { () -> CGImage? in
+            let cg = await runDetached(priority: .utility) { () -> CGImage? in
                 guard !Task.isCancelled else { return nil }
                 return AvatarCache.decodeCGImage(from: url)
             }

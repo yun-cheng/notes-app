@@ -210,4 +210,23 @@ import Testing
         #expect(pruned.faces.contains(where: { $0.id == "f3" }) == false)
         #expect(pruned.people.contains(where: { $0.id == "p2" }) == false)
     }
+
+    @Test func defaultPersonIdsAreUniqueLowercaseUUIDs() {
+        let a = PhotoPeople.makePersonId()
+        let b = PhotoPeople.makePersonId()
+        #expect(a != b)
+        #expect(a.hasPrefix("person-"))
+        #expect(a == a.lowercased())
+        #expect(UUID(uuidString: String(a.dropFirst("person-".count))) != nil)
+
+        // The default factory names a person created by splitting off a face.
+        let face = UnassignedFace(id: "f1", photoId: "ph1", vaultId: "v1", box: FaceBox(x: 0, y: 0, w: 0.2, h: 0.2), descriptor: vec(1), avatar: "")
+        let other = UnassignedFace(id: "f2", photoId: "ph2", vaultId: "v1", box: FaceBox(x: 0, y: 0, w: 0.2, h: 0.2), descriptor: vec(1), avatar: "")
+        let data = PhotoPeople.assignFacesToPeople(existing: .empty, newFaces: [face, other], scannedPhotoIds: ["ph1", "ph2"], now: 100)
+        #expect(data.people.count == 1)
+        #expect(data.people.allSatisfy { $0.id.hasPrefix("person-") })
+        let split = PhotoPeople.removeFaceFromPerson(data, faceId: "f2", now: 200)
+        #expect(split.people.count == 2)
+        #expect(split.people.allSatisfy { $0.id.hasPrefix("person-") })
+    }
 }

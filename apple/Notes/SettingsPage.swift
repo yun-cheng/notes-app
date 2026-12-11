@@ -279,7 +279,6 @@ private struct SettingsAppearancePage: View {
     @AppStorage("linkStyle") private var linkStyle = LinkStyle.card.rawValue
     @AppStorage("photoStyle") private var photoStyle = "large"
     @AppStorage(RailYears.key) private var railYears = "entries"
-    @State private var confirmResetPeople = false
 
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
@@ -322,7 +321,7 @@ private struct SettingsAppearancePage: View {
                         Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
-                PeopleSettingsRow(confirmResetPeople: $confirmResetPeople)
+                PeopleSettingsRow()
             } header: {
                 Text("Photos")
             } footer: {
@@ -364,34 +363,22 @@ private struct SettingsAppearancePage: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Appearance")
-        .confirmationDialog("Reset people on this device?", isPresented: $confirmResetPeople) {
-            Button("Reset people", role: .destructive) {
-                model.people.reset()
-                model.say("People data cleared on this device")
-            }
-        } message: {
-            Text("Removes all detected face groups and names stored on this device. Your photos are not changed.")
-        }
     }
 }
 
 private struct PeopleSettingsRow: View {
     @Environment(AppModel.self) private var model
-    @Binding var confirmResetPeople: Bool
+    @State private var isConfirmingReset = false
 
     var body: some View {
         let scanning = model.people.scanning
-        let unlockedVaults: Set<String> = scanning ? [] : Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
-        let peopleCount = scanning ? 0 : model.people.peopleCount(in: unlockedVaults)
-        let scannedPeoplePhotos = scanning ? 0 : model.people.scannedCount(in: unlockedVaults, model: model)
+        let readableVaults: Set<String> = scanning ? [] : model.readableVaultIds
+        let peopleCount = scanning ? 0 : model.people.peopleCount(in: readableVaults)
+        let scannedPeoplePhotos = scanning ? 0 : model.people.scannedCount(in: readableVaults, model: model)
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("People (on-device)")
-                Text(scanning
-                    ? "Scanning \(model.people.scanDone) of \(model.people.scanTotal) photos…"
-                    : (scannedPeoplePhotos > 0
-                        ? "\(peopleCount) \(peopleCount == 1 ? "person" : "people") across \(scannedPeoplePhotos) scanned photos"
-                        : "Finds faces on this device with Apple Vision (works offline and in encrypted spaces)."))
+                Text(statusText(scanning: scanning, peopleCount: peopleCount, scannedPhotos: scannedPeoplePhotos))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
@@ -404,9 +391,27 @@ private struct PeopleSettingsRow: View {
                     .buttonStyle(.bordered).controlSize(.small)
             }
         }
-        if scannedPeoplePhotos > 0 && !scanning {
-            Button("Reset people", role: .destructive) { confirmResetPeople = true }
+        .confirmationDialog("Reset people on this device?", isPresented: $isConfirmingReset) {
+            Button("Reset people", role: .destructive) {
+                model.people.reset()
+                model.say("People data cleared on this device")
+            }
+        } message: {
+            Text("Removes all detected face groups and names stored on this device. Your photos are not changed.")
         }
+        if scannedPeoplePhotos > 0 && !scanning {
+            Button("Reset people", role: .destructive) { isConfirmingReset = true }
+        }
+    }
+
+    private func statusText(scanning: Bool, peopleCount: Int, scannedPhotos: Int) -> String {
+        if scanning {
+            return "Scanning \(model.people.scanDone) of \(model.people.scanTotal) photos…"
+        }
+        if scannedPhotos > 0 {
+            return "\(peopleCount) \(peopleCount == 1 ? "person" : "people") across \(scannedPhotos) scanned photos"
+        }
+        return "Finds faces on this device with Apple Vision (works offline and in encrypted spaces)."
     }
 }
 

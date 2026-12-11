@@ -121,7 +121,6 @@ final class Attachments {
     /// Drops the thumbnails kept in memory, when a vault locks or the account signs out.
     func forgetThumbnails() {
         thumbs.removeAllObjects()
-        StickerCache.shared.clear()
     }
 
     nonisolated static func shrink(_ data: Data, pixels: Int) -> CGImage? {
@@ -1822,8 +1821,7 @@ struct PhotoInfoPanel: View {
                     }
                 }
 
-                let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
-                let detectedPeople = model.people.peopleInPhoto(photoId: media.id, allowedVaults: unlockedVaults)
+                let detectedPeople = model.people.peopleInPhoto(photoId: media.id, allowedVaults: model.readableVaultIds)
                 if !detectedPeople.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("People").font(.caption.weight(.semibold)).foregroundStyle(sub)

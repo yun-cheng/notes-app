@@ -402,7 +402,7 @@ struct PhotosPage: View {
     }
 
     private func allowedPeopleVaultIds() -> Set<String> {
-        let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+        let unlockedVaults = model.readableVaultIds
         if let vid = filter.vaultId {
             return unlockedVaults.contains(vid) ? [vid] : []
         }

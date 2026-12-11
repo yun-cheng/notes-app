@@ -69,20 +69,24 @@ struct Wave5Tests {
     }
 
     @Test func telegramToTextAndFileOrder() {
-        var card = Card(id: "abc12345-6789-8000-8000-000000000001", vaultId: "v1", title: "Test", content: [
-            "type": "doc",
+        var card = Card(id: "abc12345-6789-8000-8000-000000000001", vaultId: "v1", updatedAt: 1000, deleted: false, seq: 1, payload: [
+            "type": "note",
+            "title": "Test",
             "content": [
-                [
-                    "type": "paragraph",
-                    "content": [
-                        ["type": "text", "text": "Hi "],
-                        ["type": "text", "text": "bold", "marks": [["type": "bold"]]],
+                "type": "doc",
+                "content": [
+                    [
+                        "type": "paragraph",
+                        "content": [
+                            ["type": "text", "text": "Hi "],
+                            ["type": "text", "text": "bold", "marks": [["type": "bold"]]],
+                        ],
                     ],
-                ],
-                [
-                    "type": "paragraph",
-                    "content": [
-                        ["type": "text", "text": "📎 photo.jpg (in Telegram)"],
+                    [
+                        "type": "paragraph",
+                        "content": [
+                            ["type": "text", "text": "📎 photo.jpg (in Telegram)"],
+                        ],
                     ],
                 ],
             ],

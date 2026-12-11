@@ -600,7 +600,7 @@ struct TelegramImportSheet: View {
             }
 
             if !createdOrUpdatedVaultIds.isEmpty {
-                let updatedFolders = ChatFolder.withTelegramFolder(model.chatFolders, vaultIds: createdOrUpdatedVaultIds)
+                let updatedFolders = ChatFolder.withTelegramFolder(model.chatFolders, adding: createdOrUpdatedVaultIds)
                 if updatedFolders != model.chatFolders {
                     model.saveChatFolders(updatedFolders)
                 }

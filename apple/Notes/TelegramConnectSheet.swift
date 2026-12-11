@@ -120,7 +120,7 @@ struct TelegramConnectSheet: View {
                 }
                 .onAppear { tg.startQRLogin() }
             } else {
-                Section("Phone verification") {
+                Section {
                     if phoneStep == .phone {
                         TextField("Phone number (e.g. +1 555 0100)", text: $phone)
                             #if os(iOS)
@@ -142,6 +142,8 @@ struct TelegramConnectSheet: View {
                             Button("Back") { phoneStep = .phone; code = ""; authError = nil }
                         }
                     }
+                } header: {
+                    Text("Phone verification")
                 } footer: {
                     Text("Your Telegram session stays only on this device and is never sent to the Notes server.")
                 }

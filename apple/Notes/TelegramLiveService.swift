@@ -401,7 +401,7 @@ final class TelegramLiveService {
         }
 
         if !linkedVaultIds.isEmpty {
-            let updatedFolders = ChatFolder.withTelegramFolder(model.chatFolders, vaultIds: linkedVaultIds)
+            let updatedFolders = ChatFolder.withTelegramFolder(model.chatFolders, adding: linkedVaultIds)
             if updatedFolders != model.chatFolders {
                 model.saveChatFolders(updatedFolders)
             }
@@ -650,8 +650,9 @@ final class TelegramLiveService {
         downloadWorkers.removeAll { $0.isCancelled }
         guard isConnected, !comingQueues.isEmpty else { return }
         while downloadWorkers.count < TelegramFileOrder.downloadsAtOnce {
-            let worker = Task { [weak self] in
-                await self?.downloadLoop()
+            let worker = Task<Void, Never> { [weak self] in
+                guard let self else { return }
+                await self.downloadLoop()
             }
             downloadWorkers.append(worker)
         }
@@ -796,8 +797,9 @@ final class TelegramLiveService {
                 while by.count < count { by.append("telegram:someone-\(by.count)") }
                 next[emoji] = by
             }
+            let updatedReactions = next
             _ = try? await model.repo.update(cardId, auto: true) { card in
-                card.reactions = next
+                card.setReactions(updatedReactions)
             }
             await model.refresh()
         case "updateDeleteMessages", "updateDeleteChannelMessages":

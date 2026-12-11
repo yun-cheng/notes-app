@@ -334,67 +334,90 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
 // MARK: - 2. AES-256-IGE & MTProto 2.0 Cryptographic Primitives
 
 public enum AesIge {
-    private static func ecbBlock(_ block: [UInt8], key: [UInt8], encrypt: Bool) throws -> [UInt8] {
-        var out = [UInt8](repeating: 0, count: 16)
-        var outLen = 0
-        let status = CCCrypt(
-            CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
-            CCAlgorithm(kCCAlgorithmAES),
-            CCOptions(kCCOptionECBMode),
-            key, key.count,
-            nil,
-            block, 16,
-            &out, 16,
-            &outLen
-        )
-        guard status == kCCSuccess, outLen == 16 else {
-            throw NSError(domain: "AesIge", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "AES-ECB failed (\(status))"])
+    private static func run(_ input: Data, key: Data, iv: Data, encrypt: Bool, errorCode: Int) throws -> Data {
+        guard input.count % 16 == 0, key.count == 32, iv.count == 32 else {
+            throw NSError(domain: "AesIge", code: errorCode, userInfo: [NSLocalizedDescriptionKey: "Invalid AES-256-IGE input sizes"])
+        }
+        let count = input.count
+        if count == 0 { return Data() }
+
+        var cryptorRef: CCCryptorRef?
+        let createStatus = key.withUnsafeBytes { keyBuf in
+            CCCryptorCreate(
+                CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
+                CCAlgorithm(kCCAlgorithmAES),
+                CCOptions(kCCOptionECBMode),
+                keyBuf.baseAddress,
+                32,
+                nil,
+                &cryptorRef
+            )
+        }
+        guard createStatus == kCCSuccess, let cryptor = cryptorRef else {
+            throw NSError(domain: "AesIge", code: Int(createStatus), userInfo: [NSLocalizedDescriptionKey: "AES-ECB init failed (\(createStatus))"])
+        }
+        defer { _ = CCCryptorRelease(cryptor) }
+
+        var out = Data(count: count)
+        try input.withUnsafeBytes { inRaw in
+            try iv.withUnsafeBytes { ivRaw in
+                try out.withUnsafeMutableBytes { outRaw in
+                    guard let inPtr = inRaw.bindMemory(to: UInt8.self).baseAddress,
+                          let ivPtr = ivRaw.bindMemory(to: UInt8.self).baseAddress,
+                          let outPtr = outRaw.bindMemory(to: UInt8.self).baseAddress else {
+                        throw NSError(domain: "AesIge", code: errorCode, userInfo: [NSLocalizedDescriptionKey: "Invalid AES-256-IGE buffer"])
+                    }
+                    var xPrev: UnsafePointer<UInt8> = ivPtr.advanced(by: 16)
+                    var yPrev: UnsafePointer<UInt8> = ivPtr
+                    var block: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                                UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) =
+                        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                    try withUnsafeMutableBytes(of: &block) { blockRaw in
+                        let blockPtr = blockRaw.bindMemory(to: UInt8.self).baseAddress!
+                        var outLen = 0
+                        var off = 0
+                        if encrypt {
+                            while off < count {
+                                let pBlock = inPtr.advanced(by: off)
+                                let oBlock = outPtr.advanced(by: off)
+                                for i in 0..<16 { blockPtr[i] = pBlock[i] ^ yPrev[i] }
+                                let status = CCCryptorUpdate(cryptor, blockPtr, 16, oBlock, 16, &outLen)
+                                guard status == kCCSuccess, outLen == 16 else {
+                                    throw NSError(domain: "AesIge", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "AES-ECB failed (\(status))"])
+                                }
+                                for i in 0..<16 { oBlock[i] ^= xPrev[i] }
+                                xPrev = pBlock
+                                yPrev = UnsafePointer(oBlock)
+                                off += 16
+                            }
+                        } else {
+                            while off < count {
+                                let cBlock = inPtr.advanced(by: off)
+                                let oBlock = outPtr.advanced(by: off)
+                                for i in 0..<16 { blockPtr[i] = cBlock[i] ^ xPrev[i] }
+                                let status = CCCryptorUpdate(cryptor, blockPtr, 16, oBlock, 16, &outLen)
+                                guard status == kCCSuccess, outLen == 16 else {
+                                    throw NSError(domain: "AesIge", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "AES-ECB failed (\(status))"])
+                                }
+                                for i in 0..<16 { oBlock[i] ^= yPrev[i] }
+                                xPrev = UnsafePointer(oBlock)
+                                yPrev = cBlock
+                                off += 16
+                            }
+                        }
+                    }
+                }
+            }
         }
         return out
     }
 
     public static func encrypt(_ plain: Data, key: Data, iv: Data) throws -> Data {
-        guard plain.count % 16 == 0, key.count == 32, iv.count == 32 else {
-            throw NSError(domain: "AesIge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid AES-256-IGE input sizes"])
-        }
-        let p = Array(plain)
-        let k = Array(key)
-        var xPrev = Array(iv.subdata(in: 16..<32))
-        var yPrev = Array(iv.subdata(in: 0..<16))
-        var out = [UInt8](repeating: 0, count: p.count)
-        var block = [UInt8](repeating: 0, count: 16)
-        var off = 0
-        while off < p.count {
-            for i in 0..<16 { block[i] = p[off + i] ^ yPrev[i] }
-            let enc = try ecbBlock(block, key: k, encrypt: true)
-            for i in 0..<16 { out[off + i] = enc[i] ^ xPrev[i] }
-            xPrev = Array(p[off..<(off + 16)])
-            yPrev = Array(out[off..<(off + 16)])
-            off += 16
-        }
-        return Data(out)
+        try run(plain, key: key, iv: iv, encrypt: true, errorCode: 1)
     }
 
     public static func decrypt(_ ciphertext: Data, key: Data, iv: Data) throws -> Data {
-        guard ciphertext.count % 16 == 0, key.count == 32, iv.count == 32 else {
-            throw NSError(domain: "AesIge", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid AES-256-IGE input sizes"])
-        }
-        let c = Array(ciphertext)
-        let k = Array(key)
-        var xPrev = Array(iv.subdata(in: 16..<32))
-        var yPrev = Array(iv.subdata(in: 0..<16))
-        var out = [UInt8](repeating: 0, count: c.count)
-        var block = [UInt8](repeating: 0, count: 16)
-        var off = 0
-        while off < c.count {
-            for i in 0..<16 { block[i] = c[off + i] ^ xPrev[i] }
-            let dec = try ecbBlock(block, key: k, encrypt: false)
-            for i in 0..<16 { out[off + i] = dec[i] ^ yPrev[i] }
-            xPrev = Array(out[off..<(off + 16)])
-            yPrev = Array(c[off..<(off + 16)])
-            off += 16
-        }
-        return Data(out)
+        try run(ciphertext, key: key, iv: iv, encrypt: false, errorCode: 2)
     }
 }
 
@@ -490,6 +513,27 @@ public enum MtProtoCrypto {
         return true
     }
 
+    private final class ValidatedPrimeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var hashes: Set<Data> = []
+
+        func contains(_ hash: Data) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return hashes.contains(hash)
+        }
+
+        func insert(_ hash: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            if hashes.count < 32 {
+                hashes.insert(hash)
+            }
+        }
+    }
+
+    private static let validatedSafePrimes = ValidatedPrimeCache()
+
     /// Validates MTProto 2.0 / SRP-6a 2048-bit safe prime `p` and generator `g` (2...7 with Telegram quadratic-residue checks).
     public static func validateDhParameters(p: BigNat, g: Int32) -> Bool {
         guard p.bitLength == 2048, g >= 2, g <= 7 else { return false }
@@ -512,9 +556,13 @@ public enum MtProtoCrypto {
         default:
             return false
         }
+        let primeHash = sha256(p.toBigEndianData(fixedLength: 256))
+        if validatedSafePrimes.contains(primeHash) { return true }
         guard isProbablePrime(p, rounds: 8) else { return false }
         let q = (p - .one).shiftedRight(bits: 1)
-        return isProbablePrime(q, rounds: 8)
+        guard isProbablePrime(q, rounds: 8) else { return false }
+        validatedSafePrimes.insert(primeHash)
+        return true
     }
 
     /// Validates DH public value `v` (`g_a` or `g_b`) lies strictly within `[2^(2048-64), p - 2^(2048-64)]`.
@@ -641,22 +689,24 @@ public enum MtProtoCrypto {
     /// MTProto 2.0 AES key and IV from `authKey`, `msgKey`, and direction (`fromClient = true` -> x=0, else x=8).
     public static func mtp2KeyIv(authKey: Data, msgKey: Data, fromClient: Bool) -> (key: Data, iv: Data) {
         let x = fromClient ? 0 : 8
-        let a = sha256(msgKey, authKey.subdata(in: x..<(x + 36)))
-        let b = sha256(authKey.subdata(in: (40 + x)..<(76 + x)), msgKey)
+        let ab = authKey.startIndex
+        let a = sha256(msgKey, authKey[(ab + x)..<(ab + x + 36)])
+        let b = sha256(authKey[(ab + 40 + x)..<(ab + 76 + x)], msgKey)
         var key = Data(capacity: 32)
-        key.append(a.subdata(in: 0..<8))
-        key.append(b.subdata(in: 8..<24))
-        key.append(a.subdata(in: 24..<32))
+        key.append(a[0..<8])
+        key.append(b[8..<24])
+        key.append(a[24..<32])
         var iv = Data(capacity: 32)
-        iv.append(b.subdata(in: 0..<8))
-        iv.append(a.subdata(in: 8..<24))
-        iv.append(b.subdata(in: 24..<32))
+        iv.append(b[0..<8])
+        iv.append(a[8..<24])
+        iv.append(b[24..<32])
         return (key, iv)
     }
 
     public static func mtp2MsgKey(authKey: Data, paddedPlain: Data, fromClient: Bool) -> Data {
         let x = fromClient ? 0 : 8
-        let large = sha256(authKey.subdata(in: (88 + x)..<(120 + x)), paddedPlain)
+        let ab = authKey.startIndex
+        let large = sha256(authKey[(ab + 88 + x)..<(ab + 120 + x)], paddedPlain)
         return large.subdata(in: 8..<24)
     }
 
@@ -1438,8 +1488,9 @@ public actor TelegramMtProtoClient {
         guard let key = authKey, frame.count >= 40, (frame.count - 24) % 16 == 0 else { return }
         let frameAuthKeyId = frame.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 0, as: Int64.self)) }
         guard frameAuthKeyId == authKeyId else { return }
-        let msgKey = frame.subdata(in: 8..<24)
-        let enc = frame.subdata(in: 24..<frame.count)
+        let fBase = frame.startIndex
+        let msgKey = frame[(fBase + 8)..<(fBase + 24)]
+        let enc = frame[(fBase + 24)..<frame.endIndex]
         let (aesKey, aesIv) = MtProtoCrypto.mtp2KeyIv(authKey: key, msgKey: msgKey, fromClient: false)
         guard let plain = try? AesIge.decrypt(enc, key: aesKey, iv: aesIv), plain.count >= 44 else { return }
         let expectedMsgKey = MtProtoCrypto.mtp2MsgKey(authKey: key, paddedPlain: plain, fromClient: false)
@@ -1462,7 +1513,8 @@ public actor TelegramMtProtoClient {
 
         if (seq & 1) != 0 { ackQueue.append(msgId) }
         var off = 32
-        let bodySlice = plain.subdata(in: 0..<(32 + Int(len)))
+        let pBase = plain.startIndex
+        let bodySlice = plain[pBase..<(pBase + 32 + Int(len))]
         if let decoded = try? schema.readObject(from: bodySlice, offset: &off, expectedCtorId: nil) {
             await dispatchIncoming(decoded, frameMsgId: msgId)
         }
@@ -1975,15 +2027,20 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    public func downloadFile(dcId targetDc: Int, location: TlObject, maxBytes: Int = 100 * 1024 * 1024) async throws -> Data {
+    public func downloadFile(
+        dcId targetDc: Int,
+        location: TlObject,
+        maxBytes: Int = 100 * 1024 * 1024,
+        expectedSize: Int? = nil
+    ) async throws -> Data {
         var currentDc = targetDc
         for _ in 0..<2 {
             do {
                 if currentDc == self.dcId {
-                    return try await downloadFileHere(location: location, maxBytes: maxBytes)
+                    return try await downloadFileHere(location: location, maxBytes: maxBytes, expectedSize: expectedSize)
                 }
                 let mediaClient = try await pooledMediaClient(for: currentDc)
-                return try await mediaClient.downloadFileHere(location: location, maxBytes: maxBytes)
+                return try await mediaClient.downloadFileHere(location: location, maxBytes: maxBytes, expectedSize: expectedSize)
             } catch let rpc as TelegramRpcError where rpc.rpcMessage.hasPrefix("FILE_MIGRATE_") {
                 if let migrated = Int(rpc.rpcMessage.dropFirst("FILE_MIGRATE_".count)), migrated != currentDc {
                     currentDc = migrated
@@ -2035,8 +2092,11 @@ public actor TelegramMtProtoClient {
         }
     }
 
-    private func downloadFileHere(location: TlObject, maxBytes: Int) async throws -> Data {
+    private func downloadFileHere(location: TlObject, maxBytes: Int, expectedSize: Int? = nil) async throws -> Data {
         var out = Data()
+        if let expectedSize, expectedSize > 0 {
+            out.reserveCapacity(min(expectedSize, maxBytes))
+        }
         var offset: Int64 = 0
         let chunkSize: Int32 = 512 * 1024
         while true {

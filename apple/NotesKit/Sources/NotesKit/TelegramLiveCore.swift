@@ -293,27 +293,115 @@ public enum TelegramFileOrder {
         now: Int64,
         busy: Set<String> = []
     ) -> Pick? {
-        func free(_ chatId: String) -> [Int64] {
-            (coming[chatId]?.ids ?? []).filter { !busy.contains(fileKey(chatId: chatId, msgId: $0)) }
+        var busyByChat: [String: Set<Int64>] = [:]
+        for key in busy {
+            if let sep = key.lastIndex(of: ":"),
+               let mid = Int64(key[key.index(after: sep)...]) {
+                busyByChat[String(key[..<sep]), default: []].insert(mid)
+            }
         }
-        if let want, now - want.at < wantedForMs, coming[want.chatId] != nil {
-            let pending = Set(free(want.chatId))
-            let onScreen = want.ids.filter { pending.contains($0) }.prefix(askAtOnce)
+        return nextFiles(
+            coming: coming,
+            want: want,
+            now: now,
+            busyByChat: busyByChat,
+            pendingByChat: nil,
+            sortedDescending: false
+        )
+    }
+
+    /// Fast path avoiding per-ID string keys and full re-sorting when queues are maintained descending.
+    public static func nextFiles(
+        coming: [String: ComingChatQueue],
+        want: Want?,
+        now: Int64,
+        busyByChat: [String: Set<Int64>],
+        pendingByChat: [String: Set<Int64>]? = nil,
+        sortedDescending: Bool = false
+    ) -> Pick? {
+        if let want, now - want.at < wantedForMs, let q = coming[want.chatId] {
+            let chatBusy = busyByChat[want.chatId]
+            var onScreen: [Int64] = []
+            onScreen.reserveCapacity(min(want.ids.count, askAtOnce))
+            if let pending = pendingByChat?[want.chatId] {
+                for id in want.ids {
+                    if pending.contains(id), chatBusy?.contains(id) != true {
+                        onScreen.append(id)
+                        if onScreen.count == askAtOnce { break }
+                    }
+                }
+            } else if sortedDescending {
+                for id in want.ids {
+                    if chatBusy?.contains(id) != true, containsDescending(q.ids, id) {
+                        onScreen.append(id)
+                        if onScreen.count == askAtOnce { break }
+                    }
+                }
+            } else {
+                let wantedSet = Set(want.ids)
+                var available = Set<Int64>()
+                available.reserveCapacity(wantedSet.count)
+                for id in q.ids where wantedSet.contains(id) && chatBusy?.contains(id) != true {
+                    available.insert(id)
+                    if available.count == wantedSet.count { break }
+                }
+                for id in want.ids where available.contains(id) {
+                    onScreen.append(id)
+                    if onScreen.count == askAtOnce { break }
+                }
+            }
             if !onScreen.isEmpty {
-                return Pick(chatId: want.chatId, ids: Array(onScreen), onScreen: true)
+                return Pick(chatId: want.chatId, ids: onScreen, onScreen: true)
             }
         }
         // Fallback: pick newest pending messages from the chat with the highest message ID.
         var best: (chatId: String, ids: [Int64], top: Int64)?
         for chatId in coming.keys.sorted() {
-            let avail = free(chatId).sorted(by: >)
-            guard let top = avail.first else { continue }
-            if best == nil || top > best!.top {
-                best = (chatId, Array(avail.prefix(askAtOnce)), top)
+            guard let q = coming[chatId], !q.ids.isEmpty else { continue }
+            let chatBusy = busyByChat[chatId]
+            if sortedDescending {
+                var picked: [Int64] = []
+                for id in q.ids {
+                    if chatBusy?.contains(id) == true { continue }
+                    if picked.isEmpty {
+                        if let best, id <= best.top { break }
+                        picked.reserveCapacity(askAtOnce)
+                    }
+                    picked.append(id)
+                    if picked.count == askAtOnce { break }
+                }
+                if let top = picked.first {
+                    best = (chatId, picked, top)
+                }
+            } else {
+                var topK: [Int64] = []
+                topK.reserveCapacity(askAtOnce)
+                for id in q.ids {
+                    if chatBusy?.contains(id) == true { continue }
+                    if topK.count == askAtOnce, id <= topK[askAtOnce - 1] { continue }
+                    var pos = topK.count
+                    while pos > 0 && topK[pos - 1] < id { pos -= 1 }
+                    topK.insert(id, at: pos)
+                    if topK.count > askAtOnce { topK.removeLast() }
+                }
+                if let top = topK.first, best == nil || top > best!.top {
+                    best = (chatId, topK, top)
+                }
             }
         }
         guard let best else { return nil }
         return Pick(chatId: best.chatId, ids: best.ids, onScreen: false)
+    }
+
+    private static func containsDescending(_ sorted: [Int64], _ target: Int64) -> Bool {
+        var lo = 0, hi = sorted.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            let v = sorted[mid]
+            if v == target { return true }
+            if v > target { lo = mid + 1 } else { hi = mid }
+        }
+        return false
     }
 }
 
@@ -647,9 +735,15 @@ public final class TlSchema: Sendable {
         guard count >= 0, offset + count <= d.count else {
             throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading \(count) bytes"])
         }
-        let slice = d.subdata(in: offset..<(offset + count))
+        let start = d.startIndex + offset
+        let end = start + count
         offset += count
-        return slice
+        // Return a zero-copy slice when the payload dominates the buffer (e.g. upload.getFile chunks),
+        // and copy small slices so long-lived metadata (like file_reference) never pins a whole frame.
+        if count >= 4096 && count * 2 >= d.count {
+            return d[start..<end]
+        }
+        return Data(d[start..<end])
     }
 
     private func readBytes(from d: Data, offset: inout Int) throws -> Data {
@@ -695,7 +789,12 @@ public final class TlSchema: Sendable {
                 let msgId = try readLong(from: d, offset: &offset)
                 let seqno = try readInt(from: d, offset: &offset)
                 let bodyLen = Int(try readInt(from: d, offset: &offset))
-                let bodyBytes = try readRaw(from: d, offset: &offset, count: bodyLen)
+                guard bodyLen >= 0, offset + bodyLen <= d.count else {
+                    throw NSError(domain: "TlSchema", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF reading \(bodyLen) bytes"])
+                }
+                let start = d.startIndex + offset
+                let bodyBytes = d[start..<(start + bodyLen)]
+                offset += bodyLen
                 var bo = 0
                 let body = (try? readObject(from: bodyBytes, offset: &bo, expectedCtorId: nil)) ?? .null
                 msgs.append(.object(TlObject("mt_message", ["msg_id": .long(msgId), "seqno": .int(seqno), "body": body])))
@@ -827,11 +926,13 @@ public struct LiveMediaRef: Sendable, Hashable {
     public var path: String
     public var dcId: Int
     public var location: TlObject
+    public var size: Int?
 
-    public init(path: String, dcId: Int, location: TlObject) {
+    public init(path: String, dcId: Int, location: TlObject, size: Int? = nil) {
         self.path = path
         self.dcId = dcId
         self.location = location
+        self.size = size
     }
 }
 
@@ -1121,7 +1222,9 @@ public enum TelegramLiveMapper {
                         "id": .long(pid), "access_hash": .long(hash),
                         "file_reference": .bytes(fileRef), "thumb_size": .string(best?.str("type") ?? "x"),
                     ])
-                    mediaRef = LiveMediaRef(path: path, dcId: Int(dc), location: loc)
+                    let photoSize: Int? = best?.int("size").map(Int.init)
+                        ?? best?.list("sizes").compactMap(\.intValue).last.map(Int.init)
+                    mediaRef = LiveMediaRef(path: path, dcId: Int(dc), location: loc, size: photoSize)
                 }
             case "messageMediaDocument":
                 if let doc = media.obj("document"), doc.name == "document",
@@ -1186,7 +1289,7 @@ public enum TelegramLiveMapper {
                             "id": .long(did), "access_hash": .long(hash),
                             "file_reference": .bytes(fileRef), "thumb_size": .string(""),
                         ])
-                        mediaRef = LiveMediaRef(path: path, dcId: Int(dc), location: loc)
+                        mediaRef = LiveMediaRef(path: path, dcId: Int(dc), location: loc, size: size > 0 ? Int(size) : nil)
                     }
                 }
             case "messageMediaGeo", "messageMediaVenue", "messageMediaGeoLive":

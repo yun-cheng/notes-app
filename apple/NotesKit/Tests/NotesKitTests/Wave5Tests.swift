@@ -155,6 +155,39 @@ struct Wave5Tests {
         #expect(fallback?.chatId == "c2")
         #expect(fallback?.ids == [20, 10])
         #expect(fallback?.onScreen == false)
+
+        // Fast descending overload matches on-screen and fallback ordering, skips busy IDs, and caps at askAtOnce.
+        let sortedComing: [String: ComingChatQueue] = [
+            "c1": ComingChatQueue(chatId: "c1", peerType: "user", peerId: 1, accessHash: 0, name: "A", vaultId: "v1", ids: [3, 2, 1]),
+            "c2": ComingChatQueue(chatId: "c2", peerType: "user", peerId: 2, accessHash: 0, name: "B", vaultId: "v2", ids: Array((Int64(1)...Int64(20)).reversed())),
+        ]
+        let pendingSets: [String: Set<Int64>] = [
+            "c1": [1, 2, 3],
+            "c2": Set(Int64(1)...Int64(20)),
+        ]
+        let fastOnScreen = TelegramFileOrder.nextFiles(
+            coming: sortedComing,
+            want: TelegramFileOrder.Want(chatId: "c1", ids: [2, 1], at: 1000),
+            now: 2000,
+            busyByChat: ["c1": [2]],
+            pendingByChat: pendingSets,
+            sortedDescending: true
+        )
+        #expect(fastOnScreen?.chatId == "c1")
+        #expect(fastOnScreen?.ids == [1])
+        #expect(fastOnScreen?.onScreen == true)
+
+        let fastFallback = TelegramFileOrder.nextFiles(
+            coming: sortedComing,
+            want: nil,
+            now: 2000,
+            busyByChat: ["c2": [20]],
+            pendingByChat: pendingSets,
+            sortedDescending: true
+        )
+        #expect(fastFallback?.chatId == "c2")
+        #expect(fastFallback?.ids == [19, 18, 17, 16, 15, 14, 13, 12])
+        #expect(fastFallback?.onScreen == false)
     }
 
     @Test func tlSchemaLoadsFromBundleAndRoundTrips() throws {
@@ -180,6 +213,13 @@ struct Wave5Tests {
         #expect(obj.long("random_id") == 123456789)
         #expect(obj.obj("peer")?.long("user_id") == 42)
         #expect(obj.objects("entities").count == 1)
+
+        // Large bytes payload exercises readRaw's zero-copy slice path.
+        let bigPayload = Data((0..<8192).map { UInt8($0 & 0xFF) })
+        let bigReq = TlObject("auth.importLoginToken", ["token": .bytes(bigPayload)])
+        let bigEnc = try schema.encode(bigReq)
+        let bigDec = try #require(try schema.decode(bigEnc).objectValue)
+        #expect(bigDec.bytes("token") == bigPayload)
     }
 
     @Test func strippedPhotoProducesValidJPEG() throws {
@@ -208,7 +248,7 @@ struct Wave5Tests {
         #expect(TlSchema.shared.byName["auth.exportedAuthorization"] != nil)
         #expect(TlSchema.shared.byName["auth.importAuthorization"] != nil)
 
-        // AES-256-IGE round-trip
+        // AES-256-IGE round-trip (multi-block, empty, and non-zero-startIndex slice)
         let key = MtProtoCrypto.randomBytes(32)
         let iv = MtProtoCrypto.randomBytes(32)
         let plain = Data((0..<48).map { UInt8($0) })
@@ -216,6 +256,12 @@ struct Wave5Tests {
         #expect(enc != plain)
         let dec = try AesIge.decrypt(enc, key: key, iv: iv)
         #expect(dec == plain)
+        #expect(try AesIge.encrypt(Data(), key: key, iv: iv).isEmpty)
+        #expect(try AesIge.decrypt(Data(), key: key, iv: iv).isEmpty)
+        var paddedEnc = Data([0xAA, 0xBB, 0xCC, 0xDD])
+        paddedEnc.append(enc)
+        let slicedDec = try AesIge.decrypt(paddedEnc[4..<paddedEnc.endIndex], key: key, iv: iv)
+        #expect(slicedDec == plain)
 
         // PBKDF2-HMAC-SHA512 sanity
         let dk = try MtProtoCrypto.pbkdf2HmacSha512(password: Data("secret".utf8), salt: Data("salt".utf8), iterations: 100, dkLen: 64)

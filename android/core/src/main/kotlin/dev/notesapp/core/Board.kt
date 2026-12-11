@@ -18,7 +18,11 @@ object Board {
     }
 
     enum class TodoState { open, waiting, done }
-    fun stateOf(t: Card) = if (t.isDone) TodoState.done else if (t.waiting) TodoState.waiting else TodoState.open
+    fun stateOf(t: Card) = when {
+        t.isDone -> TodoState.done
+        t.waiting -> TodoState.waiting
+        else -> TodoState.open
+    }
 
     fun stateColumns(items: List<StreamItem>): List<BoardColumn> = TodoState.entries.map { s ->
         BoardColumn(s.name, s.name.replaceFirstChar { it.uppercase() }, items.filter { it.card.type == CardType.todo && stateOf(it.card) == s }.sortedWith(byPosition))
@@ -41,10 +45,10 @@ object Board {
         val now = position(moved)
         if ((low == null || low < now) && (high == null || now < high)) return emptyMap()
         val place = when {
-            low == null && high == null -> now
-            low == null -> high!! - STEP
-            high == null -> low + STEP
-            else -> low + (high - low) / 2
+            low != null && high != null -> low + (high - low) / 2
+            low != null -> low + STEP
+            high != null -> high - STEP
+            else -> now
         }
         if ((low == null || low < place) && (high == null || place < high)) return mapOf(moved.id to place)
         val order = others.toMutableList().also { it.add(at, moved) }
@@ -70,8 +74,12 @@ object Board {
     /** Moves a card between a group's columns; into Done ticks a todo (a repeating one moves on and stays). */
     fun groupMove(card: Card, group: TagGroup, from: String, to: String, today: String, at: Long): Card {
         val doneId = doneTag(group)?.id
-        val status = if (card.type != CardType.todo || doneId == null || from == to) null
-            else if (to == doneId && !card.isDone) "done" else if (from == doneId && card.isDone) "open" else null
+        val status = when {
+            card.type != CardType.todo || doneId == null || from == to -> null
+            to == doneId && !card.isDone -> "done"
+            from == doneId && card.isDone -> "open"
+            else -> null
+        }
         if (status == "done" && card.repeat != null) return card.complete(today, at)
         var c = card.withTags(tags(card.tags, group, from, to))
         if (status == "done") c = c.complete(today, at)

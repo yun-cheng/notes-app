@@ -12,7 +12,7 @@ import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
 import type { ConnectedApp } from '../../sync/protocol';
 import { Empty, Section } from '../components';
 import { useToast } from '../Toast';
-import { AI_ACCESS_LABEL, AiAccessField } from './vaults';
+import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
 

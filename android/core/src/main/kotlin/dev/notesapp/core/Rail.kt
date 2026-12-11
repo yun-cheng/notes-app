@@ -2,6 +2,8 @@ package dev.notesapp.core
 
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
 
 /**
  * The rail beside a long page of entries, as a photo library has, as the web's `rail.ts`: marks for the years (or
@@ -34,7 +36,11 @@ object Rail {
             years.add(key.take(4))
             months.add(key.take(7))
         }
-        return if (years.size > 1) Scale.Year else if (months.size > 1) Scale.Month else Scale.Day
+        return when {
+            years.size > 1 -> Scale.Year
+            months.size > 1 -> Scale.Month
+            else -> Scale.Day
+        }
     }
 
     private fun format(key: String, pattern: String, locale: Locale) = DateKey.parse(key)?.format(DateTimeFormatter.ofPattern(pattern, locale)) ?: key
@@ -95,7 +101,7 @@ object Rail {
         for (at in dots) {
             val y = at * height
             val clear = labelled.all { y < it - DOT_ROOM || y > it + LABEL_HEIGHT + DOT_ROOM }
-            if (clear && taken.all { kotlin.math.abs(it - y) >= DOT_GAP }) {
+            if (clear && taken.all { abs(it - y) >= DOT_GAP }) {
                 taken.add(y)
                 shown.add(Mark(at, null))
             }
@@ -121,7 +127,7 @@ object Rail {
         // Items with no day above any with one go with the first year after them.
         val first = years.firstOrNull { it != null } ?: year
         val resolved = IntArray(n) { years[it] ?: first }
-        fun weight(y: Int) = 1.0 / (1 + kotlin.math.abs(y - year))
+        fun weight(y: Int) = 1.0 / (1 + abs(y - year))
         val total = resolved.sumOf { weight(it) }
         val starts = DoubleArray(n + 1)
         for (i in 0 until n) {
@@ -142,13 +148,14 @@ object Rail {
         if (n <= 0) return 0.0
         val at = x.coerceIn(0.0, n.toDouble())
         if (spacing == null) return at / n
-        val index = minOf(n - 1, kotlin.math.floor(at).toInt())
+        val index = minOf(n - 1, floor(at).toInt())
         return spacing[index] + (at - index) * (spacing[index + 1] - spacing[index])
     }
 
     /** The item a place on the rail (0 at the top, 1 at the foot) falls in, and how far into it. */
     fun item(at: Double, n: Int, spacing: DoubleArray? = null): Pair<Int, Double> {
-        if (spacing != null && n > 0) {
+        if (n <= 0) return 0 to 0.0
+        if (spacing != null && spacing.size > n) {
             val to = at.coerceIn(0.0, 1.0)
             // The last item starting at or above it.
             var lo = 0
@@ -161,7 +168,7 @@ object Rail {
             return lo to (if (size > 0) ((to - spacing[lo]) / size).coerceIn(0.0, 1.0) else 0.0)
         }
         val exact = at.coerceIn(0.0, 1.0) * n
-        val index = minOf(n - 1, kotlin.math.floor(exact).toInt())
+        val index = minOf(n - 1, floor(exact).toInt())
         return index to minOf(1.0, exact - index)
     }
 

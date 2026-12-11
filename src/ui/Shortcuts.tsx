@@ -1,6 +1,7 @@
-import { Fragment, useEffect } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import { useBackToClose } from './backStack';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The command key as the keyboard shows it: ⌘ on a Mac, Ctrl elsewhere. */
@@ -82,8 +83,10 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
 
 /** Every keyboard shortcut, opened with `?` or from the command box. */
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
+  useDialogFocus(dialogRef);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' && e.key !== '?') return;
@@ -98,7 +101,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog shortcuts" role="dialog" aria-label="Keyboard shortcuts">
+      <div ref={dialogRef} tabIndex={-1} className="dialog shortcuts" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
         <h2 className="shortcuts__title">Keyboard shortcuts</h2>
         {GROUPS.map((group) => (
           <section key={group.title}>

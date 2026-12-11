@@ -369,14 +369,15 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                                         if (MediaEntry.isPureMedia(card)) MediaBubbleView(card, bubbleWidth, picked = false, picking = false) {}
                                         else {
                                             BubbleView(card, bubbleWidth, picked = false, picking = false) {}
-                                            EntryAttachments(card)
                                         }
                                         if (card.isStack && card.id in model.openStacks) StackCards(card, bubbleWidth)
                                     }
                                 }
                             }
                         }
-                        LazyRail(list, entries.map { it.first }, entries.map { it.second.id }, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
+                        val railDays = remember(entries) { entries.map { it.first } }
+                        val railIds = remember(entries) { entries.map { it.second.id } }
+                        LazyRail(list, railDays, railIds, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
                     }
                 }
             }
@@ -384,7 +385,8 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     }
     datesFrom?.let { d -> DatesDialog(filter, d, { filter = it }) { datesFrom = null } }
     viewing?.let { (items, start) ->
-        MediaViewer(items.map { it.first }, start, items.first { it.first.id == start }.second.vaultId, items.associate { it.first.id to it.second }) { viewing = null }
+        val vaultId = items.firstOrNull { it.first.id == start }?.second?.vaultId ?: items.firstOrNull()?.second?.vaultId ?: return@let
+        MediaViewer(items.map { it.first }, start, vaultId, items.associate { it.first.id to it.second }) { viewing = null }
     }
 }
 
@@ -393,15 +395,16 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
 private fun offline(): Boolean {
     val context = LocalContext.current
     val manager = remember { context.getSystemService(ConnectivityManager::class.java) }
-    var off by remember { mutableStateOf(manager.activeNetwork == null) }
+    var off by remember { mutableStateOf(runCatching { manager?.activeNetwork == null }.getOrDefault(false)) }
     val scope = rememberCoroutineScope()
     DisposableEffect(manager) {
+        val m = manager ?: return@DisposableEffect onDispose {}
         val watch = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { scope.launch { off = false } }
             override fun onLost(network: Network) { scope.launch { off = true } }
         }
-        manager.registerDefaultNetworkCallback(watch)
-        onDispose { manager.unregisterNetworkCallback(watch) }
+        val registered = runCatching { m.registerDefaultNetworkCallback(watch) }.isSuccess
+        onDispose { if (registered) runCatching { m.unregisterNetworkCallback(watch) } }
     }
     return off
 }
@@ -450,7 +453,7 @@ private fun BoxScope.MapTools(any: Boolean, locate: Boolean, onHere: (PhotoPlace
 
 /** A map look's land and water, in a dot beside its name. */
 @Composable
-fun MapSwatch(look: MapLook) {
+private fun MapSwatch(look: MapLook) {
     val l = look.shown(appDark())
     Box(
         Modifier.size(14.dp).clip(CircleShape).background(Brush.linearGradient(0f to l.land, 0.52f to l.land, 0.52f to l.water, 1f to l.water, start = Offset.Zero, end = Offset.Infinite))
@@ -477,7 +480,7 @@ private fun TownRows(towns: List<Town>, go: (Town) -> Unit) {
 }
 
 /** Where the list stops when slid over the map: over all but a strip of it, or halfway, as the web's (`MapGrip`). */
-enum class MapStop {
+private enum class MapStop {
     Strip, Half;
 
     companion object {

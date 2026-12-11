@@ -5,6 +5,8 @@ dev-dist
 .DS_Store
 .claude/settings.local.json
 coverage
+test-results
+playwright-report
 .wrangler
 .dev.vars
 # Signing keys never go in the repo.

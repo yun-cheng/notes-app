@@ -5,7 +5,7 @@ import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
 import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
-import { useInTrash, usePermissions, useViewOnly } from './viewOnly';
+import { usePermissions, useViewOnly } from './viewOnly';
 import { Comments } from './Comments';
 import { usePlaceName } from './placeNames';
 import { PlacePicker } from './PlacePicker';
@@ -27,6 +27,7 @@ import { AddToStack } from './bubbles';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
 
@@ -46,7 +47,9 @@ export function EntrySheet() {
   };
   const closeRef = useRef(close);
   closeRef.current = close;
+  const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(close);
+  useDialogFocus(dialogRef);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -70,7 +73,7 @@ export function EntrySheet() {
 
   return (
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog note-sheet" role="dialog" aria-label={entry?.type === 'todo' ? 'Todo' : 'Note'}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog note-sheet" role="dialog" aria-modal="true" aria-label={entry?.type === 'todo' ? 'Todo' : 'Note'}>
         {body}
         {!entry && (
           <div className="note-sheet__bar">
@@ -386,27 +389,6 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       </div>
       {sharing && <ShareDialog card={card} onClose={() => setSharing(false)} />}
     </>
-  );
-}
-
-/** In a template's bubble: Use, which starts a new entry from it. */
-export function UseTemplate({ card }: { card: NoteCard | TodoCard }) {
-  const use = useStartFromTemplate();
-  const trashed = useInTrash();
-  const viewOnly = useViewOnly() || trashed;
-  if (viewOnly) {
-    return (
-      <span className="bubble__template" title="A template">
-        <Icon name="template" size={13} />
-        Template
-      </span>
-    );
-  }
-  return (
-    <button type="button" className="bubble__template" title="Start a new entry from this template" onClick={() => void use(card)}>
-      <Icon name="template" size={13} />
-      Use
-    </button>
   );
 }
 

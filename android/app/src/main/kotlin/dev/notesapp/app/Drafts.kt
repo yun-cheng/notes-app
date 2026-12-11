@@ -34,6 +34,15 @@ object Drafts {
     fun init(context: Context) { prefs = context.getSharedPreferences("drafts", Context.MODE_PRIVATE) }
 
     fun start(model: AppModel, accountId: String) {
+        timer?.cancel()
+        timer = null
+        storing?.cancel()
+        storing = null
+        cached?.let { (key, kept) ->
+            prefs?.edit()?.putString(key, json.encodeToString(Kept.serializer(), kept))?.apply()
+        }
+        cached = null
+        arrived.clear()
         this.model = model
         this.accountId = accountId
         memory.clear()
@@ -63,7 +72,10 @@ object Drafts {
         cached = key to kept
         storing?.cancel()
         val store = { prefs?.edit()?.putString(key, json.encodeToString(Kept.serializer(), kept))?.apply() }
-        val m = model ?: return run { store() }
+        val m = model ?: run {
+            store()
+            return
+        }
         storing = m.scope.launch { delay(500); store() }
     }
 
@@ -97,12 +109,15 @@ object Drafts {
     }
 
     suspend fun send() {
+        val forAccount = accountId
+        if (forAccount.isEmpty()) return
         val api = model?.api ?: return
         if (api.token == null) return
         val dirty = read().entries.filter { it.value.dirty == true }
         if (dirty.isEmpty()) return
         val changes = dirty.map { (k, e) -> DraftChange(k.substringBefore(":"), k.substringAfter(":"), e.value ?: JsonNull) }
         if (runCatching { api.sendDrafts(changes) }.isFailure) return
+        if (accountId != forAccount) return
         val kept = read()
         val entries = kept.entries.toMutableMap()
         for ((k, e) in dirty) {
@@ -115,11 +130,15 @@ object Drafts {
 
     /** Sends what's waiting, then takes in what other devices changed since the last time. */
     suspend fun sync() {
+        val forAccount = accountId
+        if (forAccount.isEmpty()) return
         send()
+        if (accountId != forAccount) return
         val api = model?.api ?: return
         if (api.token == null) return
         val since = read().fetched
         val (drafts, at) = runCatching { api.drafts(if (since > 0) maxOf(0, since - 60_000) else 0) }.getOrNull() ?: return
+        if (accountId != forAccount) return
         val kept = read()
         val entries = kept.entries.toMutableMap()
         for (d in drafts) {
@@ -130,7 +149,7 @@ object Drafts {
                 if (here == null) continue
                 entries.remove(k)
             } else {
-                if (here?.value == d.value) { entries[k] = here!!.copy(server = d.at); continue }
+                if (here != null && here.value == d.value) { entries[k] = here.copy(server = d.at); continue }
                 entries[k] = Entry(d.value, System.currentTimeMillis(), server = d.at)
             }
             arrived[k] = (arrived[k] ?: 0) + 1
@@ -139,9 +158,15 @@ object Drafts {
     }
 
     fun forget() {
+        timer?.cancel()
+        timer = null
         storing?.cancel()
+        storing = null
+        memory.clear()
+        arrived.clear()
         cached = null
         prefs?.edit()?.remove(storeKey)?.apply()
+        accountId = ""
     }
 
     /** A journal draft as the web keeps it, a document, from what's typed in the box. */

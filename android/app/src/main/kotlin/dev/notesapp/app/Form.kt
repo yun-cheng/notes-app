@@ -112,3 +112,25 @@ fun FormRow(title: String, detail: String? = null, modifier: Modifier = Modifier
         trailing()
     }
 }
+
+/** Parses an `HH:MM` string into `(hour, minute)` when both are within valid 24-hour bounds. */
+internal fun parseHourMinute(hhmm: String): Pair<Int, Int>? {
+    val parts = hhmm.split(":")
+    if (parts.size != 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    if (h !in 0..23 || m !in 0..59) return null
+    return h to m
+}
+
+/** Shows a native time picker pre-populated from `current` and returns an ASCII `HH:MM` string. */
+internal fun showTimeKeyPicker(context: android.content.Context, current: String, defaultHour: Int = 9, onPicked: (String) -> Unit) {
+    val (hour, minute) = parseHourMinute(current) ?: (defaultHour to 0)
+    android.app.TimePickerDialog(
+        context,
+        { _, h, m -> onPicked("%02d:%02d".format(java.util.Locale.US, h, m)) },
+        hour,
+        minute,
+        android.text.format.DateFormat.is24HourFormat(context),
+    ).show()
+}

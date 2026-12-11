@@ -67,15 +67,21 @@ function viewBounds(scroller?: HTMLElement | null): { top: number; height: numbe
 
 /**
  * How wide a scroll bar is here: 0 where it lies over the page (a trackpad on a Mac), else the room it takes, which the
- * page keeps while the rail hides it (`styles.css`).
+ * page keeps while the rail hides it (`styles.css`). Measured once per session on the next frame so route changes
+ * don't force a synchronous layout pass.
  */
+let scrollbarMeasured = false;
 function keepScrollbarRoom() {
-  const probe = document.createElement('div');
-  probe.style.cssText = 'position: absolute; top: -9999px; width: 100px; height: 100px; overflow: scroll; visibility: hidden';
-  document.body.append(probe);
-  const room = probe.offsetWidth - probe.clientWidth;
-  probe.remove();
-  document.documentElement.style.setProperty('--scrollbar-room', `${room}px`);
+  if (scrollbarMeasured) return;
+  scrollbarMeasured = true;
+  requestAnimationFrame(() => {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position: absolute; top: -9999px; width: 100px; height: 100px; overflow: scroll; visibility: hidden';
+    document.body.append(probe);
+    const room = probe.offsetWidth - probe.clientWidth;
+    probe.remove();
+    document.documentElement.style.setProperty('--scrollbar-room', `${room}px`);
+  });
 }
 
 /** The item drawn at a place on the rail, if it is. */

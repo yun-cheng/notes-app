@@ -33,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,7 +65,7 @@ private const val AWAKE_MS = 1500L
  * the items it falls at. Screen readers skip it: the page scrolls as ever.
  */
 @Composable
-fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: Modifier, go: (Float, Double) -> Unit) {
+private fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: Modifier, go: (Float, Double) -> Unit) {
     var height by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<Float?>(null) }
     // Spaced by nearness, the year it's spaced around: the one being read, but kept while the handle is held, so
@@ -82,16 +84,20 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
     val latestAt by rememberUpdatedState(at)
     val density = LocalDensity.current
     // Scrolled lately: the handle shows.
-    LaunchedEffect(at) {
-        awake = true
-        delay(AWAKE_MS)
-        awake = false
+    LaunchedEffect(Unit) {
+        snapshotFlow { latestAt }.collectLatest {
+            awake = true
+            delay(AWAKE_MS)
+            awake = false
+        }
     }
     val marks = remember(keys, height, spacing) { Rail.marks(keys, height.toDouble(), name, spacing = spacing) }
     fun goTo(to: Float) {
+        if (keys.isEmpty()) return
         val (index, into) = Rail.item(to.toDouble(), keys.size, latestSpacing)
         go(to, index + into)
     }
+    val latestGoTo by rememberUpdatedState(::goTo)
     val scale = remember(keys) { Rail.scale(keys) }
     fun y(f: Float) = with(density) { (f * height).toDp() }
     Box(modifier.zIndex(10f).fillMaxHeight().width(44.dp).padding(vertical = 8.dp).onSizeChanged { height = it.height }) {
@@ -99,9 +105,10 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
         // The marks, while it's dragged.
         if (drag != null) for (mark in marks) {
             val top = y(mark.at.toFloat())
-            if (mark.label != null) {
+            val label = mark.label
+            if (label != null) {
                 Text(
-                    mark.label!!, Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = top).shadow(2.dp, RoundedCornerShape(50))
+                    label, Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = top).shadow(2.dp, RoundedCornerShape(50))
                         .background(Theme.surface, RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp).alpha(0.85f),
                     fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted, maxLines = 1,
                 )
@@ -110,9 +117,10 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
             }
         }
         val thumb = drag ?: at
-        val handle = minOf(22.dp, with(density) { (height / 2f).toDp() })
+        val totalDp = with(density) { height.toDp() }
+        val handle = minOf(22.dp, totalDp / 2f)
         if (awake || drag != null) Column(
-            Modifier.align(Alignment.TopEnd).offset(y = y(thumb).coerceIn(handle, with(density) { height.toDp() } - handle) - 22.dp)
+            Modifier.align(Alignment.TopEnd).offset(y = y(thumb).coerceIn(handle, maxOf(handle, totalDp - handle)) - 22.dp)
                 .shadow(4.dp, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                 .background(Theme.surface, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                 .border(1.dp, Theme.line, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
@@ -121,7 +129,7 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
                 .systemGestureExclusion()
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
-                        onDragStart = { heldYear = latestYear; heldFrom = latestAt; moved = 0f; drag = latestAt; goTo(latestAt) },
+                        onDragStart = { heldYear = latestYear; heldFrom = latestAt; moved = 0f; drag = latestAt; latestGoTo(latestAt) },
                         onDragEnd = { drag = null },
                         onDragCancel = { drag = null },
                     ) { change, dy ->
@@ -130,7 +138,7 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
                         // Held, it moves with the finger from where it was, as the web's.
                         val to = (heldFrom + moved / height).coerceIn(0f, 1f)
                         drag = to
-                        goTo(to)
+                        latestGoTo(to)
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
@@ -139,9 +147,10 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
             Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(12.dp), tint = Theme.muted)
         }
         drag?.let { told ->
+            val pad = minOf(14.dp, totalDp / 2f)
             if (keys.isNotEmpty()) Text(
                 Rail.label(keys[Rail.item(told.toDouble(), keys.size, spacing).first], scale, name),
-                Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = y(told).coerceIn(14.dp, with(density) { height.toDp() } - 14.dp) - 12.dp)
+                Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = y(told).coerceIn(pad, maxOf(pad, totalDp - pad)) - 12.dp)
                     .shadow(4.dp, RoundedCornerShape(50)).background(Theme.text, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp),
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.bg, maxLines = 1,
             )
@@ -230,13 +239,23 @@ fun LaidRail(state: ScrollState, keys: List<String>, tops: List<Float>, bottoms:
     val viewport = state.viewportSize.toDouble()
     val scrollable = state.maxValue.toDouble()
     if (n < 2 || viewport <= 0 || scrollable <= viewport / 2) return
-    val scrolled = state.value.toDouble()
-    val line = Rail.readingLine(scrolled, scrollable, scrolled, viewport)
-    val found = tops.indexOfLast { it <= line }
-    val x = if (found < 0) 0.0 else {
-        val (first, count, stretch) = row(found)
-        val down = if (stretch.second > 0) (line - stretch.first) / stretch.second else 0.0
-        first + down.coerceIn(0.0, 1.0) * count
+    val x by remember(state, tops, bottoms, viewport, scrollable) {
+        derivedStateOf {
+            val scrolled = state.value.toDouble()
+            val line = Rail.readingLine(scrolled, scrollable, scrolled, viewport)
+            var lo = 0
+            var hi = n - 1
+            var found = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (tops[mid] <= line) { found = mid; lo = mid + 1 } else hi = mid - 1
+            }
+            if (found < 0) 0.0 else {
+                val (first, count, stretch) = row(found)
+                val down = if (stretch.second > 0) (line - stretch.first) / stretch.second else 0.0
+                first + down.coerceIn(0.0, 1.0) * count
+            }
+        }
     }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
@@ -281,7 +300,7 @@ object KeptPlaces {
 
     /** Follows `list` as it's scrolled, keeping its place under `key`, until the page goes. */
     suspend fun follow(key: String, list: LazyListState, chat: Boolean, counts: (Any) -> Boolean) {
-        androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { keep(key, list, chat, counts) }
+        snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { keep(key, list, chat, counts) }
     }
 
     /** Scrolls `list` to a kept place, at row `row`. */
@@ -312,9 +331,9 @@ fun KeepPlace(key: String, list: LazyListState, rowOf: (Any) -> Int?) {
 fun KeepPlace(key: String, scroll: ScrollState) {
     LaunchedEffect(key) {
         KeptPlaces.pixels(key)?.let { y ->
-            kotlinx.coroutines.withTimeoutOrNull(1500) { androidx.compose.runtime.snapshotFlow { scroll.maxValue }.first { it >= y } }
+            kotlinx.coroutines.withTimeoutOrNull(1500) { snapshotFlow { scroll.maxValue }.first { it >= y } }
             scroll.scrollTo(minOf(y, scroll.maxValue))
         }
-        androidx.compose.runtime.snapshotFlow { scroll.value }.collect { KeptPlaces.keepPixels(key, it) }
+        snapshotFlow { scroll.value }.collect { KeptPlaces.keepPixels(key, it) }
     }
 }

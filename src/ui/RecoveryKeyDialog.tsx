@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { useToast } from './Toast';
 
 /** Shows a new recovery key once. It is never stored, so this is the only chance to keep it. */
 export function RecoveryKeyDialog({ recoveryKey, onClose }: { recoveryKey: string; onClose: () => void }) {
   const toast = useToast();
   const [saved, setSaved] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(recoveryKey);
@@ -15,7 +18,7 @@ export function RecoveryKeyDialog({ recoveryKey, onClose }: { recoveryKey: strin
   };
   return (
     <div className="dialog-backdrop">
-      <div className="dialog" role="alertdialog" aria-modal="true" aria-label="Your recovery key">
+      <div ref={dialogRef} tabIndex={-1} className="dialog" role="alertdialog" aria-modal="true" aria-label="Your recovery key">
         <div className="dialog__head">
           <h2>Your recovery key</h2>
         </div>

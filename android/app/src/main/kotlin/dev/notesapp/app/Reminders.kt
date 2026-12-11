@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -30,7 +31,7 @@ object Reminders {
 
     private fun prefs(c: Context) = c.getSharedPreferences("reminders", Context.MODE_PRIVATE)
     fun on(c: Context) = prefs(c).getBoolean("on", false)
-    fun at(c: Context) = prefs(c).getString("at", "09:00")!!
+    fun at(c: Context) = prefs(c).getString("at", null) ?: "09:00"
     fun lead(c: Context) = prefs(c).getInt("lead", 0)
     fun set(c: Context, on: Boolean? = null, at: String? = null, lead: Int? = null) {
         prefs(c).edit().apply { on?.let { putBoolean("on", it) }; at?.let { putString("at", it) }; lead?.let { putInt("lead", it) } }.apply()
@@ -42,9 +43,8 @@ object Reminders {
         if (card.type != CardType.todo || card.isDone || card.waiting || card.archived || card.template) return null
         val day = DateKey.parse(card.due) ?: return null
         val time = card.dueTime ?: at(c)
-        val parts = time.split(":").mapNotNull { it.toIntOrNull() }
-        if (parts.size != 2) return null
-        var ms = day.atTime(LocalTime.of(parts[0], parts[1])).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val (hour, minute) = parseHourMinute(time) ?: return null
+        var ms = day.atTime(LocalTime.of(hour, minute)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         if (card.dueTime != null) ms -= lead(c) * 60_000L
         return ms
     }
@@ -58,11 +58,10 @@ object Reminders {
         return PendingIntent.getBroadcast(c, id.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** Schedules the soonest reminders again from the todos as they are now, when they changed. */
     /** A notification now, to see that reminders reach this device, as the web's Send a test. */
     fun test(c: Context) {
         channel(c)
-        val n = android.app.Notification.Builder(c, CHANNEL)
+        val n = Notification.Builder(c, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("Test reminder")
             .setContentText("Reminders reach this device.")
@@ -71,6 +70,7 @@ object Reminders {
         runCatching { c.getSystemService(NotificationManager::class.java).notify(1, n) }
     }
 
+    /** Schedules the soonest reminders again from the todos as they are now, when they changed. */
     fun reschedule(c: Context, index: CardIndex) {
         val now = System.currentTimeMillis()
         val soon = if (on(c)) index.todos.mapNotNull { card -> fireAt(c, card)?.let { card to it } }.filter { it.second > now }.sortedBy { it.second }.take(MOST) else emptyList()
@@ -78,8 +78,8 @@ object Reminders {
         if (signature == scheduled) return
         scheduled = signature
         val alarms = c.getSystemService(AlarmManager::class.java)
-        for (id in scheduledIds(c)) alarms.cancel(pending(c, id))
-        for ((card, at) in soon) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c, card.id, card))
+        for (id in scheduledIds(c)) runCatching { alarms.cancel(pending(c, id)) }
+        for ((card, at) in soon) runCatching { alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c, card.id, card)) }
         // Kept on the device, so the next run of the app can cancel what this one set, for todos it may not see then.
         prefs(c).edit().putStringSet("ids", soon.map { it.first.id }.toSet()).apply()
     }
@@ -89,9 +89,9 @@ object Reminders {
     /** Cancels every reminder this device set, as an account signs out. */
     fun cancelAll(c: Context) {
         val alarms = c.getSystemService(AlarmManager::class.java)
-        for (id in scheduledIds(c)) alarms.cancel(pending(c, id))
+        for (id in scheduledIds(c)) runCatching { alarms.cancel(pending(c, id)) }
         prefs(c).edit().remove("ids").apply()
-        scheduled = ""
+        scheduled = null
     }
 
     fun channel(c: Context) {
@@ -110,7 +110,7 @@ object Reminders {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val text = if (!sender.isNullOrBlank()) "$sender: $body" else body
-        val n = android.app.Notification.Builder(c, MESSAGES_CHANNEL)
+        val n = Notification.Builder(c, MESSAGES_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setContentTitle(if (isReply) "${vault.name} · Reply" else vault.name)
             .setContentText(text)
@@ -134,7 +134,7 @@ object Reminders {
                 c, id.hashCode(), Intent(c, MainActivity::class.java).putExtra("cardId", id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val n = android.app.Notification.Builder(c, CHANNEL)
+            val n = Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(intent.getStringExtra("title") ?: "Todo")
                 .setContentText(intent.getStringExtra("body"))

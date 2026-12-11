@@ -4,7 +4,7 @@ How fast each app is with a real person's amount of notes, measured, so it needn
 was tried, how, the numbers before and after each fix, and what's still slow. Measure again after a change that could
 move these numbers, and update this file with the new ones and the date.
 
-_Last measured 2026-12-08 (the Photos pages; the rest 2026-12-03)._
+_Last measured 2026-12-11 (web bundle & warm reload; Photos 2026-12-08; the rest 2026-12-03)._
 
 ## The data
 
@@ -64,7 +64,8 @@ cpu-clock -f 1000 -g --duration 15"`; the bench build's names are shrunk, so loo
 | Search, typing "coffee beans" | slowest key 75 ms; 37,939 elements after | slowest key 35 ms | Index built once for each change to the cards; 100 results drawn at a time |
 | First sync, dev server | 8.5 s | 2.7 s | Pulled pages put away 2,000 cards at a time (`PULL_BATCH`), so the page is drawn 5 times, not 50 |
 | First sync, production build | | 3.5 s | |
-| Reload, production build | | 1.8 s until the journal shows | |
+| Reload, production build | 2.18–2.77 s (419 ms in `useFold`, 52 ms in `keepScrollbarRoom` on Linux Chrome) | 1.70 s across 10,550 cards (`dcl` 440 ms; `useFold` 0 ms, `keepScrollbarRoom` deferred) | Shared `ResizeObserver` in `useFold` (`bubbles.tsx`); measure `--scrollbar-room` once per session on next frame (`ScrollRail.tsx`); synchronous plaintext/sealed card decode fast path (`Keyring.decodeSync`, `CardsContext`) |
+| Initial boot JS (`dist/index.html` entry + `modulepreload`) | 1,865.5 kB raw (598.5 kB gzip; single entry chunk) | 1,494.4 kB raw (491.9 kB gzip; −371.1 kB raw / −106.6 kB gzip) | Lazy-load `hash-wasm` Argon2id WASM (`vaultKeys.ts`), secondary routes, `CommandPalette`, `EntrySheet`, and heavy import/connect modals with zero ineffective dynamic imports |
 | Ticking a todo, dev server | 125–213 ms | 88–175 ms | Cards kept in memory and each write put into them, rather than reading all 10,000 back (`DexieStore`) |
 | Ticking a todo, dev server, bubbles drawn only when theirs changes | 93–111 ms | 58–93 ms | Bubbles memoized, reading the cards through `useCardsSelect` and `useServices`; the selection object kept; the rail's days kept when the same |
 | Ticking a todo, production build | 69–107 ms | 19–23 ms (first tick 46 ms; dev 62–77 ms) | Optimistic in-memory update before IndexedDB commit (`DexieStore`); incremental `updateIndex` + pre-sorted `entriesByCreated` + cached `entryDay`; `FilterPanel`, `SortMenu`, and `PageOrNotHere` read via `useCardsSelect`; skip encrypted-vault scans when none are open |

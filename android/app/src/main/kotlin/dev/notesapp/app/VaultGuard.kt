@@ -5,9 +5,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Keeping private vaults shut, as the web's `VaultLocks`: every open vault locks after five minutes with no touch or
- * key, and when the phone's owner leaves the app or the screen goes off (`MainActivity`); after five wrong PINs, the
- * next try waits 30 seconds. Before 2026-11-25 the app locked only when asked to.
+ * Keeping private vaults shut, as the web's `VaultLocks`: every open vault locks after the configured idle timeout
+ * (5 minutes by default), and when the phone's owner leaves the app or the screen goes off (`MainActivity`); after
+ * five wrong PINs, the next try waits 30 seconds.
  */
 object VaultGuard {
     /** Configured idle timeout (1, 5 or 15 min), or null when set to "Leaving the app"; `-PvaultIdleSeconds=20` overrides. */
@@ -57,7 +57,7 @@ private fun AppModel.pinFailed(): PinResult {
 /** Opens a private vault with its PIN, unless too many wrong ones were just tried. */
 suspend fun AppModel.unlockWithPin(vault: Vault, pin: String): PinResult {
     if (pinThrottled) return PinResult.Throttled
-    return if (unlock(vault, pin, false)) PinResult.Ok else pinFailed()
+    return if (unlock(vault, pin, false)) { pinFailures = 0; PinResult.Ok } else pinFailed()
 }
 
 /** Opens every hidden vault this PIN opens, as one try, as the web's. */
@@ -65,5 +65,5 @@ suspend fun AppModel.unlockHidden(pin: String): PinResult {
     if (pinThrottled) return PinResult.Throttled
     var opened = 0
     for (v in vaults) if (v.hidden && v.id !in openVaults && unlock(v, pin, false)) opened++
-    return if (opened > 0) PinResult.Ok else pinFailed()
+    return if (opened > 0) { pinFailures = 0; PinResult.Ok } else pinFailed()
 }

@@ -10,7 +10,7 @@ import type { Card, CardRecord, Vault } from '../domain/types';
 import { DexieStore } from '../storage/dexieStore';
 import { localStorageJournal } from '../storage/journal';
 import { CardRepository, isSealed } from '../storage/repository';
-import { SyncEngine, type SyncStatus } from '../sync/engine';
+import { SyncEngine, SyncOffline, type SyncStatus } from '../sync/engine';
 import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
 import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, placesApi, sendDrafts, visionApi } from '../sync/http';
@@ -447,7 +447,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
           },
           (err: unknown) => {
             keys.forEach((k) => resealed.current.delete(k));
-            console.error('Sealing photos and files failed', err);
+            if (!(err instanceof SyncOffline)) console.error('Sealing photos and files failed', err);
           },
         );
     }, 5000);
@@ -517,20 +517,30 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       lastRecords = records;
       const run = ++latest;
       const generation = keyring.getGeneration();
-      // Only the cards that changed are decoded; with thousands, waiting on each of the rest would take a while too.
+      // Only the cards that changed are decoded; plaintext and locked/sealed cards decode synchronously without allocating
+      // tens of thousands of Promises on a 10k-card warm reload.
       const loaded: Card[] = new Array<Card>(records.length);
       const misses: Promise<void>[] = [];
-      records.forEach((r, i) => {
+      for (let i = 0; i < records.length; i++) {
+        const r = records[i];
         const hit = decoded.get(r.id);
-        if (hit && hit.at === r.updated_at && hit.payload === r.payload && hit.deleted === r.deleted && hit.card.vaultId === r.vault_id && hit.generation === generation) loaded[i] = hit.card;
-        else
+        if (hit && hit.at === r.updated_at && hit.payload === r.payload && hit.deleted === r.deleted && hit.card.vaultId === r.vault_id && hit.generation === generation) {
+          loaded[i] = hit.card;
+          continue;
+        }
+        const syncCard = repo.decodeSync(r);
+        if (syncCard) {
+          decoded.set(r.id, { at: r.updated_at, payload: r.payload, deleted: r.deleted, generation, card: syncCard });
+          loaded[i] = syncCard;
+        } else {
           misses.push(
             repo.decode(r).then((card) => {
               decoded.set(r.id, { at: r.updated_at, payload: r.payload, deleted: r.deleted, generation, card });
               loaded[i] = card;
             }),
           );
-      });
+        }
+      }
       if (misses.length) await Promise.all(misses);
       if (decoded.size > records.length) {
         const keep = new Set(records.map((r) => r.id));

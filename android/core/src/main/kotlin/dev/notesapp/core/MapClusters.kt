@@ -23,7 +23,7 @@ data class MapCluster(
 /**
  * The Map's points grouped at each zoom as the web's are (MapLibre's clusters: 56 points apart, up to zoom 17). Past
  * that only points at the very same spot stay together, however far it's zoomed in: home, written at a thousand times.
- * The heat map's are grouped 8 points apart, up to 16 (`HEAT`).
+ * The heat map's are grouped 8 points apart, up to 16 (`heat`).
  */
 class MapClusters(val points: List<MapPoint>, private val radius: Double = RADIUS, private val maxZoom: Int = MAX_ZOOM) {
     /** Each point on the web's map, 0 to 1 from its west and north edges. */

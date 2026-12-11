@@ -1,4 +1,3 @@
-import { argon2id } from 'hash-wasm';
 import { fromBase64, toBase64 } from '../domain/base64';
 
 /**
@@ -72,6 +71,8 @@ const random = (n: number): Bytes => crypto.getRandomValues(new Uint8Array(n));
 export const isEncryptedPayload = (data: string) => data.startsWith(PREFIX);
 
 async function pinKey(pin: string, kdf: KdfParams): Promise<CryptoKey> {
+  // Loaded on demand so non-encrypted boots skip parsing the embedded Argon2id WASM binary.
+  const { argon2id } = await import('hash-wasm');
   const raw = await argon2id({
     password: pin.normalize('NFC'),
     salt: fromBase64(kdf.salt),

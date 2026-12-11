@@ -57,6 +57,11 @@ export interface PayloadCodec {
   encode(payload: CardPayload, context: CodecContext): Promise<string>;
   /** Null when the payload can't be read on this device right now, because its vault key isn't open. */
   decode(data: string, context: CodecContext): Promise<CardPayload | null>;
+  /**
+   * Synchronous fast path for decoding when no async crypto is needed (plaintext payloads or locked/sealed payloads).
+   * Returns `undefined` when async `decode()` is required (encrypted payload whose vault key is open).
+   */
+  decodeSync?(data: string, context: CodecContext): CardPayload | null | undefined;
   /** True for a vault whose cards must be stored encrypted. */
   isEncrypted?(vaultId: string): boolean;
   /** Goes up whenever a key is opened or forgotten: what was decoded before may read differently now. */
@@ -66,6 +71,7 @@ export interface PayloadCodec {
 export const jsonCodec: PayloadCodec = {
   encode: async (payload) => JSON.stringify(payload),
   decode: async (data) => parsePayload(data),
+  decodeSync: (data) => parsePayload(data),
 };
 
 /** An entry's translation, kept on this device so it shows again without translating again. */

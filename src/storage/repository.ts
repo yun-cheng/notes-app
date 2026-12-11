@@ -186,6 +186,17 @@ export class CardRepository {
     });
   }
 
+  /** Synchronous decode fast path; returns `null` when async WebCrypto decryption is required. */
+  decodeSync(record: CardRecord): Card | null {
+    if (!this.codec.decodeSync) return null;
+    if (this.codec.isEncrypted?.(record.vault_id)) this.encryptedIds.add(record.id);
+    else this.encryptedIds.delete(record.id);
+    const payload = this.codec.decodeSync(record.payload, { id: record.id, vaultId: record.vault_id });
+    if (payload === undefined) return null;
+    if (!payload) return sealedCard(record);
+    return { ...payload, id: record.id, vaultId: record.vault_id, updatedAt: record.updated_at, deleted: record.deleted, seq: record.seq } as Card;
+  }
+
   async decode(record: CardRecord): Promise<Card> {
     if (this.codec.isEncrypted?.(record.vault_id)) this.encryptedIds.add(record.id);
     else this.encryptedIds.delete(record.id);
@@ -728,8 +739,14 @@ export class CardRepository {
       const effectiveVaults = overlayPendingVaults(vaults, known, pendingOps, storedDefault ?? 'off');
       // A vault withheld until this account sets the PIN its owner asks for is listed, but its cards aren't here.
       const vaultIds = new Set(effectiveVaults.filter((v) => !v.withheld).map((v) => v.id));
+      const readOnlyVaults = new Set(
+        effectiveVaults
+          .filter((v) => !v.withheld && (v.role === 'viewer' || (v.role === 'editor' && !!v.chat?.onlyAdminsPost)))
+          .map((v) => v.id),
+      );
       const sharedIds = new Set(shared.map((s) => s.card_id));
-      const outOfReach = (r: CardRecord) => !vaultIds.has(r.vault_id) && !sharedIds.has(r.id);
+      // A never-synced draft (seq 0) in a space where write access was revoked can never be pushed, so treat it as out of reach to rescue/clear.
+      const outOfReach = (r: CardRecord) => (!vaultIds.has(r.vault_id) && !sharedIds.has(r.id)) || (r.seq === 0 && readOnlyVaults.has(r.vault_id));
 
       // Most syncs change nothing here. Then only cards made on this device and not yet accepted can be out of
       // reach, and nothing is written, so the app has nothing to redraw.

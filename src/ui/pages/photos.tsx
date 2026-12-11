@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { rangeBetween } from '../../domain/batch';
 import { displayPhotoId, displayTitle } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
@@ -43,7 +43,7 @@ import { useInView } from '../useInView';
 import { useDirectUpload } from '../useDirectUpload';
 import { MemoriesStrip } from '../MemoriesStrip';
 import { PeopleStrip } from '../PeopleStrip';
-import { PhotoLibraryImport } from '../PhotoLibraryImport';
+const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
 import { TileFace, usePhotoCanvas } from '../photoGrid';
 import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
 
@@ -594,7 +594,11 @@ export function PhotosPage() {
         </div>
         )}
       </div>
-      {importingLib && <PhotoLibraryImport defaultVaultId={filter.vaultId} onClose={() => setImportingLib(false)} />}
+      {importingLib && (
+        <Suspense fallback={null}>
+          <PhotoLibraryImport defaultVaultId={filter.vaultId} onClose={() => setImportingLib(false)} />
+        </Suspense>
+      )}
       {viewing !== null && (
         <PhotoViewer
           ids={order}

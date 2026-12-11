@@ -10,19 +10,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,11 +32,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -54,9 +52,7 @@ import dev.notesapp.core.CardIndex
 import dev.notesapp.core.Doc
 import dev.notesapp.core.LinkPreview
 import dev.notesapp.core.ServerApi
-import dev.notesapp.core.get
 import dev.notesapp.core.json
-import dev.notesapp.core.str
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
@@ -77,6 +73,7 @@ object LinkPreviews {
     private var prefs: android.content.SharedPreferences? = null
     private var kept = mutableMapOf<String, Kept>()
     private val asking = mutableSetOf<String>()
+    private val loadLock = Any()
 
     @Volatile private var loaded = false
 
@@ -87,11 +84,16 @@ object LinkPreviews {
     /** Decodes cached link previews off the main thread so cold launch never stalls on SharedPreferences JSON. */
     fun load() {
         if (loaded) return
-        loaded = true
-        val raw = prefs?.getString("kept", null) ?: return
-        val decoded = runCatching { json.decodeFromString(ser, raw) }.getOrNull() ?: return
-        synchronized(this) {
-            for ((k, v) in decoded) kept.putIfAbsent(k, v)
+        synchronized(loadLock) {
+            if (loaded) return
+            val raw = prefs?.getString("kept", null)
+            val decoded = raw?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
+            if (decoded != null) {
+                synchronized(this) {
+                    for ((k, v) in decoded) kept.putIfAbsent(k, v)
+                }
+            }
+            loaded = true
         }
     }
 
@@ -99,27 +101,37 @@ object LinkPreviews {
     private const val WEEK = 7 * 86_400_000L
 
     /** The preview kept for a link, however old, asking nothing of the server: shown at once. */
-    fun kept(url: String): LinkPreview? = if (loaded) kept[url]?.preview else null
+    fun kept(url: String): LinkPreview? = if (loaded) synchronized(this) { kept[url]?.preview } else null
 
     /** The link's preview: the one kept while it's fresh, else asked of the server and kept. */
     suspend fun preview(url: String, api: ServerApi): LinkPreview? {
         if (!loaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() }
-        val was = kept[url]
         val now = System.currentTimeMillis()
-        if (was != null && now - was.at < if (was.preview == null) HOUR else WEEK) return was.preview
-        if (!asking.add(url)) return was?.preview
+        val was = synchronized(this) {
+            val existing = kept[url]
+            if (existing != null && now - existing.at < if (existing.preview == null) HOUR else WEEK) return existing.preview
+            if (!asking.add(url)) return existing?.preview
+            existing
+        }
         try {
             // Not reached: what was kept stays, to be asked again next time.
             val got = runCatching { api.unfurl(url) }.getOrNull() ?: return was?.preview
             val useful = got.takeIf { it.title != null || it.description != null || it.image != null }
             val old = was?.preview
-            // Only down for now, maybe: it keeps what it gave, asked again in an hour.
-            kept[url] = if (useful == null && old != null) Kept(old, now + HOUR - WEEK) else Kept(useful, now)
-            if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
-            prefs?.edit()?.putString("kept", json.encodeToString(ser, kept))?.apply()
-            return kept[url]?.preview
+            val entry = if (useful == null && old != null) Kept(old, now + HOUR - WEEK) else Kept(useful, now)
+            val snapshot: Map<String, Kept>
+            synchronized(this) {
+                // Only down for now, maybe: it keeps what it gave, asked again in an hour.
+                kept[url] = entry
+                if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
+                snapshot = kept.toMap()
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                prefs?.edit()?.putString("kept", json.encodeToString(ser, snapshot))?.apply()
+            }
+            return entry.preview
         } finally {
-            asking.remove(url)
+            synchronized(this) { asking.remove(url) }
         }
     }
 }
@@ -131,12 +143,12 @@ object LinkPreviews {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Boolean = false) {
+fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Boolean = false, inBubble: Boolean = false) {
     val model = LocalModel.current
     val uri = LocalUriHandler.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     // What was kept from before shows at once, however old, while the server is asked again past a week.
-    val p by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
+    val linkPreview by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
         if (preview) value = LinkPreviews.preview(url, model.api)
     }
     var menu by remember { mutableStateOf(false) }
@@ -144,28 +156,40 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
     Box {
         val open = Modifier.combinedClickable(onClick = { runCatching { uri.openUri(url) } }, onLongClick = { menu = true })
         if (compact) Row(
-            Modifier.clip(RoundedCornerShape(50)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).then(open).padding(horizontal = 10.dp, vertical = 3.dp),
+            Modifier.clip(RoundedCornerShape(50)).background(if (inBubble) Theme.sunken.copy(alpha = 0.7f) else Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).then(open).padding(horizontal = 10.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Link, null, Modifier.size(14.dp), tint = Theme.muted)
-            Text(p?.title ?: (Doc.siteName(url) + path), maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
-            if (p?.title != null) Text(p?.site ?: Doc.siteName(url), maxLines = 1, fontSize = 12.sp, color = Theme.muted)
+            Text(linkPreview?.title ?: (Doc.siteName(url) + path), maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+            if (linkPreview?.title != null) Text(linkPreview?.site ?: Doc.siteName(url), maxLines = 1, fontSize = 12.sp, color = Theme.muted)
         } else {
-            val rich = p?.title != null
-            Row(
+            val rich = linkPreview?.title != null
+            val accent = Theme.accent
+            val cardMod = if (inBubble) {
+                Modifier
+                    .widthIn(max = 440.dp)
+                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp, bottomStart = 4.dp))
+                    .background(Theme.sunken.copy(alpha = 0.65f))
+                    .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.5.dp.toPx()) }
+                    .then(open)
+                    .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
+            } else {
                 Modifier.widthIn(max = 440.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).then(open)
-                    .padding(if (rich) PaddingValues(8.dp) else PaddingValues(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)),
+                    .padding(if (rich) PaddingValues(8.dp) else PaddingValues(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp))
+            }
+            Row(
+                cardMod,
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = if (rich) Alignment.Top else Alignment.CenterVertically,
             ) {
-                val src = p?.image
+                val src = linkPreview?.image
                 val image by produceState<ImageBitmap?>(null, src) { value = src?.let { WebImages.load(it) } }
                 val img = image
                 if (img != null) Image(img, null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
                 else Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, Modifier.size(16.dp), tint = Theme.muted) }
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    p?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, color = Theme.text) }
-                    p?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2) }
-                    if (!address || !rich) Text(p?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text)
+                    linkPreview?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, color = Theme.text) }
+                    linkPreview?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2) }
+                    if (!address || !rich) Text(linkPreview?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text)
                     if (address) Text(runCatching { java.net.URLDecoder.decode(url, "UTF-8") }.getOrDefault(url), fontSize = 12.sp, color = Theme.accent, maxLines = 2)
                     else if (path.isNotEmpty() && !rich) Text(path, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
                 }
@@ -173,7 +197,7 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(text = { Text("Open link") }, onClick = { menu = false; runCatching { uri.openUri(url) } })
-            DropdownMenuItem(text = { Text("Copy link address") }, onClick = { menu = false; clipboard.setText(AnnotatedString(url)) })
+            DropdownMenuItem(text = { Text("Copy link address") }, onClick = { menu = false; copyToClipboard(context, url, "Link") })
         }
     }
 }

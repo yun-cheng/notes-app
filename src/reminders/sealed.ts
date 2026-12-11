@@ -1,6 +1,7 @@
 import { b64url, encryptPayload } from '../crypto/webPush';
 import { fireAt, LATE, notification, reminderOf, type ReminderSettings } from '../domain/reminders';
 import type { Card, Vault } from '../domain/types';
+import { PENDING_VAULT_OPS_KEY, type PendingVaultOp } from '../storage/vaultOps';
 import { fetchReminderBrowsers, putSealedReminders } from '../sync/http';
 
 /**
@@ -80,15 +81,22 @@ const digestKey = (vaultId: string) => `sealed-reminders:${vaultId}`;
  */
 export async function sealReminders(meta: Meta, vaults: Vault[], cards: Card[], now = Date.now()): Promise<void> {
   if (!vaults.length) return;
+  const rawOps = await meta.getMeta(PENDING_VAULT_OPS_KEY);
+  const pendingCreates = new Set(Array.isArray(rawOps) ? (rawOps as PendingVaultOp[]).filter((op) => op.op === 'create').map((op) => op.id) : []);
+  const ready = vaults.filter((v) => !pendingCreates.has(v.id));
+  if (!ready.length) return;
   const browsers = await fetchReminderBrowsers();
-  for (const vault of vaults) {
+  for (const vault of ready) {
     const plan = planReminders(
       cards.filter((c) => c.vaultId === vault.id),
       browsers,
       now,
     );
     const digest = await planDigest(vault.id, plan, browsers);
-    if ((await meta.getMeta(digestKey(vault.id))) === digest) continue;
+    const prevDigest = await meta.getMeta(digestKey(vault.id));
+    if (prevDigest === digest) continue;
+    // With no push subscriptions anywhere and no prior sealed set from this device, avoid redundant empty PUTs.
+    if (!plan.length && !browsers.length && prevDigest === undefined) continue;
     const sealed = await sealPlan(plan, browsers);
     const { kept } = await putSealedReminders(vault.id, sealed);
     if (kept === sealed.length) await meta.setMeta(digestKey(vault.id), digest);

@@ -10,6 +10,7 @@ describe('which addresses can be previewed', () => {
   it('refuses this machine, private networks and odd forms', () => {
     for (const url of [
       'http://localhost:8788/api/me',
+      'http://localhost./',
       'http://127.0.0.1/',
       'http://10.0.0.5/',
       'http://192.168.1.1/',
@@ -17,7 +18,10 @@ describe('which addresses can be previewed', () => {
       'http://169.254.169.254/latest/meta-data',
       'http://[::1]/',
       'http://[fd00::1]/',
+      'http://[ff02::1]/',
+      'http://[64:ff9b::127.0.0.1]/',
       'http://printer.local/',
+      'http://printer.local./',
       'http://intranet/',
       'https://user:pw@example.com/',
       'https://example.com:8443/',
@@ -45,9 +49,11 @@ describe('reading a page for its preview', () => {
       site: 'Example',
     });
   });
-  it('falls back to the title tag, drops non-https images, and tolerates out-of-range numeric entities', () => {
+  it('falls back to the title tag, drops non-https or private-network images, and tolerates out-of-range numeric entities', () => {
     const preview = parsePreview('<title>Only &#39;this&#39; &#99999999; &#x110000;</title><meta property="og:image" content="http://insecure.example/x.png">', 'https://a.example/');
     expect(preview).toEqual({ url: 'https://a.example/', title: "Only 'this' &#99999999; &#x110000;", description: undefined, image: undefined, site: undefined });
+    const priv = parsePreview('<meta property="og:title" content="Sneaky"><meta property="og:image" content="https://192.168.1.1/pixel.png">', 'https://a.example/');
+    expect(priv.image).toBeUndefined();
   });
 });
 

@@ -66,13 +66,8 @@ fun rememberLocationRequester(named: Boolean = true, onLocation: (CardLocation) 
         }
     }
 
-    fun hasPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    }
-
     return LocationRequester(locating) {
-        if (hasPermission()) fetch()
+        if (hasLocationPermission(context)) fetch()
         else ask.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 }

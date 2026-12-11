@@ -3,7 +3,6 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import java.time.Instant
 import java.time.ZoneId
 
 /** Notes and todos are entries in the journal; a tag is a card too. The diary is a vault of ordinary entries. */
@@ -17,8 +16,7 @@ data class CardLocation(val lat: Double, val lng: Double, val label: String? = n
     val displayName: String get() = label?.trim()?.takeIf { it.isNotEmpty() } ?: String.format(java.util.Locale.US, "%.4f, %.4f", lat, lng)
 
     val json: JsonElement
-        get() = if (label?.trim().isNullOrEmpty()) jobj("lat" to j(lat), "lng" to j(lng))
-        else jobj("lat" to j(lat), "lng" to j(lng), "label" to j(label!!.trim()))
+        get() = jobj("lat" to j(lat), "lng" to j(lng), "label" to label?.trim()?.takeIf { it.isNotEmpty() }?.let(::j))
 
     companion object {
         fun from(e: JsonElement?): CardLocation? {
@@ -32,8 +30,7 @@ data class CardLocation(val lat: Double, val lng: Double, val label: String? = n
 /** Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted. */
 data class CardAuthor(val id: String, val name: String, val picture: String? = null) {
     val json: JsonElement
-        get() = if (picture?.trim().isNullOrEmpty()) jobj("id" to j(id), "name" to j(name))
-        else jobj("id" to j(id), "name" to j(name), "picture" to j(picture!!.trim()))
+        get() = jobj("id" to j(id), "name" to j(name), "picture" to picture?.trim()?.takeIf { it.isNotEmpty() }?.let(::j))
 
     companion object {
         fun from(e: JsonElement?): CardAuthor? {
@@ -62,6 +59,61 @@ data class CardReply(val id: String, val authorName: String? = null, val preview
                 e["authorName"].str?.trim()?.takeIf { it.isNotEmpty() },
                 e["preview"].str?.trim()?.takeIf { it.isNotEmpty() },
             )
+        }
+    }
+}
+
+/** A photo or video still being fetched from Telegram, keeping its shape and tiny preview in the stream. */
+data class TelegramComing(
+    val kind: String, // "photo" | "video"
+    val look: String? = null, // "round" | "gif"
+    val width: Int? = null,
+    val height: Int? = null,
+    val thumb: String? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>("kind" to j(kind))
+            look?.let { fields["look"] = j(it) }
+            if (width != null && height != null && width > 0 && height > 0) {
+                fields["width"] = j(width)
+                fields["height"] = j(height)
+            }
+            thumb?.takeIf { it.startsWith("data:image/jpeg;base64,") }?.let { fields["thumb"] = j(it) }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): TelegramComing? {
+            val o = e as? JsonObject ?: return null
+            val kind = o["kind"].str?.takeIf { it == "photo" || it == "video" } ?: return null
+            val w = o["width"].long?.toInt()?.takeIf { it > 0 }
+            val h = o["height"].long?.toInt()?.takeIf { it > 0 }
+            val thumb = o["thumb"].str?.takeIf { it.startsWith("data:image/jpeg;base64,") }
+            return TelegramComing(kind, o["look"].str, if (w != null && h != null) w else null, if (w != null && h != null) h else null, thumb)
+        }
+    }
+}
+
+/** Which Telegram chat and message an entry came from or was sent as. */
+data class TelegramSource(
+    val chat: String,
+    val id: Long,
+    val coming: TelegramComing? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>("chat" to j(chat), "id" to j(id))
+            coming?.let { fields["coming"] = it.json }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): TelegramSource? {
+            val o = e as? JsonObject ?: return null
+            val chat = o["chat"].str?.takeIf { it.isNotEmpty() } ?: return null
+            val id = o["id"].long ?: return null
+            return TelegramSource(chat, id, TelegramComing.from(o["coming"]))
         }
     }
 }
@@ -152,7 +204,7 @@ data class Card(
     /** Puts this account's emoji on, or takes it off if it was there. */
     fun toggleReaction(emoji: String, me: String): Card {
         val r = reactions.toMutableMap()
-        val by = (r[emoji] ?: emptyList()).toMutableList()
+        val by = r[emoji].orEmpty().toMutableList()
         if (!by.remove(me)) by.add(me)
         r[emoji] = by
         return withReactions(r)
@@ -205,12 +257,43 @@ data class Card(
     val ordered get() = flag("ordered")
     val keptToVault get() = payload["scope"].str == "vault"
 
-    /** The title, or for a card without one, its first line of text; a stack with neither is a Stack. */
+    /** Service line kind ("pinned", "created", "added", "joined", "left", "removed", "renamed", or "info" for boolean `true`). */
+    val service: String?
+        get() {
+            val s = payload["service"] ?: return null
+            s.str?.takeIf { it.isNotEmpty() }?.let { return it }
+            return if (s.bool == true) "info" else null
+        }
+    val isService: Boolean get() = type == CardType.note && service != null
+    val forwardedFrom: String? get() = payload["forwardedFrom"].str?.takeIf { it.isNotBlank() }
+    val editedAt: Long? get() = payload["editedAt"].long?.takeIf { it > 0L }
+    val telegram: TelegramSource? get() = TelegramSource.from(payload["telegram"])
+    fun withTelegram(source: TelegramSource?) = with("telegram", source?.json)
+
+    /** The title, or for a card without one, its first line of text; a pure media entry names itself; a stack is Stack. */
     val displayTitle: String
         get() {
+            if (type == CardType.note && service == "pinned") {
+                return SpaceEvents.pinLine(author?.name ?: "Someone", replyTo?.preview)
+            }
             title.trim().takeIf { it.isNotEmpty() }?.let { return it }
             Doc.firstLine(content).takeIf { it.isNotEmpty() }?.let { return it }
-            return if (isStack) "Stack" else "Untitled"
+            if (isStack) return "Stack"
+            val kind = if (type == CardType.note) media ?: MediaEntry.mediaKind(this) else null
+            if (kind != null) {
+                if (kind == "photo" || kind == "video") {
+                    val look = Doc.mediaLook(content)
+                    if (look == "sticker") return "Sticker"
+                    if (look == "round") return "Video message"
+                    if (look == "gif") return "GIF"
+                }
+                if (kind == "photo") return "Photo"
+                if (kind == "audio") return "Voice message"
+                val file = Doc.files(content).firstOrNull()
+                if (file != null && file.name.isNotBlank() && file.name != "Untitled") return file.name
+                return if (kind == "video") "Video" else "File"
+            }
+            return "Untitled"
         }
 
     /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */

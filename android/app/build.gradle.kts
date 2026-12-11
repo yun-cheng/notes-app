@@ -12,11 +12,10 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // Every chip but 32-bit x86, which no phone on Android 10 has: its copy of the libraries would add 30 MB.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         applicationId = "dev.notesapp.notes"
         minSdk = 29
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // CI passes a number that only grows (the commit count), so each release installs over the last.
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = project.findProperty("versionName") as String? ?: "1.0"
@@ -27,6 +26,10 @@ android {
         buildConfigField("long", "VAULT_IDLE_SECONDS", "${project.findProperty("vaultIdleSeconds") ?: 300}L")
         // Where the app looks for a newer release (Updates.kt): the release build's own, below, or `-Pupdates=` to try it.
         buildConfigField("String", "UPDATES", "\"${project.findProperty("updates") ?: ""}\"")
+        val tgApiId = (project.findProperty("telegramApiId") as String? ?: System.getenv("VITE_TELEGRAM_API_ID") ?: "0").toIntOrNull() ?: 0
+        val tgApiHash = (project.findProperty("telegramApiHash") as String? ?: System.getenv("VITE_TELEGRAM_API_HASH") ?: "").replace("\"", "")
+        buildConfigField("int", "TELEGRAM_API_ID", "$tgApiId")
+        buildConfigField("String", "TELEGRAM_API_HASH", "\"$tgApiHash\"")
         manifestPlaceholders["appName"] = "Notes"
         manifestPlaceholders["appScheme"] = "notesapp"
         buildConfigField("String", "APP_SCHEME", "\"notesapp\"")
@@ -43,6 +46,18 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.jvmArgs(
+                    "--add-opens", "java.base/java.net=ALL-UNNAMED",
+                    "--add-opens", "java.base/sun.net.www.protocol.http=ALL-UNNAMED",
+                )
+            }
+        }
     }
 
     // The release key, when the environment names it (the GitHub workflow does, from its secrets). Without it, a
@@ -88,6 +103,23 @@ android {
             buildConfigField("String", "APP_SCHEME", "\"notesapp-bench\"")
         }
     }
+
+    // Separate per-ABI release APKs shrink phone downloads roughly in half while keeping a universal APK for compatibility.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // 32-bit x86 libraries would bloat the universal APK (~30 MB) for no supported device.
+            excludes += "lib/x86/**"
+        }
+    }
 }
 
 kotlin {
@@ -121,4 +153,24 @@ dependencies {
     implementation("com.google.mlkit:language-id:17.0.6")
     // The Map, over the web's own tiles (OpenFreeMap, no key). Drawn with OpenGL ES, as every phone has it.
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.0")
+    // Animated Telegram `.tgs` (gzipped Lottie) stickers, played over their still while on screen.
+    implementation("com.airbnb.android:lottie-compose:6.6.6")
+    // On-device face detection for People clustering (100% local, works offline and in unlocked encrypted spaces).
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    // Crisp QR code generation for on-device Telegram QR sign-in.
+    implementation("com.google.zxing:core:3.5.3")
+
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation(kotlin("test-junit"))
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation(platform("androidx.compose:compose-bom:2025.09.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.09.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

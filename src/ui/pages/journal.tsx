@@ -1,11 +1,11 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence } from '../../domain/dates';
 import { isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
 import type { NoteCard, TodoCard } from '../../domain/types';
-import { useCards, useCardsSelect, useToday } from '../../state/CardsContext';
+import { useCards, useCardsSelect, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ScrollRail } from '../ScrollRail';
@@ -17,7 +17,6 @@ import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { AccountIcon } from '../AccountBadge';
-import { AccountTab } from './SettingsPage';
 import { useBackToClose } from '../backStack';
 import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
@@ -25,7 +24,6 @@ import { Icon } from '../Icon';
 import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
 import { LockedVault } from '../LockedVault';
-import { SetOwnPin } from './vaults';
 import { cardPath, entryPath, journalPath, lastSpaceKey, rememberSpace, sheetState, spacePath } from '../paths';
 import { JournalBox } from '../JournalBox';
 import { BatchBar } from '../BatchBar';
@@ -33,6 +31,9 @@ import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelecti
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
+
+const AccountTab = lazy(() => import('./SettingsPage').then((m) => ({ default: m.AccountTab })));
+const SetOwnPin = lazy(() => import('./vaults').then((m) => ({ default: m.SetOwnPin })));
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
@@ -64,6 +65,7 @@ function SpaceOrSpaces() {
   const filter = useJournalFilter();
   const { pathname } = useLocation();
   const { vaults, locked, accountId, index } = useCards();
+  const sync = useSyncStatus();
   const wide = useWide();
   const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.when;
   if (!mixed) return <JournalStream />;
@@ -83,9 +85,12 @@ function SpaceOrSpaces() {
     // None kept: Quick notes.
   }
   const spaceVault = open(last) ?? quickNotesVault(vaults, accountId);
-  const to = spaceVault && !locked.has(spaceVault.id)
+  // On a fresh sign-in, wait for the first sync's real spaces instead of redirecting to the temporary `owner_id: 'local'`
+  // placeholder created by `repo.init()`, which vanishes once `/api/vaults` returns and strands the page on "Not found".
+  if (!spaceVault || (spaceVault.owner_id === 'local' && sync.state !== 'offline')) return null;
+  const to = !locked.has(spaceVault.id)
     ? spacePath(spaceVault, filter.sort)
-    : journalPath({ ...filter, vaultId: spaceVault?.id });
+    : journalPath({ ...filter, vaultId: spaceVault.id });
   return <Navigate to={to} replace />;
 }
 
@@ -119,7 +124,7 @@ function SpacesHome() {
         )
       }
     >
-      <FilterPanel account={{ icon: <AccountIcon />, panel: <AccountTab /> }} />
+      <FilterPanel account={{ icon: <AccountIcon />, panel: <Suspense fallback={null}><AccountTab /></Suspense> }} />
       {!onAccount && (
         <button type="button" className="fab" aria-label="New note" title="New note" onClick={() => void newNote()}>
           <Icon name="edit" size={22} />
@@ -365,7 +370,9 @@ function JournalStream() {
           <LockedVault key={vault.id} vault={vault} />
         ) : vault?.withheld ? (
           <div className="stream">
-            <SetOwnPin vault={vault} />
+            <Suspense fallback={null}>
+              <SetOwnPin vault={vault} />
+            </Suspense>
           </div>
         ) : filter.board ? (
           <>

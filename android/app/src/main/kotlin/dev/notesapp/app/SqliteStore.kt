@@ -75,12 +75,22 @@ class SqliteStore(context: Context, name: String) : CardStore {
     }
 
     override fun listCards() = readCards("SELECT $columns FROM cards")
-    // The newest found by their rows first, so only theirs of thousands of payloads are read and sorted; the rest by ID.
-    override fun recentCards(n: Int, also: Collection<String>) = readCards(
-        "SELECT $columns FROM cards WHERE rowid IN (SELECT rowid FROM cards WHERE deleted = 0 ORDER BY updated_at DESC LIMIT $n)" +
-            if (also.isEmpty()) "" else " OR (deleted = 0 AND id IN (${also.joinToString(",") { "?" }}))",
-        *also.toTypedArray(),
-    )
+    // The newest found by their rows first, so only theirs of thousands of payloads are read and sorted; the rest by ID
+    // in <=500 chunks to stay well under SQLite's 999 bind-parameter limit on Android 10-11.
+    override fun recentCards(n: Int, also: Collection<String>): List<CardRecord> {
+        val out = LinkedHashMap<String, CardRecord>()
+        for (r in readCards("SELECT $columns FROM cards WHERE rowid IN (SELECT rowid FROM cards WHERE deleted = 0 ORDER BY updated_at DESC LIMIT $n)")) {
+            out[r.id] = r
+        }
+        val missing = also.filter { it !in out }
+        for (chunk in missing.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            for (r in readCards("SELECT $columns FROM cards WHERE deleted = 0 AND id IN ($placeholders)", *chunk.toTypedArray())) {
+                out[r.id] = r
+            }
+        }
+        return out.values.toList()
+    }
     override fun getCard(id: String) = readCards("SELECT $columns FROM cards WHERE id = ?", id).firstOrNull()
 
     override fun putCards(records: List<CardRecord>) = tx {
@@ -93,11 +103,23 @@ class SqliteStore(context: Context, name: String) : CardStore {
     override fun listDirty() = readCards("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload FROM cards c JOIN dirty d ON d.id = c.id")
 
     override fun applyRemote(records: List<CardRecord>): Int = tx {
+        if (records.isEmpty()) return@tx 0
+        val dirty = HashSet<String>()
+        rawQuery("SELECT id FROM dirty", emptyArray()).use { c -> while (c.moveToNext()) dirty.add(c.getString(0)) }
+        val candidates = records.filter { it.id !in dirty }
+        if (candidates.isEmpty()) return@tx 0
+        val existingSeq = HashMap<String, Long>(candidates.size)
+        for (chunk in candidates.map { it.id }.distinct().chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            rawQuery("SELECT id, seq FROM cards WHERE id IN ($placeholders)", chunk.toTypedArray()).use { c ->
+                while (c.moveToNext()) existingSeq[c.getString(0)] = c.getLong(1)
+            }
+        }
         var stored = 0
-        for (r in records) {
-            if (query("SELECT 1 FROM dirty WHERE id = ?", r.id).isNotEmpty()) continue
-            if (query("SELECT seq FROM cards WHERE id = ?", r.id).firstOrNull()?.firstOrNull() == r.seq) continue
+        for (r in candidates) {
+            if (existingSeq[r.id] == r.seq) continue
             put(r)
+            existingSeq[r.id] = r.seq
             stored++
         }
         stored

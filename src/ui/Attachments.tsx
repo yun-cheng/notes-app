@@ -453,6 +453,7 @@ export function PhotoViewer({
       ref={zoom.area}
       className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info ? ' viewer--info' : ''}`}
       role="dialog"
+      aria-modal="true"
       aria-label={video ? 'Video' : 'Photo'}
       {...backdrop}
       {...swipe.handlers}

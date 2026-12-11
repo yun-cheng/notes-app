@@ -1,11 +1,11 @@
 package dev.notesapp.core
 
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.time.Instant
-import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -28,9 +28,15 @@ object Backup {
         "vaults" to jarr(vaults.map { json.encodeToJsonElement(Vault.serializer(), it) }), "cards" to jarr(cards.map(::cardJson)),
     ).sortedText()
 
+    private const val MAX_ZIP_FILES = 5_000
+    private const val MAX_ZIP_FILE_BYTES = 10 * 1024 * 1024
+    private const val MAX_ZIP_TOTAL_BYTES = 100L * 1024 * 1024
+
     private fun isCard(c: JsonObject): Boolean {
         val type = c["type"].str?.let { t -> CardType.entries.firstOrNull { it.name == t } } ?: return false
-        if (c["id"].str.isNullOrEmpty() || c["vaultId"].str == null || c["updatedAt"].double == null || c["createdAt"].double == null) return false
+        val upd = c["updatedAt"].double
+        val crt = c["createdAt"].double
+        if (c["id"].str.isNullOrEmpty() || c["vaultId"].str == null || upd == null || !upd.isFinite() || crt == null || !crt.isFinite()) return false
         if (c["title"].str == null || c["content"]["type"].str != "doc" || c["tags"].arr?.all { it.str != null } != true) return false
         if (c["deleted"] != null && c["deleted"].bool == null) return false
         return when (type) {
@@ -44,18 +50,30 @@ object Backup {
         val root = parseJson(text)?.obj ?: throw BackupError("That file is not valid JSON.")
         if (root["format"].str != FORMAT) throw BackupError("That file is not a backup from this app.")
         if (root["version"].long != 1L) throw BackupError("This backup uses a version this app can't read.")
+        root["vaults"]?.let { vEl ->
+            val vArr = vEl.arr ?: throw BackupError("That backup is damaged: its spaces list is invalid.")
+            for (item in vArr) {
+                val vo = item.obj ?: throw BackupError("That backup is damaged: a space entry is invalid.")
+                if (vo["id"].str.isNullOrEmpty() || vo["name"].str == null) throw BackupError("That backup is damaged: a space is missing required fields.")
+            }
+        }
         val list = root["cards"].arr ?: throw BackupError("That backup is damaged: some cards are missing required fields.")
         return list.map { v ->
             val o = modernPayload(v.obj ?: throw BackupError("That backup is damaged: some cards are missing required fields."))
             if (!isCard(o)) throw BackupError("That backup is damaged: some cards are missing required fields.")
-            Card(o["id"].str!!, o["vaultId"].str!!, o["updatedAt"].long ?: 0, o["deleted"].bool ?: false, 0, JsonObject(o - setOf("id", "vaultId", "updatedAt", "deleted", "seq")))
+            val updatedAt = o["updatedAt"].long ?: o["updatedAt"].double!!.toLong()
+            Card(o["id"].str!!, o["vaultId"].str!!, updatedAt, o["deleted"].bool ?: false, 0, JsonObject(o - setOf("id", "vaultId", "updatedAt", "deleted", "seq")))
         }
     }
 
     data class File(val path: String, val text: String)
 
+    private val SAFE_NAME_INVALID = Regex("""[/\\:*?"<>|\x00-\x1f]""")
+    private val SPACES = Regex("\\s+")
+    private val IMPORT_EXT = Regex("""(?i).*\.(md|markdown|mdown|txt)""")
+
     private fun safeName(title: String): String {
-        val name = title.replace(Regex("""[/\\:*?"<>|\x00-\x1f]"""), " ").replace(Regex("\\s+"), " ").trim().trimStart('.')
+        val name = title.replace(SAFE_NAME_INVALID, " ").replace(SPACES, " ").trim().trimStart('.')
         return name.take(80).trim().ifEmpty { "Untitled" }
     }
 
@@ -94,15 +112,33 @@ object Backup {
         return out.toByteArray()
     }
 
-    /** The Markdown and text files in a zip, hidden files and macOS's extras left out. */
+    /** The Markdown and text files in a zip, hidden files and macOS's extras left out, capped against zip bombs. */
     fun filesFromZip(bytes: ByteArray): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
+        var entries = 0
+        var totalBytes = 0L
+        val buf = ByteArray(16 * 1024)
         ZipInputStream(ByteArrayInputStream(bytes)).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
+                if (++entries > MAX_ZIP_FILES) throw BackupError("That ZIP has too many files to import at once (max $MAX_ZIP_FILES).")
                 val name = e.name
                 val hidden = name.split("/").any { it.startsWith(".") || it == "__MACOSX" }
-                if (!e.isDirectory && !hidden && Regex("""(?i).*\.(md|markdown|mdown|txt)""").matches(name)) out.add(name to z.readBytes().decodeToString())
+                if (!e.isDirectory && !hidden && IMPORT_EXT.matches(name)) {
+                    val fileOut = ByteArrayOutputStream()
+                    var fileBytes = 0
+                    while (true) {
+                        val n = z.read(buf)
+                        if (n < 0) break
+                        fileBytes += n
+                        totalBytes += n
+                        if (fileBytes > MAX_ZIP_FILE_BYTES || totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                            throw BackupError("That ZIP expands beyond the import size limit.")
+                        }
+                        fileOut.write(buf, 0, n)
+                    }
+                    out.add(name to fileOut.toByteArray().toString(Charsets.UTF_8))
+                }
             }
         }
         return out
@@ -118,7 +154,7 @@ object MarkdownImport {
     )
 
     private fun withMark(nodes: List<JsonElement>, mark: JsonElement) = nodes.map { n ->
-        if (Doc.type(n) != "text") n else (n as JsonObject).with("marks", jarr((n["marks"].arr ?: emptyList()) + mark))
+        if (Doc.type(n) != "text") n else (n as JsonObject).with("marks", jarr(n["marks"].arr.orEmpty() + mark))
     }
 
     private fun inline(text: String, resolve: LinkResolver): List<JsonElement> {
@@ -133,19 +169,20 @@ object MarkdownImport {
         for (m in inlinePattern.findAll(text)) {
             push(text.substring(at, m.range.first))
             at = m.range.last + 1
-            val g = m.groups
+            // Every group in inlinePattern matches at least one character, so an empty value means the group did not match.
+            val g = m.groupValues
             when {
-                g[1] != null -> push(g[1]!!.value)
-                g[2] != null -> out.add(jobj("type" to j("text"), "text" to j(g[2]!!.value), "marks" to jarr(listOf(jobj("type" to j("code"))))))
-                g[3] != null -> {
-                    val target = resolve.resolve(g[3]!!.value.trim())
+                g[1].isNotEmpty() -> push(g[1])
+                g[2].isNotEmpty() -> out.add(jobj("type" to j("text"), "text" to j(g[2]), "marks" to jarr(listOf(jobj("type" to j("code"))))))
+                g[3].isNotEmpty() -> {
+                    val target = resolve.resolve(g[3].trim())
                     if (target != null) out.add(jobj("type" to j("cardLink"), "attrs" to jobj("id" to j(target.first), "label" to j(target.second)))) else push(m.value)
                 }
-                g[4] != null -> out += withMark(inline(g[4]!!.value, resolve), jobj("type" to j("link"), "attrs" to jobj("href" to j(g[5]!!.value))))
-                g[6] != null || g[7] != null -> out += withMark(inline((g[6] ?: g[7])!!.value, resolve), jobj("type" to j("bold")))
-                g[8] != null -> out += withMark(inline(g[8]!!.value, resolve), jobj("type" to j("strike")))
-                g[9] != null -> out += withMark(inline(g[9]!!.value, resolve), jobj("type" to j("hidden")))
-                else -> out += withMark(inline((g[10] ?: g[11])!!.value, resolve), jobj("type" to j("italic")))
+                g[4].isNotEmpty() -> out += withMark(inline(g[4], resolve), jobj("type" to j("link"), "attrs" to jobj("href" to j(g[5]))))
+                g[6].isNotEmpty() || g[7].isNotEmpty() -> out += withMark(inline(g[6].ifEmpty { g[7] }, resolve), jobj("type" to j("bold")))
+                g[8].isNotEmpty() -> out += withMark(inline(g[8], resolve), jobj("type" to j("strike")))
+                g[9].isNotEmpty() -> out += withMark(inline(g[9], resolve), jobj("type" to j("hidden")))
+                else -> out += withMark(inline(g[10].ifEmpty { g[11] }, resolve), jobj("type" to j("italic")))
             }
         }
         push(text.substring(at))
@@ -163,10 +200,22 @@ object MarkdownImport {
     private val photo = Regex("""^!\[([^\]]*)\]\(attachment:([\w-]{8,64})\)$""")
     private val file = Regex("""^\[([^\]]*)\]\(attachment:([\w-]{8,64})\)$""")
     private val rule = Regex("""^([-*_])(\s*\1){2,}$""")
+    private val blockStartRx = Regex("""^(```|~~~|#{1,6}\s|>)""")
+    private val fenceRx = Regex("""^(```|~~~)\s*([\w+-]*)""")
+    private val headingRx = Regex("""^(#{1,6})\s+(.*?)\s*#*$""")
+    private val quotePrefixRx = Regex("""^>\s?""")
+    private val fmItemRx = Regex("""\s*-\s+(.*)""")
+    private val fmPairRx = Regex("""([\w-]+)\s*:\s*(.*)""")
+    private val fmListRx = Regex("""\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+)""")
+    private val mdExtRx = Regex("""(?i)\.(md|markdown|mdown|txt)$""")
+    private val h1Rx = Regex("""#\s+(.*?)\s*#*""")
+    private val pageBreakRx = Regex("""(?i)##\s+Page\s+(\d+)""")
+    private val tagSplitRx = Regex("""[,\s]+""")
+    private val doneStatusRx = Regex("(?i)done|completed|closed")
     private fun indentOf(line: String) = line.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 2 else 1 as Int }
     private fun startsBlock(line: String): Boolean {
         val t = line.trim()
-        return Regex("""^(```|~~~|#{1,6}\s|>)""").containsMatchIn(t) || photo.matches(t) || file.matches(t) || listItem.matches(line) || rule.matches(t)
+        return blockStartRx.containsMatchIn(t) || photo.matches(t) || file.matches(t) || listItem.matches(line) || rule.matches(t)
     }
 
     private fun blocks(lines: List<String>, resolve: LinkResolver): List<JsonElement> {
@@ -176,7 +225,8 @@ object MarkdownImport {
             val line = lines[i]
             val t = line.trim()
             if (t.isEmpty()) { i++; continue }
-            Regex("""^(```|~~~)\s*([\w+-]*)""").find(t)?.let { fence ->
+            val fence = fenceRx.find(t)
+            if (fence != null) {
                 val body = mutableListOf<String>()
                 i++
                 while (i < lines.size && !lines[i].trim().startsWith(fence.groupValues[1])) body.add(lines[i++])
@@ -185,20 +235,29 @@ object MarkdownImport {
                 var node = jobj("type" to j("codeBlock"), "attrs" to jobj("language" to j(fence.groupValues[2].ifEmpty { null })))
                 if (text.isNotEmpty()) node = node.with("content", jarr(listOf(jobj("type" to j("text"), "text" to j(text)))))
                 out.add(node)
-                return@let
-            }?.let { continue }
-            Regex("""^(#{1,6})\s+(.*?)\s*#*$""").matchEntire(t)?.let { h ->
-                val content = inline(h.groupValues[2], resolve)
-                var node = jobj("type" to j("heading"), "attrs" to jobj("level" to j(minOf(h.groupValues[1].length, 3))))
+                continue
+            }
+            val heading = headingRx.matchEntire(t)
+            if (heading != null) {
+                val content = inline(heading.groupValues[2], resolve)
+                var node = jobj("type" to j("heading"), "attrs" to jobj("level" to j(minOf(heading.groupValues[1].length, 3))))
                 if (content.isNotEmpty()) node = node.with("content", jarr(content))
-                out.add(node); i++; return@let
-            }?.let { continue }
-            photo.matchEntire(t)?.let { out.add(jobj("type" to j("photo"), "attrs" to jobj("id" to j(it.groupValues[2]), "alt" to j(it.groupValues[1].ifEmpty { null })))); i++; return@let }?.let { continue }
-            file.matchEntire(t)?.let { out.add(jobj("type" to j("file"), "attrs" to jobj("id" to j(it.groupValues[2]), "name" to j(it.groupValues[1].ifEmpty { "File" }), "mime" to kotlinx.serialization.json.JsonNull, "size" to kotlinx.serialization.json.JsonNull))); i++; return@let }?.let { continue }
+                out.add(node); i++; continue
+            }
+            val photoMatch = photo.matchEntire(t)
+            if (photoMatch != null) {
+                val attrs = jobj("id" to j(photoMatch.groupValues[2]), "alt" to j(photoMatch.groupValues[1].ifEmpty { null }))
+                out.add(jobj("type" to j("photo"), "attrs" to attrs)); i++; continue
+            }
+            val fileMatch = file.matchEntire(t)
+            if (fileMatch != null) {
+                val attrs = jobj("id" to j(fileMatch.groupValues[2]), "name" to j(fileMatch.groupValues[1].ifEmpty { "File" }), "mime" to JsonNull, "size" to JsonNull)
+                out.add(jobj("type" to j("file"), "attrs" to attrs)); i++; continue
+            }
             if (rule.matches(t)) { out.add(jobj("type" to j("horizontalRule"))); i++; continue }
             if (t.startsWith(">")) {
                 val quoted = mutableListOf<String>()
-                while (i < lines.size && lines[i].trim().startsWith(">")) quoted.add(lines[i++].trim().replace(Regex("""^>\s?"""), ""))
+                while (i < lines.size && lines[i].trim().startsWith(">")) quoted.add(lines[i++].trim().replace(quotePrefixRx, ""))
                 out.add(jobj("type" to j("blockquote"), "content" to jarr(blocksOrEmpty(quoted, resolve))))
                 continue
             }
@@ -272,29 +331,31 @@ object MarkdownImport {
         val fields = mutableMapOf<String, MutableList<String>>()
         var listKey: String? = null
         for (line in lines.subList(1, end)) {
-            Regex("""\s*-\s+(.*)""").matchEntire(line)?.let { m -> listKey?.let { fields.getOrPut(it) { mutableListOf() }.add(scalar(m.groupValues[1])) }; if (listKey != null) return@let true else null }?.let { continue }
-            val pair = Regex("""([\w-]+)\s*:\s*(.*)""").matchEntire(line) ?: continue
+            val item = fmItemRx.matchEntire(line)
+            val itemKey = listKey
+            if (item != null && itemKey != null) { fields.getOrPut(itemKey) { mutableListOf() }.add(scalar(item.groupValues[1])); continue }
+            val pair = fmPairRx.matchEntire(line) ?: continue
             val key = pair.groupValues[1].lowercase()
             val value = pair.groupValues[2].trim()
             listKey = null
             if (value.isEmpty()) { fields[key] = mutableListOf(); listKey = key }
             else if (value.startsWith("[") && value.endsWith("]")) {
-                fields[key] = Regex("""\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+)""").findAll(value.substring(1, value.length - 1)).map { scalar(it.groupValues[1]) }.filter { it.isNotEmpty() }.toMutableList()
+                fields[key] = fmListRx.findAll(value.substring(1, value.length - 1)).map { scalar(it.groupValues[1]) }.filter { it.isNotEmpty() }.toMutableList()
             } else fields[key] = mutableListOf(scalar(value))
         }
         return fields to lines.drop(end + 1).joinToString("\n")
     }
 
-    private fun baseName(path: String) = path.substringAfterLast('/').replace(Regex("""(?i)\.(md|markdown|mdown|txt)$"""), "")
+    private fun baseName(path: String) = path.substringAfterLast('/').replace(mdExtRx, "")
 
     /** Files as entries, one per file, titled by front matter, a first heading or the file's name. */
-    fun entries(files: List<Pair<String, String>>, today: String, now: Long = System.currentTimeMillis()): List<Entry> {
+    fun entries(files: List<Pair<String, String>>, now: Long = System.currentTimeMillis()): List<Entry> {
         data class P(val path: String, val fields: Map<String, List<String>>, val named: String?, val title: String, val text: String, val id: String)
         val parsed = files.map { (name, text) ->
             val (fields, body) = splitFrontMatter(text)
             val lines = body.split("\n")
             val first = lines.indexOfFirst { it.isNotBlank() }
-            val m = if (first >= 0) Regex("""#\s+(.*?)\s*#*""").matchEntire(lines[first].trim()) else null
+            val m = if (first >= 0) h1Rx.matchEntire(lines[first].trim()) else null
             val heading = m?.groupValues?.get(1)?.trim()
             val rest = if (m != null) lines.drop(first + 1).joinToString("\n") else body
             val named = fields["title"]?.firstOrNull()?.takeIf { it.isNotBlank() } ?: heading
@@ -312,13 +373,13 @@ object MarkdownImport {
             if (p.fields["id"] != null) own = own.substringBefore("\n## In this stack\n")
             val parts = mutableListOf(mutableListOf<String>())
             for (line in own.split("\n")) {
-                val m = Regex("""(?i)##\s+Page\s+(\d+)""").matchEntire(line.trim())
+                val m = pageBreakRx.matchEntire(line.trim())
                 if (m != null && m.groupValues[1].toInt() == parts.size + 1) parts.add(mutableListOf()) else parts.last().add(line)
             }
             val content = doc(parts[0].joinToString("\n"), resolve)
             val pages = parts.drop(1).map { doc(it.joinToString("\n"), resolve) }.filterNot(Doc::isBlank)
             if (p.named.isNullOrBlank() && Doc.isBlank(content) && pages.isEmpty()) continue
-            val tags = (p.fields["tags"] ?: emptyList()).flatMap { it.split(Regex("""[,\s]+""")) }.map { it.trim().removePrefix("#").trim() }.filter { it.isNotEmpty() }.distinct()
+            val tags = p.fields["tags"].orEmpty().flatMap { it.split(tagSplitRx) }.map { it.trim().removePrefix("#").trim() }.filter { it.isNotEmpty() }.distinct()
             var e = Entry(if (type == "todo") Entry.Kind.todo else Entry.Kind.note, title = p.title.trim(), content = content, tags = tags, id = p.id, pages = pages)
             (p.fields["created"] ?: p.fields["date"])?.firstOrNull()?.let { c ->
                 val at = if (DateKey.isKey(c)) DateKey.parse(c)!!.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() else runCatching { Instant.parse(c).toEpochMilli() }.getOrNull()
@@ -329,8 +390,8 @@ object MarkdownImport {
                 p.fields["due"]?.firstOrNull()?.takeIf(DateKey::isKey)?.let { d ->
                     e = e.copy(due = d, dueTime = p.fields["time"]?.firstOrNull()?.takeIf(TimeKey::isKey), repeat = parseRepeat(p.fields["repeat"]?.firstOrNull() ?: ""))
                 }
-                p.fields["start"]?.firstOrNull()?.takeIf { DateKey.isKey(it) && (e.due == null || it <= e.due!!) }?.let { e = e.copy(start = it) }
-                if (Regex("(?i)done|completed|closed").matches(p.fields["status"]?.firstOrNull() ?: "") || p.fields["done"]?.firstOrNull() == "true") e = e.copy(done = true)
+                p.fields["start"]?.firstOrNull()?.takeIf { start -> DateKey.isKey(start) && e.due.let { due -> due == null || start <= due } }?.let { e = e.copy(start = it) }
+                if (doneStatusRx.matches(p.fields["status"]?.firstOrNull() ?: "") || p.fields["done"]?.firstOrNull() == "true") e = e.copy(done = true)
             }
             out.add(e)
         }

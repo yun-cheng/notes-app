@@ -1,0 +1,123 @@
+import { expect, test } from '@playwright/test';
+import { cleanupDemoCardsContaining, latestSeq, signInDemo, watchPageErrors } from './helpers';
+
+test('compound: template creation & instantiation ({date} substitution) + multi-select batch Archive and Unarchive', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  await signInDemo(page);
+
+  const stamp = Date.now();
+  const tplMarker = `e2e-tpl-${stamp}`;
+  const batchA = `e2e-batch-a-${stamp}`;
+  const batchB = `e2e-batch-b-${stamp}`;
+  const since = await latestSeq(page);
+
+  try {
+    // 1. Create a note containing `{date}` in Quick notes, save it as a template, and instantiate a fresh entry from it.
+    await page.goto('/journal?vault=notes-u-demo');
+    const composer = page.locator('.ProseMirror').first();
+    await expect(composer).toBeVisible();
+    await composer.click();
+    await page.keyboard.type(`${tplMarker} on {date}`);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.bubble__lines', { hasText: tplMarker })).toBeVisible();
+
+    let tplSourceId = '';
+    await expect
+      .poll(
+        async () => {
+          tplSourceId = await page.evaluate(
+            async ({ after, needle }) => {
+              let cursor = after;
+              for (let i = 0; i < 20; i++) {
+                const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+                  records: { id: string; deleted: boolean; payload: string }[];
+                  next: number;
+                  more: boolean;
+                };
+                const hit = pull.records.find((r) => !r.deleted && r.payload.includes(needle));
+                if (hit) return hit.id;
+                cursor = pull.next;
+                if (!pull.more) break;
+              }
+              return '';
+            },
+            { after: since, needle: tplMarker },
+          );
+          return tplSourceId.length > 0;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+
+    await page.goto(`/journal/${encodeURIComponent(tplSourceId)}`);
+    const sheet = page.getByRole('dialog');
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole('button', { name: 'Save as template' }).click();
+
+    // Saving as template displays a toast with "Show" to jump to the Templates view.
+    const showTemplates = page.locator('.toast').getByRole('button', { name: 'Show', exact: true });
+    await expect(showTemplates).toBeVisible({ timeout: 15_000 });
+    await showTemplates.click();
+
+    const tplBubble = page.getByRole('article').filter({ hasText: tplMarker });
+    await expect(tplBubble).toBeVisible({ timeout: 15_000 });
+    await tplBubble.getByRole('button', { name: 'Use', exact: true }).click();
+
+    // The newly spawned entry opens in a sheet and substitutes `{date}` with an actual formatted date (no literal `{date}`).
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await expect(sheet.locator('.ProseMirror').first()).toContainText(tplMarker, { timeout: 15_000 });
+    await expect(sheet.locator('.ProseMirror').first()).not.toContainText('{date}');
+
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+
+    // 2. Create two entries in Quick notes and batch-select both using the stream's Select buttons.
+    await page.goto('/journal?vault=notes-u-demo');
+    for (const text of [batchA, batchB]) {
+      await page.locator('.ProseMirror').first().click();
+      await page.keyboard.type(text);
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.bubble__lines', { hasText: text })).toBeVisible();
+    }
+
+    const itemA = page.locator('.stream__item', { hasText: batchA });
+    const itemB = page.locator('.stream__item', { hasText: batchB });
+    // Enter multi-select mode via Ctrl+click on the first bubble, then click the second bubble.
+    await itemA.getByRole('article').click({ modifiers: ['Control'] });
+    await itemB.getByRole('article').click();
+
+    const batchToolbar = page.getByRole('toolbar', { name: 'Change selected entries' });
+    await expect(batchToolbar).toBeVisible();
+    await expect(batchToolbar).toContainText('2 selected');
+
+    // 3. Batch-archive both entries; verify they leave Quick notes.
+    await batchToolbar.getByRole('button', { name: 'Archive' }).click();
+    await expect(page.locator('.bubble__lines', { hasText: batchA })).toHaveCount(0);
+    await expect(page.locator('.bubble__lines', { hasText: batchB })).toHaveCount(0);
+
+    // 4. Open Quick notes' Archive via the More menu, verify both appear, batch-select and Unarchive them.
+    await page.getByRole('button', { name: 'More in Quick notes' }).click();
+    await page.getByRole('menuitemradio', { name: 'Archive' }).click();
+    await expect(page.locator('.bubble__lines', { hasText: batchA })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.bubble__lines', { hasText: batchB })).toBeVisible({ timeout: 15_000 });
+
+    await page.locator('.stream__item', { hasText: batchA }).getByRole('article').click({ modifiers: ['Control'] });
+    await page.locator('.stream__item', { hasText: batchB }).getByRole('article').click();
+    await expect(batchToolbar).toContainText('2 selected');
+    await batchToolbar.getByRole('button', { name: 'Unarchive' }).click();
+
+    await expect(page.locator('.bubble__lines', { hasText: batchA })).toHaveCount(0);
+    await expect(page.locator('.bubble__lines', { hasText: batchB })).toHaveCount(0);
+
+    // Verify both entries are back in Quick notes.
+    await page.goto('/journal?vault=notes-u-demo');
+    await expect(page.locator('.bubble__lines', { hasText: batchA })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.bubble__lines', { hasText: batchB })).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await cleanupDemoCardsContaining(page, tplMarker, since).catch(() => {});
+    await cleanupDemoCardsContaining(page, batchA, since).catch(() => {});
+    await cleanupDemoCardsContaining(page, batchB, since).catch(() => {});
+  }
+
+  guard.assertClean();
+});

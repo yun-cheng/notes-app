@@ -10,7 +10,9 @@ import kotlin.test.assertTrue
 class TodoLinesTest {
     @Test fun typedMarksBecomeBoxes() {
         assertEquals("☐ ", TodoLines.typed("[]", "[] "))
+        assertEquals("☐ ", TodoLines.typed("[ ]", "[ ] "))
         assertEquals("a\n☑ b", TodoLines.typed("a\n[x]b", "a\n[x] b"))
+        assertEquals("☑ ", TodoLines.typed("[X]", "[X] "))
         assertEquals("☐ ", TodoLines.typed("TODO", "TODO "))
         assertNull(TodoLines.typed("see []", "see [] "))
         // Pasted, not typed.
@@ -46,6 +48,8 @@ class TodoLinesTest {
         val entries = EntryParser.parseEntries(TodoLines.marks("note\n☐ milk #shop\n☑ eggs"), "2026-12-08")
         assertEquals(listOf(Entry.Kind.note, Entry.Kind.todo, Entry.Kind.todo), entries.map { it.kind })
         assertEquals(listOf("", "milk", "eggs"), entries.map { it.title })
+        for (line in listOf("☐ a", "☑ a", "[] a", "[ ] a", "[x] a", "[X] a", "TODO buy")) assertTrue(TodoLines.startsTodo(line), line)
+        for (line in listOf("TODO", "TODOlist", "todo buy", "plain")) assertFalse(TodoLines.startsTodo(line), line)
     }
 
     @Test fun draftsKeepTheirCheckboxes() {

@@ -10,7 +10,7 @@ object CodeHighlight {
 
     private data class LangMeta(val id: String, val label: String, val aliases: List<String> = emptyList())
 
-    private val languages = listOf(
+    private val LANGUAGES = listOf(
         LangMeta("c", "C", listOf("h")),
         LangMeta("csharp", "C#", listOf("cs", "c#")),
         LangMeta("cpp", "C++", listOf("c++", "cc", "hpp", "cxx")),
@@ -40,16 +40,16 @@ object CodeHighlight {
     )
 
     /** Canonical highlight language id (e.g. `"js"` -> `"javascript"`), or null when unknown or absent. */
-    fun canonicalLanguage(language: String?): String? {
+    private fun canonicalLanguage(language: String?): String? {
         val raw = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
-        return languages.firstOrNull { it.id == raw || raw in it.aliases }?.id
+        return LANGUAGES.firstOrNull { it.id == raw || raw in it.aliases }?.id
     }
 
     /** Display label for a code block's language, as the web app's `languageLabel`. */
     fun languageLabel(language: String?): String? {
         val trimmed = language?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val lower = trimmed.lowercase()
-        return languages.firstOrNull { it.id == lower || lower in it.aliases }?.label ?: trimmed
+        return LANGUAGES.firstOrNull { it.id == lower || lower in it.aliases }?.label ?: trimmed
     }
 
     /** Splits `code` into adjacent colored tokens for `language` (or a generic code pass when `language` is null). */
@@ -73,12 +73,24 @@ object CodeHighlight {
 
     private fun coalesce(tokens: List<Token>): List<Token> {
         val out = ArrayList<Token>(tokens.size)
+        var role: Role? = null
+        val buf = StringBuilder()
+        fun flush() {
+            val r = role ?: return
+            if (buf.isNotEmpty()) {
+                out.add(Token(buf.toString(), r))
+                buf.setLength(0)
+            }
+        }
         for (t in tokens) {
             if (t.text.isEmpty()) continue
-            val last = out.lastOrNull()
-            if (last != null && last.role == t.role) out[out.lastIndex] = Token(last.text + t.text, last.role)
-            else out.add(t)
+            if (t.role != role) {
+                flush()
+                role = t.role
+            }
+            buf.append(t.text)
         }
+        flush()
         return out
     }
 
@@ -161,6 +173,8 @@ object CodeHighlight {
         return out
     }
 
+    private val YAML_LITERALS = setOf("true", "false", "null", "yes", "no")
+
     private fun tokenizeYamlValue(s: String): List<Token> {
         val out = mutableListOf<Token>()
         var i = 0
@@ -183,7 +197,7 @@ object CodeHighlight {
                     while (i < s.length && (s[i].isLetterOrDigit() || s[i] == '_' || s[i] == '-')) i++
                     val word = s.substring(start, i)
                     val lower = word.lowercase()
-                    val role = if (lower in setOf("true", "false", "null", "yes", "no")) Role.NUMBER else Role.PLAIN
+                    val role = if (lower in YAML_LITERALS) Role.NUMBER else Role.PLAIN
                     out.add(Token(word, role))
                 }
                 else -> { out.add(Token(c.toString(), Role.PLAIN)); i++ }
@@ -348,7 +362,7 @@ object CodeHighlight {
         return out
     }
 
-    private val sqlKeywords = setOf(
+    private val SQL_KEYWORDS = setOf(
         "select", "from", "where", "join", "inner", "left", "right", "outer", "full", "cross", "on",
         "insert", "into", "values", "update", "set", "delete", "create", "alter", "drop", "table",
         "index", "view", "trigger", "if", "not", "exists", "primary", "key", "foreign", "references",
@@ -390,7 +404,7 @@ object CodeHighlight {
                     val lower = word.lowercase()
                     val role = when {
                         lower == "true" || lower == "false" || lower == "null" -> Role.NUMBER
-                        lower in sqlKeywords -> Role.KEYWORD
+                        lower in SQL_KEYWORDS -> Role.KEYWORD
                         else -> Role.PLAIN
                     }
                     out.add(Token(word, role))
@@ -401,82 +415,101 @@ object CodeHighlight {
         return out
     }
 
-    private val hashCommentLangs = setOf("python", "ruby", "bash", "r", "graphql", "php")
-    private val slashCommentLangs = setOf("c", "cpp", "csharp", "go", "java", "javascript", "kotlin", "php", "rust", "swift", "typescript")
-    private val funcIntroducers = setOf("func", "fn", "fun", "def", "function", "sub")
-    private val typeIntroducers = setOf("class", "struct", "enum", "interface", "protocol", "trait", "type", "record", "object")
+    private val HASH_COMMENT_LANGS = setOf("python", "ruby", "bash", "r", "graphql", "php")
+    private val SLASH_COMMENT_LANGS = setOf("c", "cpp", "csharp", "go", "java", "javascript", "kotlin", "php", "rust", "swift", "typescript")
+    private val FUNC_INTRODUCERS = setOf("func", "fn", "fun", "def", "function", "sub")
+    private val TYPE_INTRODUCERS = setOf("class", "struct", "enum", "interface", "protocol", "trait", "type", "record", "object")
 
-    private val coreKeywords = setOf(
+    private val CORE_KEYWORDS = setOf(
         "if", "else", "for", "while", "do", "break", "continue", "return", "switch", "case", "default",
         "try", "catch", "finally", "throw", "class", "import", "export", "new", "this", "super", "async", "await",
     )
 
+    private val JS_KEYWORDS = CORE_KEYWORDS + setOf(
+        "function", "const", "let", "var", "from", "as", "of", "in", "typeof", "instanceof", "void", "delete",
+        "yield", "extends", "implements", "interface", "type", "enum", "namespace", "readonly", "public",
+        "private", "protected", "static", "abstract", "override", "get", "set", "declare", "keyof", "infer",
+    )
+    private val SWIFT_KEYWORDS = CORE_KEYWORDS + setOf(
+        "func", "let", "var", "struct", "enum", "protocol", "extension", "typealias", "guard", "defer",
+        "where", "in", "is", "as", "throws", "rethrows", "public", "private", "fileprivate", "internal",
+        "open", "static", "final", "override", "mutating", "nonmutating", "init", "deinit", "self", "Self",
+        "get", "set", "some", "any", "actor", "nonisolated", "isolated", "inout", "fallthrough", "repeat",
+    )
+    private val KOTLIN_KEYWORDS = CORE_KEYWORDS + setOf(
+        "fun", "val", "var", "object", "interface", "data", "sealed", "enum", "package", "when", "in", "is",
+        "as", "override", "open", "abstract", "final", "public", "private", "protected", "internal",
+        "companion", "suspend", "inline", "reified", "typealias", "init", "get", "set", "by", "where",
+    )
+    private val PYTHON_KEYWORDS = CORE_KEYWORDS + setOf(
+        "def", "elif", "except", "raise", "from", "as", "in", "is", "not", "and", "or", "lambda", "yield",
+        "with", "pass", "global", "nonlocal", "del", "assert", "match", "self",
+    )
+    private val RUST_KEYWORDS = CORE_KEYWORDS + setOf(
+        "fn", "let", "mut", "struct", "enum", "trait", "impl", "mod", "use", "pub", "crate", "self", "Self",
+        "match", "loop", "in", "as", "where", "type", "const", "static", "unsafe", "extern", "ref", "move",
+        "dyn", "box",
+    )
+    private val GO_KEYWORDS = CORE_KEYWORDS + setOf(
+        "func", "var", "const", "type", "struct", "interface", "package", "go", "chan", "select", "range",
+        "defer", "fallthrough", "map", "goto",
+    )
+    private val JAVA_KEYWORDS = CORE_KEYWORDS + setOf(
+        "interface", "enum", "extends", "implements", "package", "namespace", "using", "public", "private",
+        "protected", "internal", "static", "final", "readonly", "abstract", "override", "virtual", "sealed",
+        "struct", "record", "var", "const", "ref", "out", "params", "in", "is", "as", "sizeof", "typeof",
+        "instanceof", "synchronized", "volatile", "throws", "yield", "lock", "foreach",
+    )
+    private val CPP_KEYWORDS = CORE_KEYWORDS + setOf(
+        "struct", "enum", "union", "typedef", "namespace", "using", "template", "typename", "const",
+        "constexpr", "static", "extern", "inline", "virtual", "override", "final", "public", "private",
+        "protected", "explicit", "volatile", "sizeof", "delete", "goto", "auto", "nullptr",
+    )
+    private val RUBY_KEYWORDS = CORE_KEYWORDS + setOf(
+        "def", "elsif", "end", "module", "begin", "rescue", "ensure", "until", "unless", "then", "yield",
+        "self", "in", "and", "or", "not", "require", "include", "extend",
+    )
+    private val PHP_KEYWORDS = CORE_KEYWORDS + setOf(
+        "function", "use", "namespace", "extends", "implements", "interface", "trait", "public", "private",
+        "protected", "static", "final", "abstract", "const", "echo", "foreach", "as", "match", "require",
+        "include", "yield", "readonly",
+    )
+    private val BASH_KEYWORDS = CORE_KEYWORDS + setOf(
+        "then", "elif", "fi", "esac", "in", "done", "function", "local", "echo", "unset", "readonly", "until",
+    )
+    private val LUA_KEYWORDS = CORE_KEYWORDS + setOf(
+        "function", "local", "end", "then", "elseif", "until", "repeat", "in", "and", "or", "not",
+    )
+    private val GRAPHQL_KEYWORDS = setOf(
+        "query", "mutation", "subscription", "fragment", "on", "type", "interface", "union", "enum", "scalar", "input",
+        "schema", "extend", "implements",
+    )
+    private val R_KEYWORDS = CORE_KEYWORDS + setOf("function", "in", "repeat", "next")
+    private val DEFAULT_KEYWORDS = CORE_KEYWORDS + setOf(
+        "function", "func", "def", "const", "let", "var", "struct", "enum", "interface", "type", "from", "in", "as", "self",
+    )
+
     private fun keywordsFor(lang: String?): Set<String> = when (lang) {
-        "javascript", "typescript" -> coreKeywords + setOf(
-            "function", "const", "let", "var", "from", "as", "of", "in", "typeof", "instanceof", "void", "delete",
-            "yield", "extends", "implements", "interface", "type", "enum", "namespace", "readonly", "public",
-            "private", "protected", "static", "abstract", "override", "get", "set", "declare", "keyof", "infer",
-        )
-        "swift" -> coreKeywords + setOf(
-            "func", "let", "var", "struct", "enum", "protocol", "extension", "typealias", "guard", "defer",
-            "where", "in", "is", "as", "throws", "rethrows", "public", "private", "fileprivate", "internal",
-            "open", "static", "final", "override", "mutating", "nonmutating", "init", "deinit", "self", "Self",
-            "get", "set", "some", "any", "actor", "nonisolated", "isolated", "inout", "fallthrough", "repeat",
-        )
-        "kotlin" -> coreKeywords + setOf(
-            "fun", "val", "var", "object", "interface", "data", "sealed", "enum", "package", "when", "in", "is",
-            "as", "override", "open", "abstract", "final", "public", "private", "protected", "internal",
-            "companion", "suspend", "inline", "reified", "typealias", "init", "get", "set", "by", "where",
-        )
-        "python" -> coreKeywords + setOf(
-            "def", "elif", "except", "raise", "from", "as", "in", "is", "not", "and", "or", "lambda", "yield",
-            "with", "pass", "global", "nonlocal", "del", "assert", "match", "self",
-        )
-        "rust" -> coreKeywords + setOf(
-            "fn", "let", "mut", "struct", "enum", "trait", "impl", "mod", "use", "pub", "crate", "self", "Self",
-            "match", "loop", "in", "as", "where", "type", "const", "static", "unsafe", "extern", "ref", "move",
-            "dyn", "box",
-        )
-        "go" -> coreKeywords + setOf(
-            "func", "var", "const", "type", "struct", "interface", "package", "go", "chan", "select", "range",
-            "defer", "fallthrough", "map", "goto",
-        )
-        "java", "csharp" -> coreKeywords + setOf(
-            "interface", "enum", "extends", "implements", "package", "namespace", "using", "public", "private",
-            "protected", "internal", "static", "final", "readonly", "abstract", "override", "virtual", "sealed",
-            "struct", "record", "var", "const", "ref", "out", "params", "in", "is", "as", "sizeof", "typeof",
-            "instanceof", "synchronized", "volatile", "throws", "yield", "lock", "foreach",
-        )
-        "c", "cpp" -> coreKeywords + setOf(
-            "struct", "enum", "union", "typedef", "namespace", "using", "template", "typename", "const",
-            "constexpr", "static", "extern", "inline", "virtual", "override", "final", "public", "private",
-            "protected", "explicit", "volatile", "sizeof", "delete", "goto", "auto", "nullptr",
-        )
-        "ruby" -> coreKeywords + setOf(
-            "def", "elsif", "end", "module", "begin", "rescue", "ensure", "until", "unless", "then", "yield",
-            "self", "in", "and", "or", "not", "require", "include", "extend",
-        )
-        "php" -> coreKeywords + setOf(
-            "function", "use", "namespace", "extends", "implements", "interface", "trait", "public", "private",
-            "protected", "static", "final", "abstract", "const", "echo", "foreach", "as", "match", "require",
-            "include", "yield", "readonly",
-        )
-        "bash" -> coreKeywords + setOf(
-            "then", "elif", "fi", "esac", "in", "done", "function", "local", "echo", "unset", "readonly", "until",
-        )
-        "lua" -> coreKeywords + setOf(
-            "function", "local", "end", "then", "elseif", "until", "repeat", "in", "and", "or", "not",
-        )
-        "graphql" -> setOf("query", "mutation", "subscription", "fragment", "on", "type", "interface", "union", "enum", "scalar", "input", "schema", "extend", "implements")
-        "r" -> coreKeywords + setOf("function", "in", "repeat", "next")
-        else -> coreKeywords + setOf(
-            "function", "func", "def", "const", "let", "var", "struct", "enum", "interface", "type", "from", "in", "as", "self",
-        )
+        "javascript", "typescript" -> JS_KEYWORDS
+        "swift" -> SWIFT_KEYWORDS
+        "kotlin" -> KOTLIN_KEYWORDS
+        "python" -> PYTHON_KEYWORDS
+        "rust" -> RUST_KEYWORDS
+        "go" -> GO_KEYWORDS
+        "java", "csharp" -> JAVA_KEYWORDS
+        "c", "cpp" -> CPP_KEYWORDS
+        "ruby" -> RUBY_KEYWORDS
+        "php" -> PHP_KEYWORDS
+        "bash" -> BASH_KEYWORDS
+        "lua" -> LUA_KEYWORDS
+        "graphql" -> GRAPHQL_KEYWORDS
+        "r" -> R_KEYWORDS
+        else -> DEFAULT_KEYWORDS
     }
 
-    private val literals = setOf("true", "false", "nil", "null", "None", "True", "False", "undefined", "NaN", "Infinity")
+    private val LITERALS = setOf("true", "false", "nil", "null", "None", "True", "False", "undefined", "NaN", "Infinity")
 
-    private val primitiveTypes = setOf(
+    private val PRIMITIVE_TYPES = setOf(
         "void", "bool", "boolean", "byte", "char", "short", "int", "long", "float", "double", "string", "str",
         "number", "any", "never", "unknown", "object", "usize", "isize", "u8", "u16", "u32", "u64", "u128",
         "i8", "i16", "i32", "i64", "i128", "f32", "f64", "int8", "int16", "int32", "int64", "uint", "uint8",
@@ -485,8 +518,8 @@ object CodeHighlight {
 
     private fun tokenizeGeneral(code: String, lang: String?): List<Token> {
         val keywordSet = keywordsFor(lang)
-        val allowSlash = lang == null || lang in slashCommentLangs
-        val allowHash = lang == null || lang in hashCommentLangs
+        val allowSlash = lang == null || lang in SLASH_COMMENT_LANGS
+        val allowHash = lang == null || lang in HASH_COMMENT_LANGS
         val isCPreproc = lang == "c" || lang == "cpp" || lang == "csharp"
         val isLua = lang == "lua"
         val out = mutableListOf<Token>()
@@ -576,13 +609,13 @@ object CodeHighlight {
                 val role = when {
                     expectTitle -> { expectTitle = false; Role.TITLE }
                     expectType -> { expectType = false; Role.TYPE }
-                    word in literals -> Role.NUMBER
+                    word in LITERALS -> Role.NUMBER
                     word in keywordSet -> {
-                        expectTitle = word in funcIntroducers
-                        expectType = word in typeIntroducers
+                        expectTitle = word in FUNC_INTRODUCERS
+                        expectType = word in TYPE_INTRODUCERS
                         Role.KEYWORD
                     }
-                    word in primitiveTypes -> Role.TYPE
+                    word in PRIMITIVE_TYPES -> Role.TYPE
                     isPascalType(word) -> Role.TYPE
                     else -> Role.PLAIN
                 }

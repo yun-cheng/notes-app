@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import type { ChatFolder } from '../../domain/chatFolders';
 import { sortVaults } from '../../domain/locks';
 import { useCards } from '../../state/CardsContext';
@@ -9,11 +9,8 @@ import { NotHere } from '../NotHere';
 import { useToast } from '../Toast';
 
 /** Back to where a page was opened from, or to `fallback` when it was opened from outside the app. */
-export function useLeave(fallback: string) {
-  const navigate = useNavigate();
-  const { key } = useLocation();
-  return () => void (key === 'default' ? navigate(fallback, { replace: true }) : navigate(-1));
-}
+import { useLeave } from '../useLeave';
+export { useLeave };
 
 /**
  * The folders, in their order as tabs above the list of spaces: New folder first, each to its own page (its name, its

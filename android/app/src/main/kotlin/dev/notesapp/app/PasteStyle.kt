@@ -1,10 +1,10 @@
 package dev.notesapp.app
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.text.Html
-import android.text.Spanned
 import android.text.style.BulletSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
@@ -41,6 +41,12 @@ import dev.notesapp.core.j
 import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
 import kotlinx.serialization.json.JsonElement
+
+/** Writes plain text to the Android system clipboard. */
+internal fun copyToClipboard(context: Context, text: String, label: String = "Copied text") {
+    context.getSystemService(ClipboardManager::class.java)
+        ?.setPrimaryClip(ClipData.newPlainText(label, text))
+}
 
 /**
  * How text pasted into an editor comes in, as the web's Paste as (`clipboardStyle.ts`): with the formatting it was
@@ -121,7 +127,7 @@ class PastedClip(rawText: String, val rich: RichText?) {
             if (raw.isEmpty()) return null
             val styles = MutableList<TextStyle?>(raw.length) { null }
             var formatted = false
-            fun apply(start: Int, end: Int, change: (TextStyle) -> TextStyle) {
+            fun styleRange(start: Int, end: Int, change: (TextStyle) -> TextStyle) {
                 val a = start.coerceIn(0, raw.length)
                 val b = end.coerceIn(a, raw.length)
                 for (i in a until b) {
@@ -138,14 +144,17 @@ class PastedClip(rawText: String, val rich: RichText?) {
                 val e = spanned.getSpanEnd(span)
                 when (span) {
                     is StyleSpan -> when (span.style) {
-                        Typeface.BOLD -> apply(s, e) { it.copy(bold = true) }
-                        Typeface.ITALIC -> apply(s, e) { it.copy(italic = true) }
-                        Typeface.BOLD_ITALIC -> apply(s, e) { it.copy(bold = true, italic = true) }
+                        Typeface.BOLD -> styleRange(s, e) { it.copy(bold = true) }
+                        Typeface.ITALIC -> styleRange(s, e) { it.copy(italic = true) }
+                        Typeface.BOLD_ITALIC -> styleRange(s, e) { it.copy(bold = true, italic = true) }
                     }
-                    is UnderlineSpan -> apply(s, e) { it.copy(underline = true) }
-                    is StrikethroughSpan -> apply(s, e) { it.copy(strike = true) }
-                    is TypefaceSpan -> if (span.family == "monospace") apply(s, e) { it.copy(code = true) }
-                    is URLSpan -> span.url?.takeIf { it.isNotBlank() }?.let { url -> apply(s, e) { it.copy(link = url) } }
+                    is UnderlineSpan -> styleRange(s, e) { it.copy(underline = true) }
+                    is StrikethroughSpan -> styleRange(s, e) { it.copy(strike = true) }
+                    is TypefaceSpan -> if (span.family == "monospace") styleRange(s, e) { it.copy(code = true) }
+                    is URLSpan -> span.url?.trim()?.takeIf { u ->
+                        val lower = u.lowercase()
+                        lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")
+                    }?.let { url -> styleRange(s, e) { it.copy(link = url) } }
                 }
             }
             // Convert BulletSpans into `• ` prefixes as our editor represents bulleted lists.

@@ -6,6 +6,8 @@ import { addDays, addMonths, formatMonth, monthGrid, monthKey, parseDateKey, rel
 import { daysWhen, spanRange, spanSide, WHEN_LABEL, whenLabel, whenRange, type SpanSide, type SpanUnit, type When } from '../domain/stream';
 import { useCards, useToday } from '../state/CardsContext';
 import { Icon } from './Icon';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 
 /** The first day of the week where the person is: 0 for Sunday, 1 for Monday. */
 export function firstDayOfWeek(): number {
@@ -180,9 +182,13 @@ export function DatesDialog({
   const touches = (from: string, to: string) => lo !== null && hi !== null && lo <= to && hi >= from;
   const thisMonth = monthKey(today);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdropClose(onClose);
+  useDialogFocus(dialogRef);
+
   return createPortal(
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog dates-dialog" role="dialog" aria-modal="true" aria-labelledby="dates-title">
+    <div className="dialog-backdrop" {...backdrop}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog dates-dialog" role="dialog" aria-modal="true" aria-labelledby="dates-title">
         <div className="dates__top">
           <h2 id="dates-title">Date</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>

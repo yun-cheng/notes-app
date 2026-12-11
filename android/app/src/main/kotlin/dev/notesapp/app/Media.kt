@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,8 +56,8 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.RotateLeft
-import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TableChart
@@ -107,20 +108,32 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.notesapp.core.Card
 import dev.notesapp.core.Doc
+import dev.notesapp.core.PhotoInfo
+import dev.notesapp.core.PhotoMeta
 import dev.notesapp.core.StoredAttachment
 import dev.notesapp.core.get
 import dev.notesapp.core.str
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import java.io.File
+import java.text.DateFormat
+import kotlin.math.round
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 /** A photo, or a video's still, as a square thumbnail. */
 @Composable
-fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Modifier = Modifier) {
+private fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val id = when (media) { is Doc.Media.Photo -> media.id; is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id) }
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() * 2 }
-    val image by produceState<android.graphics.Bitmap?>(null, id) { value = Attachments.bitmap(id, model, maxOf(256, px)) }
+    val image by produceState<Bitmap?>(null, id) { value = Attachments.bitmap(id, model, maxOf(256, px)) }
     Box(modifier.size(size).clip(RoundedCornerShape(6.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -135,60 +148,135 @@ fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Modifier =
 }
 
 /**
- * An entry's photos, videos, voice messages, files and web links, under its bubble, as the web app's `Attachments`:
- * photos and videos whole at their own shapes (large, as thumbnails, or as a count, by the device's setting or the
- * entry's own), four at most with the rest counted on the last; voice messages playing where they are; files as chips;
- * links as cards.
+ * Returns the best-known width/height aspect ratio for a photo or video in a card.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+fun mediaAspectRatio(card: Card, media: Doc.Media, facts: dev.notesapp.core.PhotoFacts? = null): Double? {
+    PhotoShapes.ratios[media.id]?.let { if (it > 0f) return it.toDouble() }
+    val f = facts ?: PhotoMeta.mediaFactsIn(card, media.id)
+    val fw = f?.width
+    val fh = f?.height
+    if (fw != null && fh != null && fw > 0 && fh > 0) return fw.toDouble() / fh.toDouble()
+    if (media is Doc.Media.Video) {
+        val w = media.file.width
+        val h = media.file.height
+        if (w != null && h != null && w > 0.0 && h > 0.0) return w / h
+    }
+    return null
+}
+
+/**
+ * An entry's photos and videos inside its bubble (edge-to-edge at the top of a note, or under a todo's text),
+ * sized whole at their own shapes via `PhotoLayout.aloneShape` / `PhotoLayout.albumLayout`, up to 6 with `+N`.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun EntryAttachments(card: Card) {
-    val model = LocalModel.current
+fun AttachedPhotos(card: Card, maxWidth: Dp, edgeToEdge: Boolean = true) {
     val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
+    val style = card.payload["preview"]["photos"].str ?: Settings.photoStyle
+    var viewing by remember(card.id) { mutableStateOf<String?>(null) }
+    var menuFor by remember(card.id) { mutableStateOf<String?>(null) }
+    if (media.isEmpty()) return
+    val tileCorner = if (edgeToEdge) 0.dp else 10.dp
+    if (style == "off") {
+        Row(
+            Modifier
+                .padding(horizontal = if (edgeToEdge) 12.dp else 0.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.line, RoundedCornerShape(50))
+                .clickable { viewing = media[0].id }
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (media.all { it is Doc.Media.Video }) Icons.Outlined.Videocam else Icons.Outlined.Photo, null, Modifier.size(16.dp), tint = Theme.muted)
+            Text(mediaCount(media), color = Theme.muted, fontSize = 13.sp)
+        }
+    } else if (media.size == 1) {
+        val m = media[0]
+        val facts = remember(card.id, card.updatedAt, m.id) { PhotoMeta.mediaFactsIn(card, m.id) }
+        val ratio = mediaAspectRatio(card, m, facts)
+        val shape = dev.notesapp.core.PhotoLayout.aloneShape(ratio)
+        val capW = if (style == "thumbs") minOf(maxWidth, 240.dp) else minOf(maxWidth, shape.width.dp)
+        val effectiveRatio = (shape.ratio ?: 1.25).toFloat()
+        val hDp = (capW.value / effectiveRatio).coerceIn(110f, if (style == "thumbs") 220f else dev.notesapp.core.PhotoLayout.MOST_TALL.toFloat()).dp
+        Box(Modifier.width(capW)) {
+            FillThumb(
+                m, card.vaultId,
+                Modifier
+                    .size(capW, hDp)
+                    .combinedClickable(onClick = { viewing = m.id }, onLongClick = { menuFor = m.id }),
+                facts = facts,
+                cornerRadius = tileCorner,
+            )
+            DropdownMenu(menuFor == m.id, { menuFor = null }) { PhotoMenu(m.id, card) { menuFor = null } }
+        }
+    } else {
+        val shown = media.take(MAX_PHOTOS)
+        val extra = maxOf(0, media.size - MAX_PHOTOS)
+        val ratios = shown.map { mediaAspectRatio(card, it) }
+        val layout = remember(ratios) { dev.notesapp.core.PhotoLayout.albumLayout(ratios) }
+        val albumW = minOf(maxWidth, if (style == "thumbs") minOf(layout.width.dp, 280.dp) else layout.width.dp)
+        val gap = 2.dp
+        Column(Modifier.width(albumW), verticalArrangement = Arrangement.spacedBy(gap)) {
+            layout.rows.forEachIndexed { rIdx, row ->
+                val rowRatio = layout.ratios[rIdx].toFloat().coerceAtLeast(0.5f)
+                val rowH = (albumW.value / rowRatio).coerceIn(72f, 260f).dp
+                Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for (idx in row) {
+                        val m = shown[idx]
+                        val facts = remember(card.id, card.updatedAt, m.id) { PhotoMeta.mediaFactsIn(card, m.id) }
+                        val weight = (ratios[idx]?.let { dev.notesapp.core.PhotoLayout.shownRatio(it) } ?: 1.0).toFloat()
+                        val more = if (idx == shown.lastIndex) extra else 0
+                        Box(Modifier.weight(weight).fillMaxHeight()) {
+                            FillThumb(
+                                m, card.vaultId,
+                                Modifier
+                                    .fillMaxSize()
+                                    .combinedClickable(onClick = { viewing = m.id }, onLongClick = { menuFor = m.id }),
+                                facts = facts,
+                                cornerRadius = tileCorner,
+                            )
+                            if (more > 0) {
+                                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                                    Text("+$more", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            DropdownMenu(menuFor == m.id, { menuFor = null }) { PhotoMenu(m.id, card) { menuFor = null } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    viewing?.let { MediaViewer(media, it, card.vaultId, media.associate { m -> m.id to card }) { viewing = null } }
+}
+
+/**
+ * An entry's voice messages, files and link previews, inside its bubble under its text and above its tags and time.
+ */
+@Composable
+fun AttachedFiles(card: Card) {
+    val model = LocalModel.current
     val all = remember(card.id, card.updatedAt) { Doc.files(card.content).filter { !it.isVideo } }
     val voices = all.filter { it.isAudio }
     val files = all.filter { !it.isAudio }
     val links = remember(card.id, card.updatedAt) { Doc.linkUrls(card.content).filter { !Doc.isImageUrl(it) } }
     val linkStyle = card.payload["preview"]["links"].str ?: Settings.linkStyle
-    var viewing by remember(card.id) { mutableStateOf<String?>(null) }
-    var menuFor by remember(card.id) { mutableStateOf<String?>(null) }
-    val style = card.payload["preview"]["photos"].str ?: Settings.photoStyle
-    if (media.isEmpty() && all.isEmpty() && (links.isEmpty() || linkStyle == "off")) return
-    Column(Modifier.widthIn(max = 560.dp).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (media.isNotEmpty() && style == "off") {
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).clickable { viewing = media[0].id }.padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(if (media.all { it is Doc.Media.Video }) Icons.Outlined.Videocam else Icons.Outlined.Photo, null, Modifier.size(16.dp), tint = Theme.muted)
-                Text(mediaCount(media), color = Theme.muted, fontSize = 13.sp)
-            }
-        } else if (media.isNotEmpty()) {
-            val height = if (style == "thumbs") 120.dp else 180.dp
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                media.take(MAX_PHOTOS).forEachIndexed { i, m ->
-                    Box {
-                        ShapedThumb(
-                            m, card.vaultId, height, alone = media.size == 1 && style != "thumbs", more = if (i == MAX_PHOTOS - 1) media.size - MAX_PHOTOS else 0,
-                            modifier = Modifier.combinedClickable(onClick = { viewing = m.id }, onLongClick = { menuFor = m.id }),
-                        )
-                        DropdownMenu(menuFor == m.id, { menuFor = null }) { PhotoMenu(m.id, card) { menuFor = null } }
-                    }
-                }
-            }
-        }
+    val showLinks = links.isNotEmpty() && linkStyle != "off"
+    if (voices.isEmpty() && files.isEmpty() && !showLinks) return
+    Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (v in voices) VoicePlayer(v, card.vaultId, card)
         for (f in files) FileChip(f, card.vaultId)
-        if (linkStyle != "off") {
+        if (showLinks) {
             val preview = model.vault(card.vaultId)?.isEncrypted == false
-            for (url in links.take(3)) LinkCard(url, linkStyle == "compact", preview)
+            for (url in links.take(3)) LinkCard(url, linkStyle == "compact", preview, inBubble = true)
             if (links.size > 3) Text("and ${links.size - 3} more links", color = Theme.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
         }
     }
-    viewing?.let { MediaViewer(media, it, card.vaultId) { viewing = null } }
 }
 
-/** An entry's links as cards, as under its bubble, for the open entry, whose photos and files are in its text. */
+/** An entry's links as cards, as inside its bubble, for the open entry, whose photos and files are in its text. */
 @Composable
 fun EntryLinks(card: Card) {
     val model = LocalModel.current
@@ -202,14 +290,18 @@ fun EntryLinks(card: Card) {
     }
 }
 
-const val MAX_PHOTOS = 4
+private const val MAX_PHOTOS = 6
 
 /** "3 photos", "1 video", "2 photos and 1 video". */
 fun mediaCount(items: List<Doc.Media>): String {
     val videos = items.count { it is Doc.Media.Video }
     val photos = items.size - videos
     fun say(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
-    return if (photos > 0 && videos > 0) "${say(photos, "photo")} and ${say(videos, "video")}" else if (videos > 0) say(videos, "video") else say(photos, "photo")
+    return when {
+        photos > 0 && videos > 0 -> "${say(photos, "photo")} and ${say(videos, "video")}"
+        videos > 0 -> say(videos, "video")
+        else -> say(photos, "photo")
+    }
 }
 
 /**
@@ -220,11 +312,12 @@ fun mediaCount(items: List<Doc.Media>): String {
 fun ShapedThumb(media: Doc.Media, vaultId: String, height: Dp, alone: Boolean = false, more: Int = 0, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val id = when (media) { is Doc.Media.Photo -> media.id; is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id) }
-    val image by produceState<android.graphics.Bitmap?>(null, id) { value = Attachments.bitmap(id, model, 1200) }
+    val image by produceState<Bitmap?>(null, id) { value = Attachments.bitmap(id, model, 1200) }
     val b = image
+    val videoHeight = (media as? Doc.Media.Video)?.file?.height
     val aspect = when {
         b != null && b.height > 0 -> b.width.toFloat() / b.height
-        media is Doc.Media.Video && (media.file.height ?: 0.0) > 0 -> (media.file.width ?: 1.0).toFloat() / media.file.height!!.toFloat()
+        media is Doc.Media.Video && videoHeight != null && videoHeight > 0 -> (media.file.width ?: 1.0).toFloat() / videoHeight.toFloat()
         else -> 1f
     }
     val tall = if (alone) minOf(360.dp, 320.dp / maxOf(aspect, 0.3f)) else height
@@ -250,6 +343,129 @@ fun VideoMark(duration: Double?, modifier: Modifier = Modifier) {
     }
 }
 
+/** Compact GIF pill shown on looping GIF videos in the stream. */
+@Composable
+fun GifBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier.padding(6.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 7.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("GIF", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private val stickerJsonCache = android.util.LruCache<String, String>(64)
+
+fun clearStickerCache() {
+    stickerJsonCache.evictAll()
+}
+
+/**
+ * Plays a Telegram `.tgs` (gzipped Lottie JSON) animated sticker silently in a loop over its still preview while on
+ * screen, respecting Android's reduced-motion setting.
+ */
+@Composable
+fun AnimatedStickerOverlay(motionId: String, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    if (reducedMotion) return
+    val lottieJson by produceState<String?>(stickerJsonCache.get(motionId), motionId) {
+        if (value != null) return@produceState
+        val bytes = Attachments.data(motionId, model) ?: return@produceState
+        val decoded = withContext(Dispatchers.Default) {
+            dev.notesapp.core.StickerFile.readSticker(bytes)
+        } ?: return@produceState
+        stickerJsonCache.put(motionId, decoded)
+        value = decoded
+    }
+    val json = lottieJson ?: return
+    val comp by com.airbnb.lottie.compose.rememberLottieComposition(com.airbnb.lottie.compose.LottieCompositionSpec.JsonString(json))
+    if (comp != null) {
+        com.airbnb.lottie.compose.LottieAnimation(
+            composition = comp,
+            iterations = com.airbnb.lottie.compose.LottieConstants.IterateForever,
+            modifier = modifier,
+        )
+    }
+}
+
+/**
+ * Plays a round video message, GIF, or video sticker inline: muted and looped while composed on screen, releasing its
+ * `MediaPlayer` immediately when scrolled away.
+ */
+@Composable
+fun InlineLoopVideo(file: Doc.FileInfo, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    if (reducedMotion) return
+    val videoFile by produceState<File?>(null, file.id) {
+        value = Attachments.fileFor(file.id, file.name.ifEmpty { "loop.mp4" }, model)
+    }
+    val path = videoFile?.absolutePath ?: return
+    var player by remember(path) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var surface by remember(path) { mutableStateOf<android.view.Surface?>(null) }
+    androidx.compose.runtime.DisposableEffect(path) {
+        onDispose {
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            player = null
+            runCatching { surface?.release() }
+            surface = null
+        }
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            android.view.TextureView(ctx).apply {
+                isOpaque = false
+                surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                        runCatching { player?.release() }
+                        runCatching { surface?.release() }
+                        val s = android.view.Surface(st)
+                        val mp = android.media.MediaPlayer()
+                        surface = s
+                        player = mp
+                        runCatching {
+                            mp.setSurface(s)
+                            mp.setDataSource(path)
+                            mp.isLooping = true
+                            mp.setVolume(0f, 0f)
+                            mp.setOnPreparedListener { it.start() }
+                            mp.prepareAsync()
+                        }.onFailure {
+                            runCatching { mp.release() }
+                            runCatching { s.release() }
+                            if (player === mp) player = null
+                            if (surface === s) surface = null
+                        }
+                    }
+                    override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                        runCatching { player?.stop() }
+                        runCatching { player?.release() }
+                        player = null
+                        runCatching { surface?.release() }
+                        surface = null
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                }
+            }
+        },
+    )
+}
+
 /** Compact LIVE pill shown on Live Photos & Motion Photos across tiles, bubbles, and the viewer. */
 @Composable
 fun LiveBadge(active: Boolean = false, modifier: Modifier = Modifier) {
@@ -270,7 +486,7 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     val liveCard = model.card(card.id) ?: card
-    val facts = dev.notesapp.core.PhotoMeta.mediaFactsIn(liveCard, id)
+    val facts = PhotoMeta.mediaFactsIn(liveCard, id)
     val isFav = facts?.favorite == true
     if (model.canEdit(liveCard)) {
         DropdownMenuItem(text = { Text(if (isFav) "Remove from favorites" else "Add to favorites") }, onClick = {
@@ -280,7 +496,7 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
     }
     DropdownMenuItem(text = { Text("Share photo") }, onClick = {
         close()
-        val targetId = dev.notesapp.core.PhotoMeta.displayPhotoId(id, facts)
+        val targetId = PhotoMeta.displayPhotoId(id, facts)
         model.scope.launch { Attachments.fileFor(targetId, "photo.jpg", model)?.let { shareFile(context, it, "image/*") } }
     })
     DropdownMenuItem(text = { Text(if (facts?.original != null) "Download original" else "Download photo") }, onClick = {
@@ -301,7 +517,7 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
 }
 
 /** Saves a photo's original (when present) or display copy / video to Downloads. */
-suspend fun saveMediaAttachment(
+private suspend fun saveMediaAttachment(
     context: android.content.Context,
     id: String,
     facts: dev.notesapp.core.PhotoFacts?,
@@ -309,7 +525,7 @@ suspend fun saveMediaAttachment(
     fallbackMime: String,
     model: AppModel,
 ) {
-    val targetId = facts?.original?.id ?: dev.notesapp.core.PhotoMeta.displayPhotoId(id, facts)
+    val targetId = facts?.original?.id ?: PhotoMeta.displayPhotoId(id, facts)
     val name = facts?.original?.name ?: fallbackName
     val mime = facts?.original?.mime ?: fallbackMime
     val f = Attachments.fileFor(targetId, name, model) ?: run {
@@ -319,7 +535,7 @@ suspend fun saveMediaAttachment(
     model.say(if (Attachments.saveToDownloads(context, f, name, mime)) "Saved to Downloads" else "It couldn't be saved.")
 }
 
-fun shareFile(context: android.content.Context, file: File, mime: String) = shareFiles(context, listOf(file), mime)
+private fun shareFile(context: android.content.Context, file: File, mime: String) = shareFiles(context, listOf(file), mime)
 
 /**
  * An attached file as a chip, as the web app's: its kind, name, and size with its extension; pressing it opens it in
@@ -330,7 +546,6 @@ fun shareFile(context: android.content.Context, file: File, mime: String) = shar
 fun FileChip(file: Doc.FileInfo, vaultId: String) {
     val model = LocalModel.current
     val context = LocalContext.current
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var opening by remember { mutableStateOf(false) }
     if (file.isAudio) { VoicePlayer(file, vaultId); return }
     val shape = RoundedCornerShape(12.dp)
@@ -348,14 +563,14 @@ fun FileChip(file: Doc.FileInfo, vaultId: String) {
         ) {
             Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(fileIcon(file.mime), null, Modifier.size(16.dp), tint = Theme.muted) }
             Column {
-                Text(file.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = Theme.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(fileDetail(file.size, file.name), color = Theme.muted, fontSize = 12.sp)
             }
             if (opening) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
         }
         if (model.vault(vaultId)?.let { it.role != "viewer" && !it.isEncrypted } == true) {
             Icon(Icons.Outlined.Share, "Share ${file.name} via a public link", Modifier.size(36.dp, 40.dp).clickable {
-                model.scope.launch { model.api.shareDriveLink(file.id).fold({ clipboard.setText(androidx.compose.ui.text.AnnotatedString(it)); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") }) }
+                model.scope.launch { model.api.shareDriveLink(file.id).fold({ copyToClipboard(context, it, "Public link"); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") }) }
             }.padding(10.dp), tint = Theme.muted)
         }
         Icon(Icons.Outlined.Download, "Download ${file.name}", Modifier.size(36.dp, 40.dp).clickable {
@@ -368,18 +583,18 @@ fun FileChip(file: Doc.FileInfo, vaultId: String) {
 }
 
 /** "150 B · TXT", as the web's chip. */
-fun fileDetail(size: Long?, name: String): String = listOfNotNull(size?.let(::fileSize), extensionLabel(name)).joinToString(" · ")
+private fun fileDetail(size: Long?, name: String): String = listOfNotNull(size?.let(::fileSize), extensionLabel(name)).joinToString(" · ")
 
 /** A file's size as the web app writes it: "150 B", "12 KB", "3.4 MB", "1.2 GB". */
-fun fileSize(bytes: Long): String = when {
+private fun fileSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "${Math.round(bytes / 1024.0)} KB"
-    bytes >= 1024L * 1024 * 1024 -> "${Math.round(bytes / 1073741824.0 * 10) / 10.0} GB".replace(".0 GB", " GB")
-    else -> (bytes / 1048576.0).let { if (it < 10) String.format(java.util.Locale.US, "%.1f MB", it) else "${Math.round(it)} MB" }
+    bytes < 1024 * 1024 -> "${round(bytes / 1024.0).toLong()} KB"
+    bytes >= 1024L * 1024 * 1024 -> "${round(bytes / 1073741824.0 * 10).toLong() / 10.0} GB".replace(".0 GB", " GB")
+    else -> (bytes / 1048576.0).let { if (it < 10) String.format(java.util.Locale.US, "%.1f MB", it) else "${round(it).toLong()} MB" }
 }
 
 /** A file's extension in capitals, "PDF", or "File". */
-fun extensionLabel(name: String): String = Regex("\\.([A-Za-z0-9]{1,5})$").find(name)?.groupValues?.get(1)?.uppercase() ?: "File"
+private fun extensionLabel(name: String): String = Regex("\\.([A-Za-z0-9]{1,5})$").find(name)?.groupValues?.get(1)?.uppercase() ?: "File"
 
 /**
  * Photos and videos over the whole screen, as the web's viewer: paged through with a swipe or ‹ and ›, a photo zoomed
@@ -412,21 +627,22 @@ fun MediaViewer(
     val scope = rememberCoroutineScope()
 
     fun cardFor(mediaId: String): Card? {
-        entries[mediaId]?.let { c -> model.card(c.id)?.takeIf { !it.deleted }?.let { return it }; if (!c.deleted) return c }
+        entries[mediaId]?.let { entry ->
+            model.card(entry.id)?.takeIf { !it.deleted }?.let { return it }
+            if (!entry.deleted) return entry
+        }
         return model.index.live.firstOrNull { c ->
             (listOf(c.content) + c.morePages).any { Doc.media(it).any { m -> m.id == mediaId } }
         }
     }
 
-    androidx.compose.ui.window.Dialog(dismiss, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val currentIdx = pager.currentPage.coerceIn(0, maxOf(0, active.size - 1))
-        val currentMedia = active.getOrNull(currentIdx)
-        val currentCard = currentMedia?.let { cardFor(it.id) }
-        val currentFacts = if (currentMedia != null && currentCard != null) dev.notesapp.core.PhotoMeta.mediaFactsIn(currentCard, currentMedia.id) else null
-        val currentCaption = if (currentMedia != null && currentCard != null) dev.notesapp.core.MediaEntry.photoCaptionIn(currentCard, currentMedia.id) else ""
+    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val currentIdx = pager.currentPage.coerceIn(0, active.lastIndex)
+        val currentMedia = active[currentIdx]
+        val currentCard = cardFor(currentMedia.id)
+        val currentFacts = currentCard?.let { PhotoMeta.mediaFactsIn(it, currentMedia.id) }
+        val currentCaption = currentCard?.let { dev.notesapp.core.MediaEntry.photoCaptionIn(it, currentMedia.id) }.orEmpty()
         val isFav = currentFacts?.favorite == true
-        val canEdit = currentCard != null && model.canEdit(currentCard)
-        val canTrash = currentCard != null && dev.notesapp.core.MediaEntry.isPureMedia(currentCard) && model.canManage(currentCard)
 
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f))) {
             HorizontalPager(
@@ -438,7 +654,7 @@ fun MediaViewer(
             ) { i ->
                 val m = active[i]
                 val c = cardFor(m.id)
-                val f = c?.let { dev.notesapp.core.PhotoMeta.mediaFactsIn(it, m.id) }
+                val f = c?.let { PhotoMeta.mediaFactsIn(it, m.id) }
                 MediaPage(
                     m, f, vaultId,
                     isCurrent = i == currentIdx,
@@ -451,7 +667,7 @@ fun MediaViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val entryCard = currentMedia?.let { entries[it.id] }?.let { model.card(it.id) ?: it }
+                val entryCard = entries[currentMedia.id]?.let { model.card(it.id) ?: it }
                 if (entryCard != null) {
                     val label = entryCard.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entryCard.vaultId)?.name ?: "Untitled" } }
                     Row(
@@ -459,13 +675,13 @@ fun MediaViewer(
                             .clickable { dismiss(); model.openEntry = entryCard.id }.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(DateKey.relativeDay(dev.notesapp.core.Stream.entryDay(entryCard), model.today), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = Color.White)
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (currentFacts?.motion != null && currentMedia is Doc.Media.Photo) {
+                if (PhotoMeta.liveMotion(currentFacts) != null && currentMedia is Doc.Media.Photo) {
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(if (livePlaying) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
@@ -478,38 +694,38 @@ fun MediaViewer(
                         Text("LIVE", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                if (canEdit && currentMedia != null && currentCard != null) {
-                    if (currentMedia is Doc.Media.Photo) {
+                if (currentCard != null) {
+                    if (model.canEdit(currentCard)) {
+                        if (currentMedia is Doc.Media.Photo) {
+                            Icon(
+                                Icons.Outlined.Tune, "Edit photo",
+                                Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { editingPhoto = true }.padding(9.dp),
+                                tint = Color.White,
+                            )
+                        }
                         Icon(
-                            Icons.Outlined.Tune, "Edit photo",
+                            if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                            if (isFav) "Remove from favorites" else "Add to favorites",
                             Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                                .clickable { editingPhoto = true }.padding(9.dp),
+                                .clickable { model.toggleMediaFavorite(currentCard.id, currentMedia.id, !isFav) }.padding(9.dp),
+                            tint = if (isFav) Color(0xFFFFD54F) else Color.White,
+                        )
+                    }
+                    if (dev.notesapp.core.MediaEntry.isPureMedia(currentCard) && model.canManage(currentCard)) {
+                        Icon(
+                            Icons.Outlined.Delete, "Move to Trash",
+                            Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                .clickable {
+                                    val nextIdx = minOf(currentIdx, maxOf(0, active.size - 2))
+                                    trashed = trashed + currentMedia.id
+                                    model.trash(listOf(currentCard.id))
+                                    if (active.size <= 1) dismiss()
+                                    else scope.launch { pager.scrollToPage(nextIdx) }
+                                }.padding(9.dp),
                             tint = Color.White,
                         )
                     }
-                    Icon(
-                        if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-                        if (isFav) "Remove from favorites" else "Add to favorites",
-                        Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                            .clickable { model.toggleMediaFavorite(currentCard.id, currentMedia.id, !isFav) }.padding(9.dp),
-                        tint = if (isFav) Color(0xFFFFD54F) else Color.White,
-                    )
-                }
-                if (canTrash && currentMedia != null && currentCard != null) {
-                    Icon(
-                        Icons.Outlined.Delete, "Move to Trash",
-                        Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                            .clickable {
-                                val nextIdx = minOf(currentIdx, maxOf(0, active.size - 2))
-                                trashed = trashed + currentMedia.id
-                                model.trash(listOf(currentCard.id))
-                                if (active.size <= 1) dismiss()
-                                else scope.launch { pager.scrollToPage(nextIdx) }
-                            }.padding(9.dp),
-                        tint = Color.White,
-                    )
-                }
-                if (currentMedia != null && currentCard != null) {
                     Icon(
                         Icons.Outlined.Info, "Details",
                         Modifier.size(40.dp).clip(CircleShape)
@@ -537,14 +753,14 @@ fun MediaViewer(
                         color = Color.White,
                         fontSize = 13.5.sp,
                         maxLines = 3,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 20.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black.copy(alpha = 0.62f))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-                if (stackKey != null && active.size > 1 && currentMedia != null) {
+                if (stackKey != null && active.size > 1) {
                     val isTop = Settings.photoStackTopPicks[stackKey] == currentMedia.id
                     val otherPureIds = active.filter { it.id != currentMedia.id }.mapNotNull { other ->
                         val c = cardFor(other.id)
@@ -595,7 +811,7 @@ fun MediaViewer(
                     }
                 }
             }
-            if (infoOpen && currentMedia != null && currentCard != null) {
+            if (infoOpen && currentCard != null) {
                 PhotoInfoSheet(
                     media = currentMedia,
                     card = currentCard,
@@ -643,7 +859,7 @@ private fun PhotoInfoSheet(
     val model = LocalModel.current
     val context = LocalContext.current
     val liveCard = model.card(card.id) ?: card
-    val liveFacts = dev.notesapp.core.PhotoMeta.mediaFactsIn(liveCard, media.id) ?: facts
+    val liveFacts = PhotoMeta.mediaFactsIn(liveCard, media.id) ?: facts
     val storedCaption = dev.notesapp.core.MediaEntry.photoCaptionIn(liveCard, media.id)
     val canEdit = model.canEdit(liveCard)
     var captionDraft by remember(media.id, storedCaption) { mutableStateOf(storedCaption) }
@@ -670,7 +886,6 @@ private fun PhotoInfoSheet(
                     TextButton(onClick = dismiss) { Text("Done") }
                 }
 
-                // Caption
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Caption", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                     if (canEdit) {
@@ -692,7 +907,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Date taken
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Date taken", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
@@ -701,7 +915,7 @@ private fun PhotoInfoSheet(
                             Text(
                                 "Edit", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
                                 modifier = Modifier.clickable {
-                                    val f = dev.notesapp.core.PhotoInfo.parseTakenFields(liveFacts?.taken, liveCard.createdAt)
+                                    val f = PhotoInfo.parseTakenFields(liveFacts?.taken, liveCard.createdAt)
                                     dateDraft = f.date; timeDraft = f.time; zoneDraft = f.zone
                                     editingDate = true
                                 },
@@ -713,7 +927,7 @@ private fun PhotoInfoSheet(
                             OutlinedTextField(value = dateDraft, onValueChange = { dateDraft = it }, label = { Text("YYYY-MM-DD") }, singleLine = true, modifier = Modifier.weight(1f))
                             OutlinedTextField(value = timeDraft, onValueChange = { timeDraft = it }, label = { Text("HH:MM") }, singleLine = true, modifier = Modifier.width(110.dp))
                         }
-                        val parsed = dev.notesapp.core.PhotoInfo.formatTakenFields(dateDraft, timeDraft, zoneDraft)
+                        val parsed = PhotoInfo.formatTakenFields(dateDraft, timeDraft, zoneDraft)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { parsed?.let { model.saveMediaTaken(liveCard.id, media.id, it); editingDate = false } }, enabled = parsed != null) { Text("Save") }
                             if (liveFacts?.taken != null) {
@@ -722,19 +936,18 @@ private fun PhotoInfoSheet(
                             OutlinedButton(onClick = { editingDate = false }) { Text("Cancel") }
                         }
                     } else {
-                        val lbl = liveFacts?.taken?.let { dev.notesapp.core.PhotoInfo.takenLabel(it) }
+                        val lbl = liveFacts?.taken?.let { PhotoInfo.takenLabel(it) }
                         if (lbl != null) {
                             Text(lbl.day, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text)
                             Text(listOfNotNull(lbl.time, lbl.zone).joinToString(" · "), fontSize = 12.sp, color = Theme.muted)
                         } else {
-                            val fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.FULL, java.text.DateFormat.SHORT)
+                            val fmt = DateFormat.getDateTimeInstance(DateFormat.FULL, DateFormat.SHORT)
                             Text(fmt.format(java.util.Date(liveCard.createdAt)), fontSize = 14.sp, color = Theme.text)
                             Text("From entry creation date", fontSize = 12.sp, color = Theme.muted)
                         }
                     }
                 }
 
-                // File & Resolution
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (isVideo) "Video" else "Photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                     val orig = liveFacts?.original
@@ -746,37 +959,38 @@ private fun PhotoInfoSheet(
                             val ow = orig.width
                             val oh = orig.height
                             if (ow != null && oh != null) {
-                                val mp = dev.notesapp.core.PhotoInfo.megapixels(ow, oh)
+                                val mp = PhotoInfo.megapixels(ow, oh)
                                 parts.add(if (mp.isNotEmpty()) "$ow × $oh ($mp)" else "$ow × $oh")
                             }
-                            parts.add(dev.notesapp.core.PhotoInfo.fileSize(orig.size))
+                            parts.add(PhotoInfo.fileSize(orig.size))
                             val ext = extensionLabel(orig.name)
                             if (ext != "File") parts.add(ext)
                             InfoRow(Icons.Outlined.Description, orig.name, parts.joinToString(" · "))
                         }
                         media is Doc.Media.Video -> {
-                            val dims = if (media.file.width != null && media.file.height != null) "${media.file.width!!.toInt()} × ${media.file.height!!.toInt()}" else null
+                            val vw = media.file.width
+                            val vh = media.file.height
+                            val dims = if (vw != null && vh != null) "${vw.toInt()} × ${vh.toInt()}" else null
                             val dur = media.file.duration?.let { Doc.clipLength(it) }
-                            val sz = media.file.size?.let { dev.notesapp.core.PhotoInfo.fileSize(it) }
+                            val sz = media.file.size?.let { PhotoInfo.fileSize(it) }
                             InfoRow(Icons.Outlined.Videocam, media.file.name, listOfNotNull(dims, dur, sz).joinToString(" · "))
                         }
                         fw != null && fh != null -> {
-                            val mp = dev.notesapp.core.PhotoInfo.megapixels(fw, fh)
+                            val mp = PhotoInfo.megapixels(fw, fh)
                             InfoRow(Icons.Outlined.Photo, "$fw × $fh", mp)
                         }
                     }
                     liveFacts?.motion?.let { m ->
                         val dur = m.duration?.let { "%.1fs".format(it) }
-                        InfoRow(Icons.Outlined.PlayCircle, "Live Photo", listOfNotNull(dur, dev.notesapp.core.PhotoInfo.fileSize(m.size)).joinToString(" · "))
+                        InfoRow(Icons.Outlined.PlayCircle, "Live Photo", listOfNotNull(dur, PhotoInfo.fileSize(m.size)).joinToString(" · "))
                     }
                 }
 
-                // Camera & EXIF
                 liveFacts?.camera?.let { camera ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Camera", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                        val name = dev.notesapp.core.PhotoInfo.cameraName(camera)
-                        val exp = dev.notesapp.core.PhotoInfo.exposureLine(camera)
+                        val name = PhotoInfo.cameraName(camera)
+                        val exp = PhotoInfo.exposureLine(camera)
                         if (name != null) {
                             InfoRow(Icons.Outlined.CameraAlt, name, listOfNotNull(camera.lens, exp.takeIf { it.isNotEmpty() }).joinToString("\n"))
                         } else if (exp.isNotEmpty()) {
@@ -788,7 +1002,7 @@ private fun PhotoInfoSheet(
                 // Where it was taken: this account's own record, or what its uploader shares.
                 val known = model.photoPlaces[media.id]
                 val place = model.placeOfPhoto(media.id, liveFacts)
-                val canPlace = canEdit && known?.mine ?: true
+                val canPlace = canEdit && (known?.mine != false)
                 var placing by remember { mutableStateOf(false) }
                 if (place != null || canPlace) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
@@ -810,11 +1024,54 @@ private fun PhotoInfoSheet(
                 }
                 if (placing) PlacePicker(if (isVideo) "shot" else "taken", place, { placing = false }) { model.savePlaceOfPhoto(media.id, liveCard, it) }
 
+                // On-device detected People in this photo
+                val photoPeople = dev.notesapp.core.PhotoPeople.peopleInPhoto(PhotoPeopleStore.data, media.id, model.unlockedVaultIds())
+                if (photoPeople.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("People", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((face, person) in photoPeople) {
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Theme.sunken)
+                                        .border(1.dp, Theme.line, RoundedCornerShape(50))
+                                        .padding(start = 4.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        Modifier.clickable {
+                                            dismiss()
+                                            closeViewer()
+                                            model.page = Page.Photos(personId = person.id)
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        FaceAvatar(face.avatar, 24.dp)
+                                        Text(person.name.ifBlank { "Unnamed" }, fontSize = 13.sp, color = Theme.text)
+                                    }
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        "Not this person",
+                                        Modifier.size(16.dp).clickable {
+                                            PhotoPeopleStore.removeFace(face.id)
+                                            model.say("Removed from this person")
+                                        },
+                                        tint = Theme.muted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Recognized contents & OCR (photo_vision)
                 val encryptedSpace = model.vault(liveCard.vaultId)?.let { it.isEncrypted || it.isPrivate } == true
                 val recognized = if (encryptedSpace) null else model.photoVision[media.id]
                 val scanTargetId = when (media) {
-                    is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, liveFacts)
+                    is Doc.Media.Photo -> PhotoMeta.displayPhotoId(media.id, liveFacts)
                     is Doc.Media.Video -> media.file.poster ?: ""
                 }
                 val canScan = canEdit && !encryptedSpace && scanTargetId.isNotEmpty()
@@ -842,7 +1099,14 @@ private fun PhotoInfoSheet(
                                     }
                                 },
                             ) {
-                                Text(if (scanningVision) "Scanning…" else if (recognized != null) "Rescan" else "Scan", fontSize = 12.sp)
+                                Text(
+                                    when {
+                                        scanningVision -> "Scanning…"
+                                        recognized != null -> "Rescan"
+                                        else -> "Scan"
+                                    },
+                                    fontSize = 12.sp,
+                                )
                             }
                         }
                     }
@@ -873,8 +1137,7 @@ private fun PhotoInfoSheet(
                                         Text("Text in photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                                         Spacer(Modifier.weight(1f))
                                         TextButton(onClick = {
-                                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Text in photo", ocr))
+                                            copyToClipboard(context, ocr, "Text in photo")
                                             model.say("Text copied")
                                         }) {
                                             Text("Copy", fontSize = 12.sp)
@@ -893,7 +1156,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Space & entry links
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Where", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                     model.vault(liveCard.vaultId)?.name?.let { Text(it, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text) }
@@ -903,7 +1165,6 @@ private fun PhotoInfoSheet(
                     }
                 }
 
-                // Download original / file
                 Button(
                     onClick = {
                         model.scope.launch {
@@ -916,7 +1177,13 @@ private fun PhotoInfoSheet(
                 ) {
                     Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (liveFacts?.original != null) "Download original" else if (isVideo) "Download video" else "Download photo")
+                    Text(
+                        when {
+                            liveFacts?.original != null -> "Download original"
+                            isVideo -> "Download video"
+                            else -> "Download photo"
+                        },
+                    )
                 }
             }
         }
@@ -947,9 +1214,9 @@ private fun MediaPage(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when (media) {
             is Doc.Media.Photo -> {
-                val displayId = dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, facts)
+                val displayId = PhotoMeta.displayPhotoId(media.id, facts)
                 var scale by remember(media.id) { mutableFloatStateOf(1f) }
-                var offset by remember(media.id) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                var offset by remember(media.id) { mutableStateOf(Offset.Zero) }
                 var loadOriginal by remember(media.id) { mutableStateOf(false) }
                 val motion = if (facts?.edited == null) facts?.motion else null
                 var playMotion by remember(media.id) { mutableStateOf(motion != null && isCurrent) }
@@ -961,21 +1228,24 @@ private fun MediaPage(
                 }
                 LaunchedEffect(liveReplayToken) {
                     if (liveReplayToken > 0 && isCurrent && motion != null) {
-                        scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero
+                        scale = 1f; offset = Offset.Zero
                         playMotion = !playMotion
                     }
                 }
                 LaunchedEffect(playMotion) { onLivePlaying(playMotion && motionFile != null) }
-                val baseImage by produceState<android.graphics.Bitmap?>(null, displayId) { value = Attachments.bitmap(displayId, model, 2048) }
+                val baseImage by produceState<Bitmap?>(null, displayId) { value = Attachments.bitmap(displayId, model, 2048) }
                 val origId = if (facts?.edited == null) facts?.original?.id else null
-                val origImage by produceState<android.graphics.Bitmap?>(null, origId, loadOriginal) {
+                val origImage by produceState<Bitmap?>(null, origId, loadOriginal) {
                     if (loadOriginal && origId != null) value = Attachments.bitmap(origId, model, 4096)
                 }
                 LaunchedEffect(scale) {
                     if (scale > 1f) playMotion = false
                     if (scale > 1.2f && origId != null) loadOriginal = true
                 }
-                val state = rememberTransformableState { zoom, pan, _ -> scale = (scale * zoom).coerceIn(1f, 5f); offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero }
+                val state = rememberTransformableState { zoom, pan, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 5f)
+                    offset = if (scale > 1f) offset + pan else Offset.Zero
+                }
                 val mf = motionFile
                 if (playMotion && mf != null && scale <= 1f) {
                     AndroidView(
@@ -997,7 +1267,7 @@ private fun MediaPage(
                     else Image(
                         b.asImageBitmap(), null,
                         Modifier.fillMaxSize().transformable(state, canPan = { scale > 1f })
-                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = androidx.compose.ui.geometry.Offset.Zero }) }
+                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = Offset.Zero }) }
                             .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
                         contentScale = ContentScale.Fit,
                     )
@@ -1007,7 +1277,30 @@ private fun MediaPage(
                 val file by produceState<File?>(null, media.id) { value = Attachments.fileFor(media.file.id, media.file.name, model) }
                 val f = file
                 if (f == null) CircularProgressIndicator(color = Color.White)
-                else AndroidView({ c -> VideoView(c).apply { setMediaController(MediaController(c).also { it.setAnchorView(this) }); setVideoPath(f.path); start() } }, Modifier.fillMaxSize(), onRelease = { it.stopPlayback() })
+                else {
+                    var wasCurrent by remember(f.path) { mutableStateOf(isCurrent) }
+                    AndroidView(
+                        factory = { c ->
+                            VideoView(c).apply {
+                                setMediaController(MediaController(c).also { it.setAnchorView(this) })
+                                setVideoPath(f.path)
+                                if (isCurrent) start()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        update = { vv ->
+                            if (isCurrent != wasCurrent) {
+                                wasCurrent = isCurrent
+                                if (isCurrent) {
+                                    if (!vv.isPlaying) vv.start()
+                                } else {
+                                    if (vv.isPlaying) vv.pause()
+                                }
+                            }
+                        },
+                        onRelease = { it.stopPlayback() },
+                    )
+                }
             }
         }
     }
@@ -1067,9 +1360,17 @@ fun TrashedAttachments(vaultId: String? = null) {
                 }
                 Text(a.trashed_from?.let { model.card(it) }?.let { "From “${it.displayTitle}”" } ?: "From an entry", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, color = Theme.text)
                 val left = a.daysLeft(System.currentTimeMillis())
-                Text(if (left == 0) "Deleted at the next check" else if (left == 1) "1 day left" else "$left days left", fontSize = 12.sp, color = Theme.muted)
+                Text(
+                    when (left) {
+                        0 -> "Deleted at the next check"
+                        1 -> "1 day left"
+                        else -> "$left days left"
+                    },
+                    fontSize = 12.sp,
+                    color = Theme.muted,
+                )
                 if (model.vault(a.vault_id)?.let { it.role != "viewer" } == true) Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.OutlinedButton(onClick = { AttachmentKeeper.putBack(a, model) }) { Text("Restore", fontSize = 13.sp) }
+                    OutlinedButton(onClick = { AttachmentKeeper.putBack(a, model) }) { Text("Restore", fontSize = 13.sp) }
                     Icon(Icons.Outlined.Delete, "Delete for good", Modifier.padding(start = 4.dp).size(20.dp).clickable { confirming = a }, tint = Theme.muted)
                 }
             }
@@ -1087,8 +1388,8 @@ fun TrashedAttachments(vaultId: String? = null) {
 }
 
 /** The icon a file is shown with, the same everywhere it shows. */
-fun fileIcon(mime: String?): androidx.compose.ui.graphics.vector.ImageVector {
-    val m = mime ?: ""
+private fun fileIcon(mime: String?): androidx.compose.ui.graphics.vector.ImageVector {
+    val m = mime.orEmpty()
     return when {
         m.startsWith("video/") -> Icons.Outlined.Movie
         m.startsWith("audio/") -> Icons.Outlined.GraphicEq
@@ -1111,7 +1412,7 @@ data class StagedMediaDraft(
     val name: String,
     val mime: String,
     val isVideo: Boolean,
-    val preview: android.graphics.Bitmap? = null,
+    val preview: Bitmap? = null,
     val caption: String = "",
     val motionVideo: Pair<android.net.Uri, String>? = null,
 )
@@ -1128,32 +1429,32 @@ fun pairStagedDrafts(drafts: List<StagedMediaDraft>): List<StagedMediaDraft> =
         if (motion != null) item.copy(motionVideo = motion.uri to motion.mime) else item
     }
 
-suspend fun decodePreviewBitmap(data: ByteArray): android.graphics.Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+private suspend fun decodePreviewBitmap(data: ByteArray): Bitmap? = withContext(Dispatchers.Default) {
     runCatching {
-        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, opts)
         val longest = maxOf(opts.outWidth, opts.outHeight)
         var sample = 1
         while (longest / sample > 1200) sample *= 2
-        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }.getOrNull()
 }
 
 /** A picture at `uri`, no longer than `edge` on either side, read without holding the file. */
-suspend fun decodeUriBitmap(context: android.content.Context, uri: android.net.Uri, edge: Int): android.graphics.Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+private suspend fun decodeUriBitmap(context: android.content.Context, uri: android.net.Uri, edge: Int): Bitmap? = withContext(Dispatchers.IO) {
     runCatching {
-        fun decode(opts: android.graphics.BitmapFactory.Options) = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
-        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        fun decode(opts: BitmapFactory.Options) = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         decode(opts)
         var sample = 1
         while (maxOf(opts.outWidth, opts.outHeight) / sample > edge) sample *= 2
-        decode(android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        decode(BitmapFactory.Options().apply { inSampleSize = sample })
     }.getOrNull()
 }
 
 /** Adds a staged photo or video to a space, reading it now; one too big is refused before it's read. */
 suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft, vaultId: String, model: AppModel): kotlinx.serialization.json.JsonElement {
-    suspend fun read(uri: android.net.Uri) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+    suspend fun read(uri: android.net.Uri) = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
     if (draft.isVideo && draft.size > Attachments.MAX_VIDEO_BYTES) {
         error("${draft.name} is ${Attachments.size(draft.size)}. Videos can be up to ${Attachments.size(Attachments.MAX_VIDEO_BYTES.toLong())}.")
     }
@@ -1173,15 +1474,18 @@ suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri
     val isVideo = mime.startsWith("video/")
     val isImage = mime.startsWith("image/") && mime != "image/svg+xml"
     if (!isVideo && !isImage) return null
-    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    return withContext(Dispatchers.IO) {
         fun <T> column(name: String, get: (android.database.Cursor) -> T): T? = runCatching {
             resolver.query(uri, arrayOf(name), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) get(c) else null }
         }.getOrNull()
         val name = column(android.provider.OpenableColumns.DISPLAY_NAME) { it.getString(0) } ?: if (isVideo) "Video.mp4" else "Photo.jpg"
         val kept = if (!copy) null else runCatching {
-            val folder = java.io.File(context.cacheDir, "staged").apply { mkdirs() }
+            val folder = File(context.cacheDir, "staged").apply { mkdirs() }
             folder.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 86_400_000) it.delete() }
-            java.io.File(folder, java.util.UUID.randomUUID().toString()).also { f -> resolver.openInputStream(uri)!!.use { from -> f.outputStream().use { from.copyTo(it) } } }
+            File(folder, java.util.UUID.randomUUID().toString()).also { f ->
+                val input = resolver.openInputStream(uri) ?: error("Can't open $uri")
+                input.use { from -> f.outputStream().use { from.copyTo(it) } }
+            }
         }.getOrNull() ?: return@withContext null
         val at = kept?.let { android.net.Uri.fromFile(it) } ?: uri
         val size = kept?.length() ?: column(android.provider.OpenableColumns.SIZE) { it.getLong(0) }
@@ -1231,9 +1535,9 @@ fun MediaSendSheet(
     }
     val captionedCount = items.count { it.caption.trim().isNotEmpty() }
 
-    androidx.compose.ui.window.Dialog(
+    Dialog(
         onDismissRequest = { if (!sending) onCancel() },
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(0.95f).widthIn(max = 520.dp),
@@ -1254,7 +1558,6 @@ fun MediaSendSheet(
 
                 val current = items.getOrNull(idx)
                 if (current != null) {
-                    // Preview stage
                     Box(
                         Modifier.fillMaxWidth().height(260.dp).background(Color.Black.copy(alpha = 0.08f)),
                         contentAlignment = Alignment.Center,
@@ -1263,11 +1566,11 @@ fun MediaSendSheet(
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Outlined.Movie, null, Modifier.size(44.dp), tint = Theme.muted)
                                 Text(current.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text, maxLines = 1)
-                                Text(dev.notesapp.core.PhotoInfo.fileSize(current.size), fontSize = 12.sp, color = Theme.muted)
+                                Text(PhotoInfo.fileSize(current.size), fontSize = 12.sp, color = Theme.muted)
                             }
                         } else if (current.preview != null) {
                             // The small one until it's read at the size it shows here.
-                            val large by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, current.id) {
+                            val large by produceState<Bitmap?>(null, current.id) {
                                 value = null
                                 value = decodeUriBitmap(context, current.uri, 1200)
                             }
@@ -1291,7 +1594,6 @@ fun MediaSendSheet(
                         }
                     }
 
-                    // Filmstrip + Add more
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1344,7 +1646,6 @@ fun MediaSendSheet(
 
                     HorizontalDivider(color = Theme.line)
 
-                    // Caption + Send
                     Row(
                         Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.Bottom,
@@ -1376,7 +1677,7 @@ fun MediaSendSheet(
 
 /** Non-destructive Photo Editor dialog on Android: rotate 90°, flip, crop presets, brightness/contrast/saturation/warmth, compare original, Reset, Revert, Save. */
 @Composable
-fun PhotoEditorDialog(
+private fun PhotoEditorDialog(
     photoId: String,
     card: Card,
     facts: dev.notesapp.core.PhotoFacts?,
@@ -1386,8 +1687,8 @@ fun PhotoEditorDialog(
     val scope = rememberCoroutineScope()
     var edit by remember(photoId) { mutableStateOf(facts?.edit ?: dev.notesapp.core.PhotoEdit()) }
     var sourceData by remember(photoId) { mutableStateOf<ByteArray?>(null) }
-    var sourceBitmap by remember(photoId) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var previewBitmap by remember(photoId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var sourceBitmap by remember(photoId) { mutableStateOf<Bitmap?>(null) }
+    var previewBitmap by remember(photoId) { mutableStateOf<Bitmap?>(null) }
     var sourceAspect by remember(photoId) { mutableStateOf(1.0) }
     var comparingOriginal by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -1408,21 +1709,22 @@ fun PhotoEditorDialog(
             previewBitmap = sourceBitmap
             return@LaunchedEffect
         }
-        val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        kotlinx.coroutines.delay(80)
+        val rendered = withContext(Dispatchers.Default) {
             Attachments.renderEditedPhoto(raw, edit, maxEdge = 900)?.first
         }
         if (rendered != null) {
-            previewBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                android.graphics.BitmapFactory.decodeByteArray(rendered, 0, rendered.size)
+            previewBitmap = withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(rendered, 0, rendered.size)
             }
         }
     }
 
     val aspectPresets = listOf("Full" to null, "1:1" to 1.0, "4:3" to (4.0 / 3.0), "3:2" to (3.0 / 2.0), "16:9" to (16.0 / 9.0), "3:4" to (3.0 / 4.0))
 
-    androidx.compose.ui.window.Dialog(
+    Dialog(
         onDismissRequest = { if (!saving) dismiss() },
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Column(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding().padding(top = statusBarTop())) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1443,7 +1745,7 @@ fun PhotoEditorDialog(
                         }
                         saving = true
                         scope.launch {
-                            val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            val rendered = withContext(Dispatchers.Default) {
                                 Attachments.renderEditedPhoto(raw, edit, maxEdge = 2048)
                             }
                             if (rendered != null) {
@@ -1479,10 +1781,10 @@ fun PhotoEditorDialog(
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, -90)) }) {
-                        Icon(Icons.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
                     }
                     OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, 90)) }) {
-                        Icon(Icons.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
                     }
                     OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
                         Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))

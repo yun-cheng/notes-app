@@ -8,6 +8,7 @@ import type { AccountSummary } from '../sync/protocol';
 import { Section } from './components';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 import { composing } from './composing';
 
 
@@ -63,10 +64,14 @@ function DeleteAccountDialog({ onExport, onClose }: { onExport: () => void; onCl
     }
   };
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
   const shared = summary && summary !== 'offline' ? summary.vaults.filter((v) => v.others > 0) : [];
   return (
     <div className="dialog-backdrop" {...backdrop}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="dialog delete-account"
         role="alertdialog"
         aria-modal="true"

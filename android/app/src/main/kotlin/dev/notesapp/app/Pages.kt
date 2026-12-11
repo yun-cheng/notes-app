@@ -1,13 +1,11 @@
 package dev.notesapp.app
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,33 +13,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Photo
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,7 +35,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,35 +42,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.automirrored.outlined.Label
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
-import dev.notesapp.core.CardSearch
+import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
-import dev.notesapp.core.StreamLabels
-import dev.notesapp.core.isOverdue
+import java.io.File
 import kotlinx.coroutines.launch
-import java.time.format.TextStyle as DayStyle
-import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * What's been moved to the Trash, as the web app's: its photos and files first, then entries as the journal shows them,
@@ -98,24 +66,30 @@ import kotlin.math.roundToInt
 @Composable
 fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var picked by remember { mutableStateOf(setOf<String>()) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
     LaunchedEffect(Unit) { AttachmentKeeper.sweep(model, now = true) }
-    val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
     val q = query.trim().lowercase()
-    val items = model.index.trash.filter { c ->
-        c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || dev.notesapp.core.Doc.plainText(c.content).lowercase().contains(q))
-    }.sortedByDescending { it.updatedAt }
-    val tags = if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
+    val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, q) {
+        val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
+        model.index.trash.filter { c ->
+            c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || Doc.plainText(c.content).lowercase().contains(q))
+        }.sortedByDescending { it.updatedAt }
+    }
+    val tags = remember(model.index, filter, q) {
+        if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == CardType.tag }
+    }
     fun restore(ids: List<String>) {
         val ok = ids.filter { id -> model.card(id)?.let { model.canWrite(it) } == true }
         if (ok.isNotEmpty()) model.performEach(ok, if (ok.size == 1) "Restored" else "Restored ${ok.size}") { repo, id, group -> repo.setDeleted(id, false, group) }
     }
-    val days = items.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.updatedAt)) }.toSortedMap(reverseOrder())
+    val days = remember(items) { items.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.updatedAt)) }.toSortedMap(reverseOrder()) }
+    val railDays = remember(days) { days.flatMap { (day, cards) -> cards.map { day } } }
+    val railIds = remember(days) { days.flatMap { (_, cards) -> cards.map { it.id } } }
     val baseTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · Trash" } } ?: "Trash"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -128,8 +102,8 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 TextButton(onClick = { picked = items.map { it.id }.toSet() }) { Text("Select all") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
             } else {
-                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                    Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search Trash", tint = Theme.text)
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(Icons.Outlined.Search, "Search Trash", tint = Theme.text)
                 }
                 if (inSpace != null) SpaceMenuButton(inSpace, here = SpacePlace.Trash)
             }
@@ -155,14 +129,17 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                     items(cards, key = { it.id }) { card ->
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             BubbleView(card, width, card.id in picked, picking = true) { picked = if (card.id in picked) picked - card.id else picked + card.id }
-                            EntryAttachments(card)
                             if (card.isStack && card.id in model.openStacks) StackCards(card, width)
                         }
                     }
                 }
                 if (items.isEmpty()) item {
                     Text(
-                        if (filter.isNarrowed) "Nothing in the Trash matches these filters." else if (tags.isNotEmpty() || AttachmentKeeper.trash.value.isNotEmpty()) "No entries in the Trash." else "The Trash is empty. Entries you move to the Trash wait here until you restore them.",
+                        when {
+                            filter.isNarrowed -> "Nothing in the Trash matches these filters."
+                            tags.isNotEmpty() || AttachmentKeeper.trash.value.isNotEmpty() -> "No entries in the Trash."
+                            else -> "The Trash is empty. Entries you move to the Trash wait here until you restore them."
+                        },
                         Modifier.fillMaxWidth().padding(vertical = 40.dp), color = Theme.muted, textAlign = TextAlign.Center,
                     )
                 }
@@ -177,7 +154,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 }
             }
             // By the day each entry was trashed, newest first, as the web's.
-            LazyRail(list, days.flatMap { (day, cards) -> cards.map { day } }, days.flatMap { (_, cards) -> cards.map { it.id } },
+            LazyRail(list, railDays, railIds,
                 { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
         }
         if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -185,7 +162,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             androidx.compose.material3.Button(onClick = { restore(picked.toList()); picked = emptySet() }) { Text("Restore") }
             IconButton(onClick = {
                 val cards = picked.mapNotNull { model.card(it) }.sortedBy { it.createdAt }
-                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Entries", Markdown.entries(cards, model.index)))
+                copyToClipboard(context, Markdown.entries(cards, model.index), "Entries")
                 model.say("Copied ${cards.size}")
             }) { Icon(Icons.Outlined.ContentCopy, "Copy", tint = Theme.muted) }
             Spacer(Modifier.weight(1f))
@@ -194,7 +171,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     }
 }
 
-/** Search over everything, as on the phone's Search tab and the web's Search page: notes, todos and tags, each with its icon. */
+/** Search over everything, as on the web's Search page: notes, todos and tags, each with its icon. */
 @Composable
 fun SearchPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
@@ -215,7 +192,12 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                     Modifier.fillMaxWidth().clickable { if (hit.card.isEntry) model.openEntry = hit.card.id else model.page = Page.Journal(StreamFilter(tagId = hit.card.id)) }.padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(if (hit.card.type == dev.notesapp.core.CardType.tag) Icons.AutoMirrored.Outlined.Label else if (hit.card.type == dev.notesapp.core.CardType.todo) Icons.Outlined.CheckBox else Icons.Outlined.Description, null, Modifier.size(20.dp), tint = Theme.muted)
+                    val icon = when (hit.card.type) {
+                        CardType.tag -> Icons.AutoMirrored.Outlined.Label
+                        CardType.todo -> Icons.Outlined.CheckBox
+                        else -> Icons.Outlined.Description
+                    }
+                    Icon(icon, null, Modifier.size(20.dp), tint = Theme.muted)
                     Column {
                         Text(hit.card.displayTitle, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1)
                         if (hit.snippet.isNotEmpty()) Text(hit.snippet, fontSize = 13.sp, color = Theme.muted, maxLines = 2)
@@ -278,12 +260,12 @@ fun DatedFilter(filter: StreamFilter, layout: SpaceLayout = SpaceLayout.Calendar
     )
 }
 
-fun shareFiles(context: android.content.Context, files: List<java.io.File>, mime: String = "*/*") {
+fun shareFiles(context: Context, files: List<File>, mime: String = "*/*") {
     val uris = ArrayList(files.map { Attachments.uriFor(context, it) })
-    val send = (if (uris.size == 1) android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
-        else android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris))
-        .setType(mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    val send = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris))
+        .setType(mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 /** A row of choices, one picked, as the journal's All · Notes · Todos switch: each a label and the value it picks. */
@@ -307,12 +289,12 @@ fun <T> Segmented(options: List<Pair<String, T>>, value: T, set: (T) -> Unit) {
 @Composable
 fun PublicLinkMenu(id: String, vaultId: String, close: () -> Unit) {
     val model = LocalModel.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     if (model.vault(vaultId)?.let { it.role != "viewer" && !it.isEncrypted } != true) return
     DropdownMenuItem(text = { Text("Share via public link") }, onClick = {
         close()
         model.scope.launch {
-            model.api.shareDriveLink(id).fold({ clipboard.setText(AnnotatedString(it)); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") })
+            model.api.shareDriveLink(id).fold({ copyToClipboard(context, it, "Public link"); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") })
         }
     })
     DropdownMenuItem(text = { Text("Stop sharing link") }, onClick = {

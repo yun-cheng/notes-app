@@ -59,4 +59,23 @@ describe('VAPID', () => {
     status = 500;
     expect(await send(target, { title: 'Hi' })).toBe('failed');
   });
+
+  it('cancels push response bodies so Worker connections do not stall', async () => {
+    const { keys } = await testKeys();
+    const browser = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const target = { endpoint: 'https://push.example.com/send/abc', p256dh: b64url.encode(new Uint8Array((await crypto.subtle.exportKey('raw', browser.publicKey)) as ArrayBuffer)), auth: b64url.encode(new Uint8Array(16)) };
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array([1, 2, 3]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetcher = (async () => new Response(body, { status: 201 })) as unknown as typeof fetch;
+    const send = webPushSender(keys, 'https://notes.example', () => 1_800_000_000_000, fetcher);
+    expect(await send(target, { title: 'Hi' })).toBe('sent');
+    expect(cancelled).toBe(true);
+  });
 });

@@ -64,6 +64,11 @@ export class Keyring implements PayloadCodec {
     return encryptPayload(key, text, id, vaultId);
   }
 
+  decodeSync(data: string, { vaultId }: CodecContext): CardPayload | null | undefined {
+    if (!isEncryptedPayload(data)) return parsePayload(data);
+    return this.keys.has(vaultId) ? undefined : null;
+  }
+
   async decode(data: string, { id, vaultId }: CodecContext): Promise<CardPayload | null> {
     if (!isEncryptedPayload(data)) return parsePayload(data);
     const key = this.keys.get(vaultId);

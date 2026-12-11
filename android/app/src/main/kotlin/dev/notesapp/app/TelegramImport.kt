@@ -465,7 +465,13 @@ object TelegramStorage {
     ): Boolean {
         val id = TelegramImport.cardId(s.vaultId, s.chatId, m.id)
         if (m.media == null || !s.model.repo.isKept(id)) return false
-        val saved = runCatching { saveMedia(context, s, m) }.getOrNull()
+        val saved = try {
+            saveMedia(context, s, m)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Attachments.AddError) {
+            null
+        }
         val source = TelegramSource(s.chatId, m.id)
         if (saved == null) {
             s.model.repo.rewrite(id) { card ->

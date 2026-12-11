@@ -175,7 +175,12 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
                 val open = rest.indexOf("||")
                 if (open < 0) break
                 val close = rest.indexOf("||", open + 2)
-                if (close <= open + 2) break
+                if (close < 0) break
+                if (close == open + 2) {
+                    out.add(rest.substring(0, open + 2) to false)
+                    rest = rest.substring(open + 2)
+                    continue
+                }
                 if (open > 0) out.add(rest.substring(0, open) to false)
                 out.add(rest.substring(open + 2, close) to true)
                 rest = rest.substring(close + 2)
@@ -424,9 +429,25 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
                 if (m != null && m.indent <= indent) break
                 nested.add(lines[i]); i++
             }
-            val first = nested.firstOrNull()?.let { taskMarker(it.text) }
-            if (first != null) content.add(taskList(nested, first.indent))
-            else for (l in nested) content.addAll(blocks(listOf(l.dropping(l.text.takeWhile { it == ' ' }.length))))
+            var j = 0
+            while (j < nested.size) {
+                val first = taskMarker(nested[j].text)
+                if (first != null) {
+                    val run = mutableListOf(nested[j])
+                    j++
+                    while (j < nested.size) {
+                        val m = taskMarker(nested[j].text)
+                        if (m != null && m.indent < first.indent) break
+                        run.add(nested[j])
+                        j++
+                    }
+                    content.add(taskList(run, first.indent))
+                } else {
+                    val l = nested[j]
+                    content.addAll(blocks(listOf(l.dropping(l.text.takeWhile { it == ' ' }.length))))
+                    j++
+                }
+            }
             items.add(jobj("type" to j("taskItem"), "attrs" to jobj("checked" to j(marker.checked)), "content" to jarr(content)))
         }
         return jobj("type" to j("taskList"), "content" to jarr(items))

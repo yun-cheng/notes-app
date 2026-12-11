@@ -132,8 +132,14 @@ object EntryParser {
             }
             val text = if (Doc.type(block) == "paragraph") Doc.inlineText(block).trimStart() else ""
             if (todoMarker.containsMatchIn(text)) {
-                chunks.add(Chunk(true, doneMarker.containsMatchIn(text), strip(listOf(block), Regex("""^(\s*)(\[[ xX]?\]\s*|TODO\s+)""")) { true }.toMutableList()))
-                continue
+                var stripped = false
+                val cleaned = strip(listOf(block), Regex("""^(\s*)(\[[ xX]?\]\s*|TODO\s+)""")) {
+                    if (stripped) false else { stripped = true; true }
+                }
+                if (stripped) {
+                    chunks.add(Chunk(true, doneMarker.containsMatchIn(text), cleaned.toMutableList()))
+                    continue
+                }
             }
             val last = chunks.lastOrNull()
             if (last != null && !last.todo) last.blocks.add(block) else chunks.add(Chunk(false, false, mutableListOf(block)))

@@ -665,8 +665,13 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             if (fromSpace) SpaceMenuButton(id, here = SpacePlace.Settings)
         }
         vault ?: return@Column
+        if (!vault.isWithheld && vault.id in model.lockedVaults) {
+            UnlockView(vault, Modifier.weight(1f))
+            return@Column
+        }
         val owner = vault.isOwner
         val admin = vault.isAdmin
+        val isDefault = owner && vault.isDefault(model.accountId)
         fun step(label: String, work: suspend () -> Unit) {
             busy = label
             model.scope.launch {
@@ -676,6 +681,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
         }
         fun change(changes: VaultChanges, done: String) = step("Saving…") { VaultEncryption(model).save(vault, changes); model.say(done) }
         fun setPin() {
+            if (isDefault) return
             val next = pin
             pin = ""
             val crypt = VaultEncryption(model)
@@ -795,14 +801,14 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         val p = pin; pin = ""
                         step("Asking…") { VaultEncryption(model).askForKey(vault, p); model.say("Asked for its key") }
                     }
-                } else {
+                } else if (!isDefault) {
                     val pub = vault.encryption["member"]["public"].str
                     if (pub != null && vault.isWithheld) FormText("Asked for its key. Compare this code with the owner's: ${VaultKeys.keyCode(pub)}", muted = false)
                     PinField(pin, { pin = it }, if (vault.isPrivate) "New PIN" else "PIN")
                     if (!vault.isPrivate && owner) SwitchRow("Encrypt end to end", encryptNew) { encryptNew = it }
                     FormButton(if (vault.isPrivate) "Change PIN" else if (owner) "Make private" else "Lock with my PIN", enabled = pin.length >= VaultPin.MIN_LENGTH && busy == null, onClick = ::setPin)
                 }
-                if (owner && vault.isPrivate && !vault.isEncrypted) {
+                if (owner && !isDefault && vault.isPrivate && !vault.isEncrypted) {
                     FormDivider()
                     PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with")
                     FormButton("Encrypt end to end", enabled = currentPin.isNotEmpty() && busy == null) {
@@ -814,7 +820,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                     }
                 }
                 if (owner && vault.isEncrypted) FormButton("Stop encrypting…", enabled = busy == null) { confirmStop = true }
-                if (owner && vault.isPrivate) SwitchRow("Everyone in it needs a PIN of their own to see it", vault.needsMemberPins) { on ->
+                if (owner && vault.isPrivate && !vault.isEncrypted) SwitchRow("Everyone in it needs a PIN of their own to see it", vault.needsMemberPins) { on ->
                     change(VaultChanges(members_need_pin = on), if (on) "Members need a PIN" else "Members need no PIN")
                 }
                 if (vault.isPrivate) {

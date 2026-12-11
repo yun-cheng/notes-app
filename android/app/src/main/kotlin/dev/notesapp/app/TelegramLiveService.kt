@@ -370,7 +370,16 @@ object TelegramLiveService {
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" },
             systemVersion = "Android ${Build.VERSION.RELEASE}",
             appVersion = BuildConfig.VERSION_NAME,
-            onSessionChanged = { st -> saveSession(model.repo, st.copy(userId = currentUser?.id, displayName = currentUser?.displayName, phone = currentUser?.phone)) },
+            onSessionChanged = { st ->
+                saveSession(
+                    model.repo,
+                    st.copy(
+                        userId = currentUser?.id ?: st.userId,
+                        displayName = currentUser?.displayName ?: st.displayName,
+                        phone = currentUser?.phone ?: st.phone,
+                    ),
+                )
+            },
         )
         client = c
         return c
@@ -536,16 +545,6 @@ object TelegramLiveService {
         val oldest = allMsgs.mapNotNull { it.int("id")?.toLong() }.minOrNull()
         val newest = allMsgs.mapNotNull { it.int("id")?.toLong() }.maxOrNull() ?: after
         val complete = if (firstPage) allMsgs.size < TelegramImport.SCROLL_PAGE else (mode == "all")
-        TelegramLocalLinks.put(
-            model.repo,
-            link.copy(
-                oldestId = oldest?.let { o -> prev?.oldestId?.let { minOf(it, o) } ?: o } ?: prev?.oldestId,
-                newestId = maxOf(after, newest),
-                complete = complete,
-            ),
-        )
-        publishScrollStates(model.repo)
-
         val saved = saveLiveBatch(
             model = model,
             c = c,
@@ -561,6 +560,15 @@ object TelegramLiveService {
             auto = false,
             onProgress = onProgress,
         )
+        TelegramLocalLinks.put(
+            model.repo,
+            link.copy(
+                oldestId = oldest?.let { o -> prev?.oldestId?.let { minOf(it, o) } ?: o } ?: prev?.oldestId,
+                newestId = maxOf(after, newest),
+                complete = complete,
+            ),
+        )
+        publishScrollStates(model.repo)
         return vault to saved
     }
 

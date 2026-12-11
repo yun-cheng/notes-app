@@ -108,11 +108,13 @@ object BigEmoji {
         // Regional indicator pair (flag).
         if (cps.size == 2 && cps.all { it in 0x1F1E6..0x1F1FF }) return true
         var drawn = false
+        var hasEmoji = false
         for (cp in cps) {
+            if (isEmojiCodePoint(cp)) hasEmoji = true
             if (isEmojiPresentationByDefault(cp) || cp == 0xFE0F || cp in 0x1F3FB..0x1F3FF || cp == 0x20E3) drawn = true
             if (!isEmojiCodePoint(cp) && !isModifierOrPart(cp)) return false
         }
-        return drawn
+        return drawn && hasEmoji
     }
 
     fun emojiOnlyCount(text: String): Int {

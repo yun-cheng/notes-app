@@ -1529,36 +1529,48 @@ class AppModel(private val context: Context, val site: String) {
         if (account == null) return
         val apiClient = api
         val repoRef = repo
-        val pendingRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
-        var pending = pendingRaw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: emptyList()
-        if (pending.isNotEmpty()) {
-            val remaining = mutableListOf<PendingPhotoPlace>()
-            for (item in pending) {
-                val ok = runCatching {
-                    if (item.deleted) apiClient.removePhotoPlace(item.photoId)
-                    else item.data?.let { apiClient.putPhotoPlace(item.photoId, item.vaultId, it) }
-                }.isSuccess
-                if (!ok) remaining.add(item)
+        val pendingSnapshot = photoPlacesLock.withLock {
+            val raw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
+            raw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: emptyList()
+        }
+        val succeeded = mutableSetOf<PendingPhotoPlace>()
+        for (item in pendingSnapshot) {
+            val ok = runCatching {
+                if (item.deleted) apiClient.removePhotoPlace(item.photoId)
+                else item.data?.let { apiClient.putPhotoPlace(item.photoId, item.vaultId, it) }
+            }.isSuccess
+            if (ok) succeeded.add(item)
+        }
+        val remaining = photoPlacesLock.withLock {
+            val latestRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
+            val latest = latestRaw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: emptyList()
+            val next = if (succeeded.isEmpty()) latest else latest.filter { it !in succeeded }
+            if (succeeded.isNotEmpty() && repo === repoRef) {
+                runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, next)) }
             }
-            pending = remaining
-            runCatching { repoRef.setMetaString("photoPlacesPending", dev.notesapp.core.json.encodeToString(pendingPlacesSer, remaining)) }
+            next
         }
         val known = runCatching { repoRef.metaString("photoPlacesVersion") }.getOrNull()
         val got = runCatching { apiClient.listPhotoPlaces(known) }.getOrNull()
         val remote = got?.places
         if (remote != null && repo === repoRef) {
-            val merged = remote.associateBy { it.photo_id }.toMutableMap()
-            for (item in pending) {
-                if (item.deleted) merged.remove(item.photoId)
-                else item.data?.let { merged[item.photoId] = dev.notesapp.core.PhotoPlaceRow(item.photoId, item.vaultId, it, true) }
-            }
-            val list = merged.values.toList()
-            rawPhotoPlaces = list
-            decodePhotoPlaces()
-            // The rows first: a version kept without them would never ask for them.
-            runCatching {
-                repoRef.setMetaString("photoPlaces", kotlinx.coroutines.withContext(Dispatchers.Default) { dev.notesapp.core.json.encodeToString(placeRowsSer, list) })
-                repoRef.setMetaString("photoPlacesVersion", got.version ?: "")
+            photoPlacesLock.withLock {
+                if (repo !== repoRef) return@withLock
+                val latestPendingRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
+                val latestPending = latestPendingRaw?.let { runCatching { dev.notesapp.core.json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } ?: remaining
+                val merged = remote.associateBy { it.photo_id }.toMutableMap()
+                for (item in latestPending) {
+                    if (item.deleted) merged.remove(item.photoId)
+                    else item.data?.let { merged[item.photoId] = dev.notesapp.core.PhotoPlaceRow(item.photoId, item.vaultId, it, true) }
+                }
+                val list = merged.values.toList()
+                rawPhotoPlaces = list
+                decodePhotoPlaces()
+                // The rows first: a version kept without them would never ask for them.
+                runCatching {
+                    repoRef.setMetaString("photoPlaces", kotlinx.coroutines.withContext(Dispatchers.Default) { dev.notesapp.core.json.encodeToString(placeRowsSer, list) })
+                    repoRef.setMetaString("photoPlacesVersion", got.version ?: "")
+                }
             }
         }
     }

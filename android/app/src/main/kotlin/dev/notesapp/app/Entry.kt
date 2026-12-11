@@ -799,7 +799,7 @@ fun DuePicker(id: String) {
                     val parts = time.split(":")
                     val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
                     val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                    TimePickerDialog(context, { _, h, m -> set { c -> c.withDueTime("%02d:%02d".format(h, m)) } }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                    TimePickerDialog(context, { _, h, m -> set { c -> c.withDueTime("%02d:%02d".format(java.util.Locale.US, h, m)) } }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
                 }.padding(horizontal = 20.dp, vertical = 13.dp)) {
                     Text("Time", Modifier.weight(1f), color = Theme.text)
                     Text(TimeKey.format(time), color = Theme.accent, fontWeight = FontWeight.SemiBold)

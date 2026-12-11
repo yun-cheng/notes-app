@@ -89,9 +89,11 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
     }
     val marks = remember(keys, height, spacing) { Rail.marks(keys, height.toDouble(), name, spacing = spacing) }
     fun goTo(to: Float) {
+        if (keys.isEmpty()) return
         val (index, into) = Rail.item(to.toDouble(), keys.size, latestSpacing)
         go(to, index + into)
     }
+    val latestGoTo by rememberUpdatedState(::goTo)
     val scale = remember(keys) { Rail.scale(keys) }
     fun y(f: Float) = with(density) { (f * height).toDp() }
     Box(modifier.zIndex(10f).fillMaxHeight().width(44.dp).padding(vertical = 8.dp).onSizeChanged { height = it.height }) {
@@ -110,9 +112,10 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
             }
         }
         val thumb = drag ?: at
-        val handle = minOf(22.dp, with(density) { (height / 2f).toDp() })
+        val totalDp = with(density) { height.toDp() }
+        val handle = minOf(22.dp, totalDp / 2f)
         if (awake || drag != null) Column(
-            Modifier.align(Alignment.TopEnd).offset(y = y(thumb).coerceIn(handle, with(density) { height.toDp() } - handle) - 22.dp)
+            Modifier.align(Alignment.TopEnd).offset(y = y(thumb).coerceIn(handle, maxOf(handle, totalDp - handle)) - 22.dp)
                 .shadow(4.dp, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                 .background(Theme.surface, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                 .border(1.dp, Theme.line, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
@@ -121,7 +124,7 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
                 .systemGestureExclusion()
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
-                        onDragStart = { heldYear = latestYear; heldFrom = latestAt; moved = 0f; drag = latestAt; goTo(latestAt) },
+                        onDragStart = { heldYear = latestYear; heldFrom = latestAt; moved = 0f; drag = latestAt; latestGoTo(latestAt) },
                         onDragEnd = { drag = null },
                         onDragCancel = { drag = null },
                     ) { change, dy ->
@@ -130,7 +133,7 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
                         // Held, it moves with the finger from where it was, as the web's.
                         val to = (heldFrom + moved / height).coerceIn(0f, 1f)
                         drag = to
-                        goTo(to)
+                        latestGoTo(to)
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
@@ -139,9 +142,10 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
             Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(12.dp), tint = Theme.muted)
         }
         drag?.let { told ->
+            val pad = minOf(14.dp, totalDp / 2f)
             if (keys.isNotEmpty()) Text(
                 Rail.label(keys[Rail.item(told.toDouble(), keys.size, spacing).first], scale, name),
-                Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = y(told).coerceIn(14.dp, with(density) { height.toDp() } - 14.dp) - 12.dp)
+                Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = y(told).coerceIn(pad, maxOf(pad, totalDp - pad)) - 12.dp)
                     .shadow(4.dp, RoundedCornerShape(50)).background(Theme.text, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp),
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.bg, maxLines = 1,
             )

@@ -38,7 +38,9 @@ class PhotoLooks {
         val repo = model.repo
         if (readFrom !== repo) {
             readFrom = repo
-            signatures = read(repo) + signatures
+            val saved = read(repo)
+            if (readFrom !== repo) return
+            signatures = saved + signatures
         }
         val missing = wanted.filterKeys { it !in signatures }
         if (missing.isEmpty()) return
@@ -47,15 +49,22 @@ class PhotoLooks {
         try {
             for ((id, vault) in missing) {
                 coroutineContext.ensureActive()
-                found[id] = signature(id, model)
+                if (readFrom !== repo) return
+                val sig = signature(id, model)
+                if (readFrom !== repo) return
+                found[id] = sig
                 if (model.vault(vault)?.isEncrypted == true) sealed.add(id) else kept = true
                 if (found.size % 6 == 0) signatures = found.toMap()
             }
         } finally {
-            signatures = found.toMap()
-            if (kept && readFrom === repo) {
-                val out = found.filter { (id, s) -> s != null && id !in sealed }.entries.toList().takeLast(MAX_KEPT)
-                runCatching { repo.setMetaString(KEY, JsonObject(out.associate { (id, s) -> id to JsonPrimitive(s!!.encode()) }).toString()) }
+            if (readFrom === repo) {
+                signatures = found.toMap()
+                if (kept) {
+                    val out = found.filter { (id, s) -> s != null && id !in sealed }.entries.toList().takeLast(MAX_KEPT)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { repo.setMetaString(KEY, JsonObject(out.associate { (id, s) -> id to JsonPrimitive(s!!.encode()) }).toString()) }
+                    }
+                }
             }
         }
     }

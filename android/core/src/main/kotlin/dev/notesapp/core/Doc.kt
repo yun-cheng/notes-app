@@ -366,8 +366,8 @@ object Doc {
     /** The pictures in pasted HTML, by address, and whether they're all there is, matching the web's `picturesInHtml`. */
     fun picturesInHtml(html: String): PastedPictures {
         fun decode(s: String): String = s
-            .replace(htmlHexEntity) { m -> m.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: m.value }
-            .replace(htmlDecEntity) { m -> m.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: m.value }
+            .replace(htmlHexEntity) { m -> m.groupValues[1].toIntOrNull(16)?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: m.value }
+            .replace(htmlDecEntity) { m -> m.groupValues[1].toIntOrNull()?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: m.value }
             .replace(htmlNamedEntity) { m -> htmlEntities[m.groupValues[1].lowercase()] ?: m.value }
         val sources = mutableListOf<String>()
         for (tag in imgTagRx.findAll(html)) {

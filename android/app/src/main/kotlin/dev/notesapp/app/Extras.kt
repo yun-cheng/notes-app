@@ -79,6 +79,7 @@ object LinkPreviews {
     private var prefs: android.content.SharedPreferences? = null
     private var kept = mutableMapOf<String, Kept>()
     private val asking = mutableSetOf<String>()
+    private val loadLock = Any()
 
     @Volatile private var loaded = false
 
@@ -89,11 +90,16 @@ object LinkPreviews {
     /** Decodes cached link previews off the main thread so cold launch never stalls on SharedPreferences JSON. */
     fun load() {
         if (loaded) return
-        loaded = true
-        val raw = prefs?.getString("kept", null) ?: return
-        val decoded = runCatching { json.decodeFromString(ser, raw) }.getOrNull() ?: return
-        synchronized(this) {
-            for ((k, v) in decoded) kept.putIfAbsent(k, v)
+        synchronized(loadLock) {
+            if (loaded) return
+            val raw = prefs?.getString("kept", null)
+            val decoded = raw?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
+            if (decoded != null) {
+                synchronized(this) {
+                    for ((k, v) in decoded) kept.putIfAbsent(k, v)
+                }
+            }
+            loaded = true
         }
     }
 
@@ -101,27 +107,35 @@ object LinkPreviews {
     private const val WEEK = 7 * 86_400_000L
 
     /** The preview kept for a link, however old, asking nothing of the server: shown at once. */
-    fun kept(url: String): LinkPreview? = if (loaded) kept[url]?.preview else null
+    fun kept(url: String): LinkPreview? = if (loaded) synchronized(this) { kept[url]?.preview } else null
 
     /** The link's preview: the one kept while it's fresh, else asked of the server and kept. */
     suspend fun preview(url: String, api: ServerApi): LinkPreview? {
         if (!loaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() }
-        val was = kept[url]
         val now = System.currentTimeMillis()
-        if (was != null && now - was.at < if (was.preview == null) HOUR else WEEK) return was.preview
-        if (!asking.add(url)) return was?.preview
+        val was = synchronized(this) {
+            val existing = kept[url]
+            if (existing != null && now - existing.at < if (existing.preview == null) HOUR else WEEK) return existing.preview
+            if (!asking.add(url)) return existing?.preview
+            existing
+        }
         try {
             // Not reached: what was kept stays, to be asked again next time.
             val got = runCatching { api.unfurl(url) }.getOrNull() ?: return was?.preview
             val useful = got.takeIf { it.title != null || it.description != null || it.image != null }
             val old = was?.preview
-            // Only down for now, maybe: it keeps what it gave, asked again in an hour.
-            kept[url] = if (useful == null && old != null) Kept(old, now + HOUR - WEEK) else Kept(useful, now)
-            if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
-            prefs?.edit()?.putString("kept", json.encodeToString(ser, kept))?.apply()
-            return kept[url]?.preview
+            val entry = if (useful == null && old != null) Kept(old, now + HOUR - WEEK) else Kept(useful, now)
+            val snapshot: Map<String, Kept>
+            synchronized(this) {
+                // Only down for now, maybe: it keeps what it gave, asked again in an hour.
+                kept[url] = entry
+                if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
+                snapshot = kept.toMap()
+            }
+            prefs?.edit()?.putString("kept", json.encodeToString(ser, snapshot))?.apply()
+            return entry.preview
         } finally {
-            asking.remove(url)
+            synchronized(this) { asking.remove(url) }
         }
     }
 }

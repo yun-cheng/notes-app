@@ -44,8 +44,25 @@ class Gazetteer(text: String) {
         folded = list.map { fold(it.name) }
     }
 
-    private fun around(at: PhotoPlace): List<Town> =
-        (-1..1).flatMap { dLat -> (-1..1).flatMap { dLng -> cells[cell(at.lat + dLat, at.lng + dLng)].orEmpty() } }
+    private fun around(at: PhotoPlace, within: Double): List<Town> {
+        val latSpan = kotlin.math.ceil(within / 111.0).toInt().coerceAtLeast(1)
+        val cosLat = maxOf(0.05, cos(at.lat * Math.PI / 180.0))
+        val lngSpan = kotlin.math.ceil(within / (111.0 * cosLat)).toInt().coerceIn(1, 180)
+        val baseLat = floor(at.lat).toInt()
+        val baseLng = floor(at.lng).toInt()
+        val seen = HashSet<Int>()
+        val out = mutableListOf<Town>()
+        for (dLat in -latSpan..latSpan) {
+            val latIdx = baseLat + dLat
+            if (latIdx !in -90..90) continue
+            for (dLng in -lngSpan..lngSpan) {
+                val lngIdx = ((baseLng + dLng + 180).mod(360)) - 180
+                val key = cellKey(latIdx, lngIdx)
+                if (seen.add(key)) cells[key]?.let(out::addAll)
+            }
+        }
+        return out
+    }
 
     /**
      * The town a place is in or near: the nearest within 50 km, a larger one winning over a smaller one a little nearer.
@@ -54,7 +71,7 @@ class Gazetteer(text: String) {
     fun nearest(at: PhotoPlace, within: Double = 50.0): Town? {
         var best: Town? = null
         var bestScore = Double.POSITIVE_INFINITY
-        for (town in around(at)) {
+        for (town in around(at, within)) {
             val km = km(at, town.place)
             if (km > within) continue
             val score = km * (1 + log10(2.0 + town.rank) / 8)
@@ -68,7 +85,7 @@ class Gazetteer(text: String) {
      * London, else the nearest town further out.
      */
     fun city(at: PhotoPlace, within: Double = 25.0): Town? =
-        around(at).filter { km(at, it.place) <= within }.minByOrNull { it.rank } ?: nearest(at)
+        around(at, within).filter { km(at, it.place) <= within }.minByOrNull { it.rank } ?: nearest(at)
 
     /** Towns whose name starts with the words typed (any case, any accents), largest first. */
     fun find(words: String, limit: Int = 6): List<Town> {
@@ -86,7 +103,8 @@ class Gazetteer(text: String) {
     }
 
     companion object {
-        private fun cell(lat: Double, lng: Double) = (floor(lat).toInt() + 90) * 400 + floor(lng).toInt() + 180
+        private fun cellKey(latIdx: Int, lngIdx: Int) = (latIdx + 90) * 400 + lngIdx + 180
+        private fun cell(lat: Double, lng: Double) = cellKey(floor(lat).toInt(), ((floor(lng).toInt() + 180).mod(360)) - 180)
 
         /** Kilometres between two places, near enough. */
         fun km(a: PhotoPlace, b: PhotoPlace): Double {

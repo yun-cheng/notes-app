@@ -53,14 +53,19 @@ object PlaceStrip {
         val f = Bytes(data)
         var at = 0
         while (at + 8 <= f.size) {
-            var length = f.u32(at)
+            val raw = f.u32(at)
+            val header = if (raw == 1L) 16 else 8
             val type = f.fourcc(at + 4)
             // Not a movie of this kind (a WebM): nothing this knows of says where.
             if (at == 0 && type !in FIRST_BOXES) return Clean(data, emptyList())
-            if (length == 1L) length = f.u64(at + 8) else if (length == 0L) length = (f.size - at).toLong()
-            if (length < 8 || length > f.size - at) return null
+            val length = when (raw) {
+                1L -> if (at + 16 <= f.size) f.u64(at + 8) else return null
+                0L -> (f.size - at).toLong()
+                else -> raw
+            }
+            if (length < header || length > f.size - at) return null
             if (type == "moov") {
-                for (r in moovRanges(f, at, at + length.toInt())) f.write(r.from, 0x20, r.to - r.from)
+                for (r in moovRanges(f, at + header, at + length.toInt())) f.write(r.from, 0x20, r.to - r.from)
                 return Clean(data, f.patch)
             }
             at += length.toInt()
@@ -368,11 +373,11 @@ object PlaceStrip {
         } else if (f.fourcc(4) == "ftyp" && !isCr3(f)) {
             for (x in boxes(f, 0, f.size).orEmpty()) if (x.type == "mpvd" || x.type == "sefd") ftyps(x.body, x.end)
         }
-        return starts.flatMap { at -> boxes(f, at, f.size, partly = true).orEmpty().filter { it.type == "moov" }.flatMap { moovRanges(f, it.start, it.end) } }
+        return starts.flatMap { at -> boxes(f, at, f.size, partly = true).orEmpty().filter { it.type == "moov" }.flatMap { moovRanges(f, it.body, it.end) } }
     }
 
     /** The bytes of a movie's header box saying where it was shot: an iPhone's metadata keys, Android's `©xyz`, 3GPP's `loci`. */
-    private fun moovRanges(f: Bytes, start: Int, end: Int): List<Span> {
+    private fun moovRanges(f: Bytes, body: Int, end: Int): List<Span> {
         val out = mutableListOf<Span>()
         fun add(from: Int, to: Int) { if (from < to) out += Span(from, to) }
         fun inner(from: Int, to: Int) = boxes(f, from, to, partly = true).orEmpty()
@@ -388,14 +393,14 @@ object PlaceStrip {
                     val ilst = parts.firstOrNull { it.type == "ilst" } ?: continue
                     val names = inner(keys.body + 8, keys.end).map { String(f.b, it.body, it.end - it.body, Charsets.ISO_8859_1) }
                     for (item in inner(ilst.body, ilst.end)) {
-                        val name = names.getOrNull((f.u32(item.body - 4) - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) ?: continue
+                        val name = names.getOrNull((f.u32(item.start + 4) - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) ?: continue
                         if (!name.startsWith("com.apple.quicktime.location.")) continue
                         inner(item.body, item.end).firstOrNull { it.type == "data" }?.let { add(it.body + 8, it.end) }
                     }
                 }
             }
         }
-        visit(inner(start + 8, end))
+        visit(inner(body, end))
         return out
     }
 

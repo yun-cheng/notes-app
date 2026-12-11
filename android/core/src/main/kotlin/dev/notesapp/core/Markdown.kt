@@ -42,7 +42,7 @@ object Markdown {
             "cardLink" -> title.title(n["attrs"]["id"].str ?: "", n["attrs"]["label"].str ?: "").let { if (plain) it else "[[$it]]" }
             else -> ""
         }
-    }.replace("||||", "")
+    }.let { if (plain) it else it.replace("||||", "") }
 
     private fun indent(text: String, by: String) = text.split("\n").mapIndexed { i, l -> if (i > 0 && l.isNotEmpty()) by + l else l }.joinToString("\n")
     private fun items(n: JsonElement) = n["content"].arr ?: emptyList()

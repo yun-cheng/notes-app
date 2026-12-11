@@ -168,6 +168,7 @@ object PhotoPeopleStore {
         val accountAtStart = activeAccount
 
         scanJob = model.scope.launch {
+            val myJob = coroutineContext[kotlinx.coroutines.Job]
             val detector = FaceDetection.getClient(
                 FaceDetectorOptions.Builder()
                     .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
@@ -187,16 +188,18 @@ object PhotoPeopleStore {
                             persist(PhotoPeople.assignFacesToPeople(data, detected, listOf(item.photoId)))
                         }
                     }
-                    done = idx + 1
+                    if (activeAccount == accountAtStart) done = idx + 1
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "Face scanning failed."
+                if (activeAccount == accountAtStart) error = e.message ?: "Face scanning failed."
             } finally {
                 runCatching { detector.close() }
-                running = false
-                scanJob = null
+                if (scanJob === myJob) {
+                    running = false
+                    scanJob = null
+                }
             }
         }
     }

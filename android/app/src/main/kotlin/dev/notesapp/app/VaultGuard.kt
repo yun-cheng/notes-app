@@ -57,7 +57,7 @@ private fun AppModel.pinFailed(): PinResult {
 /** Opens a private vault with its PIN, unless too many wrong ones were just tried. */
 suspend fun AppModel.unlockWithPin(vault: Vault, pin: String): PinResult {
     if (pinThrottled) return PinResult.Throttled
-    return if (unlock(vault, pin, false)) PinResult.Ok else pinFailed()
+    return if (unlock(vault, pin, false)) { pinFailures = 0; PinResult.Ok } else pinFailed()
 }
 
 /** Opens every hidden vault this PIN opens, as one try, as the web's. */
@@ -65,5 +65,5 @@ suspend fun AppModel.unlockHidden(pin: String): PinResult {
     if (pinThrottled) return PinResult.Throttled
     var opened = 0
     for (v in vaults) if (v.hidden && v.id !in openVaults && unlock(v, pin, false)) opened++
-    return if (opened > 0) PinResult.Ok else pinFailed()
+    return if (opened > 0) { pinFailures = 0; PinResult.Ok } else pinFailed()
 }

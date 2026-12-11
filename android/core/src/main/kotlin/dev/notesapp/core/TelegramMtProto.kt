@@ -452,6 +452,9 @@ class TelegramMtProtoClient(
     private val ackQueue = mutableListOf<Long>()
     private val ackLock = Mutex()
     private val dcWorkers = LinkedHashMap<Int, TelegramMtProtoClient>()
+    private var savedUserId: Long? = null
+    private var savedDisplayName: String? = null
+    private var savedPhone: String? = null
     private val dcWorkerLock = Mutex()
     private var readerJob: Job? = null
     private var pingJob: Job? = null
@@ -465,17 +468,27 @@ class TelegramMtProtoClient(
         authKeyId = authKey?.let { MtProtoCrypto.authKeyId(it) } ?: 0L
         serverSalt = state.serverSalt
         timeOffset = state.timeOffset
+        savedUserId = state.userId
+        savedDisplayName = state.displayName
+        savedPhone = state.phone
     }
 
-    fun snapshotSession(user: TelegramLiveUser? = null): TelegramSessionState = TelegramSessionState(
-        dcId = dcId,
-        authKeyBase64 = authKey?.let { Base64.getEncoder().encodeToString(it) },
-        serverSalt = serverSalt,
-        timeOffset = timeOffset,
-        userId = user?.id,
-        displayName = user?.displayName,
-        phone = user?.phone,
-    )
+    fun snapshotSession(user: TelegramLiveUser? = null): TelegramSessionState {
+        if (user != null) {
+            savedUserId = user.id
+            savedDisplayName = user.displayName
+            savedPhone = user.phone
+        }
+        return TelegramSessionState(
+            dcId = dcId,
+            authKeyBase64 = authKey?.let { Base64.getEncoder().encodeToString(it) },
+            serverSalt = serverSalt,
+            timeOffset = timeOffset,
+            userId = user?.id ?: savedUserId,
+            displayName = user?.displayName ?: savedDisplayName,
+            phone = user?.phone ?: savedPhone,
+        )
+    }
 
     private fun nextMsgId(): Long {
         val nowSec = System.currentTimeMillis() / 1000L + timeOffset
@@ -534,8 +547,8 @@ class TelegramMtProtoClient(
         dos.flush()
     }
 
-    private fun readFrameRaw(): ByteArray {
-        val dis = input ?: throw IllegalStateException("Not connected")
+    private fun readFrameRaw(stream: DataInputStream? = input): ByteArray {
+        val dis = stream ?: throw IllegalStateException("Not connected")
         val lenBytes = ByteArray(4)
         dis.readFully(lenBytes)
         val len = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
@@ -686,14 +699,16 @@ class TelegramMtProtoClient(
     private fun startReader(scope: CoroutineScope) {
         readerJob?.cancel()
         pingJob?.cancel()
+        val mySocket = socket
+        val myInput = input
         readerJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 val frame = try {
-                    readFrameRaw()
+                    readFrameRaw(myInput)
                 } catch (e: Exception) {
                     val err = IllegalStateException("Disconnected from Telegram", e)
-                    closeTransportOnly(err)
-                    if (isActive) onDisconnect?.invoke(err)
+                    val closedCurrent = closeTransportOnly(err, onlyIfSocket = mySocket)
+                    if (isActive && closedCurrent) onDisconnect?.invoke(err)
                     break
                 }
                 try {
@@ -740,11 +755,11 @@ class TelegramMtProtoClient(
         val decoded = MtProtoCrypto.decryptIncomingFrame(frame, key, authKeyId, sessionId) ?: return
         if ((decoded.seqNo and 1) != 0) queueAck(decoded.msgId)
         val obj = TelegramTl.Reader(decoded.body).readObject()
-        dispatchIncoming(obj, scope)
+        dispatchIncoming(obj, scope, decoded.msgId)
         flushAcks(scope)
     }
 
-    private suspend fun dispatchIncoming(obj: Any?, scope: CoroutineScope) {
+    private suspend fun dispatchIncoming(obj: Any?, scope: CoroutineScope, frameMsgId: Long) {
         val tl = obj as? TlObject ?: return
         when (tl.name) {
             "mt_msg_container" -> {
@@ -752,7 +767,7 @@ class TelegramMtProtoClient(
                     val seq = m.int("seqno") ?: 0
                     val mid = m.long("msg_id") ?: 0L
                     if ((seq and 1) != 0 && mid != 0L) queueAck(mid)
-                    dispatchIncoming(m.fields["body"], scope)
+                    dispatchIncoming(m.fields["body"], scope, if (mid != 0L) mid else frameMsgId)
                 }
             }
             "mt_rpc_result" -> {
@@ -774,6 +789,12 @@ class TelegramMtProtoClient(
             "mt_bad_msg_notification" -> {
                 val badId = tl.long("bad_msg_id") ?: return
                 val code = tl.int("error_code") ?: 0
+                if ((code == 16 || code == 17) && frameMsgId != 0L) {
+                    val serverSec = frameMsgId ushr 32
+                    timeOffset = serverSec - (System.currentTimeMillis() / 1000L)
+                    lastMsgId = 0L
+                    onSessionChanged(snapshotSession())
+                }
                 synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(code, "BAD_MSG_$code"))
             }
             "mt_new_session_created" -> {
@@ -887,7 +908,8 @@ class TelegramMtProtoClient(
         }
     }
 
-    private fun closeTransportOnly(err: Throwable) {
+    private fun closeTransportOnly(err: Throwable, onlyIfSocket: Socket? = null): Boolean {
+        if (onlyIfSocket != null && socket !== onlyIfSocket) return false
         pingJob?.cancel()
         pingJob = null
         runCatching { socket?.close() }
@@ -896,6 +918,7 @@ class TelegramMtProtoClient(
         output = null
         layerInitialized = false
         failAllPending(err)
+        return true
     }
 
     private fun closeInternal() {

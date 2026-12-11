@@ -80,14 +80,14 @@ object TimeKey {
             if (hour !in 1..12) return null
             hour = hour % 12 + if (suffix.lowercase().startsWith("p")) 12 else 0
         } else if (hour > 23) return null
-        return "%02d:%02d".format(hour, minute)
+        return "%02d:%02d".format(Locale.US, hour, minute)
     }
 
-    fun of(t: LocalTime = LocalTime.now()) = "%02d:%02d".format(t.hour, t.minute)
+    fun of(t: LocalTime = LocalTime.now()) = "%02d:%02d".format(Locale.US, t.hour, t.minute)
 
     fun format(key: String, locale: Locale = Locale.getDefault()): String {
         val parts = key.split(":").mapNotNull { it.toIntOrNull() }
-        if (parts.size != 2) return key
+        if (parts.size != 2 || parts[0] !in 0..23 || parts[1] !in 0..59) return key
         return LocalTime.of(parts[0], parts[1]).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
     }
 }
@@ -114,11 +114,16 @@ fun Repeat.firstDue(today: String) = if (unit == Repeat.Unit.weekday && isWeeken
 
 /** The due date after `due`; one that fell behind skips to the first time after today, keeping its rhythm. */
 fun Repeat.nextDue(due: String?, today: String): String {
-    val from = due ?: today
+    val from = due?.takeIf(DateKey::isKey) ?: today
+    if (!DateKey.isKey(from) || !DateKey.isKey(today) || every <= 0) return from
     if (unit == Repeat.Unit.weekday) return step(if (from > today) from else today, 1)
     var times = 1
     var next = step(from, 1)
-    while (next <= today) next = step(from, ++times)
+    while (next <= today) {
+        val prev = next
+        next = step(from, ++times)
+        if (next <= prev) break
+    }
     return next
 }
 

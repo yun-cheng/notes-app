@@ -145,7 +145,7 @@ class CardIndex private constructor(
             val old = byId[card.id]
             if (old != null) {
                 seenOpen++
-                if (old.updatedAt != card.updatedAt || old.deleted != card.deleted || old.vaultId != card.vaultId || old.sealed != card.sealed || old.seq != card.seq) {
+                if (old.updatedAt != card.updatedAt || old.deleted != card.deleted || old.vaultId != card.vaultId || old.sealed != card.sealed || old.seq != card.seq || (old.payload !== card.payload && old.payload != card.payload)) {
                     changed.add(old to card)
                     if (changed.size > 32) return CardIndex(nextCards, locked)
                 }
@@ -351,6 +351,7 @@ class CardIndex private constructor(
                 }
             }
             live.sortByDescending { it.updatedAt }
+            todos.sortByDescending { it.updatedAt }
             trash.sortByDescending { it.updatedAt }
             val backlinks = HashMap<String, MutableList<Backlink>>()
             fun add(to: String, link: Backlink) {
@@ -390,12 +391,22 @@ class CardIndex private constructor(
 
 /** A stack's list with `id` moved to `index` among the entries it shows (`shown`, in order), the rest kept in place. */
 fun moveInStack(list: List<String>, shown: List<String>, id: String, index: Int): List<String> {
-    val others = shown.filter { it != id }
+    val uniqueShown = shown.distinct()
+    if (id !in uniqueShown) return list
+    val others = uniqueShown.filter { it != id }
     val at = index.coerceIn(0, others.size)
     val order = others.take(at) + id + others.drop(at)
-    val visible = shown.toSet()
+    val visible = uniqueShown.toSet()
     var next = 0
-    return list.map { s -> if (s in visible) order[next++] else s }
+    val out = ArrayList<String>(list.size)
+    for (s in list) {
+        if (s in visible) {
+            if (next < order.size) out.add(order[next++])
+        } else {
+            out.add(s)
+        }
+    }
+    return out
 }
 
 fun stackPlan(ids: List<String>, into: Card, stacks: List<Card>): Map<String, List<String>> {

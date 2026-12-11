@@ -527,8 +527,10 @@ class Repository(
         store.replaceVaults(effectiveVaults)
         setMeta("shared", ListSerializer(SharedCard.serializer()), shared)
         keyring.setVaults(effectiveVaults)
-        if (gone.isNotEmpty()) { store.deleteCards(gone); mirrorRemove(gone) }
-        val rescueTarget = if (rescued.isNotEmpty()) runCatching { defaultVaultId() }.getOrNull() else null
+        val rescueTarget = if (rescued.isNotEmpty()) writableFallbackVaultId(effectiveVaults) else null
+        val rescuedIds = if (rescueTarget != null) emptySet() else rescued.map { it.id }.toSet()
+        val toDelete = if (rescuedIds.isEmpty()) gone else gone.filter { it !in rescuedIds }
+        if (toDelete.isNotEmpty()) { store.deleteCards(toDelete); mirrorRemove(toDelete) }
         if (rescueTarget != null) {
             for (card in rescued) {
                 var f = jobj("type" to j("note"), "title" to j("${card.displayTitle} (rescued copy)"), "content" to card.content, "tags" to jstrings(card.tags), "createdAt" to j(card.createdAt))
@@ -536,9 +538,18 @@ class Repository(
                 write(newCard(null, rescueTarget, card.createdAt, f))
             }
         }
-        store.deleteChanges(store.listChanges().filter { it.cardId in goneSet || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
+        val deletedSet = toDelete.toSet()
+        store.deleteChanges(store.listChanges().filter { it.cardId in deletedSet || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
         onChange?.invoke()
         after.any { it !in before }
+    }
+
+    private fun writableFallbackVaultId(vaults: List<Vault>): String? {
+        fun canWrite(v: Vault) = !v.isWithheld && v.role != "viewer" && (!v.isEncrypted || keyring.hasKey(v.id))
+        val byId = vaults.associateBy { it.id }
+        val def = runCatching { defaultVaultId() }.getOrNull()?.let(byId::get)
+        if (def != null && canWrite(def)) return def.id
+        return vaults.firstOrNull { !it.isEncrypted && canWrite(it) }?.id ?: vaults.firstOrNull(::canWrite)?.id
     }
 
     suspend fun putVaults(vaults: List<Vault>) = locked {
@@ -589,9 +600,10 @@ class Repository(
         val winner = decode(winnerRecord)
         if (loser.sealed || loser.deleted || loser.type == CardType.tag || loser.isBlank) return@locked
         if (loser.title == winner.title && loser.content == winner.content) return@locked
-        val vaults = store.listVaults().associateBy { it.id }
-        val targetVault = vaults[loser.vaultId]?.takeIf { !it.isWithheld && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
-            ?: if (keyring.isEncrypted(loser.vaultId)) return@locked else runCatching { defaultVaultId() }.getOrNull() ?: return@locked
+        val vaultList = store.listVaults()
+        val vaults = vaultList.associateBy { it.id }
+        val targetVault = vaults[loser.vaultId]?.takeIf { !it.isWithheld && it.role != "viewer" && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
+            ?: if (keyring.isEncrypted(loser.vaultId)) return@locked else writableFallbackVaultId(vaultList) ?: return@locked
         var f = jobj("type" to j("note"), "title" to j("${loser.displayTitle} (conflict copy)"), "content" to loser.content, "tags" to jstrings(loser.tags), "createdAt" to j(loser.createdAt))
         if (loser.type == CardType.todo) f = f.with("type", j("todo")).with("status", loser.payload["status"] ?: j("open")).with("due", loser.payload["due"] ?: JsonNull).with("completedAt", loser.payload["completedAt"] ?: JsonNull)
         write(newCard(null, targetVault, loser.createdAt, f))

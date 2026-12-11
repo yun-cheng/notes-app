@@ -1258,24 +1258,30 @@ private fun MediaPage(
                 val file by produceState<File?>(null, media.id) { value = Attachments.fileFor(media.file.id, media.file.name, model) }
                 val f = file
                 if (f == null) CircularProgressIndicator(color = Color.White)
-                else AndroidView(
-                    factory = { c ->
-                        VideoView(c).apply {
-                            setMediaController(MediaController(c).also { it.setAnchorView(this) })
-                            setVideoPath(f.path)
-                            if (isCurrent) start()
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    update = { vv ->
-                        if (isCurrent) {
-                            if (!vv.isPlaying) vv.start()
-                        } else {
-                            if (vv.isPlaying) vv.pause()
-                        }
-                    },
-                    onRelease = { it.stopPlayback() },
-                )
+                else {
+                    var wasCurrent by remember(f.path) { mutableStateOf(isCurrent) }
+                    AndroidView(
+                        factory = { c ->
+                            VideoView(c).apply {
+                                setMediaController(MediaController(c).also { it.setAnchorView(this) })
+                                setVideoPath(f.path)
+                                if (isCurrent) start()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        update = { vv ->
+                            if (isCurrent != wasCurrent) {
+                                wasCurrent = isCurrent
+                                if (isCurrent) {
+                                    if (!vv.isPlaying) vv.start()
+                                } else {
+                                    if (vv.isPlaying) vv.pause()
+                                }
+                            }
+                        },
+                        onRelease = { it.stopPlayback() },
+                    )
+                }
             }
         }
     }

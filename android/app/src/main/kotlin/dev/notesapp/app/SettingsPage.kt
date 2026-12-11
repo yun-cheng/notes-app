@@ -327,7 +327,7 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     val parts = remindAt.split(":")
                     val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
                     val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                    TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                    TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(java.util.Locale.US, h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
                 })
             }
             FormSection("Shared spaces", "The default for every shared space. A space can have its own instead, from its settings.") {

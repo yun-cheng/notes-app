@@ -116,13 +116,18 @@ fun SignInView() {
     LaunchedEffect(attempt) {
         if (attempt == 0) return@LaunchedEffect
         problem = null
+        pairing = null
         val api = ServerApi(model.site, null)
         val next = try { api.startPairing() } catch (_: Exception) {
             problem = "Connect to the internet to sign in."
             return@LaunchedEffect
         }
         pairing = next
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(api.pairingPage(next, BuildConfig.DEBUG))))
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(api.pairingPage(next, BuildConfig.DEBUG))))
+        }.onFailure {
+            problem = "Couldn't open a browser. Sign in with the code below."
+        }
         while (true) {
             when (val c = runCatching { api.claim(next) }.getOrNull()) {
                 is ServerApi.Claim.SignedIn -> { model.signedIn(c.info, c.token); return@LaunchedEffect }

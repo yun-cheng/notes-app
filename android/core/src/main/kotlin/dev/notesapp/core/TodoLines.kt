@@ -56,7 +56,9 @@ object TodoLines {
     fun marks(text: String) = lines(text).joinToString("\n") { if (boxed(it)) (if (it.startsWith("☑")) "[x] " else "[] ") + it.drop(2) else it }
 
     /** Whether the words start with a todo, typed or a box. */
-    fun startsTodo(words: String) = listOf("☐", "☑", "[]", "[ ]").any { words.startsWith(it) }
+    fun startsTodo(words: String) = listOf("☐", "☑", "[]", "[ ]", "[x]", "[X]").any { words.startsWith(it) } || todoWord.containsMatchIn(words)
+
+    private val todoWord = Regex("""^TODO\s""")
 
     /** The text as the web's box keeps it, a document with its todos as checkboxes. */
     fun doc(text: String): JsonElement {

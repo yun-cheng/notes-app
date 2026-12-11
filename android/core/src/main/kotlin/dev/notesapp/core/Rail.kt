@@ -148,7 +148,8 @@ object Rail {
 
     /** The item a place on the rail (0 at the top, 1 at the foot) falls in, and how far into it. */
     fun item(at: Double, n: Int, spacing: DoubleArray? = null): Pair<Int, Double> {
-        if (spacing != null && n > 0) {
+        if (n <= 0) return 0 to 0.0
+        if (spacing != null && spacing.size > n) {
             val to = at.coerceIn(0.0, 1.0)
             // The last item starting at or above it.
             var lo = 0

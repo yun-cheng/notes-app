@@ -513,10 +513,10 @@ private fun unpackZip(
     extractDir: File,
     media: MutableList<Pair<ImportSourceEntry, ImportPayload>>,
     jsonFiles: MutableMap<String, String>,
+    sharedCount: IntArray,
+    sharedUnpacked: LongArray,
 ): Int {
     var skipped = 0
-    var count = 0
-    var totalUnpacked = 0L
     context.contentResolver.openInputStream(zipUri)?.use { raw ->
         ZipInputStream(raw.buffered()).use { zis ->
             while (true) {
@@ -525,7 +525,7 @@ private fun unpackZip(
                     zis.closeEntry()
                     continue
                 }
-                count++
+                val count = ++sharedCount[0]
                 if (count > PhotoImport.MAX_ZIP_ENTRIES) throw IllegalStateException("ZIP archive has too many files (max ${PhotoImport.MAX_ZIP_ENTRIES}).")
                 val norm = PhotoImport.normPath(entry.name)
                 if (PhotoImport.isJunkPath(norm) || norm.split('/').any { it == ".." || it == "." }) {
@@ -555,9 +555,9 @@ private fun unpackZip(
                             var n: Int
                             while (zis.read(chunk).also { n = it } > 0) {
                                 total += n
-                                totalUnpacked += n
+                                sharedUnpacked[0] += n
                                 if (total > MAX_ZIP_ENTRY_BYTES) throw IllegalStateException("A file in this ZIP is too large to unpack.")
-                                if (totalUnpacked > MAX_ZIP_TOTAL_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
+                                if (sharedUnpacked[0] > MAX_ZIP_TOTAL_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
                                 out.write(chunk, 0, n)
                             }
                         }
@@ -581,12 +581,14 @@ private fun collectFromUris(context: Context, uris: List<Uri>, extractDir: File)
     val media = mutableListOf<Pair<ImportSourceEntry, ImportPayload>>()
     val jsonFiles = mutableMapOf<String, String>()
     var skipped = 0
+    val zipCount = IntArray(1)
+    val zipBytes = LongArray(1)
     for (uri in uris) {
         val (name, size) = queryMeta(context, uri)
         val mime = context.contentResolver.getType(uri) ?: PhotoImport.mimeForName(name)
         if (PhotoImport.isJunkPath(name)) continue
         when {
-            PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, uri, extractDir, media, jsonFiles)
+            PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, uri, extractDir, media, jsonFiles, zipCount, zipBytes)
             PhotoImport.extOf(name) == "json" -> {
                 if (size <= MAX_JSON_BYTES) {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -616,6 +618,8 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
     val media = mutableListOf<Pair<ImportSourceEntry, ImportPayload>>()
     val jsonFiles = mutableMapOf<String, String>()
     var skipped = 0
+    val zipCount = IntArray(1)
+    val zipBytes = LongArray(1)
 
     fun walk(docId: String, prefix: String) {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
@@ -643,10 +647,21 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
                 if (PhotoImport.isJunkPath(relPath)) continue
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
                 when {
-                    PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, docUri, extractDir, media, jsonFiles)
+                    PhotoImport.isZipName(name, mime) -> skipped += unpackZip(context, docUri, extractDir, media, jsonFiles, zipCount, zipBytes)
                     PhotoImport.extOf(name) == "json" -> {
-                        if (size <= 1024 * 1024) {
-                            context.contentResolver.openInputStream(docUri)?.use { jsonFiles[relPath] = it.readBytes().toString(Charsets.UTF_8) }
+                        if (size <= MAX_JSON_BYTES) {
+                            context.contentResolver.openInputStream(docUri)?.use { stream ->
+                                val buf = ByteArrayOutputStream()
+                                val chunk = ByteArray(8192)
+                                var n: Int
+                                var total = 0
+                                while (stream.read(chunk).also { n = it } > 0) {
+                                    total += n
+                                    if (total > MAX_JSON_BYTES) break
+                                    buf.write(chunk, 0, n)
+                                }
+                                if (total <= MAX_JSON_BYTES) jsonFiles[relPath] = buf.toString("UTF-8")
+                            }
                         }
                     }
                     PhotoImport.isPictureName(name, mime) || PhotoImport.isVideoName(name, mime) -> {

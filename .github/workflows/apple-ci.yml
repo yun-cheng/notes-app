@@ -35,21 +35,21 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            /tmp/xcodegen-bin
+            /tmp/xcodegen
             /tmp/spm-cache
             /tmp/dd-macos
           key: apple-macos-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
           restore-keys: apple-macos-
       - name: Install XcodeGen
         run: |
-          if [ ! -x /tmp/xcodegen-bin/xcodegen ]; then
-            mkdir -p /tmp/xcodegen-bin
+          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
+            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
             curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
             echo "bc45c3cf6fa548155a664cfed825a703f672053411e153e200ab78f46a5fd294  /tmp/xcodegen.zip" | shasum -a 256 -c -
             unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
-            mv /tmp/xcodegen-tmp/xcodegen/bin/xcodegen /tmp/xcodegen-bin/xcodegen
+            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
           fi
-          echo "/tmp/xcodegen-bin" >> "$GITHUB_PATH"
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
@@ -72,21 +72,21 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            /tmp/xcodegen-bin
+            /tmp/xcodegen
             /tmp/spm-cache-ios
             /tmp/dd-ios
           key: apple-ios-${{ hashFiles('apple/project.yml', 'apple/NotesKit/Package.swift') }}
           restore-keys: apple-ios-
       - name: Install XcodeGen
         run: |
-          if [ ! -x /tmp/xcodegen-bin/xcodegen ]; then
-            mkdir -p /tmp/xcodegen-bin
+          if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
+            rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
             curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
             echo "bc45c3cf6fa548155a664cfed825a703f672053411e153e200ab78f46a5fd294  /tmp/xcodegen.zip" | shasum -a 256 -c -
             unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
-            mv /tmp/xcodegen-tmp/xcodegen/bin/xcodegen /tmp/xcodegen-bin/xcodegen
+            mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
           fi
-          echo "/tmp/xcodegen-bin" >> "$GITHUB_PATH"
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q

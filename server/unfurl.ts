@@ -30,11 +30,11 @@ export function isPublicWebUrl(raw: string): boolean {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (url.username || url.password || raw.length > MAX_URL) return false;
   if (url.port && url.port !== '80' && url.port !== '443') return false;
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host.includes('.') && !host.includes(':')) return false;
   if (host === 'localhost' || /\.(localhost|local|internal|lan|home|arpa)$/.test(host)) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
-  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|::ffff:)/.test(host);
+  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|ff|::ffff:|64:ff9b:|100:|2001:db8:)/.test(host);
   return true;
 }
 
@@ -77,7 +77,7 @@ export function parsePreview(html: string, pageUrl: string): LinkPreview {
     url: pageUrl,
     title: tidy(title),
     description: tidy(description),
-    image: image && /^https:\/\//.test(image) ? image : undefined,
+    image: image && /^https:\/\//.test(image) && isPublicWebUrl(image) ? image : undefined,
     site: tidy(meta.get('og:site_name')),
   };
 }
@@ -125,7 +125,11 @@ async function fetchPublic(url: string, fetcher: WebFetch, accept: string, type:
     const next = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && next) {
       await res.body?.cancel().catch(() => undefined);
-      current = new URL(next, current).href;
+      try {
+        current = new URL(next, current).href;
+      } catch {
+        return null;
+      }
       continue;
     }
     if (res.status >= 500 || res.status === 429) {

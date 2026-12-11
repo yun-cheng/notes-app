@@ -68,6 +68,7 @@ export function webPushSender(keys: VapidKeys, subject: string, now: () => numbe
         },
         body,
       });
+      await res.body?.cancel().catch(() => undefined);
       if (res.status === 404 || res.status === 410) return 'gone';
       return res.ok ? 'sent' : 'failed';
     } catch {

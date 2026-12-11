@@ -122,11 +122,11 @@ class Repository(
         }
         for (i in misses) {
             val r = records[i]
-            val c = cards[i]!!
+            val c = cards[i] ?: continue
             if (!c.sealed && !VaultCrypto.isEncrypted(r.payload)) next[r.id] = r.payload to c.payload
         }
         parsed = next
-        cards.map { it!! }
+        cards.requireNoNulls().toList()
     }
     suspend fun card(id: String) = locked { read(id) }
     suspend fun isKept(id: String): Boolean = locked { read(id)?.let { !it.deleted } == true }

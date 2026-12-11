@@ -23,7 +23,7 @@ val JsonElement?.long: Long?
         if (p.isString || p is JsonNull) return null
         p.longOrNull?.let { return it }
         val d = p.doubleOrNull ?: return null
-        return if (d == Math.rint(d) && kotlin.math.abs(d) < 9.0e15) d.toLong() else null
+        return if (d == kotlin.math.round(d) && kotlin.math.abs(d) < 9.0e15) d.toLong() else null
     }
 val JsonElement?.double: Double? get() = (this as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.doubleOrNull
 val JsonElement?.bool: Boolean? get() = (this as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.booleanOrNull
@@ -38,7 +38,8 @@ fun j(d: Double?): JsonElement = d?.let { JsonPrimitive(it) } ?: JsonNull
 fun j(b: Boolean?): JsonElement = b?.let { JsonPrimitive(it) } ?: JsonNull
 fun jarr(items: List<JsonElement>): JsonArray = JsonArray(items)
 fun jstrings(items: List<String>): JsonArray = JsonArray(items.map { JsonPrimitive(it) })
-fun jobj(vararg pairs: Pair<String, JsonElement?>): JsonObject = JsonObject(pairs.filter { it.second != null }.associate { it.first to it.second!! })
+fun jobj(vararg pairs: Pair<String, JsonElement?>): JsonObject =
+    JsonObject(buildMap(pairs.size) { for ((k, v) in pairs) if (v != null) put(k, v) })
 
 /** A copy of an object with one field set, or removed with null. */
 fun JsonObject.with(key: String, value: JsonElement?): JsonObject = JsonObject(if (value == null) this - key else this + (key to value))

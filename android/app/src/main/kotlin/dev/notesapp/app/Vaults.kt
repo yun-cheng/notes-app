@@ -52,9 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -315,8 +313,8 @@ private fun UnlockBubble(text: String, alert: Boolean = false) {
 
 /** The recovery key of a vault just encrypted, shown once. */
 @Composable
-fun RecoveryKeySheet(key: String, dismiss: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
+private fun RecoveryKeySheet(key: String, dismiss: () -> Unit) {
+    val context = LocalContext.current
     Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Theme.bg).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Icon(Icons.Outlined.Key, null, Modifier.size(36.dp), tint = Theme.accent)
@@ -329,7 +327,7 @@ fun RecoveryKeySheet(key: String, dismiss: () -> Unit) {
                 Text(shown, Modifier.clip(RoundedCornerShape(10.dp)).background(Theme.sunken).padding(14.dp), fontFamily = Theme.mono, fontSize = 18.sp, color = Theme.text, textAlign = TextAlign.Center)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(onClick = { clipboard.setText(AnnotatedString(key)) }) { Text("Copy") }
+                TextButton(onClick = { copyToClipboard(context, key, "Recovery key") }) { Text("Copy") }
                 Button(onClick = dismiss) { Text("I saved it") }
             }
         }
@@ -849,7 +847,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         val shown = if (vault.ai_access == "off") "Off (default)" else (label[vault.ai_access] ?: "Off (default)")
                         ChoiceRow("AI access", shown) { close ->
                             MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for (k in listOf("read", "write")) MenuCheck(label[k]!!, vault.ai_access == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
+                            for ((k, l) in label) if (k != "off") MenuCheck(l, vault.ai_access == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
                         }
                         FormText("Private spaces default to off and don't follow your account default.")
                     } else {

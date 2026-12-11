@@ -31,7 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
@@ -470,7 +470,7 @@ private fun ChangeRow(change: Change, current: Card?) {
     val compared = !change.sealed && (change.before == null || change.fields.any { it in setOf("title", "content", "pages", "back", "tags") })
     val type = (card ?: change.after).type
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).then(if (undone) Modifier.alpha(0.6f) else Modifier), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(if (change.sealed) Icons.Outlined.Lock else if (type == CardType.tag) Icons.Outlined.Label else if (type == CardType.todo) Icons.Outlined.CheckBox else Icons.Outlined.Description, null, Modifier.size(20.dp), tint = Theme.muted)
+        Icon(if (change.sealed) Icons.Outlined.Lock else if (type == CardType.tag) Icons.AutoMirrored.Outlined.Label else if (type == CardType.todo) Icons.Outlined.CheckBox else Icons.Outlined.Description, null, Modifier.size(20.dp), tint = Theme.muted)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(Changes.describe(change), color = Theme.muted)

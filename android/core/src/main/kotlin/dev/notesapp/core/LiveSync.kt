@@ -90,8 +90,9 @@ class LiveSync(
                                 var parsedComments: Long? = null
                                 runCatching {
                                     val obj = Json.parseToJsonElement(raw).jsonObject
-                                    parsedComments = obj["comments"].long
-                                    val newComment = parsedComments != null && parsedComments!! > lastComments
+                                    val comments = obj["comments"].long
+                                    parsedComments = comments
+                                    val newComment = comments != null && comments > lastComments
                                     news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment, obj["changed"].bool == true)
                                 }
                                 if (currentEvent == "hello") {

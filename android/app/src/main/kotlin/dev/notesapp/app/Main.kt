@@ -53,8 +53,9 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.InsertDriveFile
-import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -69,7 +70,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.ViewKanban
-import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.Button
@@ -265,7 +265,7 @@ fun WideFrame() {
                     onClick = { Settings.sidebarHiddenAs(false) },
                     modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
                 ) {
-                    Icon(Icons.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
+                    Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
                 }
             }
             ToastView(Modifier.align(Alignment.BottomCenter))
@@ -333,10 +333,10 @@ val destinations = listOf(
     Destination("map", "Map", Icons.Outlined.Map, Page.Map()),
     Destination("photos", "Photos", Icons.Outlined.Photo, Page.Photos()),
     Destination("links", "Links", Icons.Outlined.Link, Page.Links()),
-    Destination("files", "Files", Icons.Outlined.InsertDriveFile, Page.Files()),
+    Destination("files", "Files", Icons.AutoMirrored.Outlined.InsertDriveFile, Page.Files()),
     Destination("archive", "Archive", Icons.Outlined.Archive, Page.Journal(StreamFilter(archived = true, across = true))),
     Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash()),
-    Destination("tags", "All tags", Icons.Outlined.Label, Page.Tags, listed = false),
+    Destination("tags", "All tags", Icons.AutoMirrored.Outlined.Label, Page.Tags, listed = false),
     Destination("vaults", "Spaces and folders", Icons.Outlined.Layers, Page.Vaults, listed = false),
     Destination("settings", "Settings", Icons.Outlined.Tune, Page.Settings, listed = false),
     Destination("search", "Search", Icons.Outlined.Search, Page.Search, listed = false),
@@ -502,7 +502,7 @@ fun Sidebar(
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Notes", Modifier.weight(1f), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
                     IconButton(onClick = { Settings.sidebarHiddenAs(true) }) {
-                        Icon(Icons.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
+                        Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
                     }
                 }
                 Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
@@ -659,7 +659,7 @@ private fun ChatVaultRow(
         "map" -> Icons.Outlined.Map
         "photos" -> Icons.Outlined.Photo
         "links" -> Icons.Outlined.Link
-        "files" -> Icons.Outlined.InsertDriveFile
+        "files" -> Icons.AutoMirrored.Outlined.InsertDriveFile
         else -> null
     }
     val icon = when {

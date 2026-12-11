@@ -17,8 +17,7 @@ data class CardLocation(val lat: Double, val lng: Double, val label: String? = n
     val displayName: String get() = label?.trim()?.takeIf { it.isNotEmpty() } ?: String.format(java.util.Locale.US, "%.4f, %.4f", lat, lng)
 
     val json: JsonElement
-        get() = if (label?.trim().isNullOrEmpty()) jobj("lat" to j(lat), "lng" to j(lng))
-        else jobj("lat" to j(lat), "lng" to j(lng), "label" to j(label!!.trim()))
+        get() = jobj("lat" to j(lat), "lng" to j(lng), "label" to label?.trim()?.takeIf { it.isNotEmpty() }?.let(::j))
 
     companion object {
         fun from(e: JsonElement?): CardLocation? {
@@ -32,8 +31,7 @@ data class CardLocation(val lat: Double, val lng: Double, val label: String? = n
 /** Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted. */
 data class CardAuthor(val id: String, val name: String, val picture: String? = null) {
     val json: JsonElement
-        get() = if (picture?.trim().isNullOrEmpty()) jobj("id" to j(id), "name" to j(name))
-        else jobj("id" to j(id), "name" to j(name), "picture" to j(picture!!.trim()))
+        get() = jobj("id" to j(id), "name" to j(name), "picture" to picture?.trim()?.takeIf { it.isNotEmpty() }?.let(::j))
 
     companion object {
         fun from(e: JsonElement?): CardAuthor? {

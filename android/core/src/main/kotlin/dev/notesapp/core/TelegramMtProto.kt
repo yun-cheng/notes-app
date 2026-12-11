@@ -142,7 +142,7 @@ object MtProtoCrypto {
         while (g == BigInteger.ONE || g == n) {
             var y = BigInteger.valueOf((seed * 7 + 3) % 1000 + 1)
             val c = BigInteger.valueOf((seed * 13 + 5) % 1000 + 1)
-            var m = 128
+            val m = 128
             var r = 1
             var qAcc = BigInteger.ONE
             var x = y

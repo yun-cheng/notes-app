@@ -35,8 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,7 +66,7 @@ private val roles = listOf("view" to "Can view", "comment" to "Can comment", "ed
 @Composable
 fun SharePanel(id: String) {
     val model = LocalModel.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var shares by remember { mutableStateOf<CardShares?>(null) }
     var email by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("view") }
@@ -142,7 +141,7 @@ fun SharePanel(id: String) {
                     SelectionContainer { Text(url, fontFamily = Theme.mono, fontSize = 13.sp, color = Theme.text, maxLines = 1) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(link.expires_at?.let { "Until " + formatMillis(it, time = null) } ?: "No expiry", Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted)
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(url)); model.say("Link copied") }) { Text("Copy") }
+                        TextButton(onClick = { copyToClipboard(context, url, "Share link"); model.say("Link copied") }) { Text("Copy") }
                         TextButton(onClick = { run("Link turned off") { it.deleteLink(id, link.token) } }) { Text("Turn off") }
                     }
                 }

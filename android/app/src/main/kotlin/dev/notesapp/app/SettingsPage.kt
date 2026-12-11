@@ -51,9 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -231,18 +229,19 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
             FormSection("Google Drive storage") {
+                val d = drive
+                val s = d?.storage
                 when {
                     offline -> FormText("Connect to the internet to check Google Drive storage.")
-                    drive == null -> FormText("Checking Google Drive storage…")
-                    !drive!!.configured -> FormText("Photo and file storage isn't set up on this server yet.")
-                    !drive!!.connected -> {
+                    d == null -> FormText("Checking Google Drive storage…")
+                    !d.configured -> FormText("Photo and file storage isn't set up on this server yet.")
+                    !d.connected -> {
                         FormText("Google Drive isn't connected yet. Connect it in Your data to sync photos, originals and files.")
                         FormButton("Manage Drive", onClick = openData)
                     }
-                    drive!!.storage != null -> {
-                        val s = drive!!.storage!!
-                        DriveStorageMeter(s, drive!!.appBytes)
-                        FormText("Connected${drive!!.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
+                    s != null -> {
+                        DriveStorageMeter(s, d.appBytes)
+                        FormText("Connected${d.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
                         FormButton("Manage Drive", onClick = openData)
                         val pct = s.limit?.takeIf { it > 0 }?.let { s.used.toDouble() / it.toDouble() } ?: 0.0
                         if (pct >= 0.85) {
@@ -253,7 +252,7 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                         }
                     }
                     else -> {
-                        FormText("Connected${drive!!.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
+                        FormText("Connected${d.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
                         FormButton("Try again") { reload++ }
                     }
                 }
@@ -511,7 +510,7 @@ private fun SettingsWritingPage(back: () -> Unit) {
 @Composable
 private fun SettingsPrivacyPage(back: () -> Unit) {
     val model = LocalModel.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
     var defaultAiAccess by remember { mutableStateOf<String?>(null) }
     var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
@@ -570,7 +569,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
             FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
                 FormRow("Connector address")
                 SelectionContainer { Text(model.api.mcpUrl, Modifier.padding(horizontal = 16.dp), fontFamily = Theme.mono, fontSize = 13.sp, color = Theme.text) }
-                FormButton("Copy address") { clipboard.setText(AnnotatedString(model.api.mcpUrl)); model.say("Copied") }
+                FormButton("Copy address") { copyToClipboard(context, model.api.mcpUrl, "Connector address"); model.say("Copied") }
                 val aiLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                 val ownedOpen = model.vaults.filter { it.isOwner && !it.isPrivate }
                 val ownedConfigurable = model.vaults.filter { it.isOwner && !it.isEncrypted && (!it.isPrivate || it.id !in model.lockedVaults) }
@@ -625,7 +624,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
                             }
-                            for (k in listOf("read", "write")) MenuCheck(aiLabels[k]!!, v.ai_access == k) {
+                            for ((k, l) in aiLabels) if (k != "off") MenuCheck(l, v.ai_access == k) {
                                 close()
                                 model.scope.launch {
                                     runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = k)) }

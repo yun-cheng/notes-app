@@ -6,17 +6,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,21 +34,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.Label
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -72,18 +63,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import dev.notesapp.core.CardSearch
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
@@ -91,12 +77,6 @@ import dev.notesapp.core.StreamItem
 import dev.notesapp.core.StreamLabels
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.time.DayOfWeek
-import java.time.format.TextStyle as DayStyle
-import java.time.temporal.WeekFields
-import java.util.Locale
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.Check
 
 private const val PAGE_SIZE = 150
@@ -128,14 +108,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         model.page = Page.Journal(f)
     }
 
+    val f = filter
+    val fVaultId = f.vaultId
+    val fTagId = f.tagId
+    val fStatus = f.status
+    val fWhen = f.`when`
+    val fBoard = f.board
     val title = when {
-        filter.archived -> if (filter.vaultId != null && !filter.across) "${model.vault(filter.vaultId!!)?.name ?: "Space"} · Archive" else "Archive"
-        filter.template -> "Templates"
-        filter.vaultId != null -> model.vault(filter.vaultId!!)?.name ?: "Space"
-        filter.tagId != null -> model.card(filter.tagId!!)?.displayTitle ?: "Tag"
+        f.archived -> if (fVaultId != null && !f.across) "${model.vault(fVaultId)?.name ?: "Space"} · Archive" else "Archive"
+        f.template -> "Templates"
+        fVaultId != null -> model.vault(fVaultId)?.name ?: "Space"
+        fTagId != null -> model.card(fTagId)?.displayTitle ?: "Tag"
         // A view across spaces is named by what it shows: Due today, Waiting, a day.
-        filter.status != null -> StreamLabels.status[filter.status!!] ?: "Todos"
-        filter.`when` != null -> StreamLabels.`when`(filter.`when`!!, model.today)
+        fStatus != null -> StreamLabels.status[fStatus] ?: "Todos"
+        fWhen != null -> StreamLabels.`when`(fWhen, model.today)
         else -> "Journal"
     }
     // On a phone a space fills the screen with a back arrow to the list of spaces.
@@ -313,7 +299,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             // A search, a filter or a board needs every card: it waits for them, rather than showing too few.
             partial && (searching || filter.isFiltered || filter.board != null) -> LoadingNotes(Modifier.weight(1f))
             searching && query.isNotBlank() && model.readySearch == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Searching…", color = Theme.muted) }
-            filter.board != null -> Box(Modifier.weight(1f)) { BoardView(filter, filter.board!!) }
+            fBoard != null -> Box(Modifier.weight(1f)) { BoardView(f, fBoard) }
             else -> {
                 val list = rememberLazyListState()
                 val listScope = rememberCoroutineScope()

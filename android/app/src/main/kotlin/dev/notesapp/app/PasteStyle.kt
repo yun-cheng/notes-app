@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
@@ -41,6 +42,12 @@ import dev.notesapp.core.j
 import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
 import kotlinx.serialization.json.JsonElement
+
+/** Writes plain text to the Android system clipboard. */
+internal fun copyToClipboard(context: Context, text: String, label: String = "Copied text") {
+    context.getSystemService(ClipboardManager::class.java)
+        ?.setPrimaryClip(ClipData.newPlainText(label, text))
+}
 
 /**
  * How text pasted into an editor comes in, as the web's Paste as (`clipboardStyle.ts`): with the formatting it was

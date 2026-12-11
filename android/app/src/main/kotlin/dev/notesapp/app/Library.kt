@@ -29,11 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Photo
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Star
@@ -363,7 +361,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 PickMenuChip("Type", kind?.label ?: "Type", kind != null) {
                     listOf(FilterPickItem("any", "Any type", checked = kind == null) { kind = null }) +
                         kinds.map { k ->
-                            FilterPickItem(k.name, k.label, androidx.compose.material.icons.Icons.Outlined.InsertDriveFile, checked = kind == k) { kind = k }
+                            FilterPickItem(k.name, k.label, Icons.AutoMirrored.Outlined.InsertDriveFile, checked = kind == k) { kind = k }
                         }
                 }
             }
@@ -526,9 +524,11 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     val scoped = model.scoped(filter)
     val allowedVaults = remember(model.vaults, model.lockedVaults, scoped) {
         val unlocked = model.unlockedVaultIds()
+        val vaultId = scoped.vaultId
+        val vaultIds = scoped.vaultIds
         when {
-            scoped.vaultId != null -> if (scoped.vaultId in unlocked) setOf(scoped.vaultId!!) else emptySet()
-            scoped.vaultIds != null -> unlocked.intersect(scoped.vaultIds!!)
+            vaultId != null -> if (vaultId in unlocked) setOf(vaultId) else emptySet()
+            vaultIds != null -> unlocked.intersect(vaultIds)
             else -> unlocked
         }
     }
@@ -851,8 +851,9 @@ fun PhotoScroll(
                     PhotoLayout.layout(days.map { (_, slots) ->
                         slots.map { slot ->
                             val m = slot.top.first
+                            val h = (m as? Doc.Media.Video)?.file?.height
                             PhotoShapes.ratios[m.id] ?: (m as? Doc.Media.Photo)?.ratio?.toFloat()
-                                ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1f)
+                                ?: (if (m is Doc.Media.Video && h != null && h > 0) (m.file.width ?: 1.0).toFloat() / h.toFloat() else 1f)
                         }
                     }, PhotoLayout.options(width))
                 }

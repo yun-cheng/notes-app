@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.time.format.DateTimeFormatter
 import java.util.Arrays
+import kotlin.math.roundToInt
 
 /** One bubble in the journal: the day it's grouped under and where it sorts, as the web app's `stream.ts`. */
 data class StreamItem(val card: Card, val day: String, val at: Long) {
@@ -347,7 +348,7 @@ class CardSearch private constructor(
             if (prev == null || s > prev) scores[t] = s
             idx++
         }
-        val fuzz = Math.round(w.length * 0.15).toInt()
+        val fuzz = (w.length * 0.15).roundToInt()
         if (fuzz > 0) {
             val minLen = w.length - fuzz
             val maxLen = w.length + fuzz

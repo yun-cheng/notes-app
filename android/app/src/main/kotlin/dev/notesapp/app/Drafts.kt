@@ -146,7 +146,7 @@ object Drafts {
                 if (here == null) continue
                 entries.remove(k)
             } else {
-                if (here?.value == d.value) { entries[k] = here!!.copy(server = d.at); continue }
+                if (here != null && here.value == d.value) { entries[k] = here.copy(server = d.at); continue }
                 entries[k] = Entry(d.value, System.currentTimeMillis(), server = d.at)
             }
             arrived[k] = (arrived[k] ?: 0) + 1

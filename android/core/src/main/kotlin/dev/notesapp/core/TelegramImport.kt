@@ -354,9 +354,10 @@ object TelegramImport {
         text.split('\n').map { l -> paragraph(if (l.isNotEmpty()) listOf(jobj("type" to j("text"), "text" to j(l))) else emptyList()) }
 
     fun textBlocks(text: JsonElement?, entities: JsonElement? = null): List<JsonObject> {
+        val textStr = text.str
         val parts: List<JsonObject> = when {
             entities is JsonArray && entities.isNotEmpty() -> entities.mapNotNull { it as? JsonObject }
-            text.str != null -> listOf(jobj("type" to j("plain"), "text" to j(text.str!!)))
+            textStr != null -> listOf(jobj("type" to j("plain"), "text" to j(textStr)))
             text is JsonArray -> text.mapNotNull { p -> p.str?.let { jobj("type" to j("plain"), "text" to j(it)) } ?: (p as? JsonObject) }
             else -> emptyList()
         }

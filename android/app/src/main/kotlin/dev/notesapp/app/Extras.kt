@@ -39,9 +39,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -152,7 +151,7 @@ object LinkPreviews {
 fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Boolean = false, inBubble: Boolean = false) {
     val model = LocalModel.current
     val uri = LocalUriHandler.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     // What was kept from before shows at once, however old, while the server is asked again past a week.
     val p by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
         if (preview) value = LinkPreviews.preview(url, model.api)
@@ -203,7 +202,7 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(text = { Text("Open link") }, onClick = { menu = false; runCatching { uri.openUri(url) } })
-            DropdownMenuItem(text = { Text("Copy link address") }, onClick = { menu = false; clipboard.setText(AnnotatedString(url)) })
+            DropdownMenuItem(text = { Text("Copy link address") }, onClick = { menu = false; copyToClipboard(context, url, "Link") })
         }
     }
 }

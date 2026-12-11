@@ -46,7 +46,7 @@ class Gazetteer(text: String) {
 
     private fun around(at: PhotoPlace, within: Double): List<Town> {
         val latSpan = kotlin.math.ceil(within / 111.0).toInt().coerceAtLeast(1)
-        val cosLat = maxOf(0.05, cos(at.lat * Math.PI / 180.0))
+        val cosLat = maxOf(0.05, cos(at.lat * kotlin.math.PI / 180.0))
         val lngSpan = kotlin.math.ceil(within / (111.0 * cosLat)).toInt().coerceIn(1, 180)
         val baseLat = floor(at.lat).toInt()
         val baseLng = floor(at.lng).toInt()
@@ -108,7 +108,7 @@ class Gazetteer(text: String) {
 
         /** Kilometres between two places, near enough. */
         fun km(a: PhotoPlace, b: PhotoPlace): Double {
-            val rad = Math.PI / 180
+            val rad = kotlin.math.PI / 180
             val sLat = sin((b.lat - a.lat) * rad / 2)
             val sLng = sin((b.lng - a.lng) * rad / 2)
             return 12742 * asin(min(1.0, sqrt(sLat * sLat + cos(a.lat * rad) * cos(b.lat * rad) * sLng * sLng)))

@@ -916,7 +916,7 @@ class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
                 }
                 val n = ((x1 - x0) * (y1 - y0)).toDouble()
                 val p = (cy * 9 + cx) * 4
-                out[p] = Math.round(r / n).toInt(); out[p + 1] = Math.round(g / n).toInt(); out[p + 2] = Math.round(b / n).toInt(); out[p + 3] = 255
+                out[p] = (r / n).roundToInt(); out[p + 1] = (g / n).roundToInt(); out[p + 2] = (b / n).roundToInt(); out[p + 3] = 255
             }
             return fromRgba9x9(out)
         }
@@ -943,7 +943,7 @@ class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
                     val p = ((cy * 2 + dy) * 9 + (cx * 2 + dx)) * 4
                     r += data[p]; g += data[p + 1]; b += data[p + 2]
                 }
-                for (sum in intArrayOf(r, g, b)) c[out++] = Math.round(sum / 4.0 * scale).toInt().coerceIn(0, 255).toByte()
+                for (sum in intArrayOf(r, g, b)) c[out++] = (sum / 4.0 * scale).roundToInt().coerceIn(0, 255).toByte()
             }
             return PhotoSignature(h, v, c)
         }
@@ -1027,7 +1027,7 @@ class PhotoWords(vision: Map<String, PhotoVisionRow>) {
 
     init {
         for ((id, row) in vision) for (word in PhotoVision.tokenize(PhotoVision.searchText(row))) photos.getOrPut(word) { HashSet() }.add(id)
-        sortedWords = photos.keys.toTypedArray().also { java.util.Arrays.sort(it) }
+        sortedWords = photos.keys.toTypedArray().also { it.sort() }
     }
 
     /** The photos with every word of `query`, each by its start, as `PhotoVision.matches`. */
@@ -1035,7 +1035,7 @@ class PhotoWords(vision: Map<String, PhotoVisionRow>) {
         var found: Set<String>? = null
         for (q in PhotoVision.tokenize(query).toSet()) {
             val these = HashSet<String>()
-            var idx = java.util.Arrays.binarySearch(sortedWords, q)
+            var idx = sortedWords.binarySearch(q)
             if (idx < 0) idx = -idx - 1
             while (idx < sortedWords.size && sortedWords[idx].startsWith(q)) {
                 photos[sortedWords[idx]]?.let(these::addAll)

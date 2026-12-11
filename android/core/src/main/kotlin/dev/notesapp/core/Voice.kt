@@ -11,6 +11,7 @@ import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /**
@@ -96,7 +97,7 @@ object Voice {
             sqrt(sum / (to - from))
         }
         val loudest = levels.max()
-        return levels.map { if (loudest > 0) Math.round(it / loudest * 100).toDouble() else 0.0 }
+        return levels.map { if (loudest > 0) (it / loudest * 100).roundToLong().toDouble() else 0.0 }
     }
 
     /**
@@ -157,7 +158,7 @@ object Voice {
         for (p in pieces) p.language?.let { heard[it] = (heard[it] ?: 0) + p.text.length }
         val language = heard.maxByOrNull { it.value }?.key
         val text = pieces.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(if (unspaced(language)) "" else " ")
-        val cues = pieces.flatMap { p -> p.cues.map { Doc.Cue(Math.round((it.start + p.offset) * 100) / 100.0, it.text) } }
+        val cues = pieces.flatMap { p -> p.cues.map { Doc.Cue(((it.start + p.offset) * 100).roundToLong() / 100.0, it.text) } }
         return Transcript(text, language, cues)
     }
 

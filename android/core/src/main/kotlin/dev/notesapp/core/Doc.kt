@@ -3,6 +3,8 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.net.URI
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** Helpers for card bodies, which are TipTap (ProseMirror) JSON documents, as the web app's `content.ts`. */
 object Doc {
@@ -13,7 +15,7 @@ object Doc {
 
     /** A photo's block, with its size in pixels when known, so its shape is known before it loads (`PhotoShapes.ratios`). */
     fun photoNode(id: String, width: Double? = null, height: Double? = null): JsonObject =
-        jobj("type" to j("photo"), "attrs" to if (width != null && height != null && width > 0 && height > 0) jobj("id" to j(id), "width" to j(Math.round(width)), "height" to j(Math.round(height))) else jobj("id" to j(id)))
+        jobj("type" to j("photo"), "attrs" to if (width != null && height != null && width > 0 && height > 0) jobj("id" to j(id), "width" to j(width.roundToLong()), "height" to j(height.roundToLong())) else jobj("id" to j(id)))
 
     /**
      * A file as an entry holds it, with what else is known: a video's still and shape, a sound's length, and any
@@ -544,7 +546,7 @@ object Doc {
     fun posterId(videoId: String) = "$videoId-poster"
 
     fun clipLength(seconds: Double): String {
-        val s = maxOf(0, Math.round(seconds).toInt())
+        val s = maxOf(0, seconds.roundToInt())
         val h = s / 3600
         val m = (s % 3600) / 60
         return if (h > 0) "%d:%02d:%02d".format(h, m, s % 60) else "%d:%02d".format(m, s % 60)

@@ -107,8 +107,7 @@ data class Span(val card: Card, val from: String, val to: String) {
 @Composable
 fun spanFill(card: Card): Color = when {
     card.waiting && !card.isDone -> Theme.sunken
-    card.color != null -> Theme.tint(card.color!!).copy(alpha = 0.35f)
-    else -> Theme.accentSoft
+    else -> card.color?.let { Theme.tint(it).copy(alpha = 0.35f) } ?: Theme.accentSoft
 }
 
 /** Paging through months or weeks, with Today, at the top of the page at every width, matching the web's head row. */

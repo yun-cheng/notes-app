@@ -56,8 +56,8 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.RotateLeft
-import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.TableChart
@@ -144,8 +144,10 @@ fun mediaAspectRatio(card: Card, media: Doc.Media, facts: dev.notesapp.core.Phot
     val fw = f?.width
     val fh = f?.height
     if (fw != null && fh != null && fw > 0 && fh > 0) return fw.toDouble() / fh.toDouble()
-    if (media is Doc.Media.Video && (media.file.width ?: 0.0) > 0.0 && (media.file.height ?: 0.0) > 0.0) {
-        return media.file.width!! / media.file.height!!
+    if (media is Doc.Media.Video) {
+        val w = media.file.width
+        val h = media.file.height
+        if (w != null && h != null && w > 0.0 && h > 0.0) return w / h
     }
     return null
 }
@@ -296,9 +298,10 @@ fun ShapedThumb(media: Doc.Media, vaultId: String, height: Dp, alone: Boolean = 
     val id = when (media) { is Doc.Media.Photo -> media.id; is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id) }
     val image by produceState<android.graphics.Bitmap?>(null, id) { value = Attachments.bitmap(id, model, 1200) }
     val b = image
+    val videoHeight = (media as? Doc.Media.Video)?.file?.height
     val aspect = when {
         b != null && b.height > 0 -> b.width.toFloat() / b.height
-        media is Doc.Media.Video && (media.file.height ?: 0.0) > 0 -> (media.file.width ?: 1.0).toFloat() / media.file.height!!.toFloat()
+        media is Doc.Media.Video && videoHeight != null && videoHeight > 0 -> (media.file.width ?: 1.0).toFloat() / videoHeight.toFloat()
         else -> 1f
     }
     val tall = if (alone) minOf(360.dp, 320.dp / maxOf(aspect, 0.3f)) else height
@@ -527,7 +530,6 @@ fun shareFile(context: android.content.Context, file: File, mime: String) = shar
 fun FileChip(file: Doc.FileInfo, vaultId: String) {
     val model = LocalModel.current
     val context = LocalContext.current
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var opening by remember { mutableStateOf(false) }
     if (file.isAudio) { VoicePlayer(file, vaultId); return }
     val shape = RoundedCornerShape(12.dp)
@@ -552,7 +554,7 @@ fun FileChip(file: Doc.FileInfo, vaultId: String) {
         }
         if (model.vault(vaultId)?.let { it.role != "viewer" && !it.isEncrypted } == true) {
             Icon(Icons.Outlined.Share, "Share ${file.name} via a public link", Modifier.size(36.dp, 40.dp).clickable {
-                model.scope.launch { model.api.shareDriveLink(file.id).fold({ clipboard.setText(androidx.compose.ui.text.AnnotatedString(it)); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") }) }
+                model.scope.launch { model.api.shareDriveLink(file.id).fold({ copyToClipboard(context, it, "Public link"); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") }) }
             }.padding(10.dp), tint = Theme.muted)
         }
         Icon(Icons.Outlined.Download, "Download ${file.name}", Modifier.size(36.dp, 40.dp).clickable {
@@ -570,9 +572,9 @@ fun fileDetail(size: Long?, name: String): String = listOfNotNull(size?.let(::fi
 /** A file's size as the web app writes it: "150 B", "12 KB", "3.4 MB", "1.2 GB". */
 fun fileSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "${Math.round(bytes / 1024.0)} KB"
-    bytes >= 1024L * 1024 * 1024 -> "${Math.round(bytes / 1073741824.0 * 10) / 10.0} GB".replace(".0 GB", " GB")
-    else -> (bytes / 1048576.0).let { if (it < 10) String.format(java.util.Locale.US, "%.1f MB", it) else "${Math.round(it)} MB" }
+    bytes < 1024 * 1024 -> "${kotlin.math.round(bytes / 1024.0).toLong()} KB"
+    bytes >= 1024L * 1024 * 1024 -> "${kotlin.math.round(bytes / 1073741824.0 * 10).toLong() / 10.0} GB".replace(".0 GB", " GB")
+    else -> (bytes / 1048576.0).let { if (it < 10) String.format(java.util.Locale.US, "%.1f MB", it) else "${kotlin.math.round(it).toLong()} MB" }
 }
 
 /** A file's extension in capitals, "PDF", or "File". */
@@ -616,14 +618,12 @@ fun MediaViewer(
     }
 
     androidx.compose.ui.window.Dialog(dismiss, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val currentIdx = pager.currentPage.coerceIn(0, maxOf(0, active.size - 1))
-        val currentMedia = active.getOrNull(currentIdx)
-        val currentCard = currentMedia?.let { cardFor(it.id) }
-        val currentFacts = if (currentMedia != null && currentCard != null) dev.notesapp.core.PhotoMeta.mediaFactsIn(currentCard, currentMedia.id) else null
-        val currentCaption = if (currentMedia != null && currentCard != null) dev.notesapp.core.MediaEntry.photoCaptionIn(currentCard, currentMedia.id) else ""
+        val currentIdx = pager.currentPage.coerceIn(0, active.lastIndex)
+        val currentMedia = active[currentIdx]
+        val currentCard = cardFor(currentMedia.id)
+        val currentFacts = currentCard?.let { dev.notesapp.core.PhotoMeta.mediaFactsIn(it, currentMedia.id) }
+        val currentCaption = currentCard?.let { dev.notesapp.core.MediaEntry.photoCaptionIn(it, currentMedia.id) }.orEmpty()
         val isFav = currentFacts?.favorite == true
-        val canEdit = currentCard != null && model.canEdit(currentCard)
-        val canTrash = currentCard != null && dev.notesapp.core.MediaEntry.isPureMedia(currentCard) && model.canManage(currentCard)
 
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f))) {
             HorizontalPager(
@@ -648,7 +648,7 @@ fun MediaViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val entryCard = currentMedia?.let { entries[it.id] }?.let { model.card(it.id) ?: it }
+                val entryCard = entries[currentMedia.id]?.let { model.card(it.id) ?: it }
                 if (entryCard != null) {
                     val label = entryCard.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entryCard.vaultId)?.name ?: "Untitled" } }
                     Row(
@@ -675,38 +675,38 @@ fun MediaViewer(
                         Text("LIVE", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                if (canEdit && currentMedia != null && currentCard != null) {
-                    if (currentMedia is Doc.Media.Photo) {
+                if (currentCard != null) {
+                    if (model.canEdit(currentCard)) {
+                        if (currentMedia is Doc.Media.Photo) {
+                            Icon(
+                                Icons.Outlined.Tune, "Edit photo",
+                                Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { editingPhoto = true }.padding(9.dp),
+                                tint = Color.White,
+                            )
+                        }
                         Icon(
-                            Icons.Outlined.Tune, "Edit photo",
+                            if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                            if (isFav) "Remove from favorites" else "Add to favorites",
                             Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                                .clickable { editingPhoto = true }.padding(9.dp),
+                                .clickable { model.toggleMediaFavorite(currentCard.id, currentMedia.id, !isFav) }.padding(9.dp),
+                            tint = if (isFav) Color(0xFFFFD54F) else Color.White,
+                        )
+                    }
+                    if (dev.notesapp.core.MediaEntry.isPureMedia(currentCard) && model.canManage(currentCard)) {
+                        Icon(
+                            Icons.Outlined.Delete, "Move to Trash",
+                            Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                .clickable {
+                                    val nextIdx = minOf(currentIdx, maxOf(0, active.size - 2))
+                                    trashed = trashed + currentMedia.id
+                                    model.trash(listOf(currentCard.id))
+                                    if (active.size <= 1) dismiss()
+                                    else scope.launch { pager.scrollToPage(nextIdx) }
+                                }.padding(9.dp),
                             tint = Color.White,
                         )
                     }
-                    Icon(
-                        if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-                        if (isFav) "Remove from favorites" else "Add to favorites",
-                        Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                            .clickable { model.toggleMediaFavorite(currentCard.id, currentMedia.id, !isFav) }.padding(9.dp),
-                        tint = if (isFav) Color(0xFFFFD54F) else Color.White,
-                    )
-                }
-                if (canTrash && currentMedia != null && currentCard != null) {
-                    Icon(
-                        Icons.Outlined.Delete, "Move to Trash",
-                        Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                            .clickable {
-                                val nextIdx = minOf(currentIdx, maxOf(0, active.size - 2))
-                                trashed = trashed + currentMedia.id
-                                model.trash(listOf(currentCard.id))
-                                if (active.size <= 1) dismiss()
-                                else scope.launch { pager.scrollToPage(nextIdx) }
-                            }.padding(9.dp),
-                        tint = Color.White,
-                    )
-                }
-                if (currentMedia != null && currentCard != null) {
                     Icon(
                         Icons.Outlined.Info, "Details",
                         Modifier.size(40.dp).clip(CircleShape)
@@ -741,7 +741,7 @@ fun MediaViewer(
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-                if (stackKey != null && active.size > 1 && currentMedia != null) {
+                if (stackKey != null && active.size > 1) {
                     val isTop = Settings.photoStackTopPicks[stackKey] == currentMedia.id
                     val otherPureIds = active.filter { it.id != currentMedia.id }.mapNotNull { other ->
                         val c = cardFor(other.id)
@@ -792,7 +792,7 @@ fun MediaViewer(
                     }
                 }
             }
-            if (infoOpen && currentMedia != null && currentCard != null) {
+            if (infoOpen && currentCard != null) {
                 PhotoInfoSheet(
                     media = currentMedia,
                     card = currentCard,
@@ -949,7 +949,9 @@ private fun PhotoInfoSheet(
                             InfoRow(Icons.Outlined.Description, orig.name, parts.joinToString(" · "))
                         }
                         media is Doc.Media.Video -> {
-                            val dims = if (media.file.width != null && media.file.height != null) "${media.file.width!!.toInt()} × ${media.file.height!!.toInt()}" else null
+                            val vw = media.file.width
+                            val vh = media.file.height
+                            val dims = if (vw != null && vh != null) "${vw.toInt()} × ${vh.toInt()}" else null
                             val dur = media.file.duration?.let { Doc.clipLength(it) }
                             val sz = media.file.size?.let { dev.notesapp.core.PhotoInfo.fileSize(it) }
                             InfoRow(Icons.Outlined.Videocam, media.file.name, listOfNotNull(dims, dur, sz).joinToString(" · "))
@@ -1109,8 +1111,7 @@ private fun PhotoInfoSheet(
                                         Text("Text in photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                                         Spacer(Modifier.weight(1f))
                                         TextButton(onClick = {
-                                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Text in photo", ocr))
+                                            copyToClipboard(context, ocr, "Text in photo")
                                             model.say("Text copied")
                                         }) {
                                             Text("Copy", fontSize = 12.sp)
@@ -1734,10 +1735,10 @@ fun PhotoEditorDialog(
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, -90)) }) {
-                        Icon(Icons.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
                     }
                     OutlinedButton(onClick = { edit = edit.copy(rotate = dev.notesapp.core.PhotoEdit.rotateBy(edit.rotate, 90)) }) {
-                        Icon(Icons.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
                     }
                     OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
                         Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))

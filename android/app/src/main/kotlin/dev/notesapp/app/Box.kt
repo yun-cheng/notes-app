@@ -78,8 +78,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.CheckBox
@@ -98,16 +96,12 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.EntryParser
 import dev.notesapp.core.TodoLines
-import dev.notesapp.core.Markdown
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.Vault
 import dev.notesapp.core.arr
 import dev.notesapp.core.get
-import dev.notesapp.core.jarr
-import dev.notesapp.core.jobj
-import dev.notesapp.core.j
 import dev.notesapp.core.stackPlan
 import dev.notesapp.core.str
 import dev.notesapp.core.tagsForAll
@@ -580,18 +574,20 @@ fun JournalBox(filter: StreamFilter) {
                                 }
                             }
                             val raw = item.text?.toString()
-                            val imgUrl = raw?.let(Doc::standaloneImageUrl)
-                            if (imgUrl != null && raw != null) {
-                                val fallback = if (text.isEmpty()) raw else "$text$raw"
-                                addImageUrl(imgUrl, fallback = fallback)
-                                return@consume true
-                            }
-                            if (raw != null && TodoLines.isBlank(text)) {
-                                val rich = html?.let(PastedClip::htmlToRichText)
-                                val clip = PastedClip(raw, rich)
-                                val style = PasteStyle.chosen
-                                val styles = clip.distinct(style)
-                                if (styles.size > 1) pastedBox = BoxPaste(clip, style, styles, raw)
+                            if (raw != null) {
+                                val imgUrl = Doc.standaloneImageUrl(raw)
+                                if (imgUrl != null) {
+                                    val fallback = if (text.isEmpty()) raw else "$text$raw"
+                                    addImageUrl(imgUrl, fallback = fallback)
+                                    return@consume true
+                                }
+                                if (TodoLines.isBlank(text)) {
+                                    val rich = html?.let(PastedClip::htmlToRichText)
+                                    val clip = PastedClip(raw, rich)
+                                    val style = PasteStyle.chosen
+                                    val styles = clip.distinct(style)
+                                    if (styles.size > 1) pastedBox = BoxPaste(clip, style, styles, raw)
+                                }
                             }
                             false
                         }

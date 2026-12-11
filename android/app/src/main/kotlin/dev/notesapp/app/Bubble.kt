@@ -98,7 +98,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -398,8 +398,10 @@ fun MediaBubbleView(
                             FillThumb(m, card.vaultId, Modifier.fillMaxSize(), facts = facts, cornerRadius = 0.dp)
                             if (m is Doc.Media.Video) {
                                 InlineLoopVideo(m.file, Modifier.fillMaxSize())
-                            } else if (dev.notesapp.core.PhotoMeta.isStickerAnimation(facts?.motion)) {
-                                AnimatedStickerOverlay(facts!!.motion!!.id, Modifier.fillMaxSize())
+                            } else {
+                                facts?.motion?.takeIf(dev.notesapp.core.PhotoMeta::isStickerAnimation)?.let {
+                                    AnimatedStickerOverlay(it.id, Modifier.fillMaxSize())
+                                }
                             }
                         }
                     }
@@ -613,9 +615,10 @@ private fun SenderHeader(author: CardAuthor) {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (image != null) {
+        val bmp = image
+        if (bmp != null) {
             androidx.compose.foundation.Image(
-                image!!, null,
+                bmp, null,
                 Modifier.size(18.dp).clip(CircleShape),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
@@ -979,7 +982,7 @@ private fun DrawScope.drawDustLayer(rect: Rect, tileW: Float, tileH: Float, dots
 /** A code block in a bubble: in a code font, kept as typed, colored by its language, its language named over it, with a copy button. */
 @Composable
 fun CodeSnippet(text: String, language: String?) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val palette = Theme.p
     val label = remember(language) { dev.notesapp.core.CodeHighlight.languageLabel(language) }
     val styled = remember(text, language, palette) {
@@ -1007,7 +1010,7 @@ fun CodeSnippet(text: String, language: String?) {
             }
         }
         Icon(
-            Icons.Outlined.ContentCopy, "Copy code", Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp).clickable { clipboard.setText(AnnotatedString(text)) }, tint = Theme.muted,
+            Icons.Outlined.ContentCopy, "Copy code", Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp).clickable { copyToClipboard(context, text, "Code") }, tint = Theme.muted,
         )
     }
 }

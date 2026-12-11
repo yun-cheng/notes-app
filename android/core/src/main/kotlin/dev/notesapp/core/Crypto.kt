@@ -22,6 +22,7 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.math.pow
 
 fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 fun unb64(text: String?): ByteArray? = text?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
@@ -115,7 +116,7 @@ object VaultPin {
             pin.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } -> 62.0
             else -> 95.0
         }
-        val seconds = Math.pow(kinds, pin.codePointCount(0, pin.length).toDouble()) / 10_000.0
+        val seconds = kinds.pow(pin.codePointCount(0, pin.length).toDouble()) / 10_000.0
         val spans = listOf(
             60.0 to "under a minute",
             3_600.0 to "under an hour",

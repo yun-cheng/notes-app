@@ -207,7 +207,7 @@ class AppModel(private val context: Context, val site: String) {
     fun unreadCounts(): Map<String, Int> {
         val key = sidebarKey
         unreadMemo?.let { (k, counts) -> if (key.same(k)) return counts }
-        val counted = vaults.filter { (it.members ?: 1) > 1 && it.id !in key.locked && it.withheld != true }.map { it.id }.toSet()
+        val counted = vaults.filter { (it.members ?: 1) > 1 && it.id !in key.locked && !it.isWithheld }.map { it.id }.toSet()
         val counts = mutableMapOf<String, Int>()
         if (counted.isNotEmpty()) {
             for (card in key.index.live) {
@@ -420,8 +420,9 @@ class AppModel(private val context: Context, val site: String) {
                     else {
                         val text = last.displayTitle
                         val showAuthorPrefix = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
-                        val preview = if (showAuthorPrefix && !last.isService && last.author != null) {
-                            val prefix = if (last.author!!.id == accountId) "You" else last.author!!.name
+                        val author = last.author
+                        val preview = if (showAuthorPrefix && !last.isService && author != null) {
+                            val prefix = if (author.id == accountId) "You" else author.name
                             "$prefix: $text"
                         } else text
                         VaultPreview(last.createdAt, preview, formatTime(last.createdAt))
@@ -1461,8 +1462,8 @@ class AppModel(private val context: Context, val site: String) {
             say("View only is on. Turn it off to change anything.")
             return SaveResult.Nothing
         }
-        var stamped = if (opts.author == null && account != null) {
-            opts.copy(author = dev.notesapp.core.CardAuthor(account!!.id, account!!.name, account!!.picture))
+        var stamped = if (opts.author == null) {
+            account?.let { opts.copy(author = dev.notesapp.core.CardAuthor(it.id, it.name, it.picture)) } ?: opts
         } else opts
         val targetVaultId = stamped.vaultId ?: quickNotesVault?.id
         val hasText = entries.any { e -> e.title.isNotBlank() || Doc.plainText(e.content).isNotBlank() }
@@ -1745,7 +1746,7 @@ class AppModel(private val context: Context, val site: String) {
     data class EligibleVisionMedia(val id: String, val displayId: String, val vaultId: String)
 
     fun eligibleVisionMedia(): List<EligibleVisionMedia> {
-        val allowed = vaults.filter { !it.isEncrypted && !it.isPrivate && it.withheld != true && it.canPost }.mapTo(HashSet()) { it.id }
+        val allowed = vaults.filter { !it.isEncrypted && !it.isPrivate && !it.isWithheld && it.canPost }.mapTo(HashSet()) { it.id }
         val seen = HashSet<String>()
         val out = mutableListOf<EligibleVisionMedia>()
         for (card in index.live) {

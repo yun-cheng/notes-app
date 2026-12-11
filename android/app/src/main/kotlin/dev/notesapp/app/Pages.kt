@@ -3,9 +3,6 @@ package dev.notesapp.app
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,33 +12,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Photo
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,7 +35,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,35 +42,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.automirrored.outlined.Label
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
-import dev.notesapp.core.CardSearch
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
-import dev.notesapp.core.StreamLabels
-import dev.notesapp.core.isOverdue
 import kotlinx.coroutines.launch
-import java.time.format.TextStyle as DayStyle
-import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * What's been moved to the Trash, as the web app's: its photos and files first, then entries as the journal shows them,
@@ -190,7 +156,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             androidx.compose.material3.Button(onClick = { restore(picked.toList()); picked = emptySet() }) { Text("Restore") }
             IconButton(onClick = {
                 val cards = picked.mapNotNull { model.card(it) }.sortedBy { it.createdAt }
-                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Entries", Markdown.entries(cards, model.index)))
+                copyToClipboard(context, Markdown.entries(cards, model.index), "Entries")
                 model.say("Copied ${cards.size}")
             }) { Icon(Icons.Outlined.ContentCopy, "Copy", tint = Theme.muted) }
             Spacer(Modifier.weight(1f))
@@ -312,12 +278,12 @@ fun <T> Segmented(options: List<Pair<String, T>>, value: T, set: (T) -> Unit) {
 @Composable
 fun PublicLinkMenu(id: String, vaultId: String, close: () -> Unit) {
     val model = LocalModel.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     if (model.vault(vaultId)?.let { it.role != "viewer" && !it.isEncrypted } != true) return
     DropdownMenuItem(text = { Text("Share via public link") }, onClick = {
         close()
         model.scope.launch {
-            model.api.shareDriveLink(id).fold({ clipboard.setText(AnnotatedString(it)); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") })
+            model.api.shareDriveLink(id).fold({ copyToClipboard(context, it, "Public link"); model.say("Public link copied") }, { model.say(it.message ?: "It couldn't be shared. Try again.") })
         }
     })
     DropdownMenuItem(text = { Text("Stop sharing link") }, onClick = {

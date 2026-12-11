@@ -60,9 +60,11 @@ class PhotoLooks {
             if (readFrom === repo) {
                 signatures = found.toMap()
                 if (kept) {
-                    val out = found.filter { (id, s) -> s != null && id !in sealed }.entries.toList().takeLast(MAX_KEPT)
+                    val out = found.entries.mapNotNull { (id, s) ->
+                        if (s != null && id !in sealed) id to JsonPrimitive(s.encode()) else null
+                    }.takeLast(MAX_KEPT)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                        runCatching { repo.setMetaString(KEY, JsonObject(out.associate { (id, s) -> id to JsonPrimitive(s!!.encode()) }).toString()) }
+                        runCatching { repo.setMetaString(KEY, JsonObject(out.toMap()).toString()) }
                     }
                 }
             }

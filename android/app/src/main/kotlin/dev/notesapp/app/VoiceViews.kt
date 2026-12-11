@@ -362,7 +362,7 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
     var showWords by remember(file.id) { mutableStateOf(file.id !in hiddenTranscripts) }
     fun play(at: Double? = null) = playback.play(file, card?.id, vaultId, model, at)
     val current = if (isCurrent) file.cues.indexOfLast { it.start <= time }.takeIf { it >= 0 } else null
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val canTranscribe = card != null && model.canEdit(card) && model.vault(vaultId)?.isEncrypted == false
     val working = file.id in Transcriber.working
     fun transcribe() {
@@ -443,7 +443,7 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
                         text = { Text("Copy transcript") },
                         onClick = {
                             menuOpen = false
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(transcript))
+                            copyToClipboard(context, transcript, "Transcript")
                             model.say("Copied the transcript.")
                         },
                     )
@@ -582,7 +582,7 @@ class VoiceRecording {
     /** Takes how loud it is now, and stops it once it's run as long as one can. */
     fun sample() {
         val r = recorder ?: return
-        levels = levels.drop(1) + minOf(100f, Math.round(r.level * 400).toFloat())
+        levels = levels.drop(1) + minOf(100f, kotlin.math.round(r.level * 400f))
         if (System.currentTimeMillis() - started >= MAX_SECONDS * 1000) finish(true)
     }
 

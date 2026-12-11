@@ -489,7 +489,7 @@ public struct Card: Identifiable, Sendable, Hashable {
         if !line.isEmpty { return line }
         if isStack { return "Stack" }
         if type == .note, let mediaKind = media ?? MediaEntry.mediaKind(of: self) {
-            if mediaKind == "photo" || mediaKind == "video", let first = Doc.media(content).first, let look = Doc.mediaLook(content, id: first.id) {
+            if mediaKind == "photo" || mediaKind == "video", let first = Doc.media(content).first, let look = Doc.mediaFacts(content)[first.id]?.look {
                 return look.displayName
             }
             if mediaKind == "photo" { return "Photo" }

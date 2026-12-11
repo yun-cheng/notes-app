@@ -15,7 +15,6 @@ struct BubbleView: View {
     let card: Card
     var mine = false
     var grouped = false
-    var groupedAfter = false
     var hideSender = false
     var chatRoom = false
     var highlighted = false
@@ -47,33 +46,22 @@ struct BubbleView: View {
             ? BubbleMemo.value(model, card, "facts\(shown)") { Doc.mediaFacts(doc) }
             : [:]
         let hasTopPhotos = card.type != .todo && !media.isEmpty && photoStyle != "off"
-        let showSender = !mine && !grouped && !hideSender && card.author != nil && card.author?.id != model.accountId
-        let hasHeader = showSender || card.forwardedFrom != nil || card.replyTo != nil
         #if os(iOS)
         let widthFraction: CGFloat = sizeClass == .compact ? (chatRoom ? 0.86 : 1) : 0.85
         #else
         let widthFraction: CGFloat = 0.85
         #endif
-        let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped, groupedAfter: groupedAfter)
+        let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped)
 
         MaxWidth(fraction: widthFraction) {
         BubbleColumn(spacing: 0) {
             if hasTopPhotos {
-                if hasHeader {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if showSender, let author = card.author { SenderHeaderView(author: author) }
-                        if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
-                        if let reply = card.replyTo { ReplyQuoteView(reply: reply) }
-                    }
-                    .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 4)
-                }
+                BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
                 BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: true, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
             }
             BubbleColumn(spacing: 2, fillProposal: hasTopPhotos) {
                 if !hasTopPhotos {
-                    if showSender, let author = card.author { SenderHeaderView(author: author) }
-                    if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
-                    if let reply = card.replyTo { ReplyQuoteView(reply: reply) }
+                    BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender)
                 }
                 if let tg = card.telegram, let coming = tg.coming {
                     ComingMediaPreview(tg: tg, coming: coming)
@@ -150,7 +138,7 @@ struct BubbleView: View {
             .padding(.top, hasTopPhotos ? 6 : 7)
             .padding(.bottom, 5)
         }
-        .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: hasTopPhotos, groupedBefore: grouped, groupedAfter: groupedAfter))
+        .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: hasTopPhotos, groupedBefore: grouped))
         .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
         .overlay(alignment: mine ? .topLeading : .topTrailing) {
             #if os(macOS)
@@ -161,33 +149,22 @@ struct BubbleView: View {
             #endif
         }
         .contentShape(shape)
-        // Where the bubble is, so a drag that starts on it doesn't pick with a box (`BoxPick`).
-        .streamPlace(card.id, part: "bubble")
         #if os(macOS)
-        // A double-click opens it on a computer, as on the web, unless picking or with a key held; a click picks it
-        // while picking, and Cmd-click, or Shift-click for a range, picks it at any time. The keys go with the click
-        // itself: a plain click waits to see if it's a double-click, by when they may be up.
-        .onTapGesture(count: 2) { if !picking && PickKeys.none { model.openEntry = card.id } }
-        .onTapGesture { if picking { onPick() } }
-        .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
-        .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
-        .onHover { hovering = $0 }
         // Its words take the mouse to be selectable (`BubbleWords`), and leave it to these clicks while picking.
         .environment(\.bubbleClicks, BubbleClicks(card: card, picking: picking))
-        #else
-        // A tap opens it on a phone, with no wait for a second tap.
-        .onTapGesture { if picking { onPick() } else { model.openEntry = card.id } }
         #endif
-        .modifier(PickOnCommandClick(onPick: onPick))
-        #if os(macOS)
-        .contextMenu {
-            if picked && selection.count > 1 {
-                SeveralMenu(ids: selection, stop: stopPicking)
-            } else {
-                EntryMenu(card: card, revealHidden: { revealed.toggle() })
-            }
-        }
-        #endif
+        .modifier(BubbleInteraction(
+            card: card,
+            picked: picked,
+            picking: picking,
+            selection: selection,
+            onPick: onPick,
+            onPickRange: onPickRange,
+            stopPicking: stopPicking,
+            opensEntry: true,
+            revealHidden: { revealed.toggle() },
+            onHover: { hovering = $0 }
+        ))
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .onChange(of: model.turnPage?.n) {
@@ -213,13 +190,6 @@ private struct BubbleEmbeddedMedia: View {
     let onPick: () -> Void
     private static let maxShown = 6
 
-    private func ratioOf(_ m: Doc.Media, facts: PhotoFacts?) -> Double? {
-        if let r = PhotoShapes.shared.ratios[m.id], r > 0 { return r }
-        if let w = facts?.width, let h = facts?.height, h > 0 { return Double(w) / Double(h) }
-        if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
-        return nil
-    }
-
     var body: some View {
         let visible = Array(media.prefix(Self.maxShown))
         let extra = max(0, media.count - Self.maxShown)
@@ -227,7 +197,7 @@ private struct BubbleEmbeddedMedia: View {
         let entryMap = Dictionary(media.map { ($0.id, (card.id, Stream.entryDay(card))) }, uniquingKeysWith: { first, _ in first })
         if visible.count == 1, let m = visible.first {
             let itemFacts = facts[m.id]
-            let alone = StreamPhotoLayout.aloneShape(ratioOf(m, facts: itemFacts))
+            let alone = StreamPhotoLayout.aloneShape(PhotoShapes.ratio(for: m, facts: itemFacts))
             let ratio = CGFloat(max(0.3, alone.ratio ?? 1.2))
             let w = min(maxW, CGFloat(alone.width))
             ShapedFill(media: m, facts: itemFacts, vaultId: card.vaultId, cornerRadius: edgeToEdge ? 0 : 10)
@@ -235,12 +205,7 @@ private struct BubbleEmbeddedMedia: View {
                 .frame(maxWidth: w, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
                 .clipped()
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    #if os(macOS)
-                    if picking || PickKeys.adding { onPick(); return }
-                    #else
-                    if picking { onPick(); return }
-                    #endif
+                .onMediaTap(picking: picking, onPick: onPick) {
                     model.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
                 }
                 .contextMenu {
@@ -263,6 +228,173 @@ private struct BubbleEmbeddedMedia: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: edgeToEdge ? 0 : 10))
         }
+    }
+}
+
+extension PhotoShapes {
+    /// Best known aspect ratio (`width / height`) for a photo or video: cached learned shape first, then EXIF/video metadata.
+    static func ratio(for media: Doc.Media, facts: PhotoFacts?) -> Double? {
+        if let r = shared.ratios[media.id], r > 0 { return r }
+        if let w = facts?.width, let h = facts?.height, h > 0 { return Double(w) / Double(h) }
+        if case .video(let f) = media, let w = f.width, let h = f.height, h > 0 { return w / h }
+        return nil
+    }
+}
+
+private extension View {
+    /// Tapping media picks the entry while selecting (or with Cmd/Shift held on macOS), otherwise opens the viewer.
+    func onMediaTap(picking: Bool, onPick: @escaping () -> Void, open: @escaping () -> Void) -> some View {
+        onTapGesture {
+            #if os(macOS)
+            if picking || PickKeys.adding { onPick(); return }
+            #else
+            if picking { onPick(); return }
+            #endif
+            open()
+        }
+    }
+}
+
+/// Shared message header (sender name, forwarded label, and quoted reply), matching the web's `BubbleTop`.
+private struct BubbleHeader: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+    let mine: Bool
+    let grouped: Bool
+    let hideSender: Bool
+    /// Wraps the header in a padded container when placed directly above edge-to-edge media.
+    var padded = false
+    var replyMaxWidth: CGFloat? = nil
+
+    private var showSender: Bool {
+        !mine && !grouped && !hideSender && card.author != nil && card.author?.id != model.accountId
+    }
+
+    private var hasAny: Bool {
+        showSender || card.forwardedFrom != nil || card.replyTo != nil
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        if showSender, let author = card.author { SenderHeaderView(author: author) }
+        if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
+        if let reply = card.replyTo {
+            if let maxW = replyMaxWidth {
+                ReplyQuoteView(reply: reply).frame(maxWidth: maxW)
+            } else {
+                ReplyQuoteView(reply: reply)
+            }
+        }
+    }
+
+    var body: some View {
+        if hasAny {
+            if padded {
+                VStack(alignment: .leading, spacing: 2) { rows }
+                    .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 4)
+            } else {
+                rows
+            }
+        }
+    }
+}
+
+#if os(macOS)
+private struct MacOpenOnDoubleTap: ViewModifier {
+    let enabled: Bool
+    let picking: Bool
+    let open: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            // A double-click opens it on a computer, as on the web, unless picking or with a key held;
+            // a plain click waits to see if it's a double-click, by when modifier keys may be up.
+            content.onTapGesture(count: 2) { if !picking && PickKeys.none { open() } }
+        } else {
+            content
+        }
+    }
+}
+
+private struct MacHover: ViewModifier {
+    let onHover: ((Bool) -> Void)?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let onHover {
+            content.onHover(perform: onHover)
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+/// Shared stream placement, macOS/iOS pick & open gestures, optional hover, and entry context menu for stream bubbles.
+private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let card: Card
+    let picked: Bool
+    let picking: Bool
+    let selection: [String]
+    let onPick: () -> Void
+    var onPickRange: (() -> Void)? = nil
+    let stopPicking: () -> Void
+    var opensEntry = false
+    var revealHidden: () -> Void = {}
+    var onHover: ((Bool) -> Void)? = nil
+    @ViewBuilder let extraMenu: () -> ExtraMenu
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let placed = content
+            // Where the bubble is, so a drag that starts on it doesn't pick with a box (`BoxPick`).
+            .streamPlace(card.id, part: "bubble")
+        #if os(macOS)
+        placed
+            .modifier(MacOpenOnDoubleTap(enabled: opensEntry, picking: picking) { model.openEntry = card.id })
+            .onTapGesture { if picking { onPick() } }
+            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
+            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
+            .modifier(MacHover(onHover: onHover))
+            .contextMenu {
+                if picked && selection.count > 1 {
+                    SeveralMenu(ids: selection, stop: stopPicking)
+                } else {
+                    EntryMenu(card: card, revealHidden: revealHidden)
+                    extraMenu()
+                }
+            }
+        #else
+        if opensEntry {
+            placed
+                // A tap opens it on a phone, with no wait for a second tap.
+                .onTapGesture { if picking { onPick() } else { model.openEntry = card.id } }
+                .modifier(PickOnCommandClick(onPick: onPick))
+        } else {
+            placed
+                .contextMenu {
+                    EntryMenu(card: card, revealHidden: revealHidden)
+                    extraMenu()
+                }
+        }
+        #endif
+    }
+}
+
+private extension BubbleInteraction where ExtraMenu == EmptyView {
+    init(
+        card: Card, picked: Bool, picking: Bool, selection: [String],
+        onPick: @escaping () -> Void, onPickRange: (() -> Void)? = nil, stopPicking: @escaping () -> Void,
+        opensEntry: Bool = false, revealHidden: @escaping () -> Void = {}, onHover: ((Bool) -> Void)? = nil
+    ) {
+        self.init(
+            card: card, picked: picked, picking: picking, selection: selection,
+            onPick: onPick, onPickRange: onPickRange, stopPicking: stopPicking,
+            opensEntry: opensEntry, revealHidden: revealHidden, onHover: onHover,
+            extraMenu: { EmptyView() }
+        )
     }
 }
 
@@ -293,23 +425,22 @@ struct BubbleLook: ViewModifier {
     /// Photos fill it to its edges, so they're cut to its shape.
     var clips = false
     var groupedBefore = false
-    var groupedAfter = false
 
-    static func shape(mine: Bool, groupedBefore: Bool = false, groupedAfter: Bool = false) -> UnevenRoundedRectangle {
+    static func shape(mine: Bool, groupedBefore: Bool = false) -> UnevenRoundedRectangle {
         let topLeading: CGFloat = (!mine && groupedBefore) ? 4 : 16
         let topTrailing: CGFloat = (mine && groupedBefore) ? 4 : 16
         let bottomLeading: CGFloat = !mine ? 4 : 16
         let bottomTrailing: CGFloat = mine ? 4 : 16
         return UnevenRoundedRectangle(
             topLeadingRadius: topLeading,
-            bottomLeadingRadius: (!mine && groupedAfter) ? 4 : bottomLeading,
-            bottomTrailingRadius: (mine && groupedAfter) ? 4 : bottomTrailing,
+            bottomLeadingRadius: bottomLeading,
+            bottomTrailingRadius: bottomTrailing,
             topTrailingRadius: topTrailing
         )
     }
 
     func body(content: Content) -> some View {
-        let shape = Self.shape(mine: mine, groupedBefore: groupedBefore, groupedAfter: groupedAfter)
+        let shape = Self.shape(mine: mine, groupedBefore: groupedBefore)
         Group {
             if clips { content.background(shape.fill(background)).clipShape(shape) } else { content.background(shape.fill(background)) }
         }
@@ -337,7 +468,6 @@ struct MediaBubbleView: View {
     let card: Card
     var mine = false
     var grouped = false
-    var groupedAfter = false
     var hideSender = false
     var chatRoom = false
     var highlighted = false
@@ -350,49 +480,55 @@ struct MediaBubbleView: View {
     @State private var unfolded = false
     @State private var hovering = false
 
-    private func ratioOf(_ m: Doc.Media, facts: PhotoFacts?) -> Double? {
-        if let r = PhotoShapes.shared.ratios[m.id], r > 0 { return r }
-        if let w = facts?.width, let h = facts?.height, h > 0 { return Double(w) / Double(h) }
-        if case .video(let f) = m, let w = f.width, let h = f.height, h > 0 { return w / h }
-        return nil
-    }
-
     var body: some View {
         let kind = MediaEntry.mediaKind(of: card) ?? "file"
         let caption = MediaEntry.mediaCaption(card)
         let media = Doc.media(card.content)
         let files = Doc.files(card.content)
-        let fold = BubbleFold(long: false, unfolded: $unfolded)
         let firstMedia = media.first
         let firstFacts = firstMedia.flatMap { Doc.mediaFacts(in: card, id: $0.id) }
-        let look = firstMedia.flatMap { Doc.mediaLook(card.content, id: $0.id) } ?? firstFacts?.look
-        let showSender = !mine && !grouped && !hideSender && card.author != nil && card.author?.id != model.accountId
+        let look = firstFacts?.look
 
-        if look == .sticker, case .photo(let photoId) = firstMedia {
-            framelessSticker(photoId: photoId, facts: firstFacts, media: firstMedia!, showSender: showSender, fold: fold)
-        } else if look == .round, case .video(let videoFile) = firstMedia {
-            roundVideoBubble(file: videoFile, media: firstMedia!, showSender: showSender, fold: fold)
+        if look == .sticker, let m = firstMedia, case .photo(let photoId) = m {
+            framelessBubble(media: m, showPhotoMenu: false) {
+                StickerMediaView(photoId: photoId, facts: firstFacts)
+                    .padding(picked || highlighted ? 4 : 0)
+                    .overlay {
+                        if picked || highlighted {
+                            RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 2)
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+        } else if look == .round, let m = firstMedia, case .video(let videoFile) = m {
+            framelessBubble(media: m, showPhotoMenu: true) {
+                LoopingMutedVideoView(file: videoFile)
+                    .frame(width: 220, height: 220)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(picked || highlighted ? Theme.accent : Theme.line, lineWidth: picked || highlighted ? 3 : 1))
+                    .overlay(alignment: .bottomTrailing) {
+                        if let d = videoFile.duration {
+                            VideoMark(duration: d)
+                                .padding(10)
+                        }
+                    }
+                    .contentShape(Circle())
+            }
         } else {
-            let alone = firstMedia.map { StreamPhotoLayout.aloneShape(ratioOf($0, facts: firstFacts)) }
+            let fold = BubbleFold(long: false, unfolded: $unfolded)
+            let alone = firstMedia.map { StreamPhotoLayout.aloneShape(PhotoShapes.ratio(for: $0, facts: firstFacts)) }
             let targetWidth: CGFloat = (kind == "photo" || kind == "video")
                 ? CGFloat(alone?.width ?? StreamPhotoLayout.mostWide)
                 : 380
 
             VStack(alignment: .leading, spacing: 0) {
-                if showSender || card.forwardedFrom != nil || card.replyTo != nil {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if showSender, let author = card.author { SenderHeaderView(author: author) }
-                        if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
-                        if let reply = card.replyTo { ReplyQuoteView(reply: reply) }
-                    }
-                    .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 4)
-                }
+                BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
 
                 if (kind == "photo" || kind == "video"), let m = firstMedia {
                     let ratio = CGFloat(max(0.3, alone?.ratio ?? 1.2))
                     Group {
                         if look == .gif, case .video(let gifFile) = m {
-                            LoopingMutedVideoView(file: gifFile, vaultId: card.vaultId)
+                            LoopingMutedVideoView(file: gifFile)
                                 .overlay(alignment: .topLeading) {
                                     Text("GIF")
                                         .font(.system(size: 10, weight: .bold))
@@ -409,17 +545,7 @@ struct MediaBubbleView: View {
                     .frame(maxWidth: targetWidth, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
                     .clipped()
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        #if os(macOS)
-                        if picking || PickKeys.adding { onPick(); return }
-                        #else
-                        if picking { onPick(); return }
-                        #endif
-                        model.viewer = ViewerRequest(
-                            media: [m], start: m.id, vaultId: card.vaultId,
-                            entries: [m.id: (card.id, Stream.entryDay(card))]
-                        )
-                    }
+                    .onMediaTap(picking: picking, onPick: onPick) { openViewer(m) }
                     .modifier(PickOnCommandClick(onPick: onPick))
                 } else if kind == "audio", let f = files.first {
                     VoicePlayer(file: f, vaultId: card.vaultId, card: card, embedded: true)
@@ -439,7 +565,7 @@ struct MediaBubbleView: View {
                 .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
             }
             .frame(maxWidth: targetWidth, alignment: .leading)
-            .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped, groupedAfter: groupedAfter))
+            .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
             .overlay(alignment: mine ? .topLeading : .topTrailing) {
                 #if os(macOS)
                 if hovering && kind == "audio" {
@@ -448,137 +574,65 @@ struct MediaBubbleView: View {
                 }
                 #endif
             }
-            .streamPlace(card.id, part: "bubble")
-            #if os(macOS)
-            .onTapGesture { if picking { onPick() } }
-            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
-            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
-            .onHover { hovering = $0 }
-            .contextMenu {
-                if picked && selection.count > 1 {
-                    SeveralMenu(ids: selection, stop: stopPicking)
-                } else {
-                    EntryMenu(card: card, revealHidden: {})
-                    if let m = firstMedia {
-                        Divider()
-                        PhotoMenu(id: m.id, card: card, places: false)
-                    }
-                }
-            }
-            #else
-            .contextMenu {
-                EntryMenu(card: card, revealHidden: {})
+            .modifier(BubbleInteraction(
+                card: card,
+                picked: picked,
+                picking: picking,
+                selection: selection,
+                onPick: onPick,
+                onPickRange: onPickRange,
+                stopPicking: stopPicking,
+                onHover: { hovering = $0 }
+            ) {
                 if let m = firstMedia {
                     Divider()
                     PhotoMenu(id: m.id, card: card, places: false)
                 }
-            }
-            #endif
+            })
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         }
     }
 
-    @ViewBuilder
-    private func framelessSticker(photoId: String, facts: PhotoFacts?, media: Doc.Media, showSender: Bool, fold: BubbleFold) -> some View {
-        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-            if showSender, let author = card.author { SenderHeaderView(author: author) }
-            if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
-            if let reply = card.replyTo { ReplyQuoteView(reply: reply).frame(maxWidth: 260) }
-            StickerMediaView(photoId: photoId, facts: facts, vaultId: card.vaultId)
-                .padding(picked || highlighted ? 4 : 0)
-                .overlay {
-                    if picked || highlighted {
-                        RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 2)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    #if os(macOS)
-                    if picking || PickKeys.adding { onPick(); return }
-                    #else
-                    if picking { onPick(); return }
-                    #endif
-                    model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
-                }
-                .modifier(PickOnCommandClick(onPick: onPick))
-            CompactPillMeta(card: card)
-        }
-        .streamPlace(card.id, part: "bubble")
-        #if os(macOS)
-        .onTapGesture { if picking { onPick() } }
-        .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
-        .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
-        #endif
-        .contextMenu {
-            #if os(macOS)
-            if picked && selection.count > 1 {
-                SeveralMenu(ids: selection, stop: stopPicking)
-            } else {
-                EntryMenu(card: card, revealHidden: {})
-            }
-            #else
-            EntryMenu(card: card, revealHidden: {})
-            #endif
-        }
-        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    private func openViewer(_ media: Doc.Media) {
+        model.viewer = ViewerRequest(
+            media: [media], start: media.id, vaultId: card.vaultId,
+            entries: [media.id: (card.id, Stream.entryDay(card))]
+        )
     }
 
     @ViewBuilder
-    private func roundVideoBubble(file: Doc.FileInfo, media: Doc.Media, showSender: Bool, fold: BubbleFold) -> some View {
+    private func framelessBubble<Content: View>(
+        media: Doc.Media,
+        showPhotoMenu: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-            if showSender, let author = card.author { SenderHeaderView(author: author) }
-            if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
-            if let reply = card.replyTo { ReplyQuoteView(reply: reply).frame(maxWidth: 260) }
-            LoopingMutedVideoView(file: file, vaultId: card.vaultId)
-                .frame(width: 220, height: 220)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(picked || highlighted ? Theme.accent : Theme.line, lineWidth: picked || highlighted ? 3 : 1))
-                .overlay(alignment: .bottomTrailing) {
-                    if let d = file.duration {
-                        VideoMark(duration: d)
-                            .padding(10)
-                    }
-                }
-                .contentShape(Circle())
-                .onTapGesture {
-                    #if os(macOS)
-                    if picking || PickKeys.adding { onPick(); return }
-                    #else
-                    if picking { onPick(); return }
-                    #endif
-                    model.viewer = ViewerRequest(media: [media], start: media.id, vaultId: card.vaultId, entries: [media.id: (card.id, Stream.entryDay(card))])
-                }
+            BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, replyMaxWidth: 260)
+            content()
+                .onMediaTap(picking: picking, onPick: onPick) { openViewer(media) }
                 .modifier(PickOnCommandClick(onPick: onPick))
             CompactPillMeta(card: card)
         }
-        .streamPlace(card.id, part: "bubble")
-        #if os(macOS)
-        .onTapGesture { if picking { onPick() } }
-        .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
-        .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
-        #endif
-        .contextMenu {
-            #if os(macOS)
-            if picked && selection.count > 1 {
-                SeveralMenu(ids: selection, stop: stopPicking)
-            } else {
-                EntryMenu(card: card, revealHidden: {})
+        .modifier(BubbleInteraction(
+            card: card,
+            picked: picked,
+            picking: picking,
+            selection: selection,
+            onPick: onPick,
+            onPickRange: onPickRange,
+            stopPicking: stopPicking
+        ) {
+            if showPhotoMenu {
                 Divider()
                 PhotoMenu(id: media.id, card: card, places: false)
             }
-            #else
-            EntryMenu(card: card, revealHidden: {})
-            Divider()
-            PhotoMenu(id: media.id, card: card, places: false)
-            #endif
-        }
+        })
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 }
 
 /// Frameless 1–3 big emoji message with no bubble, reply quote over it, and compact time pill below.
 struct BigEmojiBubbleView: View {
-    @Environment(AppModel.self) private var model
     let card: Card
     let match: BigEmoji.Match
     var mine = false
@@ -601,10 +655,8 @@ struct BigEmojiBubbleView: View {
     }
 
     var body: some View {
-        let showSender = !mine && !grouped && !hideSender && card.author != nil && card.author?.id != model.accountId
         VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-            if showSender, let author = card.author { SenderHeaderView(author: author) }
-            if let reply = card.replyTo { ReplyQuoteView(reply: reply).frame(maxWidth: 280) }
+            BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, replyMaxWidth: 280)
             Text(match.text)
                 .font(.system(size: fontSize))
                 .padding(.horizontal, 4)
@@ -618,23 +670,16 @@ struct BigEmojiBubbleView: View {
                 }
             CompactPillMeta(card: card)
         }
-        .streamPlace(card.id, part: "bubble")
-        #if os(macOS)
-        .onTapGesture(count: 2) { if !picking && PickKeys.none { model.openEntry = card.id } }
-        .onTapGesture { if picking { onPick() } }
-        .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
-        .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
-        .contextMenu {
-            if picked && selection.count > 1 {
-                SeveralMenu(ids: selection, stop: stopPicking)
-            } else {
-                EntryMenu(card: card, revealHidden: {})
-            }
-        }
-        #else
-        .onTapGesture { if picking { onPick() } else { model.openEntry = card.id } }
-        #endif
-        .modifier(PickOnCommandClick(onPick: onPick))
+        .modifier(BubbleInteraction(
+            card: card,
+            picked: picked,
+            picking: picking,
+            selection: selection,
+            onPick: onPick,
+            onPickRange: onPickRange,
+            stopPicking: stopPicking,
+            opensEntry: true
+        ))
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 }
@@ -668,7 +713,6 @@ struct MediaBatchBubbleView: View {
     let items: [StreamItem]
     var mine = false
     var grouped = false
-    var groupedAfter = false
     var hideSender = false
     var chatRoom = false
     var highlightedId: String? = nil
@@ -717,15 +761,7 @@ struct MediaBatchBubbleView: View {
             let maxW = CGFloat(StreamPhotoLayout.mostWide)
 
             VStack(alignment: .leading, spacing: 0) {
-                let showSender = !mine && !grouped && !hideSender && lead.author != nil && lead.author?.id != model.accountId
-                if showSender || lead.forwardedFrom != nil || lead.replyTo != nil {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if showSender, let author = lead.author { SenderHeaderView(author: author) }
-                        if let fwd = lead.forwardedFrom { ForwardedHeaderView(from: fwd) }
-                        if let reply = lead.replyTo { ReplyQuoteView(reply: reply) }
-                    }
-                    .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 4)
-                }
+                BubbleHeader(card: lead, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
 
                 StreamAlbumGrid(
                     tiles: tiles,
@@ -761,25 +797,17 @@ struct MediaBatchBubbleView: View {
                 .padding(.horizontal, 12).padding(.top, firstCaption.isEmpty ? 4 : 6).padding(.bottom, 6)
             }
             .frame(maxWidth: maxW, alignment: .leading)
-            .modifier(BubbleLook(color: lead.color, mine: mine, picked: allPicked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped, groupedAfter: groupedAfter))
-            .streamPlace(lead.id, part: "bubble")
-            #if os(macOS)
-            .onTapGesture { if picking { pickBatch(shift: false, lead: lead.id) } }
-            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { pickBatch(shift: false, lead: lead.id) })
-            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { pickBatch(shift: true, lead: lead.id) })
-            .onHover { hovering = $0 }
-            #endif
-            .contextMenu {
-                #if os(macOS)
-                if allPicked && selection.count > 1 {
-                    SeveralMenu(ids: selection, stop: stopPicking)
-                } else {
-                    EntryMenu(card: lead, revealHidden: {})
-                }
-                #else
-                EntryMenu(card: lead, revealHidden: {})
-                #endif
-            }
+            .modifier(BubbleLook(color: lead.color, mine: mine, picked: allPicked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
+            .modifier(BubbleInteraction(
+                card: lead,
+                picked: allPicked,
+                picking: picking,
+                selection: selection,
+                onPick: { pickBatch(shift: false, lead: lead.id) },
+                onPickRange: { pickBatch(shift: true, lead: lead.id) },
+                stopPicking: stopPicking,
+                onHover: { hovering = $0 }
+            ))
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         }
     }

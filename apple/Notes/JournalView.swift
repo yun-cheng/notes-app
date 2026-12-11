@@ -47,7 +47,6 @@ struct JournalView: View {
     @State private var pinnedToBottom = true
     @State private var isScrolling = false
     @State private var lastContentHeight: CGFloat = 0
-    @State private var lastFirstCardId: String? = nil
     /// Where the page is, for the rail beside it: its own object, so the stream isn't drawn again as it scrolls.
     @State private var railPlace = RailPlace()
     /// Briefly rings an entry scrolled to from a quoted reply.
@@ -319,7 +318,7 @@ struct JournalView: View {
                                 .onAppear { if settled { model.telegram.loadEarlierIfNeeded(vaultId: vid) } }
                             }
                             ForEach(visibleGroups, id: \.day) { group in
-                                let units = MediaEntry.groupBatches(group.items)
+                                let units = group.units
                                 Section {
                                     ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
                                         let lead: StreamItem = {
@@ -334,21 +333,8 @@ struct JournalView: View {
                                             case .batch(_, let its): its.last
                                             }
                                         }() : nil
-                                        let next: StreamItem? = idx + 1 < units.count ? {
-                                            switch units[idx + 1] {
-                                            case .single(let it): it
-                                            case .batch(_, let its): its.first
-                                            }
-                                        }() : nil
-                                        let tail: StreamItem = {
-                                            switch unit {
-                                            case .single(let it): it
-                                            case .batch(_, let its): its.last ?? lead
-                                            }
-                                        }()
                                         let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
                                         let grouped = isGrouped(lead, after: prev)
-                                        let groupedAfter = next.map { isGrouped($0, after: tail) } ?? false
                                         switch unit {
                                         case .single(let item):
                                             if item.card.isService {
@@ -366,11 +352,11 @@ struct JournalView: View {
                                                 PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? pickableVisibleIds : nil) }) {
                                                     VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
                                                         if MediaEntry.isPureMedia(item.card) {
-                                                            MediaBubbleView(card: item.card, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
+                                                            MediaBubbleView(card: item.card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                         } else if let big = BigEmoji.of(item.card), TranslatedText.shown(item.card) == nil {
                                                             BigEmojiBubbleView(card: item.card, match: big, mine: mine, grouped: grouped, hideSender: hideSender, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                         } else {
-                                                            BubbleView(card: item.card, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
+                                                            BubbleView(card: item.card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
                                                         }
                                                         if item.card.isStack, model.openStacks.contains(item.card.id) {
                                                             StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
@@ -401,7 +387,7 @@ struct JournalView: View {
                                             }
                                             PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: pickBatch) {
                                                 MediaBatchBubbleView(
-                                                    items: batchItems, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom,
+                                                    items: batchItems, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
                                                     highlightedId: highlightedEntry, picked: picked,
                                                     onPick: { cid in clickPick(cid, range: nil) },
                                                     onPickBatch: pickBatch,
@@ -574,7 +560,6 @@ struct JournalView: View {
                                 withAnimation(nil) { proxy.scrollTo(target, anchor: .top) }
                             }
                         }
-                        lastFirstCardId = next
                     }
                     .onChange(of: model.lastSaved) { _, id in
                         if let id {
@@ -926,22 +911,26 @@ struct JournalView: View {
 
     struct DayGroup {
         var day: String
-        var items: [StreamItem]
+        var units: [MediaEntry.StreamUnit]
     }
 
     private func groups(_ items: [StreamItem]) -> [DayGroup] {
-        var out: [DayGroup] = []
+        var byDay: [(day: String, items: [StreamItem])] = []
         for item in items {
-            if out.last?.day == item.day { out[out.count - 1].items.append(item) } else { out.append(DayGroup(day: item.day, items: [item])) }
+            if byDay.last?.day == item.day {
+                byDay[byDay.count - 1].items.append(item)
+            } else {
+                byDay.append((item.day, [item]))
+            }
         }
-        return out
+        return byDay.map { DayGroup(day: $0.day, units: MediaEntry.groupBatches($0.items)) }
     }
 
     private func batchMaps(for groups: [DayGroup]) -> (leadByCard: [String: String], membersByLead: [String: [String]]) {
         var leadByCard: [String: String] = [:]
         var membersByLead: [String: [String]] = [:]
         for g in groups {
-            for unit in MediaEntry.groupBatches(g.items) {
+            for unit in g.units {
                 if case .batch(_, let its) = unit, let lead = its.first?.card.id {
                     let ids = its.map(\.card.id)
                     membersByLead[lead] = ids

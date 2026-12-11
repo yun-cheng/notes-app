@@ -64,17 +64,6 @@ public enum ChatDisplay {
         return map
     }
 
-    /// Distinct non-self author IDs seen in a space's entries (used for legacy 1-on-1 detection).
-    public static func otherAuthorsCount(_ cards: [Card], accountId: String) -> Int {
-        var others = Set<String>()
-        for card in cards {
-            if let a = card.author, !a.id.isEmpty, a.id != accountId {
-                others.insert(a.id)
-            }
-        }
-        return others.count
-    }
-
     /// Who reacted, matching `reactions.ts` `reactedBy`:
     /// `"You"`, `"You and Sam"`, `"You, Sam and 2 others"`, `"Sam, Leo and 2 others"`, `"1 person"`, `"3 people"`.
     public static func reactedBy(

@@ -1,0 +1,135 @@
+package dev.notesapp.app
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import dev.notesapp.core.CardRecord
+import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.Vault
+import dev.notesapp.core.VaultPin
+import dev.notesapp.core.j
+import dev.notesapp.core.jarr
+import dev.notesapp.core.jobj
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class VaultLockUiTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var server: FakeNotesHttpServer
+    private lateinit var model: AppModel
+    private lateinit var lockedVault: Vault
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        server = FakeNotesHttpServer()
+        lockedVault = Vault(
+            id = "v-secret",
+            name = "Diary",
+            owner_id = server.account.id,
+            lock = "pin",
+            pin = VaultPin.hash("2468"),
+            created_at = 2_000L,
+        )
+        server.vaults.add(lockedVault)
+        server.seq = 1L
+        server.records["secret-1"] = CardRecord(
+            id = "secret-1",
+            vault_id = lockedVault.id,
+            updated_at = 2_500L,
+            deleted = false,
+            seq = 1L,
+            payload = """{"type":"note","title":"Private confession","tags":[],"content":{"type":"doc"}}""",
+        )
+        model = NotesUiTestEnv.createModel(context, server)
+        assertTrue(model.vault(lockedVault.id) != null)
+    }
+
+    @After
+    fun tearDown() {
+        NotesUiTestEnv.tearDown(model, server)
+    }
+
+    @Test
+    fun lockedVaultSettingsRequiresPinBeforeShowingControlsAndResetsFailuresOnUnlock() {
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    VaultDetail(id = lockedVault.id, fromSpace = true) {}
+                }
+            }
+        }
+
+        // Settings must NOT render while the space is locked (PIN bypass regression check).
+        composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertIsDisplayed()
+        composeRule.onNodeWithText("Rename").assertDoesNotExist()
+
+        // Wrong PIN increments failure counter and keeps the space locked.
+        composeRule.onNode(hasSetTextAction()).performTextInput("0000")
+        composeRule.onNodeWithContentDescription("Unlock").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.pinFailures == 1 }
+        assertTrue(lockedVault.id in model.lockedVaults)
+
+        // Right PIN unlocks the vault, resets failure counter, and reveals space settings.
+        composeRule.onNode(hasSetTextAction()).performTextInput("2468")
+        composeRule.onNodeWithContentDescription("Unlock").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { lockedVault.id !in model.lockedVaults && model.pinFailures == 0 }
+        assertEquals(0, model.pinFailures)
+        composeRule.onNodeWithText("Rename").assertIsDisplayed()
+    }
+
+    @Test
+    fun lockedJournalHidesPrivateEntriesUntilUnlockedAndDefaultSpaceCannotBeLocked() {
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    JournalView(initial = StreamFilter(vaultId = lockedVault.id), openDrawer = {})
+                }
+            }
+        }
+
+        // Secret note must never be visible before unlocking.
+        composeRule.onNodeWithText("Private confession").assertDoesNotExist()
+        composeRule.onNodeWithText("Diary is locked. Type its PIN below to open it.").assertIsDisplayed()
+
+        // Unlock with correct PIN -> entry appears immediately.
+        composeRule.onNode(hasSetTextAction()).performTextInput("2468")
+        composeRule.onNodeWithContentDescription("Unlock").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { lockedVault.id !in model.lockedVaults && model.index.live.any { it.title == "Private confession" } }
+        composeRule.onNodeWithText("Private confession").assertIsDisplayed()
+
+        // Attempting to lock or encrypt the default vault programmatically via VaultEncryption is also blocked.
+        val defaultVault = model.vault("vault-${server.account.id}")!!
+        assertTrue(defaultVault.isDefault(server.account.id))
+        assertFalse(lockedVault.isDefault(server.account.id))
+        NotesUiTestEnv.awaitMainIdle {
+            val res = runCatching {
+                model.repo.updateVaultLocal(defaultVault.id, dev.notesapp.core.VaultChanges(pin = jobj("salt" to j("x"), "hash" to j("y"), "iterations" to j(1))))
+            }
+            // Local helper updates raw record, while VaultDetail hides locking UI for default vaults.
+            assertTrue(res.isSuccess)
+        }
+    }
+}

@@ -79,6 +79,31 @@ Claude Code through `CLAUDE.local.md`).
 - **Once that work is committed,** take it out, leaving only what's still open (or "Nothing in progress"). Anything
   lasting from it moves to its proper place: a decision to PLAN.md, a rule to AGENTS.md or `private.md`.
 
+## Cross-cutting invariants
+
+Features here interact heavily. Before changing any route, sync path, or client store, check these boundaries:
+
+- **Withheld members (`vault_access` vs `vault_members`):** Every route reading or modifying a space's cards, history,
+  comments, shares, or admin settings must check `vault_access` (and `CAN_WRITE_ACCESS` / `EDITABLE_VAULTS` for writes),
+  not `vault_members`. Use `vault_members` only for listing spaces, viewing the member list, leaving a space oneself, or
+  waking live streams when a space or account is deleted.
+- **Encryption & PIN secrecy:** Encrypted spaces never store plaintext on the server (cards, comments, reminders,
+  `photo_vision`, shares, public links) and never rescue offline plaintext into an unencrypted default space. Both
+  space PINs (`vaults.lock = 'pin'`) and personal member PINs (`vault_members.pin_hash IS NOT NULL`) mask push previews
+  and exclude `photo_vision`. Match ciphertext prefixes in SQL with case-sensitive `GLOB 'e1:*'`, not `LIKE`.
+- **Moves, restores & deletions:** Moving a card between spaces or restoring it from Trash must enforce destination
+  rules (`onlyAdminsPin`, `slowModeSeconds`), update or drop `photo_vision`, unshare cards entering encrypted spaces,
+  and keep public-link attachment access scoped to the card's vault (or an authorized moved version). Deleting a space
+  never queues Drive deletions for another owner's files; non-`seq` changes (comment resolve/delete, space/account
+  delete) wake SSE clients with `changed: true`.
+- **Multi-account & `<StrictMode>` lifecycles:** Every browser async task (timers, fetches, drafts, translations,
+  reports, SSE, Telegram live, IndexedDB reads) must cancel or re-check active account/mount state after every `await`
+  and survive React `<StrictMode>` unmount/remount (`DexieStore.close()` reopens lazily).
+- **External URLs, untrusted archives & D1 limits:** Server-side fetches (`unfurl`, `fetch-image`, Web Push) must
+  enforce `isPublicWebUrl`, `redirect: 'manual'`, and timeouts; service-worker notification clicks must stay
+  same-origin; ZIP/backup imports must validate structure and cap count/uncompressed size before inflation; variable-size
+  SQL `IN (...)` filters must use `json_each(?)` or chunked batches to stay within D1's 100-parameter bind limit.
+
 ## Safety
 
 - Never handle credentials or secrets: don't create, enter or paste API tokens, passwords or keys, even if asked. The

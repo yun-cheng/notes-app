@@ -124,7 +124,10 @@ test('compound: create todo, edit in EntrySheet, move between spaces, trash, and
     await page.getByRole('button', { name: 'Restore' }).click();
     await expect(page.getByText('This card is in the Trash.')).toHaveCount(0);
 
-    await page.locator('aside a[href="/journal?vault=notes-u-demo"]').click();
+    // Restoring opens the entry's sheet back in its space; close the sheet and confirm it is visible in Quick notes.
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
     await expect(page.getByRole('article').filter({ hasText: editedSuffix })).toBeVisible({ timeout: 15_000 });
   } finally {
     await cleanupDemoCardsContaining(page, marker, since);

@@ -45,7 +45,7 @@ jobs:
           if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
             rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
             curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
-            echo "bc45c3cf6fa548155a664cfed825a703f672053411e153e200ab78f46a5fd294  /tmp/xcodegen.zip" | shasum -a 256 -c -
+            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
             unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
             mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
           fi
@@ -82,7 +82,7 @@ jobs:
           if [ ! -x /tmp/xcodegen/bin/xcodegen ]; then
             rm -rf /tmp/xcodegen /tmp/xcodegen-tmp
             curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip -o /tmp/xcodegen.zip
-            echo "bc45c3cf6fa548155a664cfed825a703f672053411e153e200ab78f46a5fd294  /tmp/xcodegen.zip" | shasum -a 256 -c -
+            echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  /tmp/xcodegen.zip" | shasum -a 256 -c -
             unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-tmp
             mv /tmp/xcodegen-tmp/xcodegen /tmp/xcodegen
           fi

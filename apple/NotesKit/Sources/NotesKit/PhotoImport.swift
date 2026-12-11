@@ -5,7 +5,7 @@ import Foundation
 /// Google Takeout sidecar `.json` parsing & naming quirks, Apple Live Photo `.MOV` pairing,
 /// timezone-aware date taken reconciliation, and resumable item fingerprints.
 public enum PhotoImport {
-    public struct TakeoutMeta: Sendable, Equatable {
+    public struct TakeoutMeta: Sendable, Hashable {
         public var taken: String?
         public var lat: Double?
         public var lng: Double?

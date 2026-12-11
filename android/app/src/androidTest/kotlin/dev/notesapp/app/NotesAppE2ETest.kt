@@ -219,7 +219,11 @@ class NotesAppE2ETest {
         private val acceptThread = Thread {
             while (!closed) {
                 val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
-                pool.submit { handleSocket(sock) }
+                if (closed) {
+                    runCatching { sock.close() }
+                    break
+                }
+                runCatching { pool.submit { handleSocket(sock) } }.onFailure { runCatching { sock.close() } }
             }
         }.apply { isDaemon = true; start() }
 

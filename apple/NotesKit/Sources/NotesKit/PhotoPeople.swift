@@ -232,6 +232,130 @@ public enum PhotoPeople {
         return pruneEmptyPeople(PeopleData(scanned: Array(scannedSet), faces: assigned, people: people))
     }
 
+    /// Incremental clustering state initialized once from existing `PeopleData` so scanning N photos
+    /// assigns faces in O(people * dim) per face instead of re-decoding all stored faces on every photo.
+    public struct ClusterState: Sendable {
+        private struct CentroidAcc: Sendable {
+            var sum: [Float]
+            var count: Int
+            var mean: [Float]
+        }
+
+        public private(set) var scanned: Set<String>
+        private var peopleIds: Set<String>
+        private var centroidState: [String: CentroidAcc]
+        private var photoPeople: [String: Set<String>]
+
+        public init(existing: PeopleData) {
+            self.scanned = Set(existing.scanned)
+            self.peopleIds = Set(existing.people.map(\.id))
+            self.photoPeople = [:]
+            var sums: [String: [Float]] = [:]
+            var counts: [String: Int] = [:]
+            for f in existing.faces {
+                photoPeople[f.photoId, default: []].insert(f.personId)
+                if let v = PhotoPeople.decodeDescriptor(f.descriptor), !v.isEmpty {
+                    if var sum = sums.removeValue(forKey: f.personId) {
+                        if v.count == sum.count {
+                            for i in 0..<sum.count { sum[i] += v[i] }
+                            counts[f.personId, default: 0] += 1
+                        }
+                        sums[f.personId] = sum
+                    } else {
+                        sums[f.personId] = v
+                        counts[f.personId] = 1
+                    }
+                }
+            }
+            self.centroidState = [:]
+            self.centroidState.reserveCapacity(sums.count)
+            for (pid, sum) in sums {
+                guard let count = counts[pid], count > 0 else { continue }
+                let inv = 1.0 / Float(count)
+                var mean = sum
+                for i in 0..<mean.count { mean[i] *= inv }
+                self.centroidState[pid] = CentroidAcc(sum: sum, count: count, mean: mean)
+            }
+        }
+
+        /// Assigns newly detected faces for `photoId` directly into `data`, matching `assignFacesToPeople` semantics.
+        public mutating func assign(
+            into data: inout PeopleData,
+            faces newFaces: [UnassignedFace],
+            photoId: String,
+            now: Int64 = Repository.milliseconds(),
+            newPersonId: () -> String = { "person-\(UUID().uuidString.lowercased())" },
+            threshold: Float = PhotoPeople.defaultThreshold
+        ) {
+            if scanned.insert(photoId).inserted {
+                data.scanned.append(photoId)
+            }
+            // Rare rescan path: if `photoId` already had faces, fall back to full assign and rebuild state.
+            if photoPeople[photoId] != nil {
+                data = PhotoPeople.assignFacesToPeople(
+                    existing: data,
+                    newFaces: newFaces,
+                    scannedPhotoIds: [photoId],
+                    now: now,
+                    newPersonId: newPersonId,
+                    threshold: threshold
+                )
+                self = ClusterState(existing: data)
+                return
+            }
+
+            guard !newFaces.isEmpty else { return }
+
+            for face in newFaces {
+                let vec = PhotoPeople.decodeDescriptor(face.descriptor)
+                var usedInPhoto = photoPeople[face.photoId] ?? []
+                var bestId: String? = nil
+                var bestDist = threshold
+                if let vec {
+                    for (pid, acc) in centroidState where !usedInPhoto.contains(pid) && peopleIds.contains(pid) {
+                        let dist = PhotoPeople.faceDistance(vec, acc.mean)
+                        if dist <= bestDist {
+                            bestDist = dist
+                            bestId = pid
+                        }
+                    }
+                }
+                let targetId: String
+                if let bestId {
+                    targetId = bestId
+                } else {
+                    let createdId = newPersonId()
+                    let created = PersonRecord(id: createdId, name: "", hidden: nil, coverFaceId: face.id, updatedAt: now)
+                    data.people.append(created)
+                    peopleIds.insert(createdId)
+                    targetId = createdId
+                }
+                data.faces.append(DetectedFace(
+                    id: face.id, photoId: face.photoId, vaultId: face.vaultId,
+                    box: face.box, descriptor: face.descriptor, personId: targetId, avatar: face.avatar
+                ))
+                usedInPhoto.insert(targetId)
+                photoPeople[face.photoId] = usedInPhoto
+                if let vec, !vec.isEmpty {
+                    if var acc = centroidState.removeValue(forKey: targetId) {
+                        if vec.count == acc.sum.count {
+                            acc.count += 1
+                            let inv = 1.0 / Float(acc.count)
+                            for i in 0..<vec.count {
+                                let s = acc.sum[i] + vec[i]
+                                acc.sum[i] = s
+                                acc.mean[i] = s * inv
+                            }
+                        }
+                        centroidState[targetId] = acc
+                    } else {
+                        centroidState[targetId] = CentroidAcc(sum: vec, count: 1, mean: vec)
+                    }
+                }
+            }
+        }
+    }
+
     private static func pruneEmptyPeople(_ data: PeopleData) -> PeopleData {
         var facesByPerson: [String: [DetectedFace]] = [:]
         for f in data.faces { facesByPerson[f.personId, default: []].append(f) }
@@ -369,29 +493,67 @@ public enum PhotoPeople {
             .filter { !$0.isEmpty }
     }
 
+    private static func nameMatches(_ name: String, queryTokens qTokens: [String]) -> Bool {
+        guard !name.isEmpty else { return false }
+        let pTokens = tokenize(name)
+        return qTokens.allSatisfy { q in pTokens.contains { $0.hasPrefix(q) } }
+    }
+
+    /// Photo IDs belonging to any named person in `people` matching every token in `query` (prefix match).
+    public static func photosMatchingPersonQuery(in people: [PersonSummary], query: String) -> Set<String> {
+        let qTokens = tokenize(query)
+        guard !qTokens.isEmpty else { return [] }
+        var out = Set<String>()
+        for person in people where nameMatches(person.name, queryTokens: qTokens) {
+            out.formUnion(person.photoIds)
+        }
+        return out
+    }
+
     /// Photo IDs belonging to any named person matching every token in `query` (prefix match).
     public static func photosMatchingPersonQuery(_ data: PeopleData, allowedVaults: Set<String>, query: String) -> Set<String> {
         let qTokens = tokenize(query)
         guard !qTokens.isEmpty else { return [] }
+        let matchedIds = Set(data.people.lazy.filter { nameMatches($0.name, queryTokens: qTokens) }.map(\.id))
+        guard !matchedIds.isEmpty else { return [] }
         var out = Set<String>()
-        for person in visiblePeople(data, allowedVaults: allowedVaults, includeHidden: true) where !person.name.isEmpty {
-            let pTokens = tokenize(person.name)
-            if qTokens.allSatisfy({ q in pTokens.contains { $0.hasPrefix(q) } }) {
-                out.formUnion(person.photoIds)
-            }
+        for f in data.faces where matchedIds.contains(f.personId) && allowedVaults.contains(f.vaultId) {
+            out.insert(f.photoId)
         }
         return out
     }
 
     /// Matching named people for a query (for Global Search snippets).
+    /// Matches person name tokens before collecting faces so non-matching queries never scan `data.faces`.
     public static func matchingPeople(_ data: PeopleData, allowedVaults: Set<String>, query: String) -> [PersonSummary] {
         let qTokens = tokenize(query)
         guard !qTokens.isEmpty else { return [] }
-        return visiblePeople(data, allowedVaults: allowedVaults, includeHidden: true).filter { person in
-            guard !person.name.isEmpty else { return false }
-            let pTokens = tokenize(person.name)
-            return qTokens.allSatisfy { q in pTokens.contains { $0.hasPrefix(q) } }
+        let matchedRecords = data.people.filter { nameMatches($0.name, queryTokens: qTokens) }
+        guard !matchedRecords.isEmpty else { return [] }
+        let matchedIds = Set(matchedRecords.map(\.id))
+        var facesByPerson: [String: [DetectedFace]] = [:]
+        for f in data.faces where matchedIds.contains(f.personId) && allowedVaults.contains(f.vaultId) {
+            facesByPerson[f.personId, default: []].append(f)
         }
+        var out: [PersonSummary] = []
+        for p in matchedRecords {
+            guard let faces = facesByPerson[p.id], !faces.isEmpty else { continue }
+            let cover = faces.first { $0.id == p.coverFaceId } ?? faces[0]
+            var seenPhotos = Set<String>()
+            var photoIds: [String] = []
+            for f in faces where seenPhotos.insert(f.photoId).inserted {
+                photoIds.append(f.photoId)
+            }
+            out.append(PersonSummary(
+                id: p.id, name: p.name, hidden: p.hidden == true, avatar: cover.avatar,
+                faceCount: faces.count, photoIds: photoIds
+            ))
+        }
+        out.sort { a, b in
+            if a.photoIds.count != b.photoIds.count { return a.photoIds.count > b.photoIds.count }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+        return out
     }
 
     /// Returns a subset of `data` containing only faces (and referenced people/scanned IDs) belonging to `vaults`.

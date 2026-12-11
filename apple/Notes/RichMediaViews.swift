@@ -138,6 +138,31 @@ private struct PlayerLayerSurface: UIViewRepresentable {
 }
 #endif
 
+/// Caches parsed Lottie animations for `.tgs` animated stickers, cleared via `Attachments.shared.forgetTempFiles()`.
+@MainActor
+final class StickerCache {
+    static let shared = StickerCache()
+    private let cache: NSCache<NSString, LottieAnimation> = {
+        let c = NSCache<NSString, LottieAnimation>()
+        c.countLimit = 64
+        return c
+    }()
+    private(set) var generation: UInt64 = 0
+
+    func animation(for id: String) -> LottieAnimation? {
+        cache.object(forKey: id as NSString)
+    }
+
+    func set(_ animation: LottieAnimation, for id: String) {
+        cache.setObject(animation, forKey: id as NSString)
+    }
+
+    func clear() {
+        generation &+= 1
+        cache.removeAllObjects()
+    }
+}
+
 /// Frameless sticker renderer: draws the still image while loading or with Reduce Motion, and swaps in the looping `.tgs` Lottie animation once ready.
 struct StickerMediaView: View {
     @Environment(AppModel.self) private var model
@@ -173,16 +198,30 @@ struct StickerMediaView: View {
         .task(id: "\(displayId)|\(facts?.motion?.id ?? "")|\(reduceMotion)") {
             animation = nil
             loaded = false
-            still = await Attachments.shared.thumbnail(displayId, pixels: 400, model: model)
             if !reduceMotion, let motion = facts?.motion,
-               let bytes = await Attachments.shared.data(motion.id, model: model),
-               !Task.isCancelled {
-                let anim: LottieAnimation? = await Task.detached {
-                    guard let json = StickerFile.readLottieJSON(bytes),
-                          let jsonData = json.data(using: .utf8) else { return nil }
-                    return try? LottieAnimation.from(data: jsonData)
-                }.value
-                if !Task.isCancelled { animation = anim }
+               let cached = StickerCache.shared.animation(for: motion.id) {
+                animation = cached
+                loaded = true
+                return
+            }
+            still = await Attachments.shared.thumbnail(displayId, pixels: 400, model: model)
+            if !reduceMotion, let motion = facts?.motion {
+                if let cached = StickerCache.shared.animation(for: motion.id) {
+                    if !Task.isCancelled { animation = cached }
+                } else {
+                    let gen = StickerCache.shared.generation
+                    if let bytes = await Attachments.shared.data(motion.id, model: model),
+                       !Task.isCancelled {
+                        let anim: LottieAnimation? = await Task.detached {
+                            guard let jsonData = StickerFile.readLottieData(bytes) else { return nil }
+                            return try? LottieAnimation.from(data: jsonData)
+                        }.value
+                        if let anim, !Task.isCancelled, StickerCache.shared.generation == gen {
+                            StickerCache.shared.set(anim, for: motion.id)
+                            animation = anim
+                        }
+                    }
+                }
             }
             if !Task.isCancelled { loaded = true }
         }

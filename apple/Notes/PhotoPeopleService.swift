@@ -18,7 +18,11 @@ import UIKit
 @MainActor
 @Observable
 final class PhotoPeopleService {
-    private(set) var data: PeopleData = .empty
+    @ObservationIgnored private var _data: PeopleData = .empty
+    var data: PeopleData {
+        let _ = version
+        return _data
+    }
     private(set) var version = 0
     private(set) var scanning = false
     private(set) var scanDone = 0
@@ -30,10 +34,38 @@ final class PhotoPeopleService {
     @ObservationIgnored private var activeScanId: UUID?
     @ObservationIgnored private var storageTask: Task<Void, Never>?
     @ObservationIgnored private var storageGen: UInt64 = 0
+    @ObservationIgnored private var persistGen: UInt64 = 0
+    @ObservationIgnored private var dataMutationGen: UInt64 = 0
+    @ObservationIgnored private var pendingDemotedURLs: Set<URL> = []
     @ObservationIgnored private var loadedPrivateVaults: Set<String> = []
     /// Private vaults whose People file is being read; they count as loaded only once that read succeeds.
     @ObservationIgnored private var loadingPrivateVaults: Set<String> = []
     @ObservationIgnored private var scannedByVault: [String: Set<String>] = [:]
+
+    private struct VisibleCacheKey: Hashable {
+        let allowed: Set<String>
+        let includeHidden: Bool
+    }
+    private struct ScannedCountKey: Equatable {
+        let version: Int
+        let indexVersion: Int
+        let allowed: Set<String>
+    }
+    @ObservationIgnored private var visibleCacheVersion = -1
+    @ObservationIgnored private var visibleCache: [VisibleCacheKey: [PersonSummary]] = [:]
+    @ObservationIgnored private var scannedCountMemo: (key: ScannedCountKey, value: Int)?
+    @ObservationIgnored private var photoIndexVersion = -1
+    @ObservationIgnored private var facesByPhoto: [String: [DetectedFace]] = [:]
+    @ObservationIgnored private var peopleById: [String: PersonRecord] = [:]
+
+    private func clearCaches() {
+        visibleCacheVersion = -1
+        visibleCache.removeAll()
+        scannedCountMemo = nil
+        photoIndexVersion = -1
+        facesByPhoto.removeAll()
+        peopleById.removeAll()
+    }
 
     private static func safeKey(_ s: String) -> String {
         s.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
@@ -92,13 +124,17 @@ final class PhotoPeopleService {
     func load(accountId: String) {
         stopScan()
         AvatarCache.clear()
+        clearCaches()
         storageGen &+= 1
+        persistGen &+= 1
+        dataMutationGen &+= 1
+        pendingDemotedURLs = []
         let gen = storageGen
         self.accountId = accountId
         self.loadedPrivateVaults = []
         self.loadingPrivateVaults = []
         self.scannedByVault = [:]
-        data = .empty
+        _data = .empty
         version += 1
         guard !accountId.isEmpty else { return }
 
@@ -115,7 +151,8 @@ final class PhotoPeopleService {
                 let privateIds = Set((boundModel?.vaults.filter(\.isPrivate) ?? []).map(\.id))
                 let openPart = privateIds.isEmpty ? decoded : PhotoPeople.excluding(decoded, vaults: privateIds)
                 // A vault opened while this file was read has already merged its faces; keep them.
-                self.data = PhotoPeople.merging(self.data, with: openPart)
+                self._data = PhotoPeople.merging(self._data, with: openPart)
+                self.dataMutationGen &+= 1
                 self.version += 1
             }
         }
@@ -138,7 +175,8 @@ final class PhotoPeopleService {
             if let loaded = read.data {
                 self.loadedPrivateVaults.insert(vaultId)
                 self.scannedByVault[vaultId, default: []].formUnion(loaded.scanned)
-                self.data = PhotoPeople.merging(self.data, with: loaded)
+                self._data = PhotoPeople.merging(self._data, with: loaded)
+                self.dataMutationGen &+= 1
                 self.version += 1
             } else if !read.exists {
                 self.loadedPrivateVaults.insert(vaultId)
@@ -151,7 +189,9 @@ final class PhotoPeopleService {
         loadedPrivateVaults.remove(vaultId)
         loadingPrivateVaults.remove(vaultId)
         let droppedPhotos = scannedByVault.removeValue(forKey: vaultId) ?? []
-        data = PhotoPeople.excluding(data, vaults: [vaultId], photoIdsToDrop: droppedPhotos)
+        _data = PhotoPeople.excluding(_data, vaults: [vaultId], photoIdsToDrop: droppedPhotos)
+        dataMutationGen &+= 1
+        clearCaches()
         AvatarCache.clear()
         version += 1
     }
@@ -164,8 +204,10 @@ final class PhotoPeopleService {
         loadedPrivateVaults.removeAll()
         loadingPrivateVaults.removeAll()
         if !toDrop.isEmpty {
-            data = PhotoPeople.excluding(data, vaults: toDrop, photoIdsToDrop: droppedPhotos)
+            _data = PhotoPeople.excluding(_data, vaults: toDrop, photoIdsToDrop: droppedPhotos)
+            dataMutationGen &+= 1
         }
+        clearCaches()
         AvatarCache.clear()
         version += 1
     }
@@ -173,11 +215,15 @@ final class PhotoPeopleService {
     func unload() {
         stopScan()
         storageGen &+= 1
+        persistGen &+= 1
+        dataMutationGen &+= 1
+        pendingDemotedURLs = []
         accountId = ""
         loadedPrivateVaults = []
         loadingPrivateVaults = []
         scannedByVault = [:]
-        data = .empty
+        _data = .empty
+        clearCaches()
         AvatarCache.clear()
         version += 1
     }
@@ -224,37 +270,45 @@ final class PhotoPeopleService {
         for vid in demoted {
             loadedPrivateVaults.remove(vid)
             scannedByVault.removeValue(forKey: vid)
+            pendingDemotedURLs.insert(vaultStorageURL(for: accountId, vaultId: vid))
         }
-        let demotedURLs = demoted.map { vaultStorageURL(for: accountId, vaultId: $0) }
+        let demotedURLs = Array(pendingDemotedURLs)
         let gen = storageGen
-        let snapshot = data
+        persistGen &+= 1
+        let pGen = persistGen
+        let snapshot = _data
         let openURL = openStorageURL(for: accountId)
 
         let privateVaults = Set((m?.vaults.filter(\.isPrivate) ?? []).map(\.id)).union(loadedPrivateVaults)
         let privateScanned = scannedByVault.filter { privateVaults.contains($0.key) }.values.reduce(into: Set<String>()) { $0.formUnion($1) }
-        let openData = privateVaults.isEmpty ? snapshot : PhotoPeople.excluding(snapshot, vaults: privateVaults, photoIdsToDrop: privateScanned)
 
-        var privatePayloads: [(url: URL, vaultId: String, data: PeopleData, key: SymmetricKey?)] = []
+        var privateSpecs: [(url: URL, vaultId: String, scanned: Set<String>?, key: SymmetricKey?)] = []
         for vid in loadedPrivateVaults {
-            let vData = PhotoPeople.subset(snapshot, vaults: [vid], scannedInVaults: scannedByVault[vid])
             let isEnc = m?.vault(vid)?.isEncrypted == true
             let key = isEnc ? m?.repo.keyring.key(vid) : nil
             if isEnc && key == nil { continue }
-            privatePayloads.append((vaultStorageURL(for: accountId, vaultId: vid), vid, vData, key))
+            privateSpecs.append((vaultStorageURL(for: accountId, vaultId: vid), vid, scannedByVault[vid], key))
         }
 
-        let payloads = privatePayloads
+        let specs = privateSpecs
         enqueueStorage { [weak self] in
             guard let self else { return }
-            let stillCurrent = await MainActor.run { self.storageGen == gen }
+            let stillCurrent = await MainActor.run { self.storageGen == gen && self.persistGen == pGen }
             guard stillCurrent else { return }
+            let openData = privateVaults.isEmpty ? snapshot : PhotoPeople.excluding(snapshot, vaults: privateVaults, photoIdsToDrop: privateScanned)
             let encoder = JSONEncoder()
             if let encoded = try? encoder.encode(openData) {
                 Self.writeProtected(encoded, to: openURL)
-                for u in demotedURLs { try? FileManager.default.removeItem(at: u) }
+                if !demotedURLs.isEmpty {
+                    for u in demotedURLs { try? FileManager.default.removeItem(at: u) }
+                    await MainActor.run {
+                        for u in demotedURLs { self.pendingDemotedURLs.remove(u) }
+                    }
+                }
             }
-            for item in payloads {
-                if let plain = try? encoder.encode(item.data),
+            for item in specs {
+                let vData = PhotoPeople.subset(snapshot, vaults: [item.vaultId], scannedInVaults: item.scanned)
+                if let plain = try? encoder.encode(vData),
                    let out = Self.sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
                     Self.writeProtected(out, to: item.url)
                 }
@@ -265,11 +319,15 @@ final class PhotoPeopleService {
     func reset() {
         stopScan()
         storageGen &+= 1
-        data = .empty
+        persistGen &+= 1
+        dataMutationGen &+= 1
+        pendingDemotedURLs = []
+        _data = .empty
         scannedByVault = [:]
         // Every vault file is deleted below, so a vault that is open now starts again from an empty file.
         loadedPrivateVaults.formUnion(loadingPrivateVaults)
         loadingPrivateVaults = []
+        clearCaches()
         AvatarCache.clear()
         let acct = accountId
         if !acct.isEmpty {
@@ -290,37 +348,88 @@ final class PhotoPeopleService {
         version += 1
     }
 
-    func scannedCount(in allowedVaults: Set<String>, model: AppModel) -> Int {
-        let scannedSet = Set(data.scanned)
-        guard !scannedSet.isEmpty else { return 0 }
-        var seen = Set<String>()
-        for card in model.index.live where card.isEntry && !card.deleted && allowedVaults.contains(card.vaultId) {
-            for page in [card.content] + card.morePages {
-                for pid in Doc.photoIds(page) where scannedSet.contains(pid) {
-                    seen.insert(pid)
-                }
+    func visiblePeople(allowed: Set<String>, includeHidden: Bool = false) -> [PersonSummary] {
+        let v = version
+        if visibleCacheVersion != v {
+            visibleCacheVersion = v
+            visibleCache.removeAll(keepingCapacity: true)
+        }
+        let key = VisibleCacheKey(allowed: allowed, includeHidden: includeHidden)
+        if let hit = visibleCache[key] { return hit }
+        let result = PhotoPeople.visiblePeople(_data, allowedVaults: allowed, includeHidden: includeHidden)
+        visibleCache[key] = result
+        return result
+    }
+
+    func peopleCount(in allowedVaults: Set<String>) -> Int {
+        visiblePeople(allowed: allowedVaults, includeHidden: true).count
+    }
+
+    func peopleInPhoto(photoId: String, allowedVaults: Set<String>) -> [(face: DetectedFace, person: PersonRecord)] {
+        let v = version
+        if photoIndexVersion != v {
+            photoIndexVersion = v
+            var byPhoto: [String: [DetectedFace]] = [:]
+            byPhoto.reserveCapacity(_data.faces.count)
+            for f in _data.faces {
+                byPhoto[f.photoId, default: []].append(f)
+            }
+            facesByPhoto = byPhoto
+            peopleById = Dictionary(_data.people.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        }
+        guard let faces = facesByPhoto[photoId] else { return [] }
+        var out: [(face: DetectedFace, person: PersonRecord)] = []
+        for f in faces where allowedVaults.contains(f.vaultId) {
+            if let p = peopleById[f.personId] {
+                out.append((f, p))
             }
         }
-        return seen.count
+        return out
+    }
+
+    func scannedCount(in allowedVaults: Set<String>, model: AppModel) -> Int {
+        let key = ScannedCountKey(version: version, indexVersion: model.indexVersion, allowed: allowedVaults)
+        if let memo = scannedCountMemo, memo.key == key { return memo.value }
+        let scannedSet = Set(_data.scanned)
+        let count: Int
+        if scannedSet.isEmpty {
+            count = 0
+        } else {
+            var seen = Set<String>()
+            for card in model.index.live where card.isEntry && !card.deleted && allowedVaults.contains(card.vaultId) {
+                for page in [card.content] + card.morePages {
+                    for pid in Doc.photoIds(page) where scannedSet.contains(pid) {
+                        seen.insert(pid)
+                    }
+                }
+            }
+            count = seen.count
+        }
+        scannedCountMemo = (key, count)
+        return count
     }
 
     func rename(personId: String, name: String) {
-        data = PhotoPeople.renamePerson(data, personId: personId, name: name)
+        _data = PhotoPeople.renamePerson(_data, personId: personId, name: name)
+        dataMutationGen &+= 1
         persist()
     }
 
     func merge(sourceId: String, into targetId: String) {
-        data = PhotoPeople.mergePeople(data, sourceId: sourceId, into: targetId)
+        _data = PhotoPeople.mergePeople(_data, sourceId: sourceId, into: targetId)
+        dataMutationGen &+= 1
         persist()
     }
 
     func detachFace(faceId: String) {
-        data = PhotoPeople.removeFaceFromPerson(data, faceId: faceId)
+        _data = PhotoPeople.removeFaceFromPerson(_data, faceId: faceId)
+        dataMutationGen &+= 1
         persist()
     }
 
     func toggleHide(personId: String) {
-        data = PhotoPeople.toggleHidePerson(data, personId: personId)
+        _data = PhotoPeople.toggleHidePerson(_data, personId: personId)
+        dataMutationGen &+= 1
         persist()
     }
 
@@ -338,11 +447,20 @@ final class PhotoPeopleService {
         return true
     }
 
+    private func makeClusterState() async -> (state: PhotoPeople.ClusterState, mutGen: UInt64) {
+        let snap = _data
+        let mutGen = dataMutationGen
+        let state = await Task.detached(priority: .utility) {
+            PhotoPeople.ClusterState(existing: snap)
+        }.value
+        return (state, mutGen)
+    }
+
     /// Scans all readable photos across unlocked spaces (including unlocked encrypted spaces) on-device using Apple Vision.
     func scanPhotos(model: AppModel) {
         self.boundModel = model
         guard !scanning else { return }
-        let scannedSet = Set(data.scanned)
+        let scannedSet = Set(_data.scanned)
         var targets: [(photoId: String, displayId: String, vaultId: String)] = []
         var seen = Set<String>()
         for card in model.index.live where card.isEntry && !card.deleted {
@@ -370,11 +488,16 @@ final class PhotoPeopleService {
         let targetAccount = model.accountId
 
         scanTask = Task {
+            var (cluster, clusterMutGen) = await self.makeClusterState()
             var lastSave = Date()
+            var lastVersionBump = Date()
+            var unbumped = 0
             var dirty = false
             defer {
                 if dirty && self.accountId == targetAccount {
                     self.persist(model: model)
+                } else if unbumped > 0 && self.accountId == targetAccount {
+                    self.version += 1
                 }
                 if self.activeScanId == runId {
                     self.scanning = false
@@ -399,20 +522,39 @@ final class PhotoPeopleService {
                         self.scanDone += 1
                         continue
                     }
+                    if clusterMutGen != self.dataMutationGen {
+                        let rebuilt = await self.makeClusterState()
+                        if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
+                        if !self.canScan(item.vaultId, model: model) {
+                            self.scanDone += 1
+                            continue
+                        }
+                        if rebuilt.mutGen == self.dataMutationGen {
+                            cluster = rebuilt.state
+                            clusterMutGen = rebuilt.mutGen
+                        } else {
+                            cluster = PhotoPeople.ClusterState(existing: self._data)
+                            clusterMutGen = self.dataMutationGen
+                        }
+                    }
                     if model.vault(item.vaultId)?.isPrivate == true {
                         self.scannedByVault[item.vaultId, default: []].insert(item.photoId)
                     }
-                    self.data = PhotoPeople.assignFacesToPeople(
-                        existing: self.data,
-                        newFaces: faces,
-                        scannedPhotoIds: [item.photoId]
-                    )
-                    self.version += 1
+                    cluster.assign(into: &self._data, faces: faces, photoId: item.photoId)
                     dirty = true
-                    if Date().timeIntervalSince(lastSave) >= 5 {
+                    unbumped += 1
+                    let now = Date()
+                    let saveInterval = min(60.0, max(5.0, Double(self._data.faces.count) / 1000.0))
+                    if now.timeIntervalSince(lastSave) >= saveInterval {
                         self.persist(model: model)
-                        lastSave = Date()
+                        lastSave = now
+                        lastVersionBump = now
+                        unbumped = 0
                         dirty = false
+                    } else if unbumped >= 5 || now.timeIntervalSince(lastVersionBump) >= 0.5 {
+                        self.version += 1
+                        lastVersionBump = now
+                        unbumped = 0
                     }
                 }
                 self.scanDone += 1

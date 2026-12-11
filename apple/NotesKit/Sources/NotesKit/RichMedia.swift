@@ -188,15 +188,15 @@ public enum StickerFile {
         return ok ? output : nil
     }
 
-    /// Returns validated Lottie JSON text from raw `.tgs` (gzip) or plain Lottie JSON bytes, or `nil` if invalid/oversized.
-    public static func readLottieJSON(_ data: Data, maxBytes: Int = mostStickerBytes) -> String? {
+    /// Returns validated Lottie JSON bytes from raw `.tgs` (gzip) or plain Lottie JSON bytes, or `nil` if invalid/oversized.
+    public static func readLottieData(_ data: Data, maxBytes: Int = mostStickerBytes) -> Data? {
         let plain: Data?
         if isGzip(data) {
             plain = gunzip(data, maxBytes: maxBytes)
         } else {
             plain = data.count <= maxBytes ? data : nil
         }
-        guard let plain, let text = String(data: plain, encoding: .utf8) else { return nil }
+        guard let plain else { return nil }
         guard let obj = (try? JSONSerialization.jsonObject(with: plain)) as? [String: Any] else { return nil }
         func finiteNum(_ key: String) -> Double? {
             guard let n = obj[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
@@ -211,6 +211,12 @@ public enum StickerFile {
               obj["layers"] is [Any] else {
             return nil
         }
-        return text
+        return plain
+    }
+
+    /// Returns validated Lottie JSON text from raw `.tgs` (gzip) or plain Lottie JSON bytes, or `nil` if invalid/oversized.
+    public static func readLottieJSON(_ data: Data, maxBytes: Int = mostStickerBytes) -> String? {
+        guard let plain = readLottieData(data, maxBytes: maxBytes) else { return nil }
+        return String(data: plain, encoding: .utf8)
     }
 }

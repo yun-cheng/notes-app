@@ -119,7 +119,10 @@ final class Attachments {
     }
 
     /// Drops the thumbnails kept in memory, when a vault locks or the account signs out.
-    func forgetThumbnails() { thumbs.removeAllObjects() }
+    func forgetThumbnails() {
+        thumbs.removeAllObjects()
+        StickerCache.shared.clear()
+    }
 
     nonisolated static func shrink(_ data: Data, pixels: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -131,22 +134,49 @@ final class Attachments {
     }
 
     private static let tempMediaDir = URL.temporaryDirectory.appending(path: "notes-media-tmp", directoryHint: .isDirectory)
+    private var tempFileCache: [String: URL] = [:]
+    private var tempGen: UInt64 = 0
 
     /// The bytes in a file of their own, with the name given, for a player or for opening in another app.
     func fileURL(_ id: String, name: String, model: AppModel) async -> URL? {
-        guard let data = await data(id, model: model) else { return nil }
         let safeId = URL(fileURLWithPath: id).lastPathComponent
         let cleanName = URL(fileURLWithPath: name).lastPathComponent
         let fileName = (cleanName.isEmpty || cleanName == "." || cleanName == "..") ? "file" : cleanName
+        let cacheKey = "\(safeId)|\(fileName)"
+        if let cached = tempFileCache[cacheKey] {
+            if FileManager.default.fileExists(atPath: cached.path) {
+                return cached
+            }
+            tempFileCache.removeValue(forKey: cacheKey)
+        }
+        let gen = tempGen
+        guard let data = await data(id, model: model) else { return nil }
+        guard tempGen == gen else { return nil }
         let dir = Self.tempMediaDir.appending(path: safeId.isEmpty ? "media" : safeId, directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appending(path: fileName)
-        try? data.write(to: url, options: .atomic)
+        let wrote: Bool = await Task.detached(priority: .utility) {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
+        }.value
+        guard wrote else { return nil }
+        guard tempGen == gen else {
+            Task.detached(priority: .utility) { _ = try? FileManager.default.removeItem(at: url) }
+            return nil
+        }
+        tempFileCache[cacheKey] = url
         return url
     }
 
     /// Removes all decrypted temporary media files (called on vault lock, account switch, and sign-out).
     func forgetTempFiles() {
+        tempGen &+= 1
+        tempFileCache.removeAll()
+        StickerCache.shared.clear()
         try? FileManager.default.removeItem(at: Self.tempMediaDir)
     }
 
@@ -1775,9 +1805,8 @@ struct PhotoInfoPanel: View {
                 }
 
                 // People (on-device Apple Vision face clusters)
-                let _ = model.people.version
                 let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
-                let detectedPeople = PhotoPeople.peopleInPhoto(model.people.data, photoId: media.id, allowedVaults: unlockedVaults)
+                let detectedPeople = model.people.peopleInPhoto(photoId: media.id, allowedVaults: unlockedVaults)
                 if !detectedPeople.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("People").font(.caption.weight(.semibold)).foregroundStyle(sub)

@@ -322,33 +322,7 @@ private struct SettingsAppearancePage: View {
                         Text("Photo scanning isn't enabled on this server.").font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
-                let _ = model.people.version
-                let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
-                let peopleCount = PhotoPeople.visiblePeople(model.people.data, allowedVaults: unlockedVaults, includeHidden: true).count
-                let scannedPeoplePhotos = model.people.scannedCount(in: unlockedVaults, model: model)
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("People (on-device)")
-                        Text(model.people.scanning
-                            ? "Scanning \(model.people.scanDone) of \(model.people.scanTotal) photos…"
-                            : (scannedPeoplePhotos > 0
-                                ? "\(peopleCount) \(peopleCount == 1 ? "person" : "people") across \(scannedPeoplePhotos) scanned photos"
-                                : "Finds faces on this device with Apple Vision (works offline and in encrypted spaces)."))
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    if model.people.scanning {
-                        Button("Stop") { model.people.stopScan() }
-                            .buttonStyle(.bordered).controlSize(.small)
-                    } else {
-                        Button("Scan photos for people") { model.people.scanPhotos(model: model) }
-                            .buttonStyle(.bordered).controlSize(.small)
-                    }
-                }
-                if scannedPeoplePhotos > 0 && !model.people.scanning {
-                    Button("Reset people", role: .destructive) { confirmResetPeople = true }
-                }
+                PeopleSettingsRow(confirmResetPeople: $confirmResetPeople)
             } header: {
                 Text("Photos")
             } footer: {
@@ -397,6 +371,41 @@ private struct SettingsAppearancePage: View {
             }
         } message: {
             Text("Removes all detected face groups and names stored on this device. Your photos are not changed.")
+        }
+    }
+}
+
+private struct PeopleSettingsRow: View {
+    @Environment(AppModel.self) private var model
+    @Binding var confirmResetPeople: Bool
+
+    var body: some View {
+        let scanning = model.people.scanning
+        let unlockedVaults: Set<String> = scanning ? [] : Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+        let peopleCount = scanning ? 0 : model.people.peopleCount(in: unlockedVaults)
+        let scannedPeoplePhotos = scanning ? 0 : model.people.scannedCount(in: unlockedVaults, model: model)
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("People (on-device)")
+                Text(scanning
+                    ? "Scanning \(model.people.scanDone) of \(model.people.scanTotal) photos…"
+                    : (scannedPeoplePhotos > 0
+                        ? "\(peopleCount) \(peopleCount == 1 ? "person" : "people") across \(scannedPeoplePhotos) scanned photos"
+                        : "Finds faces on this device with Apple Vision (works offline and in encrypted spaces)."))
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            if scanning {
+                Button("Stop") { model.people.stopScan() }
+                    .buttonStyle(.bordered).controlSize(.small)
+            } else {
+                Button("Scan photos for people") { model.people.scanPhotos(model: model) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        if scannedPeoplePhotos > 0 && !scanning {
+            Button("Reset people", role: .destructive) { confirmResetPeople = true }
         }
     }
 }

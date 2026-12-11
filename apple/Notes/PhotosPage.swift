@@ -398,7 +398,6 @@ struct PhotosPage: View {
         let _ = model.textSearchHits(q)
         let _ = model.photoTextMatches(q)
         let _ = model.index
-        let _ = model.people.version
         let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
         let allowedVaultIds: Set<String> = {
             if let vid = filter.vaultId {
@@ -409,7 +408,7 @@ struct PhotosPage: View {
             }
             return unlockedVaults
         }()
-        let allVisiblePeople = PhotoPeople.visiblePeople(model.people.data, allowedVaults: allowedVaultIds, includeHidden: true)
+        let allVisiblePeople = model.people.visiblePeople(allowed: allowedVaultIds, includeHidden: true)
         let visiblePeople = allVisiblePeople.filter { !$0.hidden }
         let hiddenPeople = allVisiblePeople.filter(\.hidden)
         let selectedPersonPhotos: Set<String> = {
@@ -417,7 +416,7 @@ struct PhotosPage: View {
                   let match = allVisiblePeople.first(where: { $0.id == pid }) else { return [] }
             return Set(match.photoIds)
         }()
-        let queryPersonPhotos: Set<String> = q.isEmpty ? [] : PhotoPeople.photosMatchingPersonQuery(model.people.data, allowedVaults: allowedVaultIds, query: q)
+        let queryPersonPhotos: Set<String> = q.isEmpty ? [] : PhotoPeople.photosMatchingPersonQuery(in: allVisiblePeople, query: q)
         let prefs = DisplayPrefs.shared
         let shown = shelf.content(PhotoShelf.Key(
             index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,

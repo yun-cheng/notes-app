@@ -214,13 +214,13 @@ public actor Repository {
     @discardableResult
     public func createNote(
         id: String? = nil, title: String = "", content: JSONValue = Doc.empty, pages: [JSONValue] = [], stack: [String]? = nil, tags: [String] = [],
-        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil
+        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, log: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "note", "title": .string(title), "content": content, "tags": .array(tags.map(JSONValue.string))]
         if !pages.isEmpty { fields["pages"] = .array(pages) }
         if let stack { fields["stack"] = .array(stack.map(JSONValue.string)) }
         fields.merge(extra) { _, new in new }
-        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: group ?? action())
+        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: log ? (group ?? action()) : nil)
     }
 
     @discardableResult
@@ -264,7 +264,7 @@ public actor Repository {
     /// in the account's own vault.
     @discardableResult
     public func createTag(
-        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil
+        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil, log: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "tag", "title": .string(title), "pinned": false]
         if let members {
@@ -274,7 +274,7 @@ public actor Repository {
         } else if vaultId != nil {
             fields["scope"] = "vault"
         }
-        return try write(newCard(id: id, vaultId: vaultId, fields), group: group ?? action())
+        return try write(newCard(id: id, vaultId: vaultId, fields), group: log ? (group ?? action()) : nil)
     }
 
     /// Applies `change` to the card and saves it, unless nothing changed. `typed` marks an edit of its words, which
@@ -573,6 +573,21 @@ public actor Repository {
             }
         }
         try store.setMeta(VaultOps.pendingKey, next)
+    }
+
+    /// Removes a deleted vault, its local cards, and its pending ops immediately on this device.
+    public func deleteVaultLocal(_ vaultId: String) throws {
+        try dropPendingVaultOps(for: vaultId)
+        let gone = try store.listCards().filter { $0.vault_id == vaultId }.map(\.id)
+        if !gone.isEmpty {
+            try store.deleteCards(gone)
+            mirrorRemove(gone)
+            for id in gone { parsed.removeValue(forKey: id) }
+        }
+        let remaining = try store.listVaults().filter { $0.id != vaultId }
+        try store.replaceVaults(remaining)
+        keyring.setVaults(remaining)
+        changeHandler?()
     }
 
     /// The cards changed here that the server doesn't have yet, which their bubbles mark with a clock.

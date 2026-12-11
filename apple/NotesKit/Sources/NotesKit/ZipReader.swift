@@ -33,9 +33,9 @@ public final class ZipReader: Sendable {
         self.entries = try Self.parseCentralDirectory(source: src)
     }
 
-    /// Reads and decompresses a single entry, enforcing `maxBytes` during inflation.
+    /// Reads and decompresses a single entry, enforcing `maxBytes` during inflation and Store reads.
     public func read(_ entry: Entry, maxBytes: Int = 256 * 1024 * 1024) throws -> Data {
-        guard entry.uncompressedSize <= UInt64(maxBytes) else {
+        guard maxBytes >= 0, entry.uncompressedSize <= UInt64(maxBytes) else {
             throw NSError(domain: "ZipReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "ZIP entry exceeds size limit."])
         }
         let header = try readSlice(offset: entry.localHeaderOffset, length: 30)
@@ -44,11 +44,20 @@ public final class ZipReader: Sendable {
         }
         let nameLen = UInt64(Self.u16(header, 26))
         let extraLen = UInt64(Self.u16(header, 28))
-        let dataOffset = entry.localHeaderOffset + 30 + nameLen + extraLen
-        guard entry.compressedSize <= UInt64(maxBytes) + 64 * 1024 else {
+        let (o1, ov1) = entry.localHeaderOffset.addingReportingOverflow(30)
+        let (o2, ov2) = o1.addingReportingOverflow(nameLen)
+        let (dataOffset, ov3) = o2.addingReportingOverflow(extraLen)
+        guard !ov1 && !ov2 && !ov3 else {
+            throw NSError(domain: "ZipReader", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid ZIP local header offset."])
+        }
+        let compLimit: UInt64 = entry.method == 0 ? UInt64(maxBytes) : UInt64(maxBytes) + 64 * 1024
+        guard entry.compressedSize <= compLimit else {
             throw NSError(domain: "ZipReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "ZIP compressed entry exceeds size limit."])
         }
         let raw = try readSlice(offset: dataOffset, length: Int(entry.compressedSize))
+        guard raw.count == Int(entry.compressedSize) else {
+            throw NSError(domain: "ZipReader", code: 5, userInfo: [NSLocalizedDescriptionKey: "Truncated ZIP entry."])
+        }
         switch entry.method {
         case 0:
             return raw
@@ -70,8 +79,9 @@ public final class ZipReader: Sendable {
         guard length >= 0 else { return Data() }
         switch source {
         case .data(let data):
+            let count = UInt64(data.count)
+            guard offset <= count, UInt64(length) <= count - offset else { return Data() }
             let start = Int(offset)
-            guard start >= 0, start + length <= data.count else { return Data() }
             return data.subdata(in: start..<(start + length))
         case .file(let url, let totalSize):
             guard offset <= totalSize else { return Data() }
@@ -93,11 +103,15 @@ public final class ZipReader: Sendable {
 
     private static func parseCentralDirectory(source: Source) throws -> [Entry] {
         let total = totalLength(of: source)
-        guard total >= 22 else { return [] }
+        guard total >= 22 else {
+            throw NSError(domain: "ZipReader", code: 6, userInfo: [NSLocalizedDescriptionKey: "ZIP archive is truncated or empty."])
+        }
         let tailLen = Int(min(total, 65_557))
         let tailOffset = total - UInt64(tailLen)
         let tail = try readSlice(source: source, offset: tailOffset, length: tailLen)
-        guard tail.count >= 22 else { return [] }
+        guard tail.count >= 22 else {
+            throw NSError(domain: "ZipReader", code: 6, userInfo: [NSLocalizedDescriptionKey: "Could not read ZIP trailer."])
+        }
 
         var eocdRel = -1
         for i in stride(from: tail.count - 22, through: 0, by: -1) {
@@ -106,7 +120,9 @@ public final class ZipReader: Sendable {
                 break
             }
         }
-        guard eocdRel >= 0 else { return [] }
+        guard eocdRel >= 0 else {
+            throw NSError(domain: "ZipReader", code: 7, userInfo: [NSLocalizedDescriptionKey: "Not a valid ZIP archive (missing central directory)."])
+        }
 
         var cdEntries = UInt64(u16(tail, eocdRel + 10))
         var cdSize = UInt64(u32(tail, eocdRel + 12))
@@ -124,7 +140,9 @@ public final class ZipReader: Sendable {
         }
 
         // Guard against absurdly huge/corrupt central directories (> 128 MB).
-        guard cdSize <= 128 * 1024 * 1024 else { return [] }
+        guard cdSize <= 128 * 1024 * 1024 else {
+            throw NSError(domain: "ZipReader", code: 8, userInfo: [NSLocalizedDescriptionKey: "ZIP central directory exceeds size limit."])
+        }
         let cd = try readSlice(source: source, offset: cdOffset, length: Int(cdSize))
         var out: [Entry] = []
         var at = 0

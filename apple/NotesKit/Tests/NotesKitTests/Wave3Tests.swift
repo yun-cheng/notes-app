@@ -82,5 +82,24 @@ import Testing
         let hello = try #require(reader.entries.first { $0.path == "folder/hello.txt" })
         let bytes = try reader.read(hello)
         #expect(String(data: bytes, encoding: .utf8) == "Hello Notes!")
+        // maxBytes enforced on Store entries
+        #expect(throws: Error.self) {
+            _ = try reader.read(hello, maxBytes: 4)
+        }
+        // Corrupt / truncated archive throws
+        #expect(throws: Error.self) {
+            _ = try ZipReader(data: Data([0x50, 0x4B, 0x03, 0x04]))
+        }
+    }
+
+    @Test func pairedMovClipConsumedOnlyOnce() {
+        let refs: [PhotoImport.SourceRef] = [
+            .init(id: "1", path: "Album/IMG_100.HEIC", name: "IMG_100.HEIC", size: 2_000_000),
+            .init(id: "2", path: "Album/IMG_100.JPG", name: "IMG_100.JPG", size: 1_800_000),
+            .init(id: "3", path: "Album/IMG_100.MOV", name: "IMG_100.MOV", size: 3_000_000),
+        ]
+        let plan = PhotoImport.buildPlan(files: refs) { _ in nil }
+        let liveCount = plan.items.filter { $0.motionVideo != nil }.count
+        #expect(liveCount == 1)
     }
 }

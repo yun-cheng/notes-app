@@ -325,7 +325,7 @@ public enum PhotoImport {
                 if consumedClipIds.contains(f.id) { continue }
                 let ext = extOf(f.name)
                 let kind: MediaKind = isPictureExt(ext) ? .photo : .video
-                let motion = kind == .photo ? clipByStem[stemOf(f.name)] : nil
+                let motion = kind == .photo ? clipByStem.removeValue(forKey: stemOf(f.name)) : nil
                 let jsonText = matchTakeoutSidecar(mediaPath: f.path, jsonByLowerPath: jsonByLowerPath, jsonByDirTitle: jsonByDirTitle)
                 let parsed = jsonText.flatMap(parseTakeoutJson)
                 let album = albumFromPath(f.path)
@@ -385,7 +385,7 @@ public enum PhotoImport {
         return String(format: "%@%@%02d:%02d", base, sign, hh, mm)
     }
 
-    public static func parseISO(_ s: String) -> Date? {
+    public static func parseISO(_ s: String, defaultTimeZone: TimeZone = .current) -> Date? {
         let f1 = ISO8601DateFormatter()
         f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = f1.date(from: s) { return d }
@@ -394,7 +394,7 @@ public enum PhotoImport {
         if let d = f2.date(from: s) { return d }
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(secondsFromGMT: 0)
+        df.timeZone = defaultTimeZone
         df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
         return df.date(from: s)
     }

@@ -384,6 +384,10 @@ struct VaultDetail: View {
 
     var body: some View {
         if let vault = model.vault(id) {
+            if model.lockedVaults.contains(vault.id) {
+                UnlockView(vault: vault)
+                    .navigationTitle(vault.name)
+            } else {
             let owner = vault.isOwner
             let admin = vault.isAdmin
             Form {
@@ -450,10 +454,10 @@ struct VaultDetail: View {
                         placeChoiceRow(vault)
                     }
                 }
-                if vault.chat?.telegram != nil {
+                if !vault.isWithheld, vault.chat?.telegram != nil {
                     TelegramSpaceSection(vault: vault)
                 }
-                if vault.owner_id == model.accountId && !vault.isBuiltIn {
+                if !vault.isWithheld, vault.owner_id == model.accountId && !vault.isBuiltIn {
                     DeleteSpaceSection(vault: vault)
                 }
                 if let busy { Section { HStack { ProgressView(); Text(busy) } } }
@@ -475,6 +479,7 @@ struct VaultDetail: View {
                 Button("Remove PIN", role: .destructive) { removePin(vault) }
             } message: {
                 Text(vault.isEncrypted ? "Its cards, photos and files will be decrypted and stored readable again." : "It won't be private any more.")
+            }
             }
         } else {
             ContentUnavailableView("Not found", systemImage: "questionmark.folder")
@@ -977,8 +982,9 @@ struct DeleteSpaceSection: View {
     private func ask() {
         var entries = 0
         var files = 0
-        for card in model.index.live where card.vaultId == vault.id {
-            entries += 1
+        let allCards = (model.index.live + model.index.trash).filter { $0.vaultId == vault.id }
+        for card in allCards {
+            if card.isEntry && !card.deleted { entries += 1 }
             for page in [card.content] + card.morePages {
                 files += Doc.photoIds(page).count + Doc.fileIds(page).count
             }
@@ -1002,8 +1008,19 @@ struct DeleteSpaceSection: View {
                 model.say("The space couldn’t be deleted. Try again in a moment.")
                 return
             }
-            try? await model.repo.dropPendingVaultOps(for: vault.id)
+            try? await model.repo.deleteVaultLocal(vault.id)
+            Attachments.shared.forget(vault: vault.id, account: model.accountId, model: model)
+            DeviceUnlock.turnOff(model.accountId, vault.id)
+            model.repo.keyring.forget(vault.id)
+            model.people.onVaultLocked(vault.id)
+            let prunedFolders = model.chatFolders.map { f in
+                ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
+            }.filter { !$0.vaultIds.isEmpty }
+            if prunedFolders != model.chatFolders {
+                model.saveChatFolders(prunedFolders)
+            }
             await model.onVaultDeleted(vault)
+            await model.refresh()
             if case .spaceSettings(let vid) = model.page, vid == vault.id {
                 model.page = .vaults
             } else if model.page.filter?.vaultId == vault.id {

@@ -40,6 +40,7 @@ struct PhotoLibraryImportSheet: View {
     @State private var cancelled = false
     @State private var finishedVaultId: String?
     @State private var canUndo = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var importTask: Task<Void, Never>?
 
     private var writableVaults: [Vault] {
@@ -73,6 +74,7 @@ struct PhotoLibraryImportSheet: View {
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 420)
         #endif
+        .interactiveDismissDisabled(stage == .importing || scanning)
         .onAppear {
             if let initial = initialVaultId, writableVaults.contains(where: { $0.id == initial }) {
                 createNewSpace = false
@@ -82,8 +84,12 @@ struct PhotoLibraryImportSheet: View {
             }
         }
         .onDisappear {
+            cancelled = true
+            scanTask?.cancel()
             importTask?.cancel()
-            releaseSecurityURLs()
+            if scanTask == nil && importTask == nil {
+                releaseSecurityURLs()
+            }
         }
         .fileImporter(
             isPresented: $pickingFiles,
@@ -180,7 +186,10 @@ struct PhotoLibraryImportSheet: View {
                     Spacer()
                     Button("Start import") { startImport() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(plan.items.isEmpty || (createNewSpace && newSpaceName.trimmingCharacters(in: .whitespaces).isEmpty))
+                        .disabled(
+                            plan.items.isEmpty ||
+                            (createNewSpace ? newSpaceName.trimmingCharacters(in: .whitespaces).isEmpty : resolvedExistingVaultId == nil)
+                        )
                 }
             }
         }
@@ -246,24 +255,33 @@ struct PhotoLibraryImportSheet: View {
         createNewSpace ? nil : (targetVaultId.isEmpty ? writableVaults.first?.id : targetVaultId)
     }
 
-    private func resumeKey(vaultId: String) -> String {
-        "photoImportDone:\(model.accountId):\(vaultId)"
-    }
-
-    private func importedFingerprints(vaultId: String) -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: resumeKey(vaultId: vaultId)) ?? [])
-    }
-
-    private func recordFingerprint(_ fp: String, vaultId: String) {
-        var set = importedFingerprints(vaultId: vaultId)
-        set.insert(fp)
-        UserDefaults.standard.set(Array(set), forKey: resumeKey(vaultId: vaultId))
+    private func existingLiveKeys(in vaultId: String) -> Set<String> {
+        var keys = Set<String>()
+        for card in model.index.live where card.vaultId == vaultId && card.isEntry && !card.deleted {
+            if let fp = card.payload["importFingerprint"]?.stringValue, !fp.isEmpty {
+                keys.insert(fp)
+            }
+            for page in [card.content] + card.morePages {
+                let facts = Doc.mediaFacts(page)
+                for (_, f) in facts {
+                    if let name = f.original?.name, let size = f.original?.size {
+                        keys.insert(PhotoImport.resumeFingerprint(path: name, size: size))
+                    }
+                }
+                for file in Doc.files(page) {
+                    if !file.name.isEmpty, let size = file.size {
+                        keys.insert(PhotoImport.resumeFingerprint(path: file.name, size: size))
+                    }
+                }
+            }
+        }
+        return keys
     }
 
     private func alreadyImportedCount(for vaultId: String?) -> Int {
         guard let vaultId else { return 0 }
-        let done = importedFingerprints(vaultId: vaultId)
-        return plan.items.filter { done.contains($0.fingerprint) }.count
+        let done = existingLiveKeys(in: vaultId)
+        return plan.items.filter { done.contains($0.fingerprint) || done.contains(PhotoImport.resumeFingerprint(path: $0.primary.name, size: $0.primary.size)) }.count
     }
 
     private func releaseSecurityURLs() {
@@ -273,13 +291,15 @@ struct PhotoLibraryImportSheet: View {
     }
 
     private func scan(_ urls: [URL]) {
+        scanTask?.cancel()
         scanning = true
         scanError = nil
         releaseSecurityURLs()
         for u in urls {
             if u.startAccessingSecurityScopedResource() { securityURLs.append(u) }
         }
-        Task {
+        scanTask = Task {
+            defer { scanTask = nil }
             let built: (plan: PhotoImport.Plan, map: [String: BackingSource], error: String?) = await Task.detached {
                 var refs: [PhotoImport.SourceRef] = []
                 var map: [String: BackingSource] = [:]
@@ -289,13 +309,21 @@ struct PhotoLibraryImportSheet: View {
                 func nextId() -> String { counter += 1; return "src-\(counter)" }
 
                 for url in urls {
+                    if Task.isCancelled { return (PhotoImport.Plan(), [:], nil) }
                     let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     if isDir {
-                        let basePath = url.path
+                        let basePath = url.standardizedFileURL.resolvingSymlinksInPath().path
                         let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles])
                         while let fileURL = enumerator?.nextObject() as? URL {
+                            if Task.isCancelled { return (PhotoImport.Plan(), [:], nil) }
                             guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                            let rel = String(fileURL.path.dropFirst(basePath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
+                            let rel: String
+                            if resolved.hasPrefix(basePath) {
+                                rel = String(resolved.dropFirst(basePath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            } else {
+                                rel = fileURL.lastPathComponent
+                            }
                             let relPath = rel.isEmpty ? fileURL.lastPathComponent : "\(url.lastPathComponent)/\(rel)"
                             let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                             let id = nextId()
@@ -334,6 +362,10 @@ struct PhotoLibraryImportSheet: View {
             }.value
 
             scanning = false
+            if Task.isCancelled {
+                releaseSecurityURLs()
+                return
+            }
             if let err = built.error {
                 scanError = err
             } else if built.plan.items.isEmpty {
@@ -375,6 +407,10 @@ struct PhotoLibraryImportSheet: View {
         let addAlbumTags = tagAlbums
 
         importTask = Task {
+            defer {
+                importTask = nil
+                if cancelled { releaseSecurityURLs() }
+            }
             let vaultId: String
             if makeNew {
                 let chat = Vault.ChatSettings(defaultLayout: "photos")
@@ -388,23 +424,43 @@ struct PhotoLibraryImportSheet: View {
                 await model.refresh()
                 model.sync?.schedule(after: 0)
             } else {
+                guard !chosenVault.isEmpty,
+                      let v = model.vault(chosenVault),
+                      !v.isWithheld, v.canPost, !model.lockedVaults.contains(chosenVault) else {
+                    scanError = "The chosen space is locked or read-only."
+                    stage = .review
+                    return
+                }
                 vaultId = chosenVault
             }
             finishedVaultId = vaultId
 
-            let existingDone = importedFingerprints(vaultId: vaultId)
-            // Undoable up to 500 items as one action, per PARITY.md.
-            let undoGroup: String? = items.count <= 500 ? model.repo.action() : nil
-            let author = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
+            var seenKeys = existingLiveKeys(in: vaultId)
+            let scopedTags = tagsFor(model.index.tags, vaultId: vaultId, model.sharedInto)
             var tagIdByLowerName: [String: String] = Dictionary(
-                model.index.tags.map { ($0.title.lowercased(), $0.id) },
+                scopedTags.map { ($0.title.lowercased(), $0.id) },
                 uniquingKeysWith: { a, _ in a }
             )
+            let newAlbumCount: Int = {
+                guard addAlbumTags else { return 0 }
+                let needed = Set(items.compactMap { $0.meta?.album?.lowercased() })
+                return needed.subtracting(tagIdByLowerName.keys).count
+            }()
+            // Undoable as one action only when cards + created tags fit inside Repository's 500-entry log limit.
+            let shouldLog = (items.count + newAlbumCount) <= 500
+            let undoGroup: String? = shouldLog ? model.repo.action() : nil
+            let author = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
 
             for item in items {
                 if Task.isCancelled || cancelled { break }
                 currentIndex += 1
-                if existingDone.contains(item.fingerprint) {
+                model.touchVaults()
+                if model.lockedVaults.contains(vaultId) {
+                    failed += 1
+                    continue
+                }
+                let nameKey = PhotoImport.resumeFingerprint(path: item.primary.name, size: item.primary.size)
+                if seenKeys.contains(item.fingerprint) || seenKeys.contains(nameKey) {
                     skippedExisting += 1
                     continue
                 }
@@ -414,6 +470,10 @@ struct PhotoLibraryImportSheet: View {
                 }
 
                 do {
+                    let placeOverride: PhotoPlace? = {
+                        if let lat = item.meta?.lat, let lng = item.meta?.lng { return PhotoPlace(lat: lat, lng: lng) }
+                        return nil
+                    }()
                     var block: JSONValue
                     if item.kind == .photo {
                         var motionTuple: (data: Data, mime: String)? = nil
@@ -426,7 +486,8 @@ struct PhotoLibraryImportSheet: View {
                             model: model,
                             fileName: item.primary.name,
                             keepOriginal: true,
-                            motionVideo: motionTuple
+                            motionVideo: motionTuple,
+                            placeOverride: placeOverride
                         )
                     } else {
                         block = try await Attachments.shared.addVideo(
@@ -434,12 +495,12 @@ struct PhotoLibraryImportSheet: View {
                             name: item.primary.name,
                             mime: item.primary.mime,
                             vaultId: vaultId,
-                            model: model
+                            model: model,
+                            placeOverride: placeOverride
                         )
                     }
 
                     var attrs = block["attrs"]?.objectValue ?? [:]
-                    let mediaId = attrs["id"]?.stringValue ?? ""
                     let exifTaken = attrs["taken"]?.stringValue
                     let reconciledTaken = PhotoImport.takenFrom(file: exifTaken, record: item.meta?.taken)
                     if let reconciledTaken {
@@ -449,10 +510,6 @@ struct PhotoLibraryImportSheet: View {
                         attrs["favorite"] = .bool(true)
                     }
                     block["attrs"] = .object(attrs)
-
-                    if let lat = item.meta?.lat, let lng = item.meta?.lng, !mediaId.isEmpty {
-                        model.putPhotoPlace(photoId: mediaId, vaultId: vaultId, place: PhotoPlace(lat: lat, lng: lng), patches: [:])
-                    }
 
                     var contentBlocks: [JSONValue] = [block]
                     if let desc = item.meta?.description, let cap = MediaEntry.captionParagraph(desc) {
@@ -465,14 +522,17 @@ struct PhotoLibraryImportSheet: View {
                         let key = album.lowercased()
                         if let tid = tagIdByLowerName[key] {
                             tagIds = [tid]
-                        } else if let createdTag = try? await model.repo.createTag(title: album, vaultId: vaultId, group: undoGroup) {
+                        } else if let createdTag = try? await model.repo.createTag(title: album, vaultId: vaultId, group: undoGroup, log: shouldLog) {
                             tagIdByLowerName[key] = createdTag.id
                             tagIds = [createdTag.id]
                         }
                     }
 
-                    let createdAtMs: Int64? = reconciledTaken.flatMap(PhotoImport.parseISO).map { Int64($0.timeIntervalSince1970 * 1000) }
-                    var extra: [String: JSONValue] = ["media": .string(item.kind.rawValue)]
+                    let createdAtMs: Int64? = reconciledTaken.flatMap { PhotoImport.parseISO($0) }.map { Int64($0.timeIntervalSince1970 * 1000) }
+                    var extra: [String: JSONValue] = [
+                        "media": .string(item.kind.rawValue),
+                        "importFingerprint": .string(item.fingerprint),
+                    ]
                     if let author { extra["author"] = author.json }
 
                     _ = try await model.repo.createNote(
@@ -482,9 +542,11 @@ struct PhotoLibraryImportSheet: View {
                         vaultId: vaultId,
                         createdAt: createdAtMs,
                         extra: extra,
-                        group: undoGroup
+                        group: undoGroup,
+                        log: shouldLog
                     )
-                    recordFingerprint(item.fingerprint, vaultId: vaultId)
+                    seenKeys.insert(item.fingerprint)
+                    seenKeys.insert(nameKey)
                     imported += 1
                 } catch {
                     failed += 1
@@ -493,7 +555,7 @@ struct PhotoLibraryImportSheet: View {
 
             await model.refresh()
             model.sync?.schedule(after: 0)
-            canUndo = undoGroup != nil && imported > 0
+            canUndo = shouldLog && imported > 0
             stage = .done
         }
     }

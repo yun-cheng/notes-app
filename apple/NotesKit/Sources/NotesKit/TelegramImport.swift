@@ -254,12 +254,12 @@ public enum TelegramImport {
                 }
                 var byId: [String: (m: [String: JSONValue], folder: String)] = [:]
                 for m in had.messages {
-                    let key = m["id"].map { "\($0)" } ?? UUID().uuidString
-                    let f = str(m["__folder"]) ?? had.folder
+                    let key = int64(m["id"]).map(String.init) ?? str(m["id"]) ?? UUID().uuidString
+                    let f = m["__folder"]?.stringValue ?? had.folder
                     byId[key] = (m, f)
                 }
                 for m in c.messages {
-                    let key = m["id"].map { "\($0)" } ?? UUID().uuidString
+                    let key = int64(m["id"]).map(String.init) ?? str(m["id"]) ?? UUID().uuidString
                     byId[key] = (m, c.folder)
                 }
                 var merged: [[String: JSONValue]] = byId.values.map { item in
@@ -600,7 +600,7 @@ public enum TelegramImport {
             if sent == lastSecond { within = min(within + 1, 999) } else { within = 0 }
             lastSecond = sent
             let at = sent + within
-            let folder = str(m["__folder"]) ?? chat.folder
+            let folder = m["__folder"]?.stringValue ?? chat.folder
 
             let msgType = str(m["type"])
             if msgType == "service" {

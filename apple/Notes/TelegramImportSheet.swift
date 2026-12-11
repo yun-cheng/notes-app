@@ -49,6 +49,43 @@ struct TelegramImportSheet: View {
         let preview: String
     }
 
+    private struct ScanResult: Sendable {
+        let export: TelegramImport.Export
+        let summaries: [String: TelegramImport.ChatSummary]
+        let senders: [String: [TelegramImport.Sender]]
+        let files: [String: ImportFileSource]
+        let suffixes: [String: SuffixMatch]
+        let error: String?
+
+        static func failure(_ message: String?) -> ScanResult {
+            ScanResult(
+                export: TelegramImport.Export(chats: []),
+                summaries: [:],
+                senders: [:],
+                files: [:],
+                suffixes: [:],
+                error: message
+            )
+        }
+    }
+
+    private struct PreparedChat: Sendable {
+        let parsed: [TelegramImport.Message]
+        let previewByMsgId: [Int64: ReplyPreview]
+        let pinnedAtByMsgId: [Int64: Int64]
+    }
+
+    private struct PendingPin: Sendable {
+        let cardId: String
+        let pinAt: Int64
+    }
+
+    private enum MediaImportResult {
+        case attached(JSONValue, mediaKind: String)
+        case fallback(String)
+        case failed
+    }
+
     @State private var stage: Stage = .pick
     @State private var showImporter = false
     @State private var scanning = false
@@ -357,77 +394,7 @@ struct TelegramImportSheet: View {
         securityScope.acquire(urls)
         scanTask = Task {
             defer { scanTask = nil }
-            let result: (
-                export: TelegramImport.Export,
-                summaries: [String: TelegramImport.ChatSummary],
-                senders: [String: [TelegramImport.Sender]],
-                files: [String: ImportFileSource],
-                suffixes: [String: SuffixMatch],
-                error: String?
-            ) = await Task.detached {
-                var exports: [TelegramImport.Export] = []
-                var files: [String: ImportFileSource] = [:]
-                let decoder = JSONDecoder()
-
-                func parseExport(from source: ImportFileSource, folder: String) {
-                    guard let data = source.read(maxBytes: 128 * 1024 * 1024),
-                          let json = try? decoder.decode(JSONValue.self, from: data),
-                          let parsed = TelegramImport.readExport(json: json, folder: folder) else { return }
-                    exports.append(parsed)
-                }
-
-                // Each picked folder or ZIP gets its own root in the keys, so two exports' `photos/1.jpg` don't collide.
-                let walkError = ImportFileSource.walk(urls: urls, uniqueRoots: true, includeSizes: false) { file in
-                    if file.isStandalone {
-                        if case .disk(let url) = file.source, url.pathExtension.lowercased() == "json" {
-                            parseExport(from: file.source, folder: "")
-                        }
-                        return
-                    }
-                    files[file.path] = file.source
-                    if file.name.lowercased() == "result.json" {
-                        let folder = file.path.split(separator: "/").dropLast().joined(separator: "/")
-                        parseExport(from: file.source, folder: folder)
-                    }
-                }
-                if let walkError {
-                    return (TelegramImport.Export(chats: []), [:], [:], [:], [:], walkError)
-                }
-                if Task.isCancelled {
-                    return (TelegramImport.Export(chats: []), [:], [:], [:], [:], nil)
-                }
-
-                let joined = TelegramImport.joinExports(exports)
-                if joined.chats.isEmpty {
-                    return (joined, [:], [:], files, [:], "No Telegram result.json chats were found in what you chose.")
-                }
-                var summaries: [String: TelegramImport.ChatSummary] = [:]
-                var senders: [String: [TelegramImport.Sender]] = [:]
-                for c in joined.chats {
-                    summaries[c.id] = TelegramImport.summary(of: c)
-                    senders[c.id] = TelegramImport.sendersOf(c)
-                }
-                var suffixes: [String: SuffixMatch] = [:]
-                suffixes.reserveCapacity(files.count * 2)
-                for (rel, src) in files {
-                    if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], [:], nil) }
-                    var idx = rel.startIndex
-                    while let slash = rel[idx...].firstIndex(of: "/") {
-                        let next = rel.index(after: slash)
-                        if next < rel.endIndex && rel[next] != "/" {
-                            let key = String(rel[next...])
-                            if suffixes[key] == nil {
-                                suffixes[key] = .unique(src)
-                            } else {
-                                suffixes[key] = .ambiguous
-                            }
-                        }
-                        idx = next
-                    }
-                }
-                return (joined, summaries, senders, files, suffixes, nil)
-            }.value
-
+            let result = await Task.detached { Self.scanExports(urls: urls) }.value
             scanning = false
             if Task.isCancelled {
                 releaseSecurityURLs()
@@ -435,23 +402,101 @@ struct TelegramImportSheet: View {
             }
             if let err = result.error {
                 scanError = err
-            } else {
-                exportData = result.export
-                summariesByChat = result.summaries
-                sendersByChat = result.senders
-                filesByRelPath = result.files
-                filesBySuffix = result.suffixes
-                var guessed: [String: String] = [:]
-                for c in result.export.chats {
-                    if let g = TelegramImport.guessMe(c, known: result.export.me) {
-                        guessed[c.id] = g
-                    }
-                }
-                meByChat = guessed
-                selectedChatIds = Set(result.export.chats.filter(\.canBringIn).map(\.id))
-                stage = .review
+                return
+            }
+            applyScanResult(result)
+        }
+    }
+
+    private func applyScanResult(_ result: ScanResult) {
+        exportData = result.export
+        summariesByChat = result.summaries
+        sendersByChat = result.senders
+        filesByRelPath = result.files
+        filesBySuffix = result.suffixes
+        var guessed: [String: String] = [:]
+        for chat in result.export.chats {
+            if let me = TelegramImport.guessMe(chat, known: result.export.me) {
+                guessed[chat.id] = me
             }
         }
+        meByChat = guessed
+        selectedChatIds = Set(result.export.chats.filter(\.canBringIn).map(\.id))
+        stage = .review
+    }
+
+    private nonisolated static func scanExports(urls: [URL]) -> ScanResult {
+        var exports: [TelegramImport.Export] = []
+        var files: [String: ImportFileSource] = [:]
+        let decoder = JSONDecoder()
+
+        func parseExport(from source: ImportFileSource, folder: String) {
+            guard let data = source.read(maxBytes: 128 * 1024 * 1024),
+                  let json = try? decoder.decode(JSONValue.self, from: data),
+                  let parsed = TelegramImport.readExport(json: json, folder: folder) else { return }
+            exports.append(parsed)
+        }
+
+        // Each picked folder or ZIP gets its own root in the keys, so two exports' `photos/1.jpg` don't collide.
+        let walkError = ImportFileSource.walk(urls: urls, uniqueRoots: true, includeSizes: false) { file in
+            if file.isStandalone {
+                if case .disk(let url) = file.source, url.pathExtension.lowercased() == "json" {
+                    parseExport(from: file.source, folder: "")
+                }
+                return
+            }
+            files[file.path] = file.source
+            if file.name.lowercased() == "result.json" {
+                let folder = file.path.split(separator: "/").dropLast().joined(separator: "/")
+                parseExport(from: file.source, folder: folder)
+            }
+        }
+        if let walkError { return .failure(walkError) }
+        if Task.isCancelled { return .failure(nil) }
+
+        let joined = TelegramImport.joinExports(exports)
+        if joined.chats.isEmpty {
+            return .failure("No Telegram result.json chats were found in what you chose.")
+        }
+        var summaries: [String: TelegramImport.ChatSummary] = [:]
+        var senders: [String: [TelegramImport.Sender]] = [:]
+        for chat in joined.chats {
+            summaries[chat.id] = TelegramImport.summary(of: chat)
+            senders[chat.id] = TelegramImport.sendersOf(chat)
+        }
+        guard let suffixes = buildSuffixIndex(from: files) else {
+            return .failure(nil)
+        }
+        return ScanResult(
+            export: joined,
+            summaries: summaries,
+            senders: senders,
+            files: files,
+            suffixes: suffixes,
+            error: nil
+        )
+    }
+
+    private nonisolated static func buildSuffixIndex(from files: [String: ImportFileSource]) -> [String: SuffixMatch]? {
+        var suffixes: [String: SuffixMatch] = [:]
+        suffixes.reserveCapacity(files.count * 2)
+        for (rel, src) in files {
+            if Task.isCancelled { return nil }
+            var idx = rel.startIndex
+            while let slash = rel[idx...].firstIndex(of: "/") {
+                let next = rel.index(after: slash)
+                if next < rel.endIndex && rel[next] != "/" {
+                    let key = String(rel[next...])
+                    if suffixes[key] == nil {
+                        suffixes[key] = .unique(src)
+                    } else {
+                        suffixes[key] = .ambiguous
+                    }
+                }
+                idx = next
+            }
+        }
+        return suffixes
     }
 
     /// Reads a file of the export, up to `maxBytes`. `unreadable` is true when the export has it but it couldn't be read.
@@ -491,217 +536,18 @@ struct TelegramImportSheet: View {
                 if cancelled { releaseSecurityURLs() }
             }
             var createdOrUpdatedVaultIds: [String] = []
-            let shouldLog = totalMessages + pinEvents <= 500
+            let shouldLog = totalMessages + pinEvents <= ImportFileSource.undoLogLimit
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
 
             for chat in chosen {
                 if cancelled || Task.isCancelled { break }
-                currentChatName = chat.name
-
-                let me = meByChat[chat.id].flatMap { $0.isEmpty ? nil : $0 }
-                let vaultId: String
-                if let existing = existingVault(forChatId: chat.id) {
-                    if model.lockedVaults.contains(existing.id) || !existing.canPost {
-                        failedCount += chat.messages.count
-                        model.say("Unlock \(existing.name) first to import into it.")
-                        continue
-                    }
-                    vaultId = existing.id
-                } else {
-                    let tgMeta = Vault.TelegramMeta(
-                        chat: chat.id,
-                        me: me,
-                        saved: chat.isSavedMessages ? true : nil,
-                        personal: chat.isPersonal ? true : nil
-                    )
-                    let changes = VaultChanges(
-                        name: chat.name,
-                        chat: .some(Vault.ChatSettings(telegram: tgMeta))
-                    )
-                    guard let created = try? await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes) else {
-                        failedCount += chat.messages.count
-                        continue
-                    }
-                    vaultId = created.id
-                    await model.refresh()
-                }
-                createdOrUpdatedVaultIds.append(vaultId)
-                if firstVaultId == nil { firstVaultId = vaultId }
-
-                let prepared: (
-                    parsed: [TelegramImport.Message],
-                    previewByMsgId: [Int64: ReplyPreview],
-                    pinnedAtByMsgId: [Int64: Int64]
-                ) = await Task.detached(priority: .userInitiated) {
-                    let parsed = TelegramImport.messages(from: chat, me: me, account: accountAuthor)
-                    // Build preview map for reply quotes & pin timestamps.
-                    var previewByMsgId: [Int64: ReplyPreview] = [:]
-                    previewByMsgId.reserveCapacity(parsed.count)
-                    var pinnedAtByMsgId: [Int64: Int64] = [:]
-                    for m in parsed {
-                        if let pinTarget = m.pins { pinnedAtByMsgId[pinTarget] = m.at }
-                        let doc: JSONValue = ["type": "doc", "content": .array(m.content)]
-                        let plain = Doc.plainText(doc).trimmingCharacters(in: .whitespacesAndNewlines)
-                        let prev = plain.isEmpty ? (m.media?.name ?? "Media") : String(plain.prefix(120))
-                        previewByMsgId[m.id] = ReplyPreview(author: m.author.name, preview: prev)
-                    }
-                    return (parsed, previewByMsgId, pinnedAtByMsgId)
-                }.value
-                if cancelled || Task.isCancelled { break }
-                let parsed = prepared.parsed
-                let previewByMsgId = prepared.previewByMsgId
-                let pinnedAtByMsgId = prepared.pinnedAtByMsgId
-                var newlyPinnedTargets: [(cardId: String, pinAt: Int64)] = []
-
-                for msg in parsed {
-                    if cancelled || Task.isCancelled { break }
-                    doneMessages += 1
-                    model.touchVaults()
-                    if model.lockedVaults.contains(vaultId) {
-                        failedCount += 1
-                        continue
-                    }
-                    let cardId = TelegramImport.cardId(vaultId: vaultId, chatId: chat.id, messageId: msg.id)
-                    if (try? await model.repo.isKept(cardId)) == true {
-                        skippedExisting += 1
-                        continue
-                    }
-                    if let pinTarget = msg.pins {
-                        newlyPinnedTargets.append((TelegramImport.cardId(vaultId: vaultId, chatId: chat.id, messageId: pinTarget), msg.at))
-                    }
-
-                    var blocks: [JSONValue] = []
-                    var mediaKindStr: String? = nil
-
-                    if let med = msg.media {
-                        // Set when the export has a file of this message but it couldn't be read.
-                        var unreadable = false
-                        do {
-                            var node: JSONValue? = nil
-                            switch med.kind {
-                            case .photo:
-                                var motionTuple: (data: Data, mime: String)? = nil
-                                if let animPath = med.animation {
-                                    let anim = await loadBytes(animPath, maxBytes: Attachments.maxFileBytes)
-                                    unreadable = unreadable || anim.unreadable
-                                    if let animBytes = anim.data, StickerFile.readLottieJSON(animBytes) != nil {
-                                        motionTuple = (animBytes, StickerFile.animationMime)
-                                    }
-                                }
-                                var img: (data: Data?, unreadable: Bool) = (nil, false)
-                                if !med.path.isEmpty {
-                                    img = await loadBytes(med.path, maxBytes: Attachments.maxOriginalBytes)
-                                }
-                                unreadable = unreadable || img.unreadable
-                                if let imgBytes = img.data {
-                                    node = try await Attachments.shared.addPhoto(
-                                        imgBytes, vaultId: vaultId, model: model,
-                                        fileName: med.name, keepOriginal: false, motionVideo: motionTuple
-                                    )
-                                    mediaKindStr = "photo"
-                                } else if let motionTuple {
-                                    node = try await Attachments.shared.addFile(
-                                        motionTuple.data, name: med.name, mime: motionTuple.mime,
-                                        vaultId: vaultId, model: model
-                                    )
-                                    mediaKindStr = "file"
-                                }
-                            case .video:
-                                let loaded = await loadBytes(med.path, maxBytes: Attachments.maxVideoBytes)
-                                unreadable = loaded.unreadable
-                                if let bytes = loaded.data {
-                                    node = try await Attachments.shared.addVideo(
-                                        bytes, name: med.name, mime: med.mime ?? "video/mp4",
-                                        vaultId: vaultId, model: model
-                                    )
-                                    mediaKindStr = "video"
-                                }
-                            case .voice, .audio, .file:
-                                let isFile = med.kind == .file
-                                let mime = med.mime ?? (isFile ? "application/octet-stream" : "audio/ogg")
-                                let loaded = await loadBytes(med.path, maxBytes: mime.hasPrefix("video/") ? Attachments.maxVideoBytes : Attachments.maxFileBytes)
-                                unreadable = loaded.unreadable
-                                if let bytes = loaded.data {
-                                    node = try await Attachments.shared.addFile(
-                                        bytes, name: med.name, mime: mime,
-                                        vaultId: vaultId, model: model,
-                                        duration: isFile ? nil : med.duration,
-                                        extra: med.kind == .voice ? ["voice": .bool(true)] : [:]
-                                    )
-                                    mediaKindStr = isFile ? "file" : "audio"
-                                }
-                            }
-                            if var n = node {
-                                if let look = med.look {
-                                    var attrs = n["attrs"]?.objectValue ?? [:]
-                                    attrs["look"] = .string(look.rawValue)
-                                    n["attrs"] = .object(attrs)
-                                }
-                                blocks.append(n)
-                            } else if unreadable {
-                                // The file is there but couldn't be read: leave the message out so a re-import tries again.
-                                failedCount += 1
-                                continue
-                            } else {
-                                let fallbackText = (med.look == .sticker) ? (med.emoji ?? "Sticker") : "📎 \(med.name) (not in the export)"
-                                blocks.append([
-                                    "type": "paragraph",
-                                    "content": [["type": "text", "text": .string(fallbackText)]],
-                                ])
-                            }
-                        } catch {
-                            // It couldn't be added (too big, not a picture, a locked space, a full disk): leave the message
-                            // out rather than save a card that says the file is missing, so a re-import tries again.
-                            failedCount += 1
-                            continue
-                        }
-                    } else if let missing = msg.missing {
-                        blocks.append([
-                            "type": "paragraph",
-                            "content": [["type": "text", "text": .string("📎 \(missing) (not in the export)")]],
-                        ])
-                    }
-
-                    blocks.append(contentsOf: msg.content)
-                    if blocks.isEmpty { continue }
-
-                    let reply: CardReply? = msg.replyTo.map { replyMsgId in
-                        let targetCardId = TelegramImport.cardId(vaultId: vaultId, chatId: chat.id, messageId: replyMsgId)
-                        let info = previewByMsgId[replyMsgId]
-                        return CardReply(id: targetCardId, authorName: info?.author, preview: info?.preview)
-                    }
-                    let extra = msg.cardExtra(
-                        chatId: chat.id,
-                        mediaKind: mediaKindStr,
-                        replyTo: reply,
-                        pinnedAt: pinnedAtByMsgId[msg.id]
-                    )
-
-                    do {
-                        _ = try await model.repo.createNote(
-                            id: cardId,
-                            title: "",
-                            content: ["type": "doc", "content": .array(blocks)],
-                            vaultId: vaultId,
-                            createdAt: msg.at,
-                            extra: extra,
-                            group: undoGroup,
-                            log: shouldLog,
-                            notify: false
-                        )
-                        importedCount += 1
-                    } catch {
-                        failedCount += 1
-                    }
-                }
-
-                // Update previously imported cards pinned by newly imported pin_message events.
-                for pin in newlyPinnedTargets {
-                    _ = try? await model.repo.update(pin.cardId, group: undoGroup, auto: !shouldLog, notify: false) { c in
-                        if c.pinnedAt == nil || pin.pinAt > (c.pinnedAt ?? 0) {
-                            c.pinnedAt = pin.pinAt
-                        }
-                    }
+                if let vaultId = await importChat(
+                    chat,
+                    accountAuthor: accountAuthor,
+                    undoGroup: undoGroup,
+                    shouldLog: shouldLog
+                ) {
+                    createdOrUpdatedVaultIds.append(vaultId)
                 }
             }
 
@@ -716,6 +562,274 @@ struct TelegramImportSheet: View {
             stage = .done
             if importedCount > 0 {
                 model.say("Imported \(importedCount.formatted()) Telegram \(importedCount == 1 ? "message" : "messages")", undoable: shouldLog)
+            }
+        }
+    }
+
+    private func importChat(
+        _ chat: TelegramImport.Chat,
+        accountAuthor: CardAuthor,
+        undoGroup: String?,
+        shouldLog: Bool
+    ) async -> String? {
+        currentChatName = chat.name
+        let me = meByChat[chat.id].flatMap { $0.isEmpty ? nil : $0 }
+        guard let vaultId = await resolveVault(for: chat, me: me) else { return nil }
+        if firstVaultId == nil { firstVaultId = vaultId }
+
+        let prepared = await Task.detached(priority: .userInitiated) {
+            Self.prepareChat(chat, me: me, account: accountAuthor)
+        }.value
+        if cancelled || Task.isCancelled { return vaultId }
+
+        var pendingPins: [PendingPin] = []
+        for msg in prepared.parsed {
+            if cancelled || Task.isCancelled { break }
+            doneMessages += 1
+            model.touchVaults()
+            await importMessage(
+                msg,
+                in: vaultId,
+                chatId: chat.id,
+                prepared: prepared,
+                undoGroup: undoGroup,
+                shouldLog: shouldLog,
+                pendingPins: &pendingPins
+            )
+        }
+        await applyPendingPins(pendingPins, undoGroup: undoGroup, shouldLog: shouldLog)
+        return vaultId
+    }
+
+    private func resolveVault(for chat: TelegramImport.Chat, me: String?) async -> String? {
+        if let existing = existingVault(forChatId: chat.id) {
+            if model.lockedVaults.contains(existing.id) || !existing.canPost {
+                failedCount += chat.messages.count
+                model.say("Unlock \(existing.name) first to import into it.")
+                return nil
+            }
+            return existing.id
+        }
+        let tgMeta = Vault.TelegramMeta(
+            chat: chat.id,
+            me: me,
+            saved: chat.isSavedMessages ? true : nil,
+            personal: chat.isPersonal ? true : nil
+        )
+        let changes = VaultChanges(
+            name: chat.name,
+            chat: .some(Vault.ChatSettings(telegram: tgMeta))
+        )
+        guard let created = try? await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes) else {
+            failedCount += chat.messages.count
+            return nil
+        }
+        await model.refresh()
+        return created.id
+    }
+
+    private nonisolated static func prepareChat(
+        _ chat: TelegramImport.Chat,
+        me: String?,
+        account: CardAuthor
+    ) -> PreparedChat {
+        let parsed = TelegramImport.messages(from: chat, me: me, account: account)
+        // Build preview map for reply quotes & pin timestamps.
+        var previewByMsgId: [Int64: ReplyPreview] = [:]
+        previewByMsgId.reserveCapacity(parsed.count)
+        var pinnedAtByMsgId: [Int64: Int64] = [:]
+        for message in parsed {
+            if let pinTarget = message.pins { pinnedAtByMsgId[pinTarget] = message.at }
+            let doc: JSONValue = ["type": "doc", "content": .array(message.content)]
+            let plain = Doc.plainText(doc).trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = plain.isEmpty ? (message.media?.name ?? "Media") : String(plain.prefix(120))
+            previewByMsgId[message.id] = ReplyPreview(author: message.author.name, preview: preview)
+        }
+        return PreparedChat(
+            parsed: parsed,
+            previewByMsgId: previewByMsgId,
+            pinnedAtByMsgId: pinnedAtByMsgId
+        )
+    }
+
+    private func importMessage(
+        _ msg: TelegramImport.Message,
+        in vaultId: String,
+        chatId: String,
+        prepared: PreparedChat,
+        undoGroup: String?,
+        shouldLog: Bool,
+        pendingPins: inout [PendingPin]
+    ) async {
+        if model.lockedVaults.contains(vaultId) {
+            failedCount += 1
+            return
+        }
+        let cardId = TelegramImport.cardId(vaultId: vaultId, chatId: chatId, messageId: msg.id)
+        if (try? await model.repo.isKept(cardId)) == true {
+            skippedExisting += 1
+            return
+        }
+        if let pinTarget = msg.pins {
+            pendingPins.append(PendingPin(
+                cardId: TelegramImport.cardId(vaultId: vaultId, chatId: chatId, messageId: pinTarget),
+                pinAt: msg.at
+            ))
+        }
+
+        var blocks: [JSONValue] = []
+        var mediaKindStr: String? = nil
+
+        if let media = msg.media {
+            switch await importMedia(media, into: vaultId) {
+            case .attached(let node, let mediaKind):
+                blocks.append(node)
+                mediaKindStr = mediaKind
+            case .fallback(let text):
+                blocks.append(Self.paragraphBlock(text))
+            case .failed:
+                failedCount += 1
+                return
+            }
+        } else if let missing = msg.missing {
+            blocks.append(Self.paragraphBlock("📎 \(missing) (not in the export)"))
+        }
+
+        blocks.append(contentsOf: msg.content)
+        if blocks.isEmpty { return }
+
+        let reply: CardReply? = msg.replyTo.map { replyMsgId in
+            let targetCardId = TelegramImport.cardId(vaultId: vaultId, chatId: chatId, messageId: replyMsgId)
+            let info = prepared.previewByMsgId[replyMsgId]
+            return CardReply(id: targetCardId, authorName: info?.author, preview: info?.preview)
+        }
+        let extra = msg.cardExtra(
+            chatId: chatId,
+            mediaKind: mediaKindStr,
+            replyTo: reply,
+            pinnedAt: prepared.pinnedAtByMsgId[msg.id]
+        )
+
+        do {
+            _ = try await model.repo.createNote(
+                id: cardId,
+                title: "",
+                content: ["type": "doc", "content": .array(blocks)],
+                vaultId: vaultId,
+                createdAt: msg.at,
+                extra: extra,
+                group: undoGroup,
+                log: shouldLog,
+                notify: false
+            )
+            importedCount += 1
+        } catch {
+            failedCount += 1
+        }
+    }
+
+    private func importMedia(_ media: TelegramImport.Media, into vaultId: String) async -> MediaImportResult {
+        do {
+            let uploaded: (node: JSONValue?, mediaKind: String?, unreadable: Bool)
+            switch media.kind {
+            case .photo:
+                uploaded = try await uploadPhotoMedia(media, into: vaultId)
+            case .video:
+                let loaded = await loadBytes(media.path, maxBytes: Attachments.maxVideoBytes)
+                if let bytes = loaded.data {
+                    let node = try await Attachments.shared.addVideo(
+                        bytes, name: media.name, mime: media.mime ?? "video/mp4",
+                        vaultId: vaultId, model: model
+                    )
+                    uploaded = (node, "video", loaded.unreadable)
+                } else {
+                    uploaded = (nil, nil, loaded.unreadable)
+                }
+            case .voice, .audio, .file:
+                let isFile = media.kind == .file
+                let mime = media.mime ?? (isFile ? "application/octet-stream" : "audio/ogg")
+                let maxBytes = mime.hasPrefix("video/") ? Attachments.maxVideoBytes : Attachments.maxFileBytes
+                let loaded = await loadBytes(media.path, maxBytes: maxBytes)
+                if let bytes = loaded.data {
+                    let node = try await Attachments.shared.addFile(
+                        bytes, name: media.name, mime: mime,
+                        vaultId: vaultId, model: model,
+                        duration: isFile ? nil : media.duration,
+                        extra: media.kind == .voice ? ["voice": .bool(true)] : [:]
+                    )
+                    uploaded = (node, isFile ? "file" : "audio", loaded.unreadable)
+                } else {
+                    uploaded = (nil, nil, loaded.unreadable)
+                }
+            }
+
+            if var node = uploaded.node, let mediaKind = uploaded.mediaKind {
+                if let look = media.look {
+                    var attrs = node["attrs"]?.objectValue ?? [:]
+                    attrs["look"] = .string(look.rawValue)
+                    node["attrs"] = .object(attrs)
+                }
+                return .attached(node, mediaKind: mediaKind)
+            }
+            if uploaded.unreadable {
+                // The file is there but couldn't be read: leave the message out so a re-import tries again.
+                return .failed
+            }
+            let fallbackText = (media.look == .sticker) ? (media.emoji ?? "Sticker") : "📎 \(media.name) (not in the export)"
+            return .fallback(fallbackText)
+        } catch {
+            // It couldn't be added (too big, not a picture, a locked space, a full disk): leave the message
+            // out rather than save a card that says the file is missing, so a re-import tries again.
+            return .failed
+        }
+    }
+
+    private func uploadPhotoMedia(
+        _ media: TelegramImport.Media,
+        into vaultId: String
+    ) async throws -> (node: JSONValue?, mediaKind: String?, unreadable: Bool) {
+        var unreadable = false
+        var motionTuple: (data: Data, mime: String)? = nil
+        if let animPath = media.animation {
+            let anim = await loadBytes(animPath, maxBytes: Attachments.maxFileBytes)
+            unreadable = unreadable || anim.unreadable
+            if let animBytes = anim.data, StickerFile.readLottieJSON(animBytes) != nil {
+                motionTuple = (animBytes, StickerFile.animationMime)
+            }
+        }
+        var img: (data: Data?, unreadable: Bool) = (nil, false)
+        if !media.path.isEmpty {
+            img = await loadBytes(media.path, maxBytes: Attachments.maxOriginalBytes)
+        }
+        unreadable = unreadable || img.unreadable
+        if let imgBytes = img.data {
+            let node = try await Attachments.shared.addPhoto(
+                imgBytes, vaultId: vaultId, model: model,
+                fileName: media.name, keepOriginal: false, motionVideo: motionTuple
+            )
+            return (node, "photo", unreadable)
+        }
+        if let motionTuple {
+            let node = try await Attachments.shared.addFile(
+                motionTuple.data, name: media.name, mime: motionTuple.mime,
+                vaultId: vaultId, model: model
+            )
+            return (node, "file", unreadable)
+        }
+        return (nil, nil, unreadable)
+    }
+
+    private static func paragraphBlock(_ text: String) -> JSONValue {
+        ["type": "paragraph", "content": [["type": "text", "text": .string(text)]]]
+    }
+
+    private func applyPendingPins(_ pins: [PendingPin], undoGroup: String?, shouldLog: Bool) async {
+        // Update previously imported cards pinned by newly imported pin_message events.
+        for pin in pins {
+            _ = try? await model.repo.update(pin.cardId, group: undoGroup, auto: !shouldLog, notify: false) { card in
+                if card.pinnedAt == nil || pin.pinAt > (card.pinnedAt ?? 0) {
+                    card.pinnedAt = pin.pinAt
+                }
             }
         }
     }

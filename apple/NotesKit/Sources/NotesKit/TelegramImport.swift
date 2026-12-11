@@ -620,113 +620,176 @@ public enum TelegramImport {
 
     /// Parses all messages in `chat` oldest-first with 1ms same-second tie-breaking, albums, pins, formatting, and reactions.
     public static func messages(from chat: Chat, me: String?, account: CardAuthor) -> [Message] {
-        func who(_ id: String?, _ name: String?) -> CardAuthor {
+        let resolveAuthor: (String?, String?) -> CardAuthor = { id, name in
             if let id, id == me { return account }
             return CardAuthor(id: "telegram:\(id ?? "unknown")", name: name ?? "Deleted Account")
         }
 
         let sorted = chat.messages.sorted { (int64($0["id"]) ?? 0) < (int64($1["id"]) ?? 0) }
-        var out: [Message] = []
+        var parsed: [Message] = []
         var lastSecond: Int64 = .min
-        var within: Int64 = 0
+        var withinSecond: Int64 = 0
 
-        for m in sorted {
-            guard let id = int64(m["id"]) else { continue }
-            let sent: Int64? = {
-                if let u = num(m["date_unixtime"]), let ms = millis(u) { return ms }
-                if let ds = str(m["date"]), let d = PhotoImport.parseISO(ds) { return Int64(d.timeIntervalSince1970 * 1000) }
-                return nil
-            }()
-            guard let sent else { continue }
-            if sent == lastSecond { within = min(within + 1, 999) } else { within = 0 }
+        for raw in sorted {
+            guard let id = int64(raw["id"]),
+                  let sent = sentTimestampMs(of: raw) else { continue }
+            if sent == lastSecond { withinSecond = min(withinSecond + 1, 999) } else { withinSecond = 0 }
             lastSecond = sent
-            let at = sent + within
-            let folder = m["__folder"]?.stringValue ?? chat.folder
+            let at = sent + withinSecond
+            let folder = raw["__folder"]?.stringValue ?? chat.folder
 
-            let msgType = str(m["type"])
-            if msgType == "service" {
-                let actorId = str(m["actor_id"])
-                let author = who(actorId, str(m["actor"]))
-                let actorLabel = (actorId != nil && actorId == me) ? "You" : author.name
-                guard let line = serviceLine(m, actor: actorLabel) else { continue }
-                let pins = str(m["action"]) == "pin_message" ? int64(m["message_id"]) : nil
-                out.append(Message(id: id, at: at, author: author, content: plainLines(line), service: true, pins: pins))
-                continue
+            if let message = parseMessage(raw, id: id, at: at, folder: folder, me: me, resolveAuthor: resolveAuthor) {
+                parsed.append(message)
             }
-            guard msgType == "message" else { continue }
-
-            let fromName: String? = (m["from"] == .null) ? "Deleted Account" : str(m["from"])
-            let author = who(str(m["from_id"]), fromName)
-            var (media, missing) = mediaOf(m)
-            let extras = extrasOf(m)
-            var content = textBlocks(text: m["text"], entities: m["text_entities"]) + extras.content
-            if media == nil && content.isEmpty && str(m["media_type"]) == "sticker" {
-                content = plainLines(str(m["sticker_emoji"]) ?? "Sticker")
-            }
-            if media == nil && missing == nil && content.isEmpty { continue }
-
-            if var med = media, !folder.isEmpty {
-                if !med.path.isEmpty { med.path = "\(folder)/\(med.path)" }
-                if let anim = med.animation, !anim.isEmpty { med.animation = "\(folder)/\(anim)" }
-                media = med
-            }
-
-            var reactions: [String: [String]] = [:]
-            for r in (m["reactions"]?.arrayValue ?? []).compactMap(\.objectValue) {
-                guard let emoji = str(r["emoji"]) ?? (str(r["type"]) == "paid" ? "⭐" : nil) else { continue }
-                var by = (r["recent"]?.arrayValue ?? []).compactMap(\.objectValue).map { p in
-                    who(str(p["from_id"]), str(p["from"])).id
-                }
-                let count = max(Int(int64(r["count"]) ?? Int64(by.count)), by.count)
-                if by.count < count {
-                    for idx in by.count..<count { by.append("telegram:someone-\(idx)") }
-                }
-                if !by.isEmpty { reactions[emoji, default: []].append(contentsOf: by) }
-            }
-
-            let replyTo = str(m["reply_to_peer_id"]) == nil ? int64(m["reply_to_message_id"]) : nil
-            let forwarded = str(m["forwarded_from"]) ?? str(m["saved_from"])
-            let editedAt = num(m["edited_unixtime"]).flatMap(millis)
-
-            out.append(Message(
-                id: id, at: at, author: author, content: content,
-                media: media, missing: missing, replyTo: replyTo,
-                forwardedFrom: forwarded, editedAt: editedAt, location: extras.location,
-                reactions: reactions.isEmpty ? nil : reactions
-            ))
         }
 
-        // Deduplicate repeated pins of the same message (keep newest pin).
+        deduplicatePins(in: &parsed)
+        assignAlbums(in: &parsed)
+        return parsed
+    }
+
+    private static func sentTimestampMs(of raw: [String: JSONValue]) -> Int64? {
+        if let unix = num(raw["date_unixtime"]), let ms = millis(unix) { return ms }
+        if let dateString = str(raw["date"]), let date = PhotoImport.parseISO(dateString) {
+            return Int64(date.timeIntervalSince1970 * 1000)
+        }
+        return nil
+    }
+
+    private static func parseMessage(
+        _ raw: [String: JSONValue],
+        id: Int64,
+        at: Int64,
+        folder: String,
+        me: String?,
+        resolveAuthor: (String?, String?) -> CardAuthor
+    ) -> Message? {
+        switch str(raw["type"]) {
+        case "service":
+            return parseServiceMessage(raw, id: id, at: at, me: me, resolveAuthor: resolveAuthor)
+        case "message":
+            return parseRegularMessage(raw, id: id, at: at, folder: folder, resolveAuthor: resolveAuthor)
+        default:
+            return nil
+        }
+    }
+
+    private static func parseServiceMessage(
+        _ raw: [String: JSONValue],
+        id: Int64,
+        at: Int64,
+        me: String?,
+        resolveAuthor: (String?, String?) -> CardAuthor
+    ) -> Message? {
+        let actorId = str(raw["actor_id"])
+        let author = resolveAuthor(actorId, str(raw["actor"]))
+        let actorLabel = (actorId != nil && actorId == me) ? "You" : author.name
+        guard let line = serviceLine(raw, actor: actorLabel) else { return nil }
+        let pins = str(raw["action"]) == "pin_message" ? int64(raw["message_id"]) : nil
+        return Message(id: id, at: at, author: author, content: plainLines(line), service: true, pins: pins)
+    }
+
+    private static func parseRegularMessage(
+        _ raw: [String: JSONValue],
+        id: Int64,
+        at: Int64,
+        folder: String,
+        resolveAuthor: (String?, String?) -> CardAuthor
+    ) -> Message? {
+        let fromName: String? = (raw["from"] == .null) ? "Deleted Account" : str(raw["from"])
+        let author = resolveAuthor(str(raw["from_id"]), fromName)
+        var (media, missing) = mediaOf(raw)
+        let extras = extrasOf(raw)
+        var content = textBlocks(text: raw["text"], entities: raw["text_entities"]) + extras.content
+        if media == nil && content.isEmpty && str(raw["media_type"]) == "sticker" {
+            content = plainLines(str(raw["sticker_emoji"]) ?? "Sticker")
+        }
+        if media == nil && missing == nil && content.isEmpty { return nil }
+
+        if var med = media, !folder.isEmpty {
+            if !med.path.isEmpty { med.path = "\(folder)/\(med.path)" }
+            if let anim = med.animation, !anim.isEmpty { med.animation = "\(folder)/\(anim)" }
+            media = med
+        }
+
+        let reactions = parseReactions(from: raw["reactions"], resolveAuthor: resolveAuthor)
+        let replyTo = str(raw["reply_to_peer_id"]) == nil ? int64(raw["reply_to_message_id"]) : nil
+        let forwarded = str(raw["forwarded_from"]) ?? str(raw["saved_from"])
+        let editedAt = num(raw["edited_unixtime"]).flatMap(millis)
+
+        return Message(
+            id: id, at: at, author: author, content: content,
+            media: media, missing: missing, replyTo: replyTo,
+            forwardedFrom: forwarded, editedAt: editedAt, location: extras.location,
+            reactions: reactions.isEmpty ? nil : reactions
+        )
+    }
+
+    private static func parseReactions(
+        from raw: JSONValue?,
+        resolveAuthor: (String?, String?) -> CardAuthor
+    ) -> [String: [String]] {
+        var reactions: [String: [String]] = [:]
+        for entry in (raw?.arrayValue ?? []).compactMap(\.objectValue) {
+            guard let emoji = str(entry["emoji"]) ?? (str(entry["type"]) == "paid" ? "⭐" : nil) else { continue }
+            var reactorIds = (entry["recent"]?.arrayValue ?? []).compactMap(\.objectValue).map { person in
+                resolveAuthor(str(person["from_id"]), str(person["from"])).id
+            }
+            let count = max(Int(int64(entry["count"]) ?? Int64(reactorIds.count)), reactorIds.count)
+            if reactorIds.count < count {
+                for idx in reactorIds.count..<count { reactorIds.append("telegram:someone-\(idx)") }
+            }
+            if !reactorIds.isEmpty { reactions[emoji, default: []].append(contentsOf: reactorIds) }
+        }
+        return reactions
+    }
+
+    /// Deduplicates repeated pins of the same message, keeping only the newest pin.
+    private static func deduplicatePins(in messages: inout [Message]) {
         var keptPins = Set<Int64>()
-        for i in stride(from: out.count - 1, through: 0, by: -1) {
-            guard let p = out[i].pins else { continue }
-            if keptPins.contains(p) { out[i].pins = nil } else { keptPins.insert(p) }
+        for index in stride(from: messages.count - 1, through: 0, by: -1) {
+            guard let targetId = messages[index].pins else { continue }
+            if keptPins.contains(targetId) {
+                messages[index].pins = nil
+            } else {
+                keptPins.insert(targetId)
+            }
         }
+    }
 
-        // Group consecutive plain photos/videos from the same sender in the same second into albums.
-        var i = 0
-        while i < out.count {
-            let first = out[i]
-            guard let fm = first.media, (fm.kind == .photo || fm.kind == .video), fm.look == nil else {
-                i += 1
+    /// Groups consecutive plain photos/videos from the same sender in the same second into albums.
+    private static func assignAlbums(in messages: inout [Message]) {
+        var startIndex = 0
+        while startIndex < messages.count {
+            let first = messages[startIndex]
+            guard isAlbumEligible(first.media) else {
+                startIndex += 1
                 continue
             }
-            var j = i + 1
-            while j < out.count,
-                  let jm = out[j].media,
-                  (jm.kind == .photo || jm.kind == .video),
-                  jm.look == nil,
-                  out[j].author.id == first.author.id,
-                  (out[j].at / 1000) == (first.at / 1000),
-                  (out[j].forwardedFrom == nil) == (first.forwardedFrom == nil) {
-                j += 1
+            var endIndex = startIndex + 1
+            while endIndex < messages.count,
+                  canJoinAlbum(messages[endIndex], with: first) {
+                endIndex += 1
             }
-            if j - i > 1 {
-                for k in i..<j { out[k].album = first.id }
+            if endIndex - startIndex > 1 {
+                for memberIndex in startIndex..<endIndex {
+                    messages[memberIndex].album = first.id
+                }
             }
-            i = j
+            startIndex = endIndex
         }
-        return out
+    }
+
+    private static func isAlbumEligible(_ media: Media?) -> Bool {
+        guard let media else { return false }
+        return (media.kind == .photo || media.kind == .video) && media.look == nil
+    }
+
+    private static func canJoinAlbum(_ candidate: Message, with first: Message) -> Bool {
+        isAlbumEligible(candidate.media)
+            && candidate.author.id == first.author.id
+            && (candidate.at / 1000) == (first.at / 1000)
+            && (candidate.forwardedFrom == nil) == (first.forwardedFrom == nil)
     }
 
     public static func summary(of chat: Chat) -> ChatSummary {

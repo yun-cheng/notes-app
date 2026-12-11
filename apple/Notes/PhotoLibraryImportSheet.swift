@@ -4,6 +4,10 @@ import UniformTypeIdentifiers
 
 /// Shared disk/ZIP backing file source and directory/archive walker used by photo and Telegram importers.
 enum ImportFileSource: Sendable {
+    /// Matches `Repository.logLimit` (internal in NotesKit): bulk imports stay undoable as one
+    /// action only while total logged writes fit inside the repository's undo log cap.
+    static let undoLogLimit = 500
+
     case disk(URL)
     case zip(ZipReader, ZipReader.Entry)
 
@@ -157,6 +161,20 @@ struct PhotoLibraryImportSheet: View {
         let vaultId: String?
         let indexVersion: Int
         let planVersion: Int
+    }
+
+    private struct ImportContext: Sendable {
+        let vaultId: String
+        let addAlbumTags: Bool
+        let shouldLog: Bool
+        let undoGroup: String?
+        let author: CardAuthor?
+    }
+
+    private enum ItemImportOutcome {
+        case imported
+        case skipped
+        case failed
     }
 
     @State private var stage: Stage = .source
@@ -555,41 +573,15 @@ struct PhotoLibraryImportSheet: View {
                 importTask = nil
                 if cancelled { releaseSecurityURLs() }
             }
-            let vaultId: String
-            if makeNew {
-                let chat = Vault.ChatSettings(defaultLayout: "photos")
-                let changes = VaultChanges(name: spaceTitle.isEmpty ? "Photos" : spaceTitle, chat: .some(chat))
-                guard let created = try? await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes) else {
-                    failed = items.count
-                    stage = .done
-                    return
-                }
-                vaultId = created.id
-                await model.refresh()
-                model.sync?.schedule(after: 0)
-            } else {
-                guard !chosenVault.isEmpty,
-                      let v = model.vault(chosenVault),
-                      !v.isWithheld, v.canPost, !model.lockedVaults.contains(chosenVault) else {
-                    scanError = "The chosen space is locked or read-only."
-                    stage = .review
-                    return
-                }
-                vaultId = chosenVault
-            }
+            guard let vaultId = await resolveDestinationVault(
+                makeNew: makeNew,
+                spaceTitle: spaceTitle,
+                chosenVault: chosenVault,
+                itemCount: items.count
+            ) else { return }
             finishedVaultId = vaultId
 
-            var seenKeys: Set<String>
-            if makeNew {
-                seenKeys = []
-            } else if existingKeysVaultId == vaultId && existingKeysIndexVersion == model.indexVersion {
-                seenKeys = existingKeys
-            } else {
-                let liveCards = model.index.live
-                seenKeys = await Task.detached(priority: .userInitiated) {
-                    Self.collectLiveKeys(in: vaultId, from: liveCards)
-                }.value
-            }
+            var seenKeys = await loadSeenKeys(for: vaultId, isNew: makeNew)
             let scopedTags = tagsFor(model.index.tags, vaultId: vaultId, model.sharedInto)
             var tagIdByLowerName: [String: String] = Dictionary(
                 scopedTags.map { ($0.title.lowercased(), $0.id) },
@@ -600,111 +592,26 @@ struct PhotoLibraryImportSheet: View {
                 let needed = Set(items.compactMap { $0.meta?.album?.lowercased() })
                 return needed.subtracting(tagIdByLowerName.keys).count
             }()
-            // Undoable as one action only when cards + created tags fit inside Repository's 500-entry log limit.
-            let shouldLog = (items.count + newAlbumCount) <= 500
+            // Undoable as one action only when cards + created tags fit inside Repository's undo log limit.
+            let shouldLog = (items.count + newAlbumCount) <= ImportFileSource.undoLogLimit
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
             let author = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
+            let context = ImportContext(
+                vaultId: vaultId,
+                addAlbumTags: addAlbumTags,
+                shouldLog: shouldLog,
+                undoGroup: undoGroup,
+                author: author
+            )
 
             for item in items {
                 if Task.isCancelled || cancelled { break }
                 currentIndex += 1
                 model.touchVaults()
-                if model.lockedVaults.contains(vaultId) {
-                    failed += 1
-                    continue
-                }
-                let nameKey = item.nameFingerprint
-                if seenKeys.contains(item.fingerprint) || seenKeys.contains(nameKey) {
-                    skippedExisting += 1
-                    continue
-                }
-                guard let raw = await loadBytes(item.primary) else {
-                    failed += 1
-                    continue
-                }
-
-                do {
-                    let placeOverride: PhotoPlace? = {
-                        if let lat = item.meta?.lat, let lng = item.meta?.lng { return PhotoPlace(lat: lat, lng: lng) }
-                        return nil
-                    }()
-                    var block: JSONValue
-                    if item.kind == .photo {
-                        var motionTuple: (data: Data, mime: String)? = nil
-                        if let mRef = item.motionVideo, let mBytes = await loadBytes(mRef) {
-                            motionTuple = (mBytes, mRef.mime)
-                        }
-                        block = try await Attachments.shared.addPhoto(
-                            raw,
-                            vaultId: vaultId,
-                            model: model,
-                            fileName: item.primary.name,
-                            keepOriginal: true,
-                            motionVideo: motionTuple,
-                            placeOverride: placeOverride
-                        )
-                    } else {
-                        block = try await Attachments.shared.addVideo(
-                            raw,
-                            name: item.primary.name,
-                            mime: item.primary.mime,
-                            vaultId: vaultId,
-                            model: model,
-                            placeOverride: placeOverride
-                        )
-                    }
-
-                    var attrs = block["attrs"]?.objectValue ?? [:]
-                    let exifTaken = attrs["taken"]?.stringValue
-                    let reconciledTaken = PhotoImport.takenFrom(file: exifTaken, record: item.meta?.taken)
-                    if let reconciledTaken {
-                        attrs["taken"] = .string(reconciledTaken)
-                    }
-                    if item.meta?.favorite == true {
-                        attrs["favorite"] = .bool(true)
-                    }
-                    block["attrs"] = .object(attrs)
-
-                    var contentBlocks: [JSONValue] = [block]
-                    if let desc = item.meta?.description, let cap = MediaEntry.captionParagraph(desc) {
-                        contentBlocks.append(cap)
-                    }
-                    let doc: JSONValue = ["type": "doc", "content": .array(contentBlocks)]
-
-                    var tagIds: [String] = []
-                    if addAlbumTags, let album = item.meta?.album {
-                        let key = album.lowercased()
-                        if let tid = tagIdByLowerName[key] {
-                            tagIds = [tid]
-                        } else if let createdTag = try? await model.repo.createTag(title: album, vaultId: vaultId, group: undoGroup, log: shouldLog, notify: false) {
-                            tagIdByLowerName[key] = createdTag.id
-                            tagIds = [createdTag.id]
-                        }
-                    }
-
-                    let createdAtMs: Int64? = reconciledTaken.flatMap { PhotoImport.parseISO($0) }.map { Int64($0.timeIntervalSince1970 * 1000) }
-                    var extra: [String: JSONValue] = [
-                        "media": .string(item.kind.rawValue),
-                        "importFingerprint": .string(item.fingerprint),
-                    ]
-                    if let author { extra["author"] = author.json }
-
-                    _ = try await model.repo.createNote(
-                        title: "",
-                        content: doc,
-                        tags: tagIds,
-                        vaultId: vaultId,
-                        createdAt: createdAtMs,
-                        extra: extra,
-                        group: undoGroup,
-                        log: shouldLog,
-                        notify: false
-                    )
-                    seenKeys.insert(item.fingerprint)
-                    seenKeys.insert(nameKey)
-                    imported += 1
-                } catch {
-                    failed += 1
+                switch await importItem(item, context: context, seenKeys: &seenKeys, tagIdByLowerName: &tagIdByLowerName) {
+                case .imported: imported += 1
+                case .skipped: skippedExisting += 1
+                case .failed: failed += 1
                 }
             }
 
@@ -713,5 +620,175 @@ struct PhotoLibraryImportSheet: View {
             canUndo = shouldLog && imported > 0
             stage = .done
         }
+    }
+
+    private func resolveDestinationVault(
+        makeNew: Bool,
+        spaceTitle: String,
+        chosenVault: String,
+        itemCount: Int
+    ) async -> String? {
+        if makeNew {
+            let chat = Vault.ChatSettings(defaultLayout: "photos")
+            let changes = VaultChanges(name: spaceTitle.isEmpty ? "Photos" : spaceTitle, chat: .some(chat))
+            guard let created = try? await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes) else {
+                failed = itemCount
+                stage = .done
+                return nil
+            }
+            await model.refresh()
+            model.sync?.schedule(after: 0)
+            return created.id
+        }
+        guard !chosenVault.isEmpty,
+              let vault = model.vault(chosenVault),
+              !vault.isWithheld, vault.canPost, !model.lockedVaults.contains(chosenVault) else {
+            scanError = "The chosen space is locked or read-only."
+            stage = .review
+            return nil
+        }
+        return chosenVault
+    }
+
+    private func loadSeenKeys(for vaultId: String, isNew: Bool) async -> Set<String> {
+        if isNew { return [] }
+        if existingKeysVaultId == vaultId && existingKeysIndexVersion == model.indexVersion {
+            return existingKeys
+        }
+        let liveCards = model.index.live
+        return await Task.detached(priority: .userInitiated) {
+            Self.collectLiveKeys(in: vaultId, from: liveCards)
+        }.value
+    }
+
+    private func importItem(
+        _ item: PhotoImport.PlannedItem,
+        context: ImportContext,
+        seenKeys: inout Set<String>,
+        tagIdByLowerName: inout [String: String]
+    ) async -> ItemImportOutcome {
+        if model.lockedVaults.contains(context.vaultId) { return .failed }
+        let nameKey = item.nameFingerprint
+        if seenKeys.contains(item.fingerprint) || seenKeys.contains(nameKey) { return .skipped }
+        guard let raw = await loadBytes(item.primary) else { return .failed }
+
+        do {
+            let uploadedBlock = try await uploadMedia(for: item, raw: raw, vaultId: context.vaultId)
+            let (block, reconciledTaken) = applyMetadata(to: uploadedBlock, meta: item.meta)
+
+            var contentBlocks: [JSONValue] = [block]
+            if let desc = item.meta?.description, let cap = MediaEntry.captionParagraph(desc) {
+                contentBlocks.append(cap)
+            }
+            let doc: JSONValue = ["type": "doc", "content": .array(contentBlocks)]
+
+            var tagIds: [String] = []
+            if context.addAlbumTags, let album = item.meta?.album,
+               let tagId = await resolveAlbumTag(
+                   named: album,
+                   in: context.vaultId,
+                   cache: &tagIdByLowerName,
+                   undoGroup: context.undoGroup,
+                   shouldLog: context.shouldLog
+               ) {
+                tagIds = [tagId]
+            }
+
+            let createdAtMs: Int64? = reconciledTaken
+                .flatMap { PhotoImport.parseISO($0) }
+                .map { Int64($0.timeIntervalSince1970 * 1000) }
+            var extra: [String: JSONValue] = [
+                "media": .string(item.kind.rawValue),
+                "importFingerprint": .string(item.fingerprint),
+            ]
+            if let author = context.author { extra["author"] = author.json }
+
+            _ = try await model.repo.createNote(
+                title: "",
+                content: doc,
+                tags: tagIds,
+                vaultId: context.vaultId,
+                createdAt: createdAtMs,
+                extra: extra,
+                group: context.undoGroup,
+                log: context.shouldLog,
+                notify: false
+            )
+            seenKeys.insert(item.fingerprint)
+            seenKeys.insert(nameKey)
+            return .imported
+        } catch {
+            return .failed
+        }
+    }
+
+    private func uploadMedia(for item: PhotoImport.PlannedItem, raw: Data, vaultId: String) async throws -> JSONValue {
+        let placeOverride: PhotoPlace? = {
+            if let lat = item.meta?.lat, let lng = item.meta?.lng { return PhotoPlace(lat: lat, lng: lng) }
+            return nil
+        }()
+        if item.kind == .photo {
+            var motionTuple: (data: Data, mime: String)? = nil
+            if let motionRef = item.motionVideo, let motionBytes = await loadBytes(motionRef) {
+                motionTuple = (motionBytes, motionRef.mime)
+            }
+            return try await Attachments.shared.addPhoto(
+                raw,
+                vaultId: vaultId,
+                model: model,
+                fileName: item.primary.name,
+                keepOriginal: true,
+                motionVideo: motionTuple,
+                placeOverride: placeOverride
+            )
+        }
+        return try await Attachments.shared.addVideo(
+            raw,
+            name: item.primary.name,
+            mime: item.primary.mime,
+            vaultId: vaultId,
+            model: model,
+            placeOverride: placeOverride
+        )
+    }
+
+    private func applyMetadata(
+        to block: JSONValue,
+        meta: PhotoImport.TakeoutMeta?
+    ) -> (block: JSONValue, reconciledTaken: String?) {
+        var updated = block
+        var attrs = updated["attrs"]?.objectValue ?? [:]
+        let exifTaken = attrs["taken"]?.stringValue
+        let reconciledTaken = PhotoImport.takenFrom(file: exifTaken, record: meta?.taken)
+        if let reconciledTaken {
+            attrs["taken"] = .string(reconciledTaken)
+        }
+        if meta?.favorite == true {
+            attrs["favorite"] = .bool(true)
+        }
+        updated["attrs"] = .object(attrs)
+        return (updated, reconciledTaken)
+    }
+
+    private func resolveAlbumTag(
+        named album: String,
+        in vaultId: String,
+        cache: inout [String: String],
+        undoGroup: String?,
+        shouldLog: Bool
+    ) async -> String? {
+        let key = album.lowercased()
+        if let existingId = cache[key] { return existingId }
+        guard let createdTag = try? await model.repo.createTag(
+            title: album,
+            vaultId: vaultId,
+            group: undoGroup,
+            log: shouldLog,
+            notify: false
+        ) else {
+            return nil
+        }
+        cache[key] = createdTag.id
+        return createdTag.id
     }
 }

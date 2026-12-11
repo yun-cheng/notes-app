@@ -1,6 +1,48 @@
 import Foundation
 import zlib
 
+/// Typed errors thrown while opening or reading a ZIP archive with `ZipReader`.
+public enum ZipError: LocalizedError, Sendable, Equatable {
+    case entryExceedsSizeLimit
+    case compressedEntryExceedsSizeLimit
+    case invalidLocalHeader
+    case invalidLocalHeaderOffset
+    case truncatedEntry
+    case decompressionFailed
+    case unsupportedCompressionMethod(UInt16)
+    case truncatedArchive
+    case unreadableTrailer
+    case missingCentralDirectory
+    case centralDirectoryExceedsSizeLimit
+
+    public var errorDescription: String? {
+        switch self {
+        case .entryExceedsSizeLimit:
+            return "ZIP entry exceeds size limit."
+        case .compressedEntryExceedsSizeLimit:
+            return "ZIP compressed entry exceeds size limit."
+        case .invalidLocalHeader:
+            return "Invalid ZIP local header."
+        case .invalidLocalHeaderOffset:
+            return "Invalid ZIP local header offset."
+        case .truncatedEntry:
+            return "Truncated ZIP entry."
+        case .decompressionFailed:
+            return "Could not decompress ZIP entry."
+        case .unsupportedCompressionMethod(let method):
+            return "Unsupported ZIP compression method \(method)."
+        case .truncatedArchive:
+            return "ZIP archive is truncated or empty."
+        case .unreadableTrailer:
+            return "Could not read ZIP trailer."
+        case .missingCentralDirectory:
+            return "Not a valid ZIP archive (missing central directory)."
+        case .centralDirectoryExceedsSizeLimit:
+            return "ZIP central directory exceeds size limit."
+        }
+    }
+}
+
 /// Streaming, random-access ZIP reader supporting Store (0) and Deflate (8), ZIP64 sizes/offsets,
 /// and strict per-entry output caps so large Takeout/Telegram ZIPs never exhaust memory.
 public final class ZipReader: Sendable {
@@ -15,6 +57,57 @@ public final class ZipReader: Sendable {
     private enum Source: Sendable {
         case data(Data)
         case file(URL, UInt64)
+    }
+
+    private struct CentralDirectoryLocation {
+        let entryCount: UInt64
+        let size: UInt64
+        let offset: UInt64
+    }
+
+    private enum Format {
+        static let localFileHeaderSignature: UInt32 = 0x0403_4B50
+        static let centralDirectoryHeaderSignature: UInt32 = 0x0201_4B50
+        static let eocdSignature: UInt32 = 0x0605_4B50
+        static let zip64EocdLocatorSignature: UInt32 = 0x0706_4B50
+        static let zip64EocdSignature: UInt32 = 0x0606_4B50
+
+        static let storeMethod: UInt16 = 0
+        static let deflateMethod: UInt16 = 8
+
+        static let localHeaderSize = 30
+        static let localHeaderNameLengthOffset = 26
+        static let localHeaderExtraLengthOffset = 28
+
+        static let eocdMinSize = 22
+        static let eocdEntriesOffset = 10
+        static let eocdSizeOffset = 12
+        static let eocdOffsetField = 16
+        /// EOCD fixed size (22) + maximum 16-bit ZIP comment length (65,535).
+        static let maxEocdSearchWindow: UInt64 = 65_557
+
+        static let zip64LocatorSize = 20
+        static let zip64LocatorEocdOffsetField = 8
+        static let zip64EocdMinSize = 56
+        static let zip64EntriesOffset = 32
+        static let zip64SizeOffset = 40
+        static let zip64CdOffsetField = 48
+
+        static let centralHeaderMinSize = 46
+        static let cdMethodOffset = 10
+        static let cdCompressedSizeOffset = 20
+        static let cdUncompressedSizeOffset = 24
+        static let cdNameLengthOffset = 28
+        static let cdExtraLengthOffset = 30
+        static let cdCommentLengthOffset = 32
+        static let cdLocalHeaderOffsetField = 42
+
+        static let extraFieldHeaderSize = 4
+        static let zip64ExtraFieldHeaderId: UInt16 = 0x0001
+        static let zip64Sentinel32: UInt64 = 0xFFFF_FFFF
+
+        static let maxCentralDirectoryBytes: UInt64 = 128 * 1024 * 1024
+        static let deflateOverheadAllowance: UInt64 = 64 * 1024
     }
 
     private let source: Source
@@ -36,38 +129,41 @@ public final class ZipReader: Sendable {
     /// Reads and decompresses a single entry, enforcing `maxBytes` during inflation and Store reads.
     public func read(_ entry: Entry, maxBytes: Int = 256 * 1024 * 1024) throws -> Data {
         guard maxBytes >= 0, entry.uncompressedSize <= UInt64(maxBytes) else {
-            throw NSError(domain: "ZipReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "ZIP entry exceeds size limit."])
+            throw ZipError.entryExceedsSizeLimit
         }
-        let header = try readSlice(offset: entry.localHeaderOffset, length: 30)
-        guard header.count == 30, Self.u32(header, 0) == 0x0403_4B50 else {
-            throw NSError(domain: "ZipReader", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid ZIP local header."])
+        let header = try readSlice(offset: entry.localHeaderOffset, length: Format.localHeaderSize)
+        guard header.count == Format.localHeaderSize,
+              Self.u32(header, 0) == Format.localFileHeaderSignature else {
+            throw ZipError.invalidLocalHeader
         }
-        let nameLen = UInt64(Self.u16(header, 26))
-        let extraLen = UInt64(Self.u16(header, 28))
-        let (o1, ov1) = entry.localHeaderOffset.addingReportingOverflow(30)
-        let (o2, ov2) = o1.addingReportingOverflow(nameLen)
-        let (dataOffset, ov3) = o2.addingReportingOverflow(extraLen)
-        guard !ov1 && !ov2 && !ov3 else {
-            throw NSError(domain: "ZipReader", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid ZIP local header offset."])
+        let nameLength = UInt64(Self.u16(header, Format.localHeaderNameLengthOffset))
+        let extraLength = UInt64(Self.u16(header, Format.localHeaderExtraLengthOffset))
+        let (afterHeader, overflowHeader) = entry.localHeaderOffset.addingReportingOverflow(UInt64(Format.localHeaderSize))
+        let (afterName, overflowName) = afterHeader.addingReportingOverflow(nameLength)
+        let (dataOffset, overflowExtra) = afterName.addingReportingOverflow(extraLength)
+        guard !overflowHeader && !overflowName && !overflowExtra else {
+            throw ZipError.invalidLocalHeaderOffset
         }
-        let compLimit: UInt64 = entry.method == 0 ? UInt64(maxBytes) : UInt64(maxBytes) + 64 * 1024
-        guard entry.compressedSize <= compLimit else {
-            throw NSError(domain: "ZipReader", code: 1, userInfo: [NSLocalizedDescriptionKey: "ZIP compressed entry exceeds size limit."])
+        let compressedLimit: UInt64 = entry.method == Format.storeMethod
+            ? UInt64(maxBytes)
+            : UInt64(maxBytes) + Format.deflateOverheadAllowance
+        guard entry.compressedSize <= compressedLimit else {
+            throw ZipError.compressedEntryExceedsSizeLimit
         }
         let raw = try readSlice(offset: dataOffset, length: Int(entry.compressedSize))
         guard raw.count == Int(entry.compressedSize) else {
-            throw NSError(domain: "ZipReader", code: 5, userInfo: [NSLocalizedDescriptionKey: "Truncated ZIP entry."])
+            throw ZipError.truncatedEntry
         }
         switch entry.method {
-        case 0:
+        case Format.storeMethod:
             return raw
-        case 8:
+        case Format.deflateMethod:
             guard let inflated = Self.inflateRaw(raw, maxBytes: maxBytes, expectedSize: entry.uncompressedSize) else {
-                throw NSError(domain: "ZipReader", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not decompress ZIP entry."])
+                throw ZipError.decompressionFailed
             }
             return inflated
         default:
-            throw NSError(domain: "ZipReader", code: 4, userInfo: [NSLocalizedDescriptionKey: "Unsupported ZIP compression method \(entry.method)."])
+            throw ZipError.unsupportedCompressionMethod(entry.method)
         }
     }
 
@@ -102,94 +198,149 @@ public final class ZipReader: Sendable {
     }
 
     private static func parseCentralDirectory(source: Source) throws -> [Entry] {
-        let total = totalLength(of: source)
-        guard total >= 22 else {
-            throw NSError(domain: "ZipReader", code: 6, userInfo: [NSLocalizedDescriptionKey: "ZIP archive is truncated or empty."])
+        let location = try locateCentralDirectory(source: source)
+        // Guard against absurdly huge/corrupt central directories (> 128 MB).
+        guard location.size <= Format.maxCentralDirectoryBytes else {
+            throw ZipError.centralDirectoryExceedsSizeLimit
         }
-        let tailLen = Int(min(total, 65_557))
-        let tailOffset = total - UInt64(tailLen)
-        let tail = try readSlice(source: source, offset: tailOffset, length: tailLen)
-        guard tail.count >= 22 else {
-            throw NSError(domain: "ZipReader", code: 6, userInfo: [NSLocalizedDescriptionKey: "Could not read ZIP trailer."])
+        let centralDirectory = try readSlice(source: source, offset: location.offset, length: Int(location.size))
+        return parseCentralDirectoryEntries(from: centralDirectory, expectedCount: location.entryCount)
+    }
+
+    private static func locateCentralDirectory(source: Source) throws -> CentralDirectoryLocation {
+        let total = totalLength(of: source)
+        guard total >= UInt64(Format.eocdMinSize) else {
+            throw ZipError.truncatedArchive
+        }
+        let tailLength = Int(min(total, Format.maxEocdSearchWindow))
+        let tailOffset = total - UInt64(tailLength)
+        let tail = try readSlice(source: source, offset: tailOffset, length: tailLength)
+        guard tail.count >= Format.eocdMinSize else {
+            throw ZipError.unreadableTrailer
         }
 
-        var eocdRel = -1
-        for i in stride(from: tail.count - 22, through: 0, by: -1) {
-            if u32(tail, i) == 0x0605_4B50 {
-                eocdRel = i
+        var eocdOffset: Int?
+        for offset in stride(from: tail.count - Format.eocdMinSize, through: 0, by: -1) {
+            if u32(tail, offset) == Format.eocdSignature {
+                eocdOffset = offset
                 break
             }
         }
-        guard eocdRel >= 0 else {
-            throw NSError(domain: "ZipReader", code: 7, userInfo: [NSLocalizedDescriptionKey: "Not a valid ZIP archive (missing central directory)."])
+        guard let eocdOffset else {
+            throw ZipError.missingCentralDirectory
         }
 
-        var cdEntries = UInt64(u16(tail, eocdRel + 10))
-        var cdSize = UInt64(u32(tail, eocdRel + 12))
-        var cdOffset = UInt64(u32(tail, eocdRel + 16))
+        var entryCount = UInt64(u16(tail, eocdOffset + Format.eocdEntriesOffset))
+        var size = UInt64(u32(tail, eocdOffset + Format.eocdSizeOffset))
+        var offset = UInt64(u32(tail, eocdOffset + Format.eocdOffsetField))
 
         // ZIP64 End of Central Directory Locator (20 bytes before EOCD).
-        if eocdRel >= 20 && u32(tail, eocdRel - 20) == 0x0706_4B50 {
-            let zip64Offset = u64(tail, eocdRel - 12)
-            let z64 = try readSlice(source: source, offset: zip64Offset, length: 56)
-            if z64.count == 56 && u32(z64, 0) == 0x0606_4B50 {
-                cdEntries = u64(z64, 32)
-                cdSize = u64(z64, 40)
-                cdOffset = u64(z64, 48)
+        let locatorOffset = eocdOffset - Format.zip64LocatorSize
+        if locatorOffset >= 0 && u32(tail, locatorOffset) == Format.zip64EocdLocatorSignature {
+            let zip64EocdOffset = u64(tail, locatorOffset + Format.zip64LocatorEocdOffsetField)
+            let zip64Header = try readSlice(source: source, offset: zip64EocdOffset, length: Format.zip64EocdMinSize)
+            if zip64Header.count == Format.zip64EocdMinSize && u32(zip64Header, 0) == Format.zip64EocdSignature {
+                entryCount = u64(zip64Header, Format.zip64EntriesOffset)
+                size = u64(zip64Header, Format.zip64SizeOffset)
+                offset = u64(zip64Header, Format.zip64CdOffsetField)
             }
         }
 
-        // Guard against absurdly huge/corrupt central directories (> 128 MB).
-        guard cdSize <= 128 * 1024 * 1024 else {
-            throw NSError(domain: "ZipReader", code: 8, userInfo: [NSLocalizedDescriptionKey: "ZIP central directory exceeds size limit."])
-        }
-        let cd = try readSlice(source: source, offset: cdOffset, length: Int(cdSize))
-        var out: [Entry] = []
-        var at = 0
-        var count: UInt64 = 0
-        while at + 46 <= cd.count && count < cdEntries {
-            guard u32(cd, at) == 0x0201_4B50 else { break }
-            let method = u16(cd, at + 10)
-            var comp = UInt64(u32(cd, at + 20))
-            var uncomp = UInt64(u32(cd, at + 24))
-            let nameLen = Int(u16(cd, at + 28))
-            let extraLen = Int(u16(cd, at + 30))
-            let commentLen = Int(u16(cd, at + 32))
-            var localOff = UInt64(u32(cd, at + 42))
-            guard at + 46 + nameLen + extraLen + commentLen <= cd.count else { break }
+        return CentralDirectoryLocation(entryCount: entryCount, size: size, offset: offset)
+    }
 
-            let nameData = cd.subdata(in: (at + 46)..<(at + 46 + nameLen))
-            let rawName = String(decoding: nameData, as: UTF8.self)
-            let extraStart = at + 46 + nameLen
-            let extraEnd = extraStart + extraLen
-            // Parse ZIP64 extra field (header ID 0x0001) if needed.
-            if comp == 0xFFFF_FFFF || uncomp == 0xFFFF_FFFF || localOff == 0xFFFF_FFFF {
-                var ex = extraStart
-                while ex + 4 <= extraEnd {
-                    let hid = u16(cd, ex)
-                    let hlen = Int(u16(cd, ex + 2))
-                    let bodyStart = ex + 4
-                    let bodyEnd = min(extraEnd, bodyStart + hlen)
-                    if hid == 0x0001 {
-                        var p = bodyStart
-                        if uncomp == 0xFFFF_FFFF && p + 8 <= bodyEnd { uncomp = u64(cd, p); p += 8 }
-                        if comp == 0xFFFF_FFFF && p + 8 <= bodyEnd { comp = u64(cd, p); p += 8 }
-                        if localOff == 0xFFFF_FFFF && p + 8 <= bodyEnd { localOff = u64(cd, p) }
-                        break
-                    }
-                    ex = bodyEnd
+    private static func parseCentralDirectoryEntries(from centralDirectory: Data, expectedCount: UInt64) -> [Entry] {
+        var entries: [Entry] = []
+        var offset = 0
+        var parsedCount: UInt64 = 0
+
+        while offset + Format.centralHeaderMinSize <= centralDirectory.count && parsedCount < expectedCount {
+            guard u32(centralDirectory, offset) == Format.centralDirectoryHeaderSignature else { break }
+            let method = u16(centralDirectory, offset + Format.cdMethodOffset)
+            var compressedSize = UInt64(u32(centralDirectory, offset + Format.cdCompressedSizeOffset))
+            var uncompressedSize = UInt64(u32(centralDirectory, offset + Format.cdUncompressedSizeOffset))
+            let nameLength = Int(u16(centralDirectory, offset + Format.cdNameLengthOffset))
+            let extraLength = Int(u16(centralDirectory, offset + Format.cdExtraLengthOffset))
+            let commentLength = Int(u16(centralDirectory, offset + Format.cdCommentLengthOffset))
+            var localHeaderOffset = UInt64(u32(centralDirectory, offset + Format.cdLocalHeaderOffsetField))
+
+            let recordLength = Format.centralHeaderMinSize + nameLength + extraLength + commentLength
+            guard offset + recordLength <= centralDirectory.count else { break }
+
+            let nameStart = offset + Format.centralHeaderMinSize
+            let extraStart = nameStart + nameLength
+            let extraEnd = extraStart + extraLength
+            let rawName = String(decoding: centralDirectory.subdata(in: nameStart..<extraStart), as: UTF8.self)
+
+            if compressedSize == Format.zip64Sentinel32
+                || uncompressedSize == Format.zip64Sentinel32
+                || localHeaderOffset == Format.zip64Sentinel32 {
+                applyZip64ExtraField(
+                    from: centralDirectory,
+                    range: extraStart..<extraEnd,
+                    uncompressedSize: &uncompressedSize,
+                    compressedSize: &compressedSize,
+                    localHeaderOffset: &localHeaderOffset
+                )
+            }
+
+            offset += recordLength
+            parsedCount += 1
+
+            if let cleanPath = sanitizeEntryPath(rawName) {
+                entries.append(Entry(
+                    path: cleanPath,
+                    method: method,
+                    compressedSize: compressedSize,
+                    uncompressedSize: uncompressedSize,
+                    localHeaderOffset: localHeaderOffset
+                ))
+            }
+        }
+        return entries
+    }
+
+    private static func applyZip64ExtraField(
+        from data: Data,
+        range: Range<Int>,
+        uncompressedSize: inout UInt64,
+        compressedSize: inout UInt64,
+        localHeaderOffset: inout UInt64
+    ) {
+        var cursor = range.lowerBound
+        while cursor + Format.extraFieldHeaderSize <= range.upperBound {
+            let headerId = u16(data, cursor)
+            let fieldLength = Int(u16(data, cursor + 2))
+            let bodyStart = cursor + Format.extraFieldHeaderSize
+            let bodyEnd = min(range.upperBound, bodyStart + fieldLength)
+            if headerId == Format.zip64ExtraFieldHeaderId {
+                var fieldCursor = bodyStart
+                if uncompressedSize == Format.zip64Sentinel32 && fieldCursor + 8 <= bodyEnd {
+                    uncompressedSize = u64(data, fieldCursor)
+                    fieldCursor += 8
                 }
+                if compressedSize == Format.zip64Sentinel32 && fieldCursor + 8 <= bodyEnd {
+                    compressedSize = u64(data, fieldCursor)
+                    fieldCursor += 8
+                }
+                if localHeaderOffset == Format.zip64Sentinel32 && fieldCursor + 8 <= bodyEnd {
+                    localHeaderOffset = u64(data, fieldCursor)
+                }
+                return
             }
-
-            at += 46 + nameLen + extraLen + commentLen
-            count += 1
-
-            let clean = rawName.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            // Reject directory entries and path traversal.
-            if rawName.hasSuffix("/") || clean.isEmpty || clean.split(separator: "/").contains("..") { continue }
-            out.append(Entry(path: clean, method: method, compressedSize: comp, uncompressedSize: uncomp, localHeaderOffset: localOff))
+            cursor = bodyEnd
         }
-        return out
+    }
+
+    /// Normalizes separators and rejects directory entries and path traversal segments.
+    private static func sanitizeEntryPath(_ rawName: String) -> String? {
+        let clean = rawName
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if rawName.hasSuffix("/") || clean.isEmpty || clean.split(separator: "/").contains("..") {
+            return nil
+        }
+        return clean
     }
 
     /// Raw DEFLATE decompression (`windowBits = -15`) with strict output cap.

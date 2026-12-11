@@ -1,0 +1,855 @@
+import { tagsForStatus } from '../src/domain/board';
+import { cardPages, displayTitle } from '../src/domain/content';
+import { fromMarkdown } from '../src/domain/markdownIn';
+import { changeType, retypePatch } from '../src/domain/retype';
+import { isStack, stackPlan } from '../src/domain/stacks';
+import { isTagGroup, settleTags, withTag } from '../src/domain/tagGroups';
+import { tagNamedIn } from '../src/domain/tagScope';
+import { fromTemplate, isTemplate } from '../src/domain/templates';
+import { completeTodo } from '../src/domain/todos';
+import { EMPTY_DOC, type Card, type NoteCard, type TagCard, type TodoCard } from '../src/domain/types';
+import { inEncryptedVault } from './access';
+import { notifyVaultMembers } from './live';
+import { ToolError } from './mcpRpc';
+import {
+  appendDoc,
+  bool,
+  colorArg,
+  colorSchema,
+  date,
+  dateSchema,
+  dueText,
+  enumArg,
+  idList,
+  names,
+  nullableColorSchema,
+  pageNumber,
+  pagesArg,
+  preserveAttachments,
+  repeat,
+  repeatSchema,
+  requireWrite,
+  resolver,
+  save,
+  serverToday,
+  stackableIds,
+  str,
+  tagIds,
+  time,
+  timeSchema,
+  visibleCard,
+  writableVault,
+  type Tool,
+} from './mcpHelpers';
+
+const MAX_COMMENT_BODY = 5000;
+
+export const WRITE_TOOLS: Tool[] = [
+  {
+    name: 'create_note',
+    title: 'Create a note',
+    description:
+      'Creates a note from Markdown (or starts a new entry from a template with from_template). Title is optional when markdown or from_template is given. Tags are given by name; missing tags are created in the target space.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Optional title (journal entries can be untitled when markdown is given)' },
+        markdown: { type: 'string', description: 'The body. [[Exact title]] links to an existing card.' },
+        pages: { type: 'array', items: { type: 'string' }, description: 'Optional additional pages after Page 1, each as Markdown' },
+        tags: { type: 'array', items: { type: 'string' } },
+        vault: { type: 'string', description: 'Space name or ID (from list_vaults). Defaults to the main space.' },
+        from_template: { type: 'string', description: 'ID of a template card to start from (fills {date}/{today} and unticks checklists)' },
+        template: { type: 'boolean', description: 'Mark the new note as a reusable template' },
+        color: colorSchema,
+      },
+    },
+    run: async (args, w) => {
+      const vault = writableVault(w.scope, str(args, 'vault', { optional: true }));
+      const rawTitle = str(args, 'title', { optional: true, max: 300 });
+      const rawMarkdown = str(args, 'markdown', { optional: true, max: 200_000 });
+      const rawPages = pagesArg(args, 'pages');
+      const templateId = str(args, 'from_template', { optional: true });
+      const asTemplate = bool(args, 'template');
+      const color = colorArg(args, 'color');
+      const created: Card[] = [];
+      const extraTagIds = tagIds(w, names(args, 'tags') ?? [], vault, created);
+
+      if (templateId) {
+        const tpl = visibleCard(w.scope, templateId);
+        if (tpl.deleted) throw new ToolError(`"${displayTitle(tpl)}" is in the Trash.`);
+        if (!isTemplate(tpl)) throw new ToolError(`"${displayTitle(tpl)}" is not a template.`);
+        const copy = fromTemplate(tpl, serverToday(w));
+        const mergedTags = settleTags([...copy.tags, ...extraTagIds], w.scope.index.tagGroups.groupOf);
+        const content = rawMarkdown !== undefined ? fromMarkdown(rawMarkdown, resolver(w.scope)) : copy.content;
+        const pages = rawPages ? rawPages.map((p) => fromMarkdown(p, resolver(w.scope))) : copy.pages;
+        const base = {
+          id: crypto.randomUUID(),
+          vaultId: vault.id,
+          title: rawTitle !== undefined ? rawTitle.trim() : copy.title,
+          content,
+          ...(pages?.length ? { pages } : {}),
+          tags: mergedTags,
+          ...(color ? { color } : copy.color ? { color: copy.color } : {}),
+          ...(copy.preview ? { preview: copy.preview } : {}),
+          ...(asTemplate ? { template: true } : {}),
+          createdAt: w.now(),
+          updatedAt: 0,
+          deleted: false,
+          seq: 0,
+        };
+        const entry: Card =
+          copy.type === 'todo'
+            ? ({ ...base, type: 'todo', status: 'open', due: null, completedAt: null } satisfies TodoCard)
+            : ({ ...base, type: 'note' } satisfies NoteCard);
+        await save(w, [...created, entry]);
+        return `Created "${displayTitle(entry)}" from template "${displayTitle(tpl)}" (id: ${entry.id}) in ${vault.name}.`;
+      }
+
+      const title = rawTitle?.trim() ?? '';
+      if (!title && !rawMarkdown?.trim()) throw new ToolError('Give at least "title", "markdown", or "from_template".');
+      const note: NoteCard = {
+        id: crypto.randomUUID(),
+        vaultId: vault.id,
+        type: 'note',
+        title,
+        content: fromMarkdown(rawMarkdown ?? '', resolver(w.scope)),
+        ...(rawPages?.length ? { pages: rawPages.map((p) => fromMarkdown(p, resolver(w.scope))) } : {}),
+        tags: extraTagIds,
+        ...(asTemplate ? { template: true } : {}),
+        ...(color ? { color } : {}),
+        createdAt: w.now(),
+        updatedAt: 0,
+        deleted: false,
+        seq: 0,
+      };
+      await save(w, [...created, note]);
+      return `Created "${displayTitle(note)}" (id: ${note.id}) in ${vault.name}.`;
+    },
+  },
+  {
+    name: 'add_todo',
+    title: 'Add a todo',
+    description: 'Adds a todo, optionally with a due date, start date, time, repeat, waiting status, tags, color and notes. A time or repeat with no date starts today.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        due: dateSchema,
+        start: { ...dateSchema, description: 'The day work on it starts, on or before its due date, like 2026-11-10' },
+        time: timeSchema,
+        repeat: repeatSchema,
+        waiting: { type: 'boolean', description: 'Mark the todo as waiting/on hold (left out of what is due)' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Tag names to apply; missing tags are created in the target space' },
+        color: colorSchema,
+        markdown: { type: 'string', description: 'Notes for the todo' },
+        vault: { type: 'string', description: 'Space name or ID (from list_vaults). Defaults to the main space.' },
+      },
+      required: ['title'],
+    },
+    run: async (args, w) => {
+      const vault = writableVault(w.scope, str(args, 'vault', { optional: true }));
+      const dueTime = time(args, 'time');
+      const repeats = repeat(args, 'repeat');
+      const due = date(args, 'due', true) ?? (dueTime || repeats ? serverToday(w) : null);
+      const start = date(args, 'start', true);
+      const waiting = bool(args, 'waiting');
+      const color = colorArg(args, 'color');
+      const title = str(args, 'title', { max: 300 })!.trim();
+      if (!title) throw new ToolError('"title" cannot be empty.');
+      const created: Card[] = [];
+      const todo: TodoCard = {
+        id: crypto.randomUUID(),
+        vaultId: vault.id,
+        type: 'todo',
+        title,
+        content: fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)),
+        tags: tagIds(w, names(args, 'tags') ?? [], vault, created),
+        status: 'open',
+        due,
+        ...(start ? { start } : {}),
+        ...(dueTime ? { dueTime } : {}),
+        ...(repeats ? { repeat: repeats } : {}),
+        ...(waiting ? { waiting: true } : {}),
+        ...(color ? { color } : {}),
+        completedAt: null,
+        createdAt: w.now(),
+        updatedAt: 0,
+        deleted: false,
+        seq: 0,
+      };
+      await save(w, [...created, todo]);
+      return `Added "${todo.title}"${todo.due ? ` due ${dueText(todo)}` : ''}${todo.waiting ? ' (waiting)' : ''} (id: ${todo.id}).`;
+    },
+  },
+  {
+    name: 'complete_todo',
+    title: 'Complete a todo',
+    description: 'Marks a todo done, or open again with done: false. A repeating todo stays open and moves to its next due date.',
+    write: true,
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, done: { type: 'boolean', default: true } }, required: ['id'] },
+    run: async (args, w) => {
+      const card = visibleCard(w.scope, str(args, 'id'));
+      if (card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo.`);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      requireWrite(w.scope, card);
+      const done = args.done !== false;
+      const groups = w.scope.index.tagGroups.groups;
+      if (done) {
+        const { patch, next } = completeTodo(card, serverToday(w));
+        if (card.status === 'open' && next) {
+          await save(w, [{ ...card, ...patch }]);
+          return `Done for now: "${card.title}" repeats, and is next due ${next}.`;
+        }
+        const tags = tagsForStatus(card.tags, groups, 'done');
+        await save(w, [{ ...card, ...patch, tags, completedAt: w.now() }]);
+        return `Marked "${card.title}" done.`;
+      }
+      const tags = tagsForStatus(card.tags, groups, 'open');
+      await save(w, [{ ...card, status: 'open', tags, completedAt: null }]);
+      return `Marked "${card.title}" open.`;
+    },
+  },
+  {
+    name: 'edit_card',
+    title: 'Edit a card',
+    description:
+      'Changes a note, todo or tag: rename it, replace or append to a page (or add/remove a page), replace/add/remove tags, switch note ↔ todo, archive/unarchive, move to another writable space, set color/template, or change a todo\'s due date, start date, time, repeat or waiting status. Read it with get_card first.',
+    write: true,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        title: { type: 'string' },
+        markdown: { type: 'string', description: 'New body for the target page (default Page 1), replacing what was there' },
+        append_markdown: { type: 'string', description: 'Added after the current body of the target page (default Page 1)' },
+        page: { type: 'integer', minimum: 1, description: '1-based page number for markdown / append_markdown (default 1; pass pages+1 to create a new page)' },
+        add_page: { type: 'string', description: 'Markdown for a new page appended after the card\'s existing pages' },
+        remove_page: { type: 'integer', minimum: 2, description: '1-based page number (>= 2) to remove from a multi-page card' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Replaces all tags, by name (cannot combine with add_tags or remove_tags)' },
+        add_tags: { type: 'array', items: { type: 'string' }, description: 'Adds tags by name (in a one-choice group like Priority, swaps to the new tag)' },
+        remove_tags: { type: 'array', items: { type: 'string' }, description: 'Removes tags by name or tag ID' },
+        type: { type: 'string', enum: ['note', 'todo'], description: 'Convert a note to a todo or a todo to a note' },
+        vault: { type: 'string', description: 'Move the card to another writable space (by name or space ID)' },
+        archived: { type: 'boolean', description: 'Archive (true) or unarchive (false) the card' },
+        waiting: { type: 'boolean', description: 'Todos only: mark waiting/on hold (true) or resume (false)' },
+        template: { type: 'boolean', description: 'Notes and todos only: mark or unmark as a reusable template' },
+        color: nullableColorSchema,
+        due: { type: ['string', 'null'], description: 'Todos only: a date like 2026-11-10, or null for none (which also clears the time and repeat)' },
+        start: { type: ['string', 'null'], description: 'Todos only: the day work on it starts, like 2026-11-10, or null for none' },
+        time: timeSchema,
+        repeat: repeatSchema,
+      },
+      required: ['id'],
+    },
+    run: async (args, w) => {
+      const card = visibleCard(w.scope, str(args, 'id'));
+      requireWrite(w.scope, card);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      const title = str(args, 'title', { optional: true, max: 300 });
+      const replace = str(args, 'markdown', { optional: true, max: 200_000 });
+      const append = str(args, 'append_markdown', { optional: true, max: 200_000 });
+      const page = pageNumber(args, 'page') ?? 1;
+      const addPage = str(args, 'add_page', { optional: true, max: 200_000 });
+      const removePage = pageNumber(args, 'remove_page');
+      const tags = names(args, 'tags');
+      const addTags = names(args, 'add_tags');
+      const removeTags = names(args, 'remove_tags');
+      const newType = str(args, 'type', { optional: true });
+      const moveVaultRef = str(args, 'vault', { optional: true });
+      const archived = bool(args, 'archived');
+      const waiting = bool(args, 'waiting');
+      const template = bool(args, 'template');
+      const color = colorArg(args, 'color', true);
+
+      if (replace !== undefined && append !== undefined) throw new ToolError('Give "markdown" or "append_markdown", not both.');
+      if (args.page !== undefined && replace === undefined && append === undefined) throw new ToolError('"page" requires "markdown" or "append_markdown".');
+      if (removePage !== undefined && removePage < 2) throw new ToolError('"remove_page" must be 2 or higher (Page 1 cannot be removed).');
+      if (tags !== undefined && (addTags !== undefined || removeTags !== undefined)) throw new ToolError('Give "tags" or "add_tags"/"remove_tags", not both.');
+      if (newType !== undefined && newType !== 'note' && newType !== 'todo') throw new ToolError('"type" must be note or todo.');
+
+      let next = { ...card } as Card;
+      const changes: string[] = [];
+      const created: Card[] = [];
+
+      if (newType !== undefined && newType !== next.type) {
+        if (next.type === 'tag' || isStack(next)) throw new ToolError(`"${displayTitle(next)}" cannot be converted to a ${newType}.`);
+        const patch = retypePatch(next, newType);
+        next = changeType(next, newType);
+        if (patch) {
+          next.title = patch.patch.title;
+          next.content = patch.patch.content;
+        }
+        changes.push('type');
+      }
+
+      if (moveVaultRef !== undefined) {
+        const dest = writableVault(w.scope, moveVaultRef);
+        if (dest.id !== next.vaultId) {
+          next.vaultId = dest.id;
+          changes.push('vault');
+        }
+      }
+
+      const targetVault = w.scope.vaults.get(next.vaultId)!;
+      const existingDocs = [card.content, ...cardPages(card)];
+
+      if (title !== undefined) {
+        const trimmed = title.trim();
+        if (next.type === 'tag' && !trimmed) throw new ToolError('A tag needs a name.');
+        next.title = trimmed;
+        changes.push('title');
+      }
+
+      if (replace !== undefined || append !== undefined) {
+        const parsed = fromMarkdown(replace ?? append!, resolver(w.scope));
+        if (page === 1) {
+          next.content = replace !== undefined ? preserveAttachments(parsed, existingDocs) : appendDoc(next.content, parsed);
+          changes.push('body');
+        } else {
+          const pages = [...cardPages(next)];
+          const idx = page - 2;
+          if (idx > pages.length) throw new ToolError(`This card has ${pages.length + 1} pages; pass page ${pages.length + 2} or add_page to add one.`);
+          if (idx === pages.length) {
+            pages.push(parsed);
+          } else {
+            pages[idx] = replace !== undefined ? preserveAttachments(parsed, existingDocs) : appendDoc(pages[idx], parsed);
+          }
+          next.pages = pages;
+          if ('back' in next) next.back = null;
+          changes.push(`page ${page}`);
+        }
+      }
+
+      if (addPage !== undefined) {
+        const pages = [...cardPages(next), fromMarkdown(addPage, resolver(w.scope))];
+        next.pages = pages;
+        if ('back' in next) next.back = null;
+        changes.push(`page ${pages.length + 1}`);
+      }
+
+      if (removePage !== undefined) {
+        const pages = [...cardPages(next)];
+        const idx = removePage - 2;
+        if (idx >= pages.length) throw new ToolError(`This card only has ${pages.length + 1} pages.`);
+        pages.splice(idx, 1);
+        next.pages = pages.length ? pages : null;
+        if ('back' in next) next.back = null;
+        changes.push(`removed page ${removePage}`);
+      }
+
+      if (tags !== undefined) {
+        if (next.type === 'tag') throw new ToolError('A tag card has no tags.');
+        next.tags = tagIds(w, tags, targetVault, created);
+        changes.push('tags');
+      }
+      if (addTags !== undefined || removeTags !== undefined) {
+        if (next.type === 'tag') throw new ToolError('A tag card has no tags.');
+        let currentTags = [...next.tags];
+        if (removeTags?.length) {
+          const removeLower = new Set(removeTags.map((t) => t.toLowerCase()));
+          currentTags = currentTags.filter((id) => {
+            if (removeTags.includes(id)) return false;
+            const tagCard = w.scope.index.byId.get(id);
+            return !(tagCard && removeLower.has(tagCard.title.trim().toLowerCase()));
+          });
+        }
+        if (addTags?.length) {
+          const added = tagIds(w, addTags, targetVault, created);
+          for (const id of added) currentTags = withTag(currentTags, id, w.scope.index.tagGroups.groupOf);
+        }
+        next.tags = currentTags;
+        changes.push('tags');
+      }
+
+      if (archived !== undefined) {
+        next.archived = archived;
+        changes.push(archived ? 'archived' : 'unarchived');
+      }
+      if (template !== undefined) {
+        if (next.type === 'tag') throw new ToolError('A tag card cannot be a template.');
+        next.template = template;
+        changes.push('template');
+      }
+      if (color !== undefined) {
+        next.color = color;
+        changes.push('color');
+      }
+      if (waiting !== undefined) {
+        if (next.type !== 'todo') throw new ToolError('Only todos can be marked waiting.');
+        next.waiting = waiting;
+        changes.push('waiting');
+      }
+      if (args.due !== undefined) {
+        if (next.type !== 'todo') throw new ToolError('Only todos have a due date.');
+        next.due = args.due === null ? null : date(args, 'due')!;
+        if (next.due === null) Object.assign(next, { dueTime: null, repeat: null });
+        changes.push('due date');
+      }
+      if (args.start !== undefined) {
+        if (next.type !== 'todo') throw new ToolError('Only todos have a start date.');
+        next.start = args.start === null ? null : date(args, 'start')!;
+        changes.push('start date');
+      }
+      const dueTime = time(args, 'time');
+      const repeats = repeat(args, 'repeat');
+      if (dueTime !== undefined || repeats !== undefined) {
+        if (next.type !== 'todo') throw new ToolError('Only todos have a due time or repeat.');
+        if (dueTime !== undefined) {
+          next.dueTime = dueTime;
+          changes.push('time');
+        }
+        if (repeats !== undefined) {
+          next.repeat = repeats;
+          changes.push('repeat');
+        }
+        if ((next.dueTime || next.repeat) && !next.due) next.due = serverToday(w);
+      }
+      if (!changes.length) throw new ToolError('Nothing to change.');
+      await save(w, [...created, next]);
+      return `Updated the ${changes.join(', ')} of "${displayTitle(next)}".`;
+    },
+  },
+  {
+    name: 'trash_card',
+    title: 'Move a card to Trash or restore it',
+    description: 'Moves a card in a writable space to the Trash (reversible; never permanently deletes), or restores a trashed card with restore: true.',
+    write: true,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Card ID' },
+        restore: { type: 'boolean', default: false, description: 'Pass true to restore a card from the Trash' },
+      },
+      required: ['id'],
+    },
+    run: async (args, w) => {
+      const card = visibleCard(w.scope, str(args, 'id'));
+      requireWrite(w.scope, card);
+      const restore = bool(args, 'restore') === true;
+      if (restore) {
+        if (!card.deleted) return `"${displayTitle(card)}" is not in the Trash.`;
+        await save(w, [{ ...card, deleted: false }]);
+        return `Restored "${displayTitle(card)}" from the Trash.`;
+      }
+      if (card.deleted) return `"${displayTitle(card)}" is already in the Trash.`;
+      await save(w, [{ ...card, deleted: true }]);
+      return `Moved "${displayTitle(card)}" to the Trash. The user (or trash_card with restore: true) can restore it.`;
+    },
+  },
+  {
+    name: 'pin_card',
+    title: 'Pin or unpin an entry',
+    description: 'Pins an entry to the top of its writable space (or unpins it with pinned: false).',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Card ID' },
+        pinned: { type: 'boolean', default: true },
+      },
+      required: ['id'],
+    },
+    run: async (args, w) => {
+      const card = visibleCard(w.scope, str(args, 'id'));
+      requireWrite(w.scope, card);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      if (card.type === 'tag') throw new ToolError('Use manage_tag with pinned: true to pin a tag to the sidebar.');
+      const pinned = bool(args, 'pinned') !== false;
+      await save(w, [{ ...card, pinnedAt: pinned ? w.now() : null }]);
+      return pinned ? `Pinned "${displayTitle(card)}".` : `Unpinned "${displayTitle(card)}".`;
+    },
+  },
+  {
+    name: 'batch_edit_cards',
+    title: 'Batch edit multiple cards',
+    description:
+      'Applies uniform metadata changes (add/remove tags, archive/unarchive, move space, bubble color, or todo waiting status) to up to 50 writable cards in one atomic save.',
+    write: true,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Up to 50 card IDs to update' },
+        add_tags: { type: 'array', items: { type: 'string' }, description: 'Tags to add by name' },
+        remove_tags: { type: 'array', items: { type: 'string' }, description: 'Tags to remove by name or ID' },
+        archived: { type: 'boolean' },
+        vault: { type: 'string', description: 'Move all cards to this writable space (name or ID)' },
+        color: nullableColorSchema,
+        waiting: { type: 'boolean', description: 'Todos only: mark waiting/on hold or resume' },
+      },
+      required: ['ids'],
+    },
+    run: async (args, w) => {
+      const ids = idList(args, 'ids', 50);
+      if (!ids?.length) throw new ToolError('"ids" must contain at least one card ID.');
+      const addTags = names(args, 'add_tags');
+      const removeTags = names(args, 'remove_tags');
+      const archived = bool(args, 'archived');
+      const moveVaultRef = str(args, 'vault', { optional: true });
+      const destVault = moveVaultRef !== undefined ? writableVault(w.scope, moveVaultRef) : undefined;
+      const color = colorArg(args, 'color', true);
+      const waiting = bool(args, 'waiting');
+
+      if (!addTags?.length && !removeTags?.length && archived === undefined && !destVault && color === undefined && waiting === undefined) {
+        throw new ToolError('Give at least one field to change.');
+      }
+
+      const created: Card[] = [];
+      const updated: Card[] = [];
+      const removeLower = new Set((removeTags ?? []).map((t) => t.toLowerCase()));
+
+      for (const id of ids) {
+        const card = visibleCard(w.scope, id);
+        requireWrite(w.scope, card);
+        if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+        if (card.type === 'tag' && (addTags?.length || removeTags?.length)) throw new ToolError(`"${displayTitle(card)}" is a tag and cannot be tagged.`);
+        if (waiting !== undefined && card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo, so "waiting" cannot be set on it.`);
+
+        const next = { ...card } as Card;
+        if (destVault && destVault.id !== next.vaultId) next.vaultId = destVault.id;
+        const targetVault = w.scope.vaults.get(next.vaultId)!;
+
+        if (removeTags?.length) {
+          next.tags = next.tags.filter((tid) => {
+            if (removeTags.includes(tid)) return false;
+            const tagCard = w.scope.index.byId.get(tid);
+            return !(tagCard && removeLower.has(tagCard.title.trim().toLowerCase()));
+          });
+        }
+        if (addTags?.length) {
+          const added = tagIds(w, addTags, targetVault, created);
+          let currentTags = [...next.tags];
+          for (const tid of added) currentTags = withTag(currentTags, tid, w.scope.index.tagGroups.groupOf);
+          next.tags = currentTags;
+        }
+        if (archived !== undefined) next.archived = archived;
+        if (color !== undefined) next.color = color;
+        if (waiting !== undefined && next.type === 'todo') next.waiting = waiting;
+        updated.push(next);
+      }
+
+      await save(w, [...created, ...updated]);
+      return `Updated ${updated.length} ${updated.length === 1 ? 'card' : 'cards'}.`;
+    },
+  },
+  {
+    name: 'add_comment',
+    title: 'Comment on a card',
+    description:
+      'Adds a comment to a card in a writable space (owned by the user, non-encrypted). Useful for leaving review feedback or follow-up questions without altering the card’s text.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Card ID' },
+        body: { type: 'string', description: 'Comment text (1 to 5000 characters)' },
+      },
+      required: ['id', 'body'],
+    },
+    run: async (args, w) => {
+      const card = visibleCard(w.scope, str(args, 'id'));
+      requireWrite(w.scope, card);
+      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      if (await inEncryptedVault(w.db, card.id)) throw new ToolError('Cannot comment on a card in an encrypted space.');
+      const text = str(args, 'body', { max: MAX_COMMENT_BODY })!.trim();
+      if (!text) throw new ToolError('"body" cannot be empty.');
+      const commentId = crypto.randomUUID();
+      await w.db
+        .prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .bind(commentId, card.id, w.caller.user.id, text, w.now())
+        .run();
+      await notifyVaultMembers(w.db, [card.vaultId], [card.id]).catch(() => undefined);
+      return `Added comment (id: ${commentId}) on "${displayTitle(card)}".`;
+    },
+  },
+  {
+    name: 'resolve_comment',
+    title: 'Resolve or reopen a comment',
+    description: 'Marks a comment on a writable card resolved (or reopens it with resolved: false). Comment IDs are shown by get_card.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Card ID' },
+        comment_id: { type: 'string', description: 'Comment ID from get_card' },
+        resolved: { type: 'boolean', default: true },
+      },
+      required: ['id', 'comment_id'],
+    },
+    run: async (args, w) => {
+      const card = visibleCard(w.scope, str(args, 'id'));
+      requireWrite(w.scope, card);
+      const commentId = str(args, 'comment_id')!.trim();
+      const exists = await w.db.prepare(`SELECT id FROM comments WHERE id = ? AND card_id = ?`).bind(commentId, card.id).first<{ id: string }>();
+      if (!exists) throw new ToolError(`No comment with ID ${commentId} exists on "${displayTitle(card)}".`);
+      const resolved = bool(args, 'resolved') !== false;
+      await w.db.prepare(`UPDATE comments SET resolved_at = ? WHERE id = ? AND card_id = ?`).bind(resolved ? w.now() : null, commentId, card.id).run();
+      await notifyVaultMembers(w.db, [card.vaultId], [card.id]).catch(() => undefined);
+      return resolved ? `Resolved comment ${commentId} on "${displayTitle(card)}".` : `Reopened comment ${commentId} on "${displayTitle(card)}".`;
+    },
+  },
+  {
+    name: 'manage_tag',
+    title: 'Create or edit a tag or tag group',
+    description:
+      'Creates or edits a tag or tag group in a writable space: set name, pinned, color, scope (vault or all), or create/update a tag group with choice ("one" or "many"), ordered, and ordered tag names/IDs.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Existing tag or tag group ID to edit; omit to create a new one' },
+        name: { type: 'string', description: 'Tag or group name (required when creating)' },
+        vault: { type: 'string', description: 'Space name or ID (for new tags/groups; defaults to the main writable space)' },
+        pinned: { type: 'boolean', description: 'Pin or unpin a tag in the sidebar/filter menu' },
+        color: nullableColorSchema,
+        scope: { type: 'string', enum: ['vault', 'all'], description: 'Ungrouped tags only: keep to this space ("vault") or offer in all spaces ("all")' },
+        group: { type: 'boolean', description: 'New tag only: set true to create a tag group' },
+        choice: { type: 'string', enum: ['one', 'many'], description: 'Tag groups only: "one" (mutually exclusive like Priority) or "many"' },
+        ordered: { type: 'boolean', description: 'Tag groups only: whether tag order is ranked/sortable' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Tag groups only: ordered tag names or IDs in the group (missing tags are created in the group’s space)' },
+      },
+    },
+    run: async (args, w) => {
+      const id = str(args, 'id', { optional: true });
+      const rawName = str(args, 'name', { optional: true, max: 100 });
+      const pinned = bool(args, 'pinned');
+      const color = colorArg(args, 'color', true);
+      const scopeArg = args.scope !== undefined ? enumArg(args, 'scope', ['vault', 'all'] as const, 'vault') : undefined;
+      const asGroup = bool(args, 'group');
+      const choice = args.choice !== undefined ? enumArg(args, 'choice', ['one', 'many'] as const, 'many') : undefined;
+      const ordered = bool(args, 'ordered');
+      const groupTagRefs = names(args, 'tags');
+
+      const allVisibleTags = [...w.scope.index.live.filter((c): c is TagCard => c.type === 'tag')];
+
+      const resolveGroupTags = (refs: string[], vault: ReturnType<typeof writableVault>, created: Card[], selfId?: string): string[] => {
+        const pool: TagCard[] = [...w.scope.index.tags, ...(created as TagCard[])];
+        const out: string[] = [];
+        for (const ref of refs) {
+          const byId = pool.find((t) => t.id === ref && !isTagGroup(t));
+          if (byId) {
+            if (byId.id === selfId) throw new ToolError('A tag group cannot contain itself.');
+            out.push(byId.id);
+            continue;
+          }
+          const byName = tagNamedIn(pool, ref, vault.id, w.scope.sharedInto);
+          if (byName && !isTagGroup(byName)) {
+            out.push(byName.id);
+            continue;
+          }
+          const fresh: TagCard = {
+            id: crypto.randomUUID(),
+            vaultId: vault.id,
+            type: 'tag',
+            title: ref,
+            content: EMPTY_DOC,
+            tags: [],
+            pinned: false,
+            scope: 'vault',
+            createdAt: w.now(),
+            updatedAt: 0,
+            deleted: false,
+            seq: 0,
+          };
+          created.push(fresh);
+          pool.push(fresh);
+          out.push(fresh.id);
+        }
+        return [...new Set(out)];
+      };
+
+      const created: Card[] = [];
+
+      if (!id) {
+        const name = rawName?.trim();
+        if (!name) throw new ToolError('"name" is required to create a tag or tag group.');
+        const vault = writableVault(w.scope, str(args, 'vault', { optional: true }));
+        const isGrp = asGroup === true || groupTagRefs !== undefined || choice !== undefined || ordered !== undefined;
+        const dup = allVisibleTags.find(
+          (t) => t.title.trim().toLowerCase() === name.toLowerCase() && (isGrp || isTagGroup(t) || t.vaultId === vault.id || t.scope !== 'vault'),
+        );
+        if (dup) throw new ToolError(`A ${isTagGroup(dup) ? 'tag group' : 'tag'} named "${dup.title}" already exists (id: ${dup.id}). Pass its id to edit it.`);
+        const memberIds = isGrp ? resolveGroupTags(groupTagRefs ?? [], vault, created) : undefined;
+        const tag: TagCard = {
+          id: crypto.randomUUID(),
+          vaultId: vault.id,
+          type: 'tag',
+          title: name,
+          content: EMPTY_DOC,
+          tags: [],
+          pinned: !isGrp && pinned === true,
+          ...(color ? { color } : {}),
+          ...(isGrp ? { members: memberIds, choice: choice ?? 'many', ordered: ordered ?? false } : scopeArg === 'all' ? {} : { scope: 'vault' }),
+          createdAt: w.now(),
+          updatedAt: 0,
+          deleted: false,
+          seq: 0,
+        };
+        await save(w, [...created, tag]);
+        return isGrp
+          ? `Created tag group "${tag.title}" (${tag.choice}-choice${tag.ordered ? ', ordered' : ''}, ${memberIds!.length} tags, id: ${tag.id}) in ${vault.name}.`
+          : `Created tag "${tag.title}" (id: ${tag.id}) in ${vault.name}.`;
+      }
+
+      const existing = visibleCard(w.scope, id);
+      if (existing.type !== 'tag') throw new ToolError(`"${displayTitle(existing)}" is not a tag or tag group.`);
+      requireWrite(w.scope, existing);
+      if (existing.deleted) throw new ToolError(`"${displayTitle(existing)}" is in the Trash.`);
+
+      const next: TagCard = { ...existing };
+      const changes: string[] = [];
+      const isGrp = isTagGroup(existing);
+
+      if (rawName !== undefined) {
+        const trimmed = rawName.trim();
+        if (!trimmed) throw new ToolError('A tag needs a name.');
+        const clash = allVisibleTags.find(
+          (t) => t.id !== existing.id && t.title.trim().toLowerCase() === trimmed.toLowerCase() && (isGrp || isTagGroup(t) || t.vaultId === existing.vaultId || t.scope !== 'vault'),
+        );
+        if (clash) throw new ToolError(`Another ${isTagGroup(clash) ? 'tag group' : 'tag'} is already named "${clash.title}".`);
+        next.title = trimmed;
+        changes.push('name');
+      }
+      if (color !== undefined) {
+        next.color = color;
+        changes.push('color');
+      }
+      if (pinned !== undefined) {
+        if (isGrp) throw new ToolError('Tag groups cannot be pinned; pin individual tags instead.');
+        next.pinned = pinned;
+        changes.push(pinned ? 'pinned' : 'unpinned');
+      }
+      if (scopeArg !== undefined) {
+        if (isGrp) throw new ToolError('Tag groups do not have a scope.');
+        if (scopeArg === 'all') delete next.scope;
+        else next.scope = 'vault';
+        changes.push('scope');
+      }
+      if (choice !== undefined || ordered !== undefined || groupTagRefs !== undefined) {
+        if (!isGrp) throw new ToolError(`"${existing.title}" is a tag, not a tag group.`);
+        const vault = w.scope.vaults.get(existing.vaultId)!;
+        if (choice !== undefined) {
+          next.choice = choice;
+          changes.push('choice');
+        }
+        if (ordered !== undefined) {
+          next.ordered = ordered;
+          changes.push('ordered');
+        }
+        if (groupTagRefs !== undefined) {
+          next.members = resolveGroupTags(groupTagRefs, vault, created, existing.id);
+          changes.push('tags');
+        }
+      }
+      if (!changes.length) throw new ToolError('Nothing to change.');
+      await save(w, [...created, next]);
+      return `Updated ${changes.join(', ')} of ${isGrp ? 'tag group' : 'tag'} "${next.title}".`;
+    },
+  },
+  {
+    name: 'manage_stack',
+    title: 'Create or edit a stack',
+    description:
+      'Creates a new stack grouping notes and todos in order, or adds, removes or reorders entries in an existing stack. Entries moved into a stack are taken out of any previous stack.',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        stack_id: { type: 'string', description: 'ID of an existing stack to modify; omit to create a new stack' },
+        title: { type: 'string', description: 'New stack only: optional title' },
+        markdown: { type: 'string', description: 'New stack only: optional description body' },
+        vault: { type: 'string', description: 'New stack only: space name or ID (defaults to the main space)' },
+        card_ids: { type: 'array', items: { type: 'string' }, description: 'Ordered card IDs for the stack (sets the full order; cannot combine with add_card_ids or remove_card_ids)' },
+        add_card_ids: { type: 'array', items: { type: 'string' }, description: 'Existing stack only: card IDs to append in order' },
+        remove_card_ids: { type: 'array', items: { type: 'string' }, description: 'Existing stack only: card IDs to take out of the stack' },
+      },
+    },
+    run: async (args, w) => {
+      const stackId = str(args, 'stack_id', { optional: true });
+      const cardIds = idList(args, 'card_ids');
+      const addIds = idList(args, 'add_card_ids');
+      const removeIds = idList(args, 'remove_card_ids');
+      const allStacks = w.scope.index.live.filter((c): c is NoteCard => isStack(c));
+
+      if (!stackId) {
+        if (addIds !== undefined || removeIds !== undefined) throw new ToolError('Pass "card_ids" when creating a new stack.');
+        if (!cardIds?.length) throw new ToolError('"card_ids" is required to create a stack.');
+        const vault = writableVault(w.scope, str(args, 'vault', { optional: true }));
+        const validIds = stackableIds(w.scope, cardIds);
+        const stack: NoteCard = {
+          id: crypto.randomUUID(),
+          vaultId: vault.id,
+          type: 'note',
+          title: str(args, 'title', { optional: true, max: 300 })?.trim() ?? '',
+          content: fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)),
+          tags: [],
+          stack: [],
+          createdAt: w.now(),
+          updatedAt: 0,
+          deleted: false,
+          seq: 0,
+        };
+        const plan = stackPlan(validIds, stack, allStacks);
+        const toSave: Card[] = [];
+        for (const [id, list] of plan) {
+          if (id === stack.id) toSave.push({ ...stack, stack: list });
+          else {
+            const other = allStacks.find((s) => s.id === id)!;
+            requireWrite(w.scope, other);
+            toSave.push({ ...other, stack: list });
+          }
+        }
+        await save(w, toSave);
+        return `Created stack "${displayTitle(stack)}" with ${validIds.length} ${validIds.length === 1 ? 'card' : 'cards'} (id: ${stack.id}) in ${vault.name}.`;
+      }
+
+      const existing = visibleCard(w.scope, stackId);
+      if (!isStack(existing)) throw new ToolError(`"${displayTitle(existing)}" is not a stack.`);
+      requireWrite(w.scope, existing);
+      if (existing.deleted) throw new ToolError(`"${displayTitle(existing)}" is in the Trash.`);
+      if (cardIds !== undefined && (addIds !== undefined || removeIds !== undefined)) {
+        throw new ToolError('Give "card_ids" or "add_card_ids"/"remove_card_ids", not both.');
+      }
+      if (cardIds === undefined && addIds === undefined && removeIds === undefined) {
+        throw new ToolError('Give "card_ids", "add_card_ids" or "remove_card_ids".');
+      }
+
+      const toSave: Card[] = [];
+      if (cardIds !== undefined) {
+        const validIds = stackableIds(w.scope, cardIds, existing.id);
+        const plan = stackPlan(validIds, { ...existing, stack: [] }, allStacks);
+        for (const [id, list] of plan) {
+          if (id === existing.id) toSave.push({ ...existing, stack: list });
+          else {
+            const other = allStacks.find((s) => s.id === id)!;
+            requireWrite(w.scope, other);
+            toSave.push({ ...other, stack: list });
+          }
+        }
+      } else {
+        const removeSet = new Set(removeIds ?? []);
+        let current = (existing.stack ?? []).filter((id) => !removeSet.has(id));
+        if (addIds?.length) {
+          const validAdd = stackableIds(w.scope, addIds, existing.id);
+          const plan = stackPlan(validAdd, { ...existing, stack: current }, allStacks);
+          for (const [id, list] of plan) {
+            if (id === existing.id) current = list;
+            else {
+              const other = allStacks.find((s) => s.id === id)!;
+              requireWrite(w.scope, other);
+              toSave.push({ ...other, stack: list });
+            }
+          }
+        }
+        toSave.push({ ...existing, stack: current });
+      }
+      await save(w, toSave);
+      const updated = toSave.find((c) => c.id === existing.id) as NoteCard;
+      return `Updated stack "${displayTitle(updated)}" (${updated.stack?.length ?? 0} ${(updated.stack?.length ?? 0) === 1 ? 'card' : 'cards'}).`;
+    },
+  },
+];

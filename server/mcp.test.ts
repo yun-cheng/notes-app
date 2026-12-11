@@ -9,8 +9,8 @@ const doc = (...content: object[]) => ({ type: 'doc', content });
 const payload = (fields: Record<string, unknown>) => JSON.stringify({ tags: [], content: doc(), createdAt: 1, ...fields });
 const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
 
-async function world(access: 'off' | 'read' | 'write' = 'write') {
-  const t = setup();
+async function world(access: 'off' | 'read' | 'write' = 'write', startAt?: number) {
+  const t = setup(startAt !== undefined ? { startAt } : {});
   const ann = await t.signIn('ann');
   const patch = (id: string, body: object) => t.call(`/api/vaults/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, ann.cookie);
   await patch(ann.vault, { ai_access: access });
@@ -714,5 +714,271 @@ describe('MCP server', () => {
     db.prepare = origPrepare;
     expect(stacked.error).toBe(false);
     expect(maxBinds).toBeLessThanOrEqual(50);
+  });
+
+  it('moves cards to Trash, lists Trash, restores them, and keeps closed-vault Trash hidden', async () => {
+    const { tool, push, patch, ann, secret } = await world();
+    await push(ann.cookie, [
+      rec(secret.id, 'secret-trash', { deleted: true, payload: payload({ type: 'note', title: 'Private trashed note' }) }),
+      rec(ann.vault, 'view-only-1', { payload: payload({ type: 'note', title: 'Pinned policy', viewOnly: true }) }),
+    ]);
+
+    expect((await tool('list_trash')).text).toBe('The Trash is empty.');
+
+    // Move note-2 to Trash: disappears from search_cards and appears in list_trash.
+    const trashed = await tool('trash_card', { id: 'note-2' });
+    expect(trashed.error).toBe(false);
+    expect(trashed.text).toContain('Moved "Packing" to the Trash');
+    expect((await tool('search_cards', { query: 'Packing' })).text).toBe('Nothing matches "Packing".');
+    const trashList = (await tool('list_trash')).text;
+    expect(trashList).toContain('Packing (note, id: note-2');
+    expect(trashList).not.toContain('Private trashed note');
+
+    // Refuses viewOnly cards and read-only spaces.
+    expect((await tool('trash_card', { id: 'view-only-1' })).error).toBe(true);
+    await patch(ann.vault, { ai_access: 'read' });
+    expect((await tool('trash_card', { id: 'note-2', restore: true })).error).toBe(true);
+    await patch(ann.vault, { ai_access: 'write' });
+
+    // Restore note-2 from Trash.
+    const restored = await tool('trash_card', { id: 'note-2', restore: true });
+    expect(restored.error).toBe(false);
+    expect(restored.text).toBe('Restored "Packing" from the Trash.');
+    expect((await tool('list_trash')).text).toBe('The Trash is empty.');
+    expect((await tool('search_cards', { query: 'Packing' })).text).toContain('Packing');
+  });
+
+  it('reads card version history and past snapshots while masking closed-vault links', async () => {
+    const { tool, advance } = await world('write', Date.parse('2026-11-10T10:00:00Z'));
+    // Edit note-1 twice (note-1 links to private-1 in the closed vault).
+    expect((await tool('edit_card', { id: 'note-1', append_markdown: 'Bring umbrella.' })).error).toBe(false);
+    advance(60_000);
+    expect((await tool('edit_card', { id: 'note-1', markdown: 'Completely rewritten itinerary.' })).error).toBe(false);
+
+    const hist = await tool('get_card_history', { id: 'note-1' });
+    expect(hist.error).toBe(false);
+    expect(hist.text).toContain('History of "Tokyo plan"');
+    expect(hist.text).toContain('via Claude');
+
+    const ids = [...hist.text.matchAll(/version_id: (\d+)/g)].map((m) => Number(m[1]));
+    expect(ids.length).toBeGreaterThanOrEqual(2);
+    const oldest = ids[ids.length - 1];
+    const snap = await tool('get_card_version', { id: 'note-1', version_id: oldest });
+    expect(snap.error).toBe(false);
+    expect(snap.text).toContain('Fly Saturday.');
+    expect(snap.text).toContain('[[Locked]]');
+    expect(snap.text).not.toContain('Hidden crush');
+
+    // Closed-vault cards are refused.
+    expect((await tool('get_card_history', { id: 'private-1' })).error).toBe(true);
+    expect((await tool('get_card_version', { id: 'private-1', version_id: 1 })).error).toBe(true);
+  });
+
+  it('pins and unpins entries, refusing tags and read-only spaces', async () => {
+    const { tool, patch, ann } = await world();
+    expect((await tool('pin_card', { id: 'note-1' })).text).toBe('Pinned "Tokyo plan".');
+    expect((await tool('get_card', { id: 'note-1' })).text).toContain('Pinned: yes');
+    expect((await tool('search_cards', { query: 'Tokyo' })).text).toContain('pinned');
+
+    expect((await tool('pin_card', { id: 'note-1', pinned: false })).text).toBe('Unpinned "Tokyo plan".');
+    expect((await tool('get_card', { id: 'note-1' })).text).not.toContain('Pinned: yes');
+
+    expect((await tool('pin_card', { id: 'tag-1' })).error).toBe(true);
+    await patch(ann.vault, { ai_access: 'read' });
+    expect((await tool('pin_card', { id: 'note-1' })).error).toBe(true);
+  });
+
+  it('batch-edits multiple cards atomically and refuses partial writes on invalid cards', async () => {
+    const { tool, push, pull, ann } = await world();
+    await push(ann.cookie, [
+      rec(ann.vault, 'vo-card', { payload: payload({ type: 'note', title: 'Read only card', viewOnly: true }) }),
+    ]);
+
+    const ok = await tool('batch_edit_cards', {
+      ids: ['note-1', 'note-2'],
+      add_tags: ['Trip'],
+      color: 'blue',
+      archived: true,
+    });
+    expect(ok).toEqual({ text: 'Updated 2 cards.', error: false });
+    expect((await tool('get_card', { id: 'note-1' })).text).toMatch(/Tags:.*Trip[\s\S]*Color: blue[\s\S]*This card is archived/);
+    expect((await tool('get_card', { id: 'note-2' })).text).toMatch(/Tags:.*Trip[\s\S]*Color: blue[\s\S]*This card is archived/);
+
+    // Atomic refusal when one card is viewOnly: note-1 must stay blue, not turn red.
+    const refusedVo = await tool('batch_edit_cards', { ids: ['note-1', 'vo-card'], color: 'red' });
+    expect(refusedVo.error).toBe(true);
+    expect(JSON.parse((await pull(ann.cookie)).records.find((r: CardRecord) => r.id === 'note-1')!.payload).color).toBe('blue');
+
+    // Atomic refusal when setting waiting on a mix containing a note.
+    const refusedWaiting = await tool('batch_edit_cards', { ids: ['todo-1', 'note-1'], waiting: true });
+    expect(refusedWaiting.error).toBe(true);
+    expect(JSON.parse((await pull(ann.cookie)).records.find((r: CardRecord) => r.id === 'todo-1')!.payload).waiting).toBeFalsy();
+  });
+
+  it('adds, resolves, and reopens comments while respecting write and shared-space boundaries', async () => {
+    const { tool, call, patch, signIn, ann } = await world();
+    const added = await tool('add_comment', { id: 'note-1', body: 'Check JR Pass dates' });
+    expect(added.error).toBe(false);
+    const commentId = /id: ([^)]+)/.exec(added.text)![1];
+
+    const cardText = (await tool('get_card', { id: 'note-1' })).text;
+    expect(cardText).toContain(`id: ${commentId}`);
+    expect(cardText).toContain('Check JR Pass dates');
+
+    expect((await tool('resolve_comment', { id: 'note-1', comment_id: commentId })).error).toBe(false);
+    expect((await tool('get_card', { id: 'note-1' })).text).toContain('resolved');
+
+    expect((await tool('resolve_comment', { id: 'note-1', comment_id: commentId, resolved: false })).error).toBe(false);
+    expect((await tool('get_card', { id: 'note-1' })).text).not.toContain('resolved');
+
+    // Refused in read-only spaces and spaces owned by someone else (shared with Ann).
+    await patch(ann.vault, { ai_access: 'read' });
+    expect((await tool('add_comment', { id: 'note-1', body: 'Blocked' })).error).toBe(true);
+    expect((await tool('resolve_comment', { id: 'note-1', comment_id: commentId })).error).toBe(true);
+
+    const bob = await signIn('bob');
+    const shared = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Team' }) }, bob.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${shared.id}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'write' }) }, bob.cookie);
+    await call(`/api/vaults/${shared.id}/members`, { method: 'POST', body: JSON.stringify({ email: ann.user.email, role: 'editor' }) }, bob.cookie);
+    await call('/api/sync/push', { method: 'POST', body: JSON.stringify({ records: [rec(shared.id, 'team-note', { payload: payload({ type: 'note', title: 'Team doc' }) })] }) }, bob.cookie);
+    expect((await tool('get_card', { id: 'team-note' })).text).toContain('Team doc');
+    expect((await tool('add_comment', { id: 'team-note', body: 'No write in shared' })).error).toBe(true);
+  });
+
+  it('creates and edits tags and tag groups with manage_tag', async () => {
+    const { tool } = await world();
+    // Create pinned colored loose tag.
+    const loose = await tool('manage_tag', { name: 'Reading', pinned: true, color: 'purple', scope: 'all' });
+    expect(loose.error).toBe(false);
+    const looseId = /id: ([^)]+)/.exec(loose.text)![1];
+
+    // Duplicate tag name is refused.
+    expect((await tool('manage_tag', { name: 'reading' })).error).toBe(true);
+
+    // Create one-choice ordered tag group, auto-creating its member tags.
+    const grp = await tool('manage_tag', {
+      name: 'Priority',
+      group: true,
+      choice: 'one',
+      ordered: true,
+      tags: ['P0', 'P1', 'P2'],
+    });
+    expect(grp.error).toBe(false);
+    const grpId = /id: ([^)]+)/.exec(grp.text)![1];
+
+    const listed = (await tool('list_tags')).text;
+    expect(listed).toContain('## Group: Priority');
+    expect(listed).toContain('one-choice, ordered');
+    expect(listed).toContain('- P0');
+    expect(listed).toContain('- Reading');
+    expect(listed).toContain('color: purple');
+
+    // Rename loose tag and reorder group tags.
+    expect((await tool('manage_tag', { id: looseId, name: 'Books', color: null })).error).toBe(false);
+    expect((await tool('manage_tag', { id: grpId, tags: ['P2', 'P0'] })).error).toBe(false);
+    const updatedList = (await tool('list_tags')).text;
+    expect(updatedList).toContain('- Books');
+    expect(updatedList).not.toContain('- Reading');
+    expect(updatedList.indexOf('- P2')).toBeLessThan(updatedList.indexOf('- P0'));
+  });
+
+  it('lists saved links and searches indexed photos without leaking closed or encrypted vaults', async () => {
+    const { tool, push, db, call, ann, secret } = await world();
+    const encryption = { version: 1, kdf: { alg: 'argon2id' }, wrapped: 'w', recovery: 'r' };
+    const sealed = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Sealed', pin, encryption }) }, ann.cookie)).json()) as { id: string };
+
+    await push(ann.cookie, [
+      rec(ann.vault, 'link-note', {
+        payload: payload({
+          type: 'note',
+          title: 'Tokyo guides',
+          tags: ['tag-1'],
+          content: doc({
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'JR Pass', marks: [{ type: 'link', attrs: { href: 'https://japanrailpass.net/en/' } }] }],
+          }),
+          pages: [doc({ type: 'paragraph', content: [{ type: 'text', text: 'Maps', marks: [{ type: 'link', attrs: { href: 'https://maps.example.com/tokyo' } }] }] })],
+        }),
+      }),
+      rec(secret.id, 'secret-link', {
+        payload: payload({
+          type: 'note',
+          title: 'Secret bookmark',
+          content: doc({
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Hidden', marks: [{ type: 'link', attrs: { href: 'https://secret.example.com/private' } }] }],
+          }),
+        }),
+      }),
+      rec(ann.vault, 'photo-note', {
+        payload: payload({
+          type: 'note',
+          title: 'Shibuya sunset',
+          content: doc({ type: 'photo', attrs: { id: 'photo-tokyo-1', alt: null, width: 1200, height: 800 } }),
+        }),
+      }),
+    ]);
+
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run('photo-tokyo-1', ann.vault, 'Neon intersection at dusk in Tokyo', 'city, sunset, crosswalk', 'SHIBUYA 109', 5000);
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run('photo-secret-1', secret.id, 'Secret PIN photo in Tokyo', 'diary, private', 'TOP SECRET', 6000);
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run('photo-sealed-1', sealed.id, 'Encrypted photo in Tokyo', 'sealed', 'CONFIDENTIAL', 7000);
+
+    const links = (await tool('list_links', { tag: 'Travel' })).text;
+    expect(links).toContain('https://japanrailpass.net/en/');
+    expect(links).toContain('https://maps.example.com/tokyo');
+    expect(links).not.toContain('secret.example.com');
+    expect((await tool('list_links', { query: 'japanrailpass' })).text).not.toContain('maps.example.com');
+
+    const photos = (await tool('search_photos', { query: 'tokyo shibuya' })).text;
+    expect(photos).toContain('photo-tokyo-1');
+    expect(photos).toContain('Shibuya sunset');
+    expect(photos).toContain('id: photo-note');
+    expect(photos).not.toContain('photo-secret-1');
+    expect(photos).not.toContain('photo-sealed-1');
+    expect(photos).not.toContain('TOP SECRET');
+  });
+
+  it('builds a daily briefing across open spaces and supports edit_card remove_page', async () => {
+    const { tool, push, call, ann, secret } = await world('write', Date.parse('2026-11-12T12:00:00Z'));
+    await push(ann.cookie, [
+      rec(ann.vault, 'todo-overdue', { payload: payload({ type: 'todo', title: 'Renew passport', status: 'open', due: '2026-11-10', completedAt: null }) }),
+      rec(ann.vault, 'todo-upcoming', { payload: payload({ type: 'todo', title: 'Airport taxi', status: 'open', due: '2026-11-15', completedAt: null }) }),
+      rec(ann.vault, 'todo-wait', { payload: payload({ type: 'todo', title: 'Visa approval', status: 'open', waiting: true, due: null, completedAt: null }) }),
+      rec(ann.vault, 'pinned-note', { payload: payload({ type: 'note', title: 'Trip checklist', pinnedAt: Date.parse('2026-11-12T08:00:00Z') }) }),
+      rec(secret.id, 'secret-due', { payload: payload({ type: 'todo', title: 'Secret errand', status: 'open', due: '2026-11-12', completedAt: null }) }),
+    ]);
+    await call('/api/cards/note-1/comments', { method: 'POST', body: JSON.stringify({ body: 'Confirm hotel' }) }, ann.cookie);
+
+    const brief = await tool('get_daily_briefing', { days: 7 });
+    expect(brief.error).toBe(false);
+    expect(brief.text).toContain('Briefing for 2026-11-12');
+    expect(brief.text).toContain('Overdue todos (1)');
+    expect(brief.text).toContain('Renew passport');
+    expect(brief.text).toContain('Due today (1)');
+    expect(brief.text).toContain('Book hotel');
+    expect(brief.text).toContain('Upcoming in next 7 days (1)');
+    expect(brief.text).toContain('Airport taxi');
+    expect(brief.text).toContain('Waiting todos on hold: 1');
+    expect(brief.text).toContain('Pinned (1)');
+    expect(brief.text).toContain('Trip checklist');
+    expect(brief.text).toContain('Cards with open comments (1)');
+    expect(brief.text).toContain('Tokyo plan');
+    expect(brief.text).not.toContain('Secret errand');
+
+    // Multi-page remove_page test: create 3-page note, remove page 2, verify page 3 shifts to page 2.
+    const multi = await tool('create_note', { title: 'Deck', markdown: 'Front', pages: ['Middle', 'Back'] });
+    const multiId = /id: ([\w-]+)/.exec(multi.text)![1];
+    expect((await tool('edit_card', { id: multiId, remove_page: 1 })).error).toBe(true);
+    expect((await tool('edit_card', { id: multiId, remove_page: 2 })).error).toBe(false);
+    const afterRemove = (await tool('get_card', { id: multiId })).text;
+    expect(afterRemove).toContain('## Page 2\n\nBack');
+    expect(afterRemove).not.toContain('Middle');
+    expect(afterRemove).not.toContain('## Page 3');
   });
 });

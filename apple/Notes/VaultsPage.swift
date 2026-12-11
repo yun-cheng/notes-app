@@ -450,6 +450,9 @@ struct VaultDetail: View {
                         placeChoiceRow(vault)
                     }
                 }
+                if vault.owner_id == model.accountId && !vault.isBuiltIn {
+                    DeleteSpaceSection(vault: vault)
+                }
                 if let busy { Section { HStack { ProgressView(); Text(busy) } } }
             }
             .formStyle(.grouped)
@@ -903,5 +906,109 @@ struct LetInSheet: View {
         }
         .padding(24)
         .frame(minWidth: 360)
+    }
+}
+
+/// Inline danger zone at the foot of a space's settings to delete it for everyone (owner only, never built-in spaces).
+struct DeleteSpaceSection: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let vault: Vault
+    @State private var asking: (entries: Int, files: Int)?
+    @State private var fromDrive = true
+    @State private var busy = false
+
+    private func plural(_ n: Int, _ one: String, _ many: String) -> String {
+        "\(n) \(n == 1 ? one : many)"
+    }
+
+    var body: some View {
+        let others = max(0, (vault.members ?? 1) - 1)
+        let isTelegram = vault.chat?.telegram != nil
+        Section("Delete space") {
+            if let asking {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Delete \(vault.name)\(others > 0 ? " for you and the \(plural(others, "other person", "other people")) in it" : "")?")
+                        .font(.headline)
+                    Text(
+                        "\(asking.entries > 0 ? "Its \(plural(asking.entries, "entry", "entries")) go from every device" : "It goes from every device"), and this can’t be undone."
+                        + (isTelegram ? " The chat stays in Telegram." : "")
+                        + (asking.files > 0 ? " Photos and files of entries moved to other spaces stay with them." : "")
+                    )
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted)
+                    if asking.files > 0 {
+                        Toggle("Also delete its \(plural(asking.files, "photo or file", "photos and files")) from your Google Drive", isOn: $fromDrive)
+                        if !fromDrive {
+                            Text("They stay in the app’s folder in your Google Drive, where you can delete them yourself.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Button("Cancel") { self.asking = nil }
+                            .disabled(busy)
+                        Button("Delete for good", role: .destructive) { remove(asking) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.alert)
+                            .disabled(busy)
+                        if busy { ProgressView().controlSize(.small) }
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                Text(
+                    (others > 0
+                        ? "Deletes it for everyone in it, with all its entries, on every device."
+                        : "Deletes it with all its entries, on every device.")
+                    + " This can’t be undone."
+                    + (isTelegram ? " The chat stays in Telegram." : "")
+                )
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+                Button("Delete \(vault.name)…", role: .destructive, action: ask)
+            }
+        }
+    }
+
+    private func ask() {
+        var entries = 0
+        var files = 0
+        for card in model.index.live where card.vaultId == vault.id {
+            entries += 1
+            for page in [card.content] + card.morePages {
+                files += Doc.photoIds(page).count + Doc.fileIds(page).count
+            }
+        }
+        fromDrive = true
+        asking = (entries, files)
+    }
+
+    private func remove(_ counts: (entries: Int, files: Int)) {
+        let deleteDrive = counts.files > 0 && fromDrive
+        busy = true
+        Task {
+            do {
+                _ = try await model.api.deleteVault(vault.id, fromDrive: deleteDrive)
+            } catch APIError.offline {
+                busy = false
+                model.say("Connect to the internet to delete a space.")
+                return
+            } catch {
+                busy = false
+                model.say("The space couldn’t be deleted. Try again in a moment.")
+                return
+            }
+            try? await model.repo.dropPendingVaultOps(for: vault.id)
+            await model.onVaultDeleted(vault)
+            if case .spaceSettings(let vid) = model.page, vid == vault.id {
+                model.page = .vaults
+            } else if model.page.filter?.vaultId == vault.id {
+                model.page = .vaults
+            }
+            dismiss()
+            model.say(deleteDrive ? "\(vault.name) deleted. Its photos and files are being deleted from Google Drive." : "\(vault.name) deleted")
+            await model.sync?.sync()
+        }
     }
 }

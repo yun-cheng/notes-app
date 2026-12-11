@@ -132,6 +132,74 @@ public struct Repeat: Sendable, Hashable {
     }
 }
 
+/// What a centered system event line in a chat says happened: its icon.
+public enum ServiceKind: String, Codable, Sendable, Hashable {
+    case pinned, created, added, joined, left, removed, renamed
+}
+
+/// Stand-in metadata for a photo or video still downloading from Telegram live sync.
+public struct TelegramComing: Codable, Sendable, Hashable {
+    public var kind: String
+    public var look: String?
+    public var width: Int?
+    public var height: Int?
+    public var thumb: String?
+
+    public init(kind: String, look: String? = nil, width: Int? = nil, height: Int? = nil, thumb: String? = nil) {
+        self.kind = kind
+        self.look = look
+        self.width = width
+        self.height = height
+        self.thumb = thumb
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["kind": .string(kind)]
+        if let look { obj["look"] = .string(look) }
+        if let width { obj["width"] = .int(Int64(width)) }
+        if let height { obj["height"] = .int(Int64(height)) }
+        if let thumb { obj["thumb"] = .string(thumb) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue, let kind = obj["kind"]?.stringValue, !kind.isEmpty else { return nil }
+        self.init(
+            kind: kind,
+            look: obj["look"]?.stringValue,
+            width: obj["width"]?.intValue.map(Int.init),
+            height: obj["height"]?.intValue.map(Int.init),
+            thumb: obj["thumb"]?.stringValue
+        )
+    }
+}
+
+/// Where an imported or live-synced Telegram message came from.
+public struct TelegramSource: Codable, Sendable, Hashable {
+    public var chat: String
+    public var id: Int64
+    public var coming: TelegramComing?
+
+    public init(chat: String, id: Int64, coming: TelegramComing? = nil) {
+        self.chat = chat
+        self.id = id
+        self.coming = coming
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = ["chat": .string(chat), "id": .int(id)]
+        if let coming { obj["coming"] = coming.json }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let chat = obj["chat"]?.stringValue, !chat.isEmpty,
+              let id = obj["id"]?.intValue else { return nil }
+        self.init(chat: chat, id: id, coming: TelegramComing(obj["coming"]))
+    }
+}
+
 /// A decoded card. Its payload stays raw JSON, so fields written by a newer app aren't lost when this one saves.
 public struct Card: Identifiable, Sendable, Hashable {
     public var id: String
@@ -293,6 +361,54 @@ public struct Card: Identifiable, Sendable, Hashable {
         get { payload["batch"]?.stringValue }
         set {
             if let newValue { payload["batch"] = .string(newValue) } else { payload.removeValue(forKey: "batch") }
+        }
+    }
+
+    /// True when this card is a centered system/service line (pin event, space event, or Telegram service message).
+    public var isService: Bool {
+        if payload["service"]?.boolValue == true { return true }
+        if let s = payload["service"]?.stringValue, !s.isEmpty { return true }
+        return false
+    }
+
+    /// Specific service event kind when `service` is a known string (`"pinned"`, `"created"`, etc.).
+    public var serviceKind: ServiceKind? {
+        get { payload["service"]?.stringValue.flatMap(ServiceKind.init(rawValue:)) }
+        set {
+            if let newValue { payload["service"] = .string(newValue.rawValue) } else { payload.removeValue(forKey: "service") }
+        }
+    }
+
+    /// Sets the generic boolean service flag (e.g. imported Telegram service lines).
+    public mutating func setServiceFlag(_ on: Bool) {
+        if on { payload["service"] = .bool(true) } else { payload.removeValue(forKey: "service") }
+    }
+
+    /// Who this message was forwarded from, shown over it as Telegram shows it.
+    public var forwardedFrom: String? {
+        get { payload["forwardedFrom"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+        set {
+            if let v = newValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                payload["forwardedFrom"] = .string(v)
+            } else {
+                payload.removeValue(forKey: "forwardedFrom")
+            }
+        }
+    }
+
+    /// When its words were last edited after sending (shown as "edited").
+    public var editedAt: Int64? {
+        get { payload["editedAt"]?.intValue }
+        set {
+            if let newValue { payload["editedAt"] = .int(newValue) } else { payload.removeValue(forKey: "editedAt") }
+        }
+    }
+
+    /// Telegram chat & message identity (plus optional `coming` stand-in for pending media).
+    public var telegram: TelegramSource? {
+        get { TelegramSource(payload["telegram"]) }
+        set {
+            if let newValue { payload["telegram"] = newValue.json } else { payload.removeValue(forKey: "telegram") }
         }
     }
 

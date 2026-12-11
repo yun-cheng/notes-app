@@ -402,6 +402,8 @@ public enum SettingsChanges {
             return Description(what: truthy(a) ? "Let AI apps change settings" : "Stopped AI apps changing settings")
         case "folders":
             return Description(what: "Changed the folders")
+        case "space_deleted":
+            return Description(what: "Deleted a space", from: b?.stringValue)
         default:
             return Description(what: "Changed \(c.field)")
         }

@@ -258,6 +258,11 @@ final class AppModel {
         }
     }
 
+    /// Hook called right after a space is deleted on the server (unlinks local Telegram metadata if linked).
+    func onVaultDeleted(_ vault: Vault) async {
+        // Wired to Telegram live link cleanup in Wave 5.
+    }
+
     /// Updates this account's default notification mode for shared spaces, optimistically locally and on the server.
     func setNotifyDefault(_ mode: NotifyMode) async {
         let was = notifyDefault

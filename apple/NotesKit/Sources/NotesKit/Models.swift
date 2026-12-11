@@ -36,6 +36,21 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
     public enum Role: String, Codable, Sendable { case owner, admin, editor, viewer }
 
+    /// Telegram link metadata stored in `Vault.ChatSettings.telegram`.
+    public struct TelegramMeta: Codable, Sendable, Hashable {
+        public var chat: String
+        public var me: String?
+        public var saved: Bool?
+        public var personal: Bool?
+
+        public init(chat: String, me: String? = nil, saved: Bool? = nil, personal: Bool? = nil) {
+            self.chat = chat
+            self.me = me
+            self.saved = saved == true ? true : nil
+            self.personal = personal
+        }
+    }
+
     /// Admin-controlled settings for a shared vault / chat room (and space defaults).
     public struct ChatSettings: Codable, Sendable, Hashable {
         public var description: String?
@@ -48,10 +63,12 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var archiveDoneDays: Int?
         /// Whether everyone in a shared space sees where photos were taken.
         public var sharePlaces: Bool?
+        /// Telegram chat linkage metadata, when this space holds an imported or live-synced Telegram chat.
+        public var telegram: TelegramMeta?
 
         public init(
             description: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
-            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil
+            slowModeSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
@@ -61,14 +78,15 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             self.slowModeSeconds = (slowModeSeconds ?? 0) > 0 ? slowModeSeconds : nil
             self.archiveDoneDays = (archiveDoneDays ?? 0) > 0 ? archiveDoneDays : nil
             self.sharePlaces = sharePlaces == true ? true : nil
+            self.telegram = telegram
         }
 
         public var normalized: ChatSettings? {
             let c = ChatSettings(
                 description: description, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
-                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces
+                slowModeSeconds: slowModeSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram
             )
-            return (c.description == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil) ? nil : c
+            return (c.description == nil && c.defaultLayout == nil && c.onlyAdminsPost == nil && c.onlyAdminsPin == nil && c.slowModeSeconds == nil && c.archiveDoneDays == nil && c.sharePlaces == nil && c.telegram == nil) ? nil : c
         }
 
         /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.
@@ -174,6 +192,27 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     /// what's written outside any space goes, as the web's `quickNotesId`.
     public static func quickNotesId(of userId: String) -> String { "notes-\(userId)" }
     public func isQuickNotes(of userId: String) -> Bool { id == Self.quickNotesId(of: userId) }
+    /// Whether this space is one of the built-in spaces every account comes with (Personal, Quick notes, Diary, Reports),
+    /// which can never be deleted.
+    public var isBuiltIn: Bool {
+        ["vault-", "notes-", "diary-", "reports-"].contains { id == "\($0)\(owner_id)" }
+    }
+    /// Whether this space holds the account's Telegram Saved Messages (one-sided feed, not a two-sided chat).
+    public var isSavedMessages: Bool {
+        guard let t = chat?.telegram else { return false }
+        return t.saved == true || t.me == "user\(t.chat)"
+    }
+    /// Whether this space displays as a chat (shared with others, or imported/linked from Telegram).
+    public var isChatSpace: Bool {
+        (members ?? 1) > 1 || chat?.telegram != nil
+    }
+    /// Whether this chat is with one other person, so sender names are omitted over entries, in the pinned bar, and
+    /// before the last-message preview in the chat list.
+    public func isOneOnOne(others: Int) -> Bool {
+        guard isChatSpace && !isSavedMessages else { return false }
+        if let personal = chat?.telegram?.personal { return personal }
+        return (members ?? 1) <= 2 && others <= 1
+    }
 }
 
 public struct Account: Codable, Sendable, Hashable, Identifiable {
@@ -221,6 +260,22 @@ public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
         self.id = id
         self.name = name
         self.vaultIds = vaultIds
+    }
+
+    /// Adds `vaultIds` to an existing `"Telegram"` folder (case-insensitive) or creates one at the end if missing.
+    public static func withTelegramFolder(_ folders: [ChatFolder], adding vaultIds: [String]) -> [ChatFolder] {
+        guard !vaultIds.isEmpty else { return folders }
+        var out = folders
+        if let idx = out.firstIndex(where: { $0.name.caseInsensitiveCompare("Telegram") == .orderedSame }) {
+            var ids = out[idx].vaultIds
+            for id in vaultIds where !ids.contains(id) { ids.append(id) }
+            out[idx].vaultIds = ids
+            return out
+        }
+        var unique: [String] = []
+        for id in vaultIds where !unique.contains(id) { unique.append(id) }
+        out.append(ChatFolder(id: "f-telegram", name: "Telegram", vaultIds: unique))
+        return out
     }
 }
 

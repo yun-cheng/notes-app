@@ -446,6 +446,21 @@ public actor Repository {
         try store.getMeta(VaultOps.pendingKey, as: [PendingVaultOp].self) ?? []
     }
 
+    /// Drops any queued offline vault create/update ops for a deleted space so `VaultOps.overlay` does not resurrect it.
+    public func dropPendingVaultOps(for vaultId: String) throws {
+        let ops = try pendingVaultOps()
+        let kept = ops.filter { $0.id != vaultId }
+        if kept.count != ops.count {
+            try store.setMeta(VaultOps.pendingKey, kept)
+        }
+    }
+
+    /// True if a card with `id` currently exists locally and is not in the Trash.
+    public func isKept(_ id: String) throws -> Bool {
+        guard let c = try card(id) else { return false }
+        return !c.deleted
+    }
+
     /// Creates a vault locally right away and queues it for sync.
     @discardableResult
     public func createVaultLocal(ownerId: String, changes asked: VaultChanges) throws -> Vault {

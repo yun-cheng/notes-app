@@ -110,6 +110,8 @@ export const Photo = Node.create({
       motion: { default: null, parseHTML: (el) => json(el.getAttribute('data-motion')) },
       // A sticker's look in a chat (`MediaLook`, since 2026-12-10).
       look: { default: null, parseHTML: (el) => mediaLook(el.getAttribute('data-look')) ?? null },
+      tgFileId: { default: null, parseHTML: (el) => el.getAttribute('data-tg-file-id') },
+      emoji: { default: null, parseHTML: (el) => el.getAttribute('data-emoji') },
     };
   },
 
@@ -135,6 +137,8 @@ export const Photo = Node.create({
         ...(a.baseWidth && a.baseHeight ? { 'data-base-width': String(a.baseWidth), 'data-base-height': String(a.baseHeight) } : {}),
         ...(a.motion ? { 'data-motion': JSON.stringify(a.motion) } : {}),
         ...(mediaLook(a.look) ? { 'data-look': String(a.look) } : {}),
+        ...(a.tgFileId ? { 'data-tg-file-id': String(a.tgFileId) } : {}),
+        ...(a.emoji ? { 'data-emoji': String(a.emoji) } : {}),
       },
     ];
   },

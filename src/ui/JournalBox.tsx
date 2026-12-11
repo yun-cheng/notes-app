@@ -6,8 +6,14 @@ import { useKeyboardLift } from './useKeyboardLift';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
+import { STICKER_ANIMATION_MIME } from '../domain/content';
+import { FAVORITE_STICKERS_KEY, readFavoriteStickers, toggleFavoriteSticker } from '../domain/stickers';
+import { readSticker } from '../domain/stickerFile';
+import type { PickedSticker } from './StickerPicker';
+
+const StickerPicker = lazy(() => import('./StickerPicker').then((m) => ({ default: m.StickerPicker })));
 import { formatDuration, slowSecondsFor } from '../domain/chatSettings';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../domain/entry';
@@ -101,7 +107,7 @@ const matches = (words: string, query: string) => words.toLowerCase().includes(q
  * vault, a todo when it shows todos (due today when it shows what's due today), and the day it shows.
  */
 export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFilter; replyTo?: NoteCard | TodoCard | null; onClearReply?: () => void }) {
-  const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
+  const { index, vaults, accountId, locked, drafts, sharedInto, photos, repo } = useCards();
   const today = useToday();
   const keptHere = useKeptHere();
   useKeyboardLift();
@@ -116,6 +122,7 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [stickersOpen, setStickersOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
   // Where it's written, picked on a map instead of where the device is (`PlacePicker`).
   const [placing, setPlacing] = useState(false);
@@ -254,6 +261,99 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
   };
   const submitRef = useRef(submit);
   submitRef.current = submit;
+
+  const sendSticker = async (picked: PickedSticker) => {
+    if (latest.current.saving) return;
+    if (latest.current.slowRemaining > 0) {
+      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
+      return;
+    }
+    const { filter: f, today: day, photoVault: vault, replyTo: target, onClearReply: clearReply } = latest.current;
+    if (!vault) return;
+    if (locked.has(vault)) {
+      setUnlock(vault);
+      setStickersOpen(false);
+      return;
+    }
+    setSaving(true);
+    try {
+      let node: JSONNode;
+      let mediaKind: 'photo' | 'video' = 'photo';
+      if (picked.kind === 'made') {
+        const file = new File([picked.sticker.blob], 'Sticker.webp', { type: picked.sticker.blob.type || 'image/webp' });
+        const added = await photos.addBlock('photo', file, vault);
+        node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) } };
+        if (picked.sticker.saveFavorite && typeof added.node.attrs?.id === 'string') {
+          const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
+          const { list } = toggleFavoriteSticker(prev, { id: added.node.attrs.id, ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) });
+          await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+        }
+      } else if (picked.kind === 'local') {
+        const { sticker } = picked;
+        const blob = await photos.blob(sticker.id);
+        if (!blob) {
+          toast('That sticker isn’t available on this device yet.');
+          return;
+        }
+        if (sticker.isVideo) {
+          mediaKind = 'video';
+          const file = new File([blob], 'Sticker.webm', { type: blob.type || 'video/webm' });
+          const added = await photos.addBlock('video', file, vault);
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(sticker.emoji ? { emoji: sticker.emoji } : {}) } };
+        } else {
+          const motionBlob = sticker.motionId ? await photos.blob(sticker.motionId).catch(() => null) : null;
+          const motionVideo = motionBlob ? new File([motionBlob], 'sticker.tgs', { type: STICKER_ANIMATION_MIME }) : undefined;
+          const file = new File([blob], 'Sticker.webp', { type: blob.type || 'image/webp' });
+          const added = await photos.addBlock('photo', file, vault, { motionVideo });
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(sticker.emoji ? { emoji: sticker.emoji } : {}) } };
+        }
+      } else {
+        const { item } = picked;
+        const full = await item.downloadFull();
+        if (!full) {
+          toast('Couldn’t load that sticker from Telegram.');
+          return;
+        }
+        if (item.sourceType === 'animated') {
+          const json = await readSticker(full);
+          const drawn = json ? await import('./stickerAnimation').then(({ stickerStill }) => stickerStill(json)).catch(() => null) : null;
+          const still = drawn ?? (await item.downloadThumb());
+          if (!still) {
+            toast('Couldn’t draw that animated sticker.');
+            return;
+          }
+          const motionVideo = new File([full], 'sticker.tgs', { type: STICKER_ANIMATION_MIME });
+          const added = await photos.addBlock('photo', new File([still], 'Sticker.webp', { type: still.type || 'image/webp' }), vault, { motionVideo });
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
+        } else if (item.sourceType === 'video') {
+          mediaKind = 'video';
+          const added = await photos.addBlock('video', new File([full], 'Sticker.webm', { type: item.mime || 'video/webm' }), vault);
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
+        } else {
+          const added = await photos.addBlock('photo', new File([full], 'Sticker.webp', { type: item.mime || 'image/webp' }), vault);
+          node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', tgFileId: item.fileId, ...(item.emoji ? { emoji: item.emoji } : {}) } };
+        }
+      }
+      const entry: Entry = { kind: 'note', title: '', content: { type: 'doc', content: [node] }, tags: [], due: null, media: mediaKind, diary: false };
+      const result = await saveEntries([entry], { ...journalDefaults(f, day), replyTo: target ? replyOf(target) : undefined });
+      setUnlock(result.saved ? null : (result.unlock ?? null));
+      if (result.saved) {
+        setStickersOpen(false);
+        clearReply?.();
+        if (latest.current.slowSeconds > 0) {
+          const t = Date.now();
+          setNowSec(t);
+          setSlowUntil(t + latest.current.slowSeconds * 1000);
+        }
+        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        if (result.action) said('Sticker sent', result.action);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Couldn’t send that sticker.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const sendStagedMedia = async (items: StagedMediaSendItem[]) => {
     if (!items.length || latest.current.saving) return;
@@ -530,6 +630,11 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
           {slowRemaining > 0 ? `Slow mode · wait ${slowRemaining}s` : `Slow mode · 1 message per ${formatDuration(slowSeconds)}`}
         </div>
       )}
+      {stickersOpen && (
+        <Suspense fallback={null}>
+          <StickerPicker vaultId={photoVault} busy={saving} onSend={sendSticker} onClose={() => setStickersOpen(false)} />
+        </Suspense>
+      )}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -630,6 +735,17 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
           <EditorContent editor={editor} className="composer__editor" />
         </FileVault.Provider>
         {textMenu.view}
+        <button
+          type="button"
+          className={`composer__kind${stickersOpen ? ' is-active' : ''}`}
+          aria-label="Stickers"
+          aria-expanded={stickersOpen}
+          title="Stickers"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setStickersOpen((o) => !o)}
+        >
+          <Icon name="sticker" size={20} />
+        </button>
         <button type="button" className={`composer__kind${photoInput.recording ? ' is-active' : ''}`} aria-label="Record a voice message" title="Record a voice message" onMouseDown={(e) => e.preventDefault()} onClick={photoInput.record}>
           <Icon name="mic" size={20} />
         </button>

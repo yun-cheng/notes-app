@@ -35,6 +35,7 @@ import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
 import { useUndo } from './useUndo';
 import { askToDeleteForEveryone } from '../telegram/deleting';
 import { telegramOn } from '../telegram/status';
+import { FAVORITE_STICKERS_KEY, isFavoriteSticker, readFavoriteStickers, stickerOfCard, toggleFavoriteSticker } from '../domain/stickers';
 
 type Entry = NoteCard | TodoCard;
 
@@ -436,6 +437,25 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const can = may(card);
   const trashed = useInTrash();
   const canRestore = useCanRestore();
+  const sticker = stickerOfCard(card);
+  const [favSticker, setFavSticker] = useState(false);
+  useEffect(() => {
+    if (!sticker) return;
+    let alive = true;
+    void repo.getMeta(FAVORITE_STICKERS_KEY).then((raw) => {
+      if (alive) setFavSticker(isFavoriteSticker(readFavoriteStickers(raw), sticker.id));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [repo, sticker?.id]);
+  const toggleStickerFavorite = async () => {
+    if (!sticker) return;
+    const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
+    const { list, added } = toggleFavoriteSticker(prev, sticker);
+    await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+    toast(added ? 'Saved to favorite stickers' : 'Removed from favorite stickers');
+  };
   const run = (work: () => unknown) => () => {
     onClose();
     void work();
@@ -659,8 +679,13 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           <ColorSwatches value={card.color} onPick={(color) => (onClose(), void repo.update(card.id, { color }))} />
         </div>
       )}
-      {(extras.translate || saveIt || can.share || can.protect) && (
+      {(extras.translate || saveIt || sticker || can.share || can.protect) && (
         <div className="style-menu__group">
+          {sticker && (
+            <Item icon="star" checked={favSticker} onClick={run(toggleStickerFavorite)}>
+              {favSticker ? 'Favorite sticker' : 'Save to favorite stickers'}
+            </Item>
+          )}
           {extras.translate && (
             <Item icon="translate" onClick={run(extras.translate)}>
               {extras.translated ? 'Show original' : extras.keptIn ? `Show in ${extras.keptIn}` : extras.translatesHere ? 'Translate' : 'Translate with Google'}

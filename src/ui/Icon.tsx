@@ -102,6 +102,7 @@ const PATHS = {
   flip: 'M12 3v18M8 7l-5 5 5 5V7ZM16 7l5 5-5 5V7Z',
   live: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM12 18.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
+  sticker: 'M15 3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h6l9-9V6a3 3 0 0 0-3-3h-3ZM12 21v-6a3 3 0 0 1 3-3h6',
 } as const;
 
 export type IconName = keyof typeof PATHS;

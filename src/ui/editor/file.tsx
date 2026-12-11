@@ -98,6 +98,8 @@ export const FileBlock = Node.create({
       favorite: { default: null, parseHTML: (el) => (el.getAttribute('data-favorite') === '1' ? true : null) },
       // A round video message's or a GIF's look in a chat (`MediaLook`, since 2026-12-10).
       look: { default: null, parseHTML: (el) => mediaLook(el.getAttribute('data-look')) ?? null },
+      tgFileId: { default: null, parseHTML: (el) => el.getAttribute('data-tg-file-id') },
+      emoji: { default: null, parseHTML: (el) => el.getAttribute('data-emoji') },
     };
   },
 
@@ -128,6 +130,8 @@ export const FileBlock = Node.create({
         ...(node.attrs.camera ? { 'data-camera': JSON.stringify(node.attrs.camera) } : {}),
         ...(node.attrs.favorite === true ? { 'data-favorite': '1' } : {}),
         ...(mediaLook(node.attrs.look) ? { 'data-look': String(node.attrs.look) } : {}),
+        ...(node.attrs.tgFileId ? { 'data-tg-file-id': String(node.attrs.tgFileId) } : {}),
+        ...(node.attrs.emoji ? { 'data-emoji': String(node.attrs.emoji) } : {}),
       },
       name ?? 'File',
     ];

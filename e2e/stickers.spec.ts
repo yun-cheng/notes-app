@@ -1,0 +1,127 @@
+import { expect, test } from '@playwright/test';
+import { latestSeq, signInDemo, watchPageErrors } from './helpers';
+
+// Minimal valid 4×4 red PNG with white border (base64) for testing photo-to-sticker cutout.
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR42mP8z8DwnwEJMDIyMDDgEgAAN3oE/cI3u2cAAAAASUVORK5CYII=',
+  'base64',
+);
+
+test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  // Local dev/CI has no Google Drive OAuth secrets configured; stub attachment storage cleanly in memory.
+  const uploaded = new Map<string, { body: Buffer; contentType: string }>();
+  await page.route('**/api/attachments/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const id = decodeURIComponent(url.pathname.replace(/^\/api\/attachments\//, '').split('/')[0]);
+    if (req.method() === 'PUT') {
+      const buf = req.postDataBuffer() ?? Buffer.alloc(0);
+      uploaded.set(id, { body: buf, contentType: req.headers()['content-type'] || 'application/octet-stream' });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    } else if (req.method() === 'GET' && url.pathname.endsWith('/link')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: null }) });
+    } else if (req.method() === 'GET' && uploaded.has(id)) {
+      const hit = uploaded.get(id)!;
+      await route.fulfill({ status: 200, contentType: hit.contentType, body: hit.body });
+    } else {
+      await route.continue();
+    }
+  });
+  await signInDemo(page, 'demo');
+  const since = await latestSeq(page);
+  const createdIds: string[] = [];
+
+  try {
+    await page.goto('/journal?vault=notes-u-demo');
+    const stickerBtn = page.getByRole('button', { name: 'Stickers' });
+    await expect(stickerBtn).toBeVisible();
+
+    // 1. Open Sticker Picker in a non-Telegram space (only Favorites & Recent tabs appear, never Telegram packs).
+    await stickerBtn.click();
+    const picker = page.getByRole('dialog', { name: 'Sticker picker' });
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('tab', { name: 'Favorites' })).toBeVisible();
+    await expect(picker.getByRole('tab', { name: 'Recent' })).toBeVisible();
+    await expect(picker.getByText('Telegram packs stay in linked Telegram chats')).toHaveCount(0);
+
+    // 2. Open Make a sticker modal, feed an image, customize caption & emoji, and send.
+    await picker.getByRole('button', { name: 'Make', exact: true }).click();
+    const maker = page.getByRole('dialog', { name: 'Make a sticker' });
+    await expect(maker).toBeVisible();
+
+    await maker.locator('input[type="file"]').setInputFiles({
+      name: 'test-sticker.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+    await expect(maker.getByLabel('Sticker preview')).toBeVisible();
+    await maker.getByPlaceholder('Optional text on sticker…').fill('HI!');
+    await maker.getByLabel('Emoji tag').fill('🚀');
+    await maker.getByRole('button', { name: 'Send sticker' }).click();
+
+    await expect(maker).toBeHidden({ timeout: 15_000 });
+    await expect(picker).toBeHidden({ timeout: 15_000 });
+    const stickersBeforeResend = await page.locator('.bubble--sticker').count();
+    expect(stickersBeforeResend).toBeGreaterThanOrEqual(1);
+
+    // 3. Re-open Sticker Picker -> sticker appears in Favorites and filters by its emoji; click to resend.
+    await stickerBtn.click();
+    await expect(picker).toBeVisible();
+    await picker.getByRole('tab', { name: 'Favorites' }).click();
+    await picker.getByLabel('Filter stickers by emoji').fill('🚀');
+    const favTile = picker.locator('.sticker-tile__btn').first();
+    await expect(favTile).toBeVisible({ timeout: 10_000 });
+    await favTile.click();
+    await expect(picker).toBeHidden({ timeout: 15_000 });
+    await expect(page.locator('.bubble--sticker')).toHaveCount(stickersBeforeResend + 1, { timeout: 15_000 });
+
+    // 4. Right-click the newly sent sticker and remove it from Favorites via context menu.
+    const latestSticker = page.locator('.bubble--sticker').last();
+    await latestSticker.click({ button: 'right' });
+    const menu = page.getByRole('menu', { name: 'Entry' });
+    await expect(menu).toBeVisible();
+    const favItem = menu.getByRole('menuitemcheckbox', { name: /Favorite sticker|Save to favorite stickers/ });
+    await expect(favItem).toBeVisible();
+    await favItem.click();
+
+    // Collect synced card IDs created during this test so we can clean them up cleanly.
+    await expect
+      .poll(
+        async () => {
+          const ids = await page.evaluate(async (s) => {
+            const res = await fetch(`/api/sync/pull?since=${s}`);
+            const data = (await res.json()) as { records: { id: string; deleted: boolean }[] };
+            return data.records.filter((r) => !r.deleted).map((r) => r.id);
+          }, since);
+          createdIds.splice(0, createdIds.length, ...ids);
+          return createdIds.length >= 2;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+  } finally {
+    if (createdIds.length) {
+      await page
+        .evaluate(
+          async ({ ids, s }) => {
+            const pull = (await (await fetch(`/api/sync/pull?since=${s}`)).json()) as {
+              records: { id: string; vault_id: string; payload: string; seq: number }[];
+            };
+            const byId = new Map(pull.records.map((r) => [r.id, r]));
+            const records = ids
+              .map((id) => byId.get(id))
+              .filter((r): r is NonNullable<typeof r> => !!r)
+              .map((r) => ({ id: r.id, vault_id: r.vault_id, updated_at: Date.now(), deleted: true, seq: r.seq, payload: r.payload }));
+            if (records.length) {
+              await fetch('/api/sync/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ records }) });
+            }
+          },
+          { ids: createdIds, s: since },
+        )
+        .catch(() => {});
+    }
+  }
+
+  guard.assertClean();
+});

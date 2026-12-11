@@ -12,8 +12,6 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // Every chip but 32-bit x86, which no phone on Android 10 has: its copy of the libraries would add 30 MB.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         applicationId = "dev.notesapp.notes"
         minSdk = 29
         targetSdk = 36
@@ -103,6 +101,23 @@ android {
             manifestPlaceholders["appName"] = "Notes Bench"
             manifestPlaceholders["appScheme"] = "notesapp-bench"
             buildConfigField("String", "APP_SCHEME", "\"notesapp-bench\"")
+        }
+    }
+
+    // Separate per-ABI release APKs shrink phone downloads roughly in half while keeping a universal APK for compatibility.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // 32-bit x86 libraries would bloat the universal APK (~30 MB) for no supported device.
+            excludes += "lib/x86/**"
         }
     }
 }

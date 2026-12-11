@@ -130,8 +130,14 @@ object Updates {
             if (c.packageManager.canRequestPackageInstalls()) return install(c)
         }
         if (step == Step.idle && AppUpdate.dayPast(prefs(c).getLong("looked", 0), now)) check(c, asked = false)
-        else if (found == null) found = prefs(c).getString("found", null)?.let { AppUpdate.parse(it, local) }?.takeIf(::newer)
+        else if (found == null) {
+            found = prefs(c).getString("found", null)
+                ?.let { AppUpdate.parse(it, local)?.resolve(supportedAbis(), local) }
+                ?.takeIf(::newer)
+        }
     }
+
+    private fun supportedAbis(): List<String> = Build.SUPPORTED_ABIS?.toList().orEmpty()
 
     private fun newer(u: AppUpdate) = u.code > BuildConfig.VERSION_CODE
 
@@ -159,7 +165,7 @@ object Updates {
                     out.toString("UTF-8")
                 }
             }
-            val release = AppUpdate.parse(text, isLocal) ?: throw IOException("Not a release")
+            val release = AppUpdate.parse(text, isLocal)?.resolve(supportedAbis(), isLocal) ?: throw IOException("Not a release")
             found = release.takeIf(::newer)
             prefs(c).edit().putLong("looked", System.currentTimeMillis()).putString("found", text).apply()
             if (asked && found == null) said = "You have the latest version."

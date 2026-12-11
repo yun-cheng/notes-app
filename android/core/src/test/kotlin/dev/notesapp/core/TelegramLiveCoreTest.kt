@@ -4,6 +4,7 @@ import java.math.BigInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -135,5 +136,75 @@ class TelegramLiveCoreTest {
         val (p, q) = MtProtoCrypto.factorizePq(pqBytes)
         assertEquals(pExpected, MtProtoCrypto.fromUnsignedBytes(p))
         assertEquals(qExpected, MtProtoCrypto.fromUnsignedBytes(q))
+    }
+
+    @Test fun authenticatesIncomingMtProto2FramesAndRejectsTampering() {
+        val authKey = ByteArray(256) { (it * 31 + 17).toByte() }
+        val authKeyId = MtProtoCrypto.authKeyId(authKey)
+        val sessionId = 0x1122334455667788L
+        val body = TelegramTl.encode(TlObject("mt_pong", mapOf("msg_id" to 1L, "ping_id" to 99L)))
+        fun buildFrame(
+            keyId: Long = authKeyId,
+            sess: Long = sessionId,
+            msgId: Long = 1001L,
+            bodyBytes: ByteArray = body,
+            minPad: Int = 12,
+            tamperByte: Int? = null,
+        ): ByteArray {
+            val rawLen = 32 + bodyBytes.size
+            var padSize = (16 - (rawLen % 16)) % 16
+            while (padSize < minPad) padSize += 16
+            val plain = ByteArray(rawLen + padSize)
+            java.nio.ByteBuffer.wrap(plain).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putLong(77L)
+                .putLong(sess)
+                .putLong(msgId)
+                .putInt(1)
+                .putInt(bodyBytes.size)
+                .put(bodyBytes)
+            val msgKey = MtProtoCrypto.mtp2MsgKey(authKey, plain, fromClient = false)
+            val (aesKey, aesIv) = MtProtoCrypto.mtp2KeyIv(authKey, msgKey, fromClient = false)
+            val enc = AesIge.encrypt(plain, aesKey, aesIv)
+            val frame = ByteArray(24 + enc.size)
+            java.nio.ByteBuffer.wrap(frame).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(keyId)
+            System.arraycopy(msgKey, 0, frame, 8, 16)
+            System.arraycopy(enc, 0, frame, 24, enc.size)
+            if (tamperByte != null) frame[tamperByte] = (frame[tamperByte].toInt() xor 0x01).toByte()
+            return frame
+        }
+
+        // Valid server frame succeeds
+        val ok = MtProtoCrypto.decryptIncomingFrame(buildFrame(), authKey, authKeyId, sessionId)
+        assertNotNull(ok)
+        assertEquals(1001L, ok.msgId)
+        assertContentEquals(body, ok.body)
+
+        // Tampered ciphertext rejected via msg_key verification
+        assertNull(MtProtoCrypto.decryptIncomingFrame(buildFrame(tamperByte = 30), authKey, authKeyId, sessionId))
+        // Wrong auth_key_id rejected
+        assertNull(MtProtoCrypto.decryptIncomingFrame(buildFrame(keyId = authKeyId xor 1L), authKey, authKeyId, sessionId))
+        // Wrong session_id rejected
+        assertNull(MtProtoCrypto.decryptIncomingFrame(buildFrame(sess = sessionId xor 1L), authKey, authKeyId, sessionId))
+        // Even (client-parity) msg_id rejected
+        assertNull(MtProtoCrypto.decryptIncomingFrame(buildFrame(msgId = 1000L), authKey, authKeyId, sessionId))
+        // Too-short padding (<12 bytes) rejected (16-byte body -> 0-byte pad)
+        assertNull(MtProtoCrypto.decryptIncomingFrame(buildFrame(bodyBytes = ByteArray(16) { 1 }, minPad = 0), authKey, authKeyId, sessionId))
+    }
+
+    @Test fun rejectsMalformedTlBoundsAndUnsafeDhParams() {
+        // Negative / huge vector count rejected before allocating
+        val badVec = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(TelegramTl.VECTOR_ID)
+            .putInt(0x7fffffff)
+            .array()
+        assertFailsWith<IllegalStateException> { TelegramTl.decode(badVec) }
+
+        // Unsafe DH prime (too small) rejected
+        assertFailsWith<IllegalArgumentException> {
+            MtProtoCrypto.verifyDhParams(BigInteger.valueOf(2), BigInteger.valueOf(101), BigInteger.valueOf(50))
+        }
+        // new_nonce_hash length is 16 bytes
+        val h1 = MtProtoCrypto.newNonceHash(ByteArray(32) { 1 }, 1, ByteArray(256) { 2 })
+        assertEquals(16, h1.size)
     }
 }

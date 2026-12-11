@@ -2,6 +2,13 @@ package dev.notesapp.app
 
 import android.content.Context
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,9 +106,9 @@ import dev.notesapp.core.json
 import dev.notesapp.core.jstrings
 import dev.notesapp.core.str
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -119,6 +126,8 @@ import java.util.Calendar
 import java.util.Date
 
 private const val TG_SESSION_KEY = "telegram:session"
+private const val TG_SESSION_KS_PREFIX = "ks1:"
+private const val TG_SESSION_KS_ALIAS = "dev.notesapp.notes.telegram"
 private const val TG_COMING_KEY = "telegram:coming"
 private const val TG_KNOWN_KEY = "telegram:known"
 private const val TG_UNSENT_KEY = "telegram:unsent"
@@ -166,14 +175,18 @@ object TelegramLiveService {
     val comingCounts = mutableStateMapOf<String, Int>()
 
     private var client: TelegramMtProtoClient? = null
+    private var connectJob: Job? = null
     private var followJob: Job? = null
+    private var updateJob: Job? = null
     private var writeBackJob: Job? = null
     private var fillFilesJob: Job? = null
     private val comingLock = Mutex()
+    private val writeStateLock = Mutex()
     private val loadingEarlier = mutableSetOf<String>()
-    private var want: TelegramFileOrder.Want? = null
-    private var wakeFilesDeferred = CompletableDeferred<Unit>()
-    private var wakeWriteDeferred = CompletableDeferred<Unit>()
+    @Volatile private var want: TelegramFileOrder.Want? = null
+    private val wakeFilesCh = Channel<Unit>(Channel.CONFLATED)
+    private val wakeWriteCh = Channel<Unit>(Channel.CONFLATED)
+    private var updateCh = Channel<TlObject>(Channel.UNLIMITED)
     private val justSent = mutableMapOf<String, String>() // vaultId:chatId:msgId -> cardId
     private val retryAt = mutableMapOf<String, Long>()
     private var appContext: Context? = null
@@ -212,7 +225,7 @@ object TelegramLiveService {
 
     /** Starts live Telegram sync for `model` if this account has a persisted Telegram session on this device. */
     fun bindAccount(model: AppModel) {
-        if (activeAccountId == model.accountId && followJob?.isActive == true) {
+        if (activeAccountId == model.accountId && (followJob?.isActive == true || connectJob?.isActive == true)) {
             boundModel = model
             return
         }
@@ -220,48 +233,62 @@ object TelegramLiveService {
         activeAccountId = model.accountId
         boundModel = model
         if (!hasKeys) return
-        model.scope.launch {
-            val saved = loadSession(model.repo) ?: return@launch
-            if (saved.authKeyBase64.isNullOrEmpty() || saved.userId == null) return@launch
-            try {
-                val c = ensureClient(model)
-                c.loadSession(saved)
-                val who = c.getSelf(model.scope)
-                if (who != null) {
-                    currentUser = who
-                    problem = null
-                    updateBridge()
-                    saveSession(model.repo, c.snapshotSession(who))
-                    startFollowing(model, c, who)
-                } else {
-                    currentUser = null
-                    problem = "Telegram session expired. Connect Telegram again."
-                    updateBridge()
-                }
-            } catch (e: TelegramRpcException) {
-                if (e.rpcMessage in setOf("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN")) {
-                    currentUser = null
-                    problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
-                    updateBridge()
-                } else {
+        connectJob = model.scope.launch {
+            var backoffMs = 5_000L
+            while (isActive && activeAccountId == model.accountId) {
+                val saved = loadSession(model.repo) ?: return@launch
+                if (saved.authKeyBase64.isNullOrEmpty() || saved.userId == null) return@launch
+                try {
+                    val c = ensureClient(model)
+                    c.loadSession(saved)
+                    val who = c.getSelf(model.scope)
+                    if (who != null) {
+                        currentUser = who
+                        problem = null
+                        updateBridge()
+                        saveSession(model.repo, c.snapshotSession(who))
+                        startFollowing(model, c, who)
+                        return@launch
+                    } else {
+                        currentUser = null
+                        problem = "Telegram session expired. Connect Telegram again."
+                        updateBridge()
+                        return@launch
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: TelegramRpcException) {
+                    if (e.rpcMessage in setOf("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN")) {
+                        currentUser = null
+                        problem = "Telegram sign-in ended elsewhere. Connect Telegram again."
+                        updateBridge()
+                        return@launch
+                    }
                     problem = describeRpcError(e)
                     updateBridge()
+                } catch (_: Exception) {
+                    problem = "Offline — Telegram will reconnect when you’re back online."
+                    updateBridge()
                 }
-            } catch (_: Exception) {
-                // Offline at launch; keep saved user name for status display and retry when opened.
-                problem = "Offline — Telegram will reconnect when you’re back online."
-                updateBridge()
+                delay(backoffMs)
+                backoffMs = minOf(backoffMs * 2L, 60_000L)
             }
         }
     }
 
     fun stop() {
+        connectJob?.cancel()
         followJob?.cancel()
+        updateJob?.cancel()
         writeBackJob?.cancel()
         fillFilesJob?.cancel()
+        connectJob = null
         followJob = null
+        updateJob = null
         writeBackJob = null
         fillFilesJob = null
+        updateCh.close()
+        updateCh = Channel(Channel.UNLIMITED)
         client?.close()
         client = null
         currentUser = null
@@ -280,13 +307,11 @@ object TelegramLiveService {
     }
 
     private fun wakeFiles() {
-        wakeFilesDeferred.complete(Unit)
-        wakeFilesDeferred = CompletableDeferred()
+        wakeFilesCh.trySend(Unit)
     }
 
     private fun wakeWriteBack() {
-        wakeWriteDeferred.complete(Unit)
-        wakeWriteDeferred = CompletableDeferred()
+        wakeWriteCh.trySend(Unit)
     }
 
     fun wantFiles(chatId: String, msgIds: List<Long>) {
@@ -295,13 +320,46 @@ object TelegramLiveService {
         wakeFiles()
     }
 
+    private fun sessionKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(TG_SESSION_KS_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(TG_SESSION_KS_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun sealSessionJson(plain: String): String = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, sessionKey())
+        val sealed = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        TG_SESSION_KS_PREFIX + Base64.getEncoder().encodeToString(sealed)
+    }.getOrElse { plain }
+
+    private fun unsealSessionJson(stored: String): String? {
+        if (!stored.startsWith(TG_SESSION_KS_PREFIX)) return stored
+        return runCatching {
+            val bytes = Base64.getDecoder().decode(stored.removePrefix(TG_SESSION_KS_PREFIX))
+            if (bytes.size < 28) return@runCatching null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, sessionKey(), GCMParameterSpec(128, bytes, 0, 12))
+            String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
     suspend fun loadSession(repo: Repository): TelegramSessionState? {
         val raw = repo.metaString(TG_SESSION_KEY) ?: return null
-        return runCatching { json.decodeFromString(TelegramSessionState.serializer(), raw) }.getOrNull()
+        val plain = unsealSessionJson(raw) ?: return null
+        return runCatching { json.decodeFromString(TelegramSessionState.serializer(), plain) }.getOrNull()
     }
 
     suspend fun saveSession(repo: Repository, state: TelegramSessionState?) {
-        repo.setMetaString(TG_SESSION_KEY, state?.let { json.encodeToString(TelegramSessionState.serializer(), it) })
+        val encoded = state?.let { sealSessionJson(json.encodeToString(TelegramSessionState.serializer(), it)) }
+        repo.setMetaString(TG_SESSION_KEY, encoded)
     }
 
     fun ensureClient(model: AppModel): TelegramMtProtoClient {
@@ -328,9 +386,16 @@ object TelegramLiveService {
 
     suspend fun signOut(model: AppModel) {
         val c = client
+        connectJob?.cancel()
         followJob?.cancel()
+        updateJob?.cancel()
         writeBackJob?.cancel()
         fillFilesJob?.cancel()
+        connectJob = null
+        followJob = null
+        updateJob = null
+        writeBackJob = null
+        fillFilesJob = null
         if (c != null) runCatching { c.logOut(model.scope) }
         client = null
         currentUser = null
@@ -338,6 +403,13 @@ object TelegramLiveService {
         saveSession(model.repo, null)
         TelegramLocalLinks.clearAll(model.repo)
         model.repo.setMetaString(TG_COMING_KEY, null)
+        writeStateLock.withLock {
+            model.repo.setMetaString(TG_KNOWN_KEY, null)
+            model.repo.setMetaString(TG_UNSENT_KEY, null)
+            model.repo.setMetaString(TG_DELETING_KEY, null)
+        }
+        justSent.clear()
+        retryAt.clear()
         scrollState.clear()
         comingCounts.clear()
         updateBridge()
@@ -347,10 +419,12 @@ object TelegramLiveService {
     suspend fun askToDeleteForEveryone(model: AppModel, cardId: String, chatId: String): Boolean {
         val link = TelegramLocalLinks.get(model.repo, chatId) ?: return false
         if (link.vaultId.isEmpty()) return false
-        val raw = model.repo.metaString(TG_DELETING_KEY)
-        val map = (raw?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-        map[cardId] = System.currentTimeMillis()
-        model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, map))
+        writeStateLock.withLock {
+            val raw = model.repo.metaString(TG_DELETING_KEY)
+            val map = (raw?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+            map[cardId] = System.currentTimeMillis()
+            model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, map))
+        }
         wakeWriteBack()
         return true
     }
@@ -381,6 +455,22 @@ object TelegramLiveService {
         scrollState.putAll(next)
     }
 
+    private fun chatTypeOf(vault: Vault?, link: TelegramLocalLink?): String {
+        link?.chatType?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (vault?.isSavedMessages == true) return "saved_messages"
+        val personal = vault?.chat?.telegram?.personal
+        if (personal == true) return "personal_chat"
+        if (personal == false) return if (link?.peerType == "channel") "private_supergroup" else "private_group"
+        return when (link?.peerType) {
+            "chat" -> "private_group"
+            "channel" -> "private_supergroup"
+            else -> "personal_chat"
+        }
+    }
+
+    private fun isWritableVault(model: AppModel, vault: Vault?): Boolean =
+        vault != null && !vault.isWithheld && vault.id !in model.lockedVaults && vault.canPost
+
     /** Links a chat (`Everything` or `As I scroll`), bringing in history words-first and queuing media. */
     suspend fun linkChat(
         model: AppModel,
@@ -393,6 +483,9 @@ object TelegramLiveService {
         if (!TelegramImport.canBringIn(live.chat.type)) throw IllegalStateException("CHAT_KIND_LATER")
 
         val had = model.vaults.firstOrNull { it.chat?.telegram?.chat == live.chat.id && !it.isWithheld }
+        if (had != null && had.id in model.lockedVaults) {
+            throw IllegalStateException("Unlock “${had.name}” first, then link again.")
+        }
         val vault = TelegramStorage.chatSpace(model, had, live.chat.id, live.chat.name, live.chat.type, "user${u.id}")
         val prev = TelegramLocalLinks.get(model.repo, live.chat.id)
         val after = prev?.newestId ?: 0L
@@ -408,6 +501,8 @@ object TelegramLiveService {
             peerType = live.peerType,
             oldestId = prev?.oldestId,
             newestId = after,
+            since = prev?.since?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            chatType = live.chat.type,
         )
         TelegramLocalLinks.put(model.repo, link)
         publishScrollStates(model.repo)
@@ -480,8 +575,9 @@ object TelegramLiveService {
         val peerType = prev.peerType ?: "user"
         val peerId = chatId.toLongOrNull() ?: return 0
         val vault = model.vault(prev.vaultId)
+        val chatType = chatTypeOf(vault, prev)
         val live = TelegramLiveChat(
-            chat = TelegramChat(chatId, vault?.name ?: "Telegram chat", "personal_chat", emptyList()),
+            chat = TelegramChat(chatId, vault?.name ?: "Telegram chat", chatType, emptyList()),
             peerType = peerType,
             peerId = peerId,
             accessHash = prev.accessHash ?: 0L,
@@ -500,7 +596,7 @@ object TelegramLiveService {
         model.scope.launch {
             val link = TelegramLocalLinks.all(model.repo).values.firstOrNull { it.vaultId == vaultId && it.mode == "scroll" && !it.complete }
                 ?: return@launch
-            val vault = model.vault(vaultId)?.takeIf { !it.isWithheld } ?: return@launch
+            val vault = model.vault(vaultId)?.takeIf { isWritableVault(model, it) } ?: return@launch
             val peerId = link.chatId.toLongOrNull() ?: return@launch
             val peerType = link.peerType ?: "user"
             loadingEarlier.add(vaultId)
@@ -512,7 +608,7 @@ object TelegramLiveService {
                 )
                 saveLiveBatch(
                     model, c, u,
-                    TelegramChat(link.chatId, vault.name, "personal_chat", emptyList()),
+                    TelegramChat(link.chatId, vault.name, chatTypeOf(vault, link), emptyList()),
                     peerType, peerId, link.accessHash ?: 0L, vault,
                     page.messages, page.peers, later = true, auto = true,
                 )
@@ -618,41 +714,101 @@ object TelegramLiveService {
         }?.id
     }
 
+    private suspend fun catchUpLinkedChats(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
+        val links = TelegramLocalLinks.all(model.repo)
+        for (link in links.values) {
+            val vault = model.vault(link.vaultId)?.takeIf { isWritableVault(model, it) } ?: continue
+            val peerId = link.chatId.toLongOrNull() ?: continue
+            val peerType = link.peerType ?: "user"
+            val after = link.newestId ?: 0L
+            runCatching {
+                val allMsgs = mutableListOf<TlObject>()
+                val usersAcc = mutableMapOf<Long, String>()
+                val chatsAcc = mutableMapOf<Long, String>()
+                var offsetId = 0
+                var pages = 0
+                while (pages < 50) {
+                    pages++
+                    val page = c.getHistory(
+                        model.scope, peerType, peerId, link.accessHash ?: 0L,
+                        limit = 100, offsetId = offsetId, minId = after.toInt(),
+                    )
+                    if (page.messages.isEmpty()) break
+                    allMsgs.addAll(page.messages)
+                    usersAcc.putAll(page.peers.users)
+                    chatsAcc.putAll(page.peers.chats)
+                    val minInPage = page.messages.mapNotNull { it.int("id") }.minOrNull() ?: break
+                    if (page.messages.size < 100 || minInPage <= after) break
+                    offsetId = minInPage
+                }
+                if (allMsgs.isNotEmpty()) {
+                    saveLiveBatch(
+                        model, c, user,
+                        TelegramChat(link.chatId, vault.name, chatTypeOf(vault, link), emptyList()),
+                        peerType, peerId, link.accessHash ?: 0L, vault,
+                        allMsgs, TelegramLiveMapper.PeerNames(usersAcc, chatsAcc), later = true, auto = true,
+                    )
+                    val maxId = allMsgs.mapNotNull { it.int("id")?.toLong() }.maxOrNull() ?: 0L
+                    if (maxId > after) {
+                        val latest = TelegramLocalLinks.get(model.repo, link.chatId) ?: link
+                        TelegramLocalLinks.put(model.repo, latest.copy(newestId = maxOf(latest.newestId ?: 0L, maxId)))
+                    }
+                }
+            }
+        }
+    }
+
     private fun startFollowing(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser) {
         followJob?.cancel()
+        updateJob?.cancel()
         fillFilesJob?.cancel()
         writeBackJob?.cancel()
+        updateCh.close()
+        val ch = Channel<TlObject>(Channel.UNLIMITED)
+        updateCh = ch
 
-        c.onUpdate = { tl ->
-            model.scope.launch { handleUpdate(model, c, user, tl) }
-        }
-
-        // 1. Catch-up sync on open for all linked chats
-        followJob = model.scope.launch {
-            publishScrollStates(model.repo)
-            updateComing(model.repo) {} // populate comingCounts
-            val links = TelegramLocalLinks.all(model.repo)
-            for (link in links.values) {
-                if (!isActive) break
-                val vault = model.vault(link.vaultId)?.takeIf { !it.isWithheld } ?: continue
-                val peerId = link.chatId.toLongOrNull() ?: continue
-                val peerType = link.peerType ?: "user"
-                runCatching {
-                    val page = c.getHistory(model.scope, peerType, peerId, link.accessHash ?: 0L, limit = 100, minId = (link.newestId ?: 0L).toInt())
-                    if (page.messages.isNotEmpty()) {
-                        saveLiveBatch(
-                            model, c, user,
-                            TelegramChat(link.chatId, vault.name, "personal_chat", emptyList()),
-                            peerType, peerId, link.accessHash ?: 0L, vault,
-                            page.messages, page.peers, later = true, auto = true,
-                        )
-                        val maxId = page.messages.mapNotNull { it.int("id")?.toLong() }.maxOrNull() ?: 0L
-                        if (maxId > (link.newestId ?: 0L)) {
-                            TelegramLocalLinks.put(model.repo, link.copy(newestId = maxId))
+        c.onUpdate = { tl -> ch.trySend(tl) }
+        c.onDisconnect = {
+            if (activeAccountId == model.accountId && currentUser != null) {
+                problem = "Offline — reconnecting to Telegram…"
+                updateBridge()
+                val reconnectModel = boundModel ?: model
+                if (connectJob?.isActive != true) {
+                    connectJob = reconnectModel.scope.launch {
+                        var backoffMs = 5_000L
+                        while (isActive && activeAccountId == reconnectModel.accountId) {
+                            delay(backoffMs)
+                            try {
+                                c.connect(reconnectModel.scope)
+                                problem = null
+                                updateBridge()
+                                catchUpLinkedChats(reconnectModel, c, user)
+                                wakeFiles()
+                                wakeWriteBack()
+                                return@launch
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                backoffMs = minOf(backoffMs * 2L, 60_000L)
+                            }
                         }
                     }
                 }
             }
+        }
+
+        // 0. Sequential live update processor (preserves message/edit/delete ordering)
+        updateJob = model.scope.launch {
+            for (tl in ch) {
+                runCatching { handleUpdate(model, c, user, tl) }
+            }
+        }
+
+        // 1. Catch-up sync on open for all linked chats (paginated)
+        followJob = model.scope.launch {
+            publishScrollStates(model.repo)
+            updateComing(model.repo) {} // populate comingCounts
+            catchUpLinkedChats(model, c, user)
         }
 
         // 2. Background coming-media downloader (4 concurrent workers, on-screen first)
@@ -673,9 +829,8 @@ object TelegramLiveService {
                                 next
                             }
                             if (pick == null) {
-                                val w = wakeFilesDeferred
                                 try {
-                                    kotlinx.coroutines.withTimeoutOrNull(60_000) { w.await() }
+                                    kotlinx.coroutines.withTimeoutOrNull(60_000) { wakeFilesCh.receive() }
                                 } catch (_: CancellationException) {
                                     break
                                 }
@@ -685,7 +840,7 @@ object TelegramLiveService {
                             val key = TelegramFileOrder.fileKey(pick.chatId, msgId)
                             try {
                                 val entry = stored[pick.chatId]
-                                val vault = entry?.let { model.vault(it.vaultId) }?.takeIf { !it.isWithheld }
+                                val vault = entry?.let { model.vault(it.vaultId) }?.takeIf { isWritableVault(model, it) }
                                 val ctx = appContext
                                 if (entry != null && vault != null && ctx != null) {
                                     val page = c.getMessages(model.scope, entry.peerType, entry.peerId, entry.accessHash, listOf(msgId.toInt()))
@@ -697,7 +852,8 @@ object TelegramLiveService {
                                             val (raw, ref) = mapped
                                             val files = if (ref != null) mapOf<String, suspend () -> ByteArray?>(ref.path to { c.downloadFile(model.scope, ref) }) else emptyMap()
                                             val account = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(model.accountId, "You")
-                                            val tgMsgs = TelegramImport.messages(TelegramChat(pick.chatId, entry.name, "personal_chat", listOf(raw)), "user${user.id}", account)
+                                            val link = TelegramLocalLinks.get(model.repo, pick.chatId)
+                                            val tgMsgs = TelegramImport.messages(TelegramChat(pick.chatId, entry.name, chatTypeOf(vault, link), listOf(raw)), "user${user.id}", account)
                                             val saving = TelegramStorage.Saving(model, vault.id, pick.chatId, files, emptyMap(), auto = true)
                                             val gid = tlMsg.long("grouped_id")
                                             for (m in tgMsgs) {
@@ -709,9 +865,16 @@ object TelegramLiveService {
                                             }
                                         }
                                     }
-                                }
-                                updateComing(model.repo) { map ->
-                                    map[pick.chatId]?.let { cur -> map[pick.chatId] = cur.copy(ids = cur.ids.filterNot { it == msgId }) }
+                                    updateComing(model.repo) { map ->
+                                        map[pick.chatId]?.let { cur -> map[pick.chatId] = cur.copy(ids = cur.ids.filterNot { it == msgId }) }
+                                    }
+                                } else if (entry == null || model.vault(entry.vaultId) == null) {
+                                    updateComing(model.repo) { map ->
+                                        map[pick.chatId]?.let { cur -> map[pick.chatId] = cur.copy(ids = cur.ids.filterNot { it == msgId }) }
+                                    }
+                                } else {
+                                    // Vault is currently locked or withheld; wait before retrying.
+                                    delay(15_000)
                                 }
                             } catch (_: CancellationException) {
                                 break
@@ -730,9 +893,8 @@ object TelegramLiveService {
         writeBackJob = model.scope.launch {
             while (isActive) {
                 val nextDelay = runCatching { writeBackPass(model, c, user) }.getOrDefault(30_000L)
-                val w = wakeWriteDeferred
                 try {
-                    kotlinx.coroutines.withTimeoutOrNull(nextDelay.coerceIn(300L, 30_000L)) { w.await() }
+                    kotlinx.coroutines.withTimeoutOrNull(nextDelay.coerceIn(300L, 30_000L)) { wakeWriteCh.receive() }
                 } catch (_: CancellationException) {
                     break
                 }
@@ -741,6 +903,59 @@ object TelegramLiveService {
     }
 
     private suspend fun handleUpdate(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser, tl: TlObject) {
+        if (tl.name == "updatesTooLong") {
+            catchUpLinkedChats(model, c, user)
+            return
+        }
+        val links = TelegramLocalLinks.all(model.repo)
+        if (tl.name == "updateShortMessage" || tl.name == "updateShortChatMessage") {
+            val isChat = tl.name == "updateShortChatMessage"
+            val cid = (if (isChat) tl.long("chat_id") else tl.long("user_id"))?.toString() ?: return
+            val link = links[cid] ?: return
+            val vault = model.vault(link.vaultId)?.takeIf { isWritableVault(model, it) } ?: return
+            val pid = cid.toLongOrNull() ?: return
+            val msgId = tl.int("id") ?: return
+            val peer = if (isChat) TlObject("peerChat", mapOf("chat_id" to pid)) else TlObject("peerUser", mapOf("user_id" to pid))
+            val fromId = when {
+                isChat -> tl.long("from_id")?.let { TlObject("peerUser", mapOf("user_id" to it)) }
+                tl.bool("out") -> TlObject("peerUser", mapOf("user_id" to user.id))
+                else -> peer
+            }
+            val synthetic = TlObject(
+                "message",
+                buildMap {
+                    put("id", msgId)
+                    put("peer_id", peer)
+                    fromId?.let { put("from_id", it) }
+                    put("out", tl.bool("out"))
+                    put("date", tl.int("date") ?: (System.currentTimeMillis() / 1000L).toInt())
+                    put("message", tl.str("message") ?: "")
+                    tl.fields["entities"]?.let { put("entities", it) }
+                    tl.fields["reply_to"]?.let { put("reply_to", it) }
+                    tl.fields["fwd_from"]?.let { put("fwd_from", it) }
+                },
+            )
+            // Fetch full message + peer names if from a group or when user name isn't known, falling back to synthetic
+            val fetched = runCatching {
+                c.getMessages(model.scope, link.peerType ?: if (isChat) "chat" else "user", pid, link.accessHash ?: 0L, listOf(msgId))
+            }.getOrNull()
+            val msgObj = fetched?.messages?.firstOrNull() ?: synthetic
+            val peerNames = fetched?.peers ?: TelegramLiveMapper.PeerNames(
+                users = mapOf(user.id to user.displayName, pid to vault.name),
+                chats = mapOf(pid to vault.name),
+            )
+            saveLiveBatch(
+                model, c, user,
+                TelegramChat(cid, vault.name, chatTypeOf(vault, link), emptyList()),
+                link.peerType ?: if (isChat) "chat" else "user", pid, link.accessHash ?: 0L, vault,
+                listOf(msgObj), peerNames, later = false, auto = true,
+            )
+            if (msgId.toLong() > (link.newestId ?: 0L)) {
+                TelegramLocalLinks.put(model.repo, link.copy(newestId = msgId.toLong()))
+            }
+            return
+        }
+
         val list = when (tl.name) {
             "updates", "updatesCombined" -> tl.objList("updates")
             "updateShort" -> listOfNotNull(tl.obj("update"))
@@ -753,7 +968,6 @@ object TelegramLiveService {
         }
         val chats = tl.objList("chats").associate { ch -> (ch.long("id") ?: 0L) to (ch.str("title") ?: "Group") }
         val peers = TelegramLiveMapper.PeerNames(users, chats)
-        val links = TelegramLocalLinks.all(model.repo)
 
         for (u in list) {
             when (u.name) {
@@ -762,16 +976,19 @@ object TelegramLiveService {
                     val peer = m.obj("peer_id") ?: continue
                     val cid = peerChatId(peer) ?: continue
                     val link = links[cid] ?: continue
-                    val vault = model.vault(link.vaultId)?.takeIf { !it.isWithheld } ?: continue
+                    val vault = model.vault(link.vaultId)?.takeIf { isWritableVault(model, it) } ?: continue
                     val pid = cid.toLongOrNull() ?: continue
                     saveLiveBatch(
                         model, c, user,
-                        TelegramChat(cid, vault.name, "personal_chat", emptyList()),
+                        TelegramChat(cid, vault.name, chatTypeOf(vault, link), emptyList()),
                         link.peerType ?: "user", pid, link.accessHash ?: 0L, vault,
                         listOf(m), peers, later = false, auto = true,
                     )
                     val mid = m.int("id")?.toLong() ?: 0L
-                    if (mid > (link.newestId ?: 0L)) TelegramLocalLinks.put(model.repo, link.copy(newestId = mid))
+                    if (mid > (link.newestId ?: 0L)) {
+                        val cur = TelegramLocalLinks.get(model.repo, cid) ?: link
+                        TelegramLocalLinks.put(model.repo, cur.copy(newestId = maxOf(cur.newestId ?: 0L, mid)))
+                    }
                 }
                 "updateEditMessage", "updateEditChannelMessage" -> {
                     val m = u.obj("message") ?: continue
@@ -794,6 +1011,7 @@ object TelegramLiveService {
                     val targets = if (chanId != null) links.values.filter { it.chatId == chanId.toString() }
                     else links.values.filter { it.peerType != "channel" }
                     for (link in targets) {
+                        if (!isWritableVault(model, model.vault(link.vaultId))) continue
                         for (mid in ids) {
                             val cardId = sentCardFor(model, link.vaultId, link.chatId, mid.toLong())
                                 ?: TelegramImport.cardId(link.vaultId, link.chatId, mid.toLong())
@@ -819,11 +1037,11 @@ object TelegramLiveService {
         val peer = m.obj("peer_id") ?: return
         val cid = peerChatId(peer) ?: return
         val link = links[cid] ?: return
-        val vault = model.vault(link.vaultId)?.takeIf { !it.isWithheld } ?: return
+        val vault = model.vault(link.vaultId)?.takeIf { isWritableVault(model, it) } ?: return
         val mid = m.int("id")?.toLong() ?: return
         val mapped = TelegramLiveMapper.exportMessage(m, peer, user.id, peers) ?: return
         val account = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(model.accountId, "You")
-        val edited = TelegramImport.messages(TelegramChat(cid, vault.name, "personal_chat", listOf(mapped.first)), "user${user.id}", account).firstOrNull() ?: return
+        val edited = TelegramImport.messages(TelegramChat(cid, vault.name, chatTypeOf(vault, link), listOf(mapped.first)), "user${user.id}", account).firstOrNull() ?: return
         val cardId = sentCardFor(model, vault.id, cid, mid) ?: TelegramImport.cardId(vault.id, cid, mid)
         model.repo.rewrite(cardId) { card ->
             if (card.type != CardType.note) return@rewrite card
@@ -844,6 +1062,17 @@ object TelegramLiveService {
             next = next.withReactions(edited.reactions ?: emptyMap())
             next
         }
+        // Record the remote state in TG_KNOWN_KEY so writeBackPass never echoes Telegram's edit/reaction back.
+        model.repo.card(cardId)?.let { updated ->
+            val words = TelegramToText.fromCard(updated)
+            val reacted = TelegramToText.myReactions(updated.reactions, model.accountId)
+            val state = KnownSentState(TelegramToText.textKey(words), reacted.joinToString(" "))
+            writeStateLock.withLock {
+                val known = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                known[cardId] = state
+                model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, known))
+            }
+        }
         model.refresh()
     }
 
@@ -851,22 +1080,31 @@ object TelegramLiveService {
         card.media != null || (listOf(card.content) + card.turnPages).any { Doc.photoIds(it).isNotEmpty() || Doc.fileIds(it).isNotEmpty() }
 
     private suspend fun writeBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
-        val links = TelegramLocalLinks.all(model.repo)
-        if (links.isEmpty()) return 30_000L
-        val byVault = links.values.associateBy { it.vaultId }
-        val known = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-        val unsent = (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-        val deleting = (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
-
-        var knownDirty = false
-        var unsentDirty = false
-        var deletingDirty = false
-        var soonest = 30_000L
+        val rawLinks = TelegramLocalLinks.all(model.repo)
+        if (rawLinks.isEmpty()) return 30_000L
         val now = System.currentTimeMillis()
+        // Ensure legacy links without `since` never blast pre-existing local notes to Telegram.
+        val links = rawLinks.mapValues { (_, link) ->
+            if (link.since > 0L) link else link.copy(since = now).also { TelegramLocalLinks.put(model.repo, it) }
+        }
+        val byVault = links.values.associateBy { it.vaultId }
+        val (known, unsent, deleting) = writeStateLock.withLock {
+            Triple(
+                (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+                (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+                (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap(),
+            )
+        }
+
+        val knownUpdates = mutableMapOf<String, KnownSentState>()
+        val unsentUpdates = mutableMapOf<String, String>()
+        val deletingRemovals = mutableSetOf<String>()
+        var soonest = 30_000L
         val allCards = model.index.byId
 
         for (card in allCards.values) {
             val link = byVault[card.vaultId] ?: continue
+            if (!isWritableVault(model, model.vault(card.vaultId))) continue
             if (!card.isEntry || card.isService || card.template) continue
             val peerId = link.chatId.toLongOrNull() ?: continue
             val peerType = link.peerType ?: "user"
@@ -883,8 +1121,7 @@ object TelegramLiveService {
             if (delAt != null) {
                 val tg = card.telegram
                 if (!card.deleted || tg == null) {
-                    deleting.remove(card.id)
-                    deletingDirty = true
+                    deletingRemovals.add(card.id)
                     continue
                 }
                 val left = delAt + TG_DELETE_GRACE_MS - now
@@ -894,14 +1131,12 @@ object TelegramLiveService {
                 }
                 try {
                     c.deleteMessages(model.scope, peerType, peerId, accessHash, listOf(tg.id.toInt()), revoke = true)
-                    deleting.remove(card.id)
-                    deletingDirty = true
+                    deletingRemovals.add(card.id)
                 } catch (e: Exception) {
                     if (isRetryableRpc(e)) {
                         retryAt[card.id] = now + 30_000L
                     } else {
-                        deleting.remove(card.id)
-                        deletingDirty = true
+                        deletingRemovals.add(card.id)
                         model.say(describeRpcError(e))
                     }
                 }
@@ -912,13 +1147,12 @@ object TelegramLiveService {
             // 2. New entry written here since linking
             val tg = card.telegram
             if (tg == null) {
-                if (!mine || card.id in unsent) continue
+                if (!mine || card.id in unsent || card.createdAt < link.since) continue
                 val words = TelegramToText.fromCard(card)
                 val hasMedia = cardHasMedia(card)
                 if (words.text.isEmpty() && !hasMedia) continue
                 if (hasMedia) {
-                    unsent[card.id] = "media"
-                    unsentDirty = true
+                    unsentUpdates[card.id] = "media"
                     model.say("Photos and files aren’t sent to Telegram yet: that one stays here for now. Words alone are sent.")
                     continue
                 }
@@ -934,16 +1168,14 @@ object TelegramLiveService {
                     if (sentId != null) {
                         justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
                         model.repo.rewrite(card.id) { cur -> if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur }
-                        known[card.id] = KnownSentState(TelegramToText.textKey(words), "")
-                        knownDirty = true
+                        knownUpdates[card.id] = KnownSentState(TelegramToText.textKey(words), "")
                         model.refresh()
                     }
                 } catch (e: Exception) {
                     if (isRetryableRpc(e)) {
                         retryAt[card.id] = now + 30_000L
                     } else {
-                        unsent[card.id] = (e as? TelegramRpcException)?.rpcMessage ?: "refused"
-                        unsentDirty = true
+                        unsentUpdates[card.id] = (e as? TelegramRpcException)?.rpcMessage ?: "refused"
                         model.say("Not sent to Telegram. ${describeRpcError(e)}")
                     }
                 }
@@ -957,8 +1189,7 @@ object TelegramLiveService {
             val currentState = KnownSentState(TelegramToText.textKey(words), reacted.joinToString(" "))
             val prevState = known[card.id]
             if (prevState == null) {
-                known[card.id] = currentState
-                knownDirty = true
+                knownUpdates[card.id] = currentState
                 continue
             }
             if (prevState == currentState) continue
@@ -967,6 +1198,7 @@ object TelegramLiveService {
                 soonest = minOf(soonest, left)
                 continue
             }
+            var nextKnown = prevState
             if (prevState.t != currentState.t) {
                 if (mine && words.text.isNotEmpty()) {
                     try {
@@ -981,29 +1213,43 @@ object TelegramLiveService {
                         }
                     }
                 }
-                known[card.id] = prevState.copy(t = currentState.t)
-                knownDirty = true
+                nextKnown = nextKnown.copy(t = currentState.t)
+                knownUpdates[card.id] = nextKnown
             }
             if (prevState.r != currentState.r) {
                 try {
                     c.sendReaction(model.scope, peerType, peerId, accessHash, tg.id.toInt(), reacted)
-                    known[card.id] = (known[card.id] ?: currentState).copy(r = currentState.r)
-                    knownDirty = true
+                    knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
                 } catch (e: Exception) {
                     if (isRetryableRpc(e)) {
                         retryAt[card.id] = now + 30_000L
                         continue
                     }
                     model.say(describeRpcError(e))
-                    known[card.id] = (known[card.id] ?: currentState).copy(r = currentState.r)
-                    knownDirty = true
+                    knownUpdates[card.id] = nextKnown.copy(r = currentState.r)
                 }
             }
         }
 
-        if (knownDirty) model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, known))
-        if (unsentDirty) model.repo.setMetaString(TG_UNSENT_KEY, json.encodeToString(stringMapSer, unsent))
-        if (deletingDirty) model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, deleting))
+        if (knownUpdates.isNotEmpty() || unsentUpdates.isNotEmpty() || deletingRemovals.isNotEmpty()) {
+            writeStateLock.withLock {
+                if (knownUpdates.isNotEmpty()) {
+                    val cur = (model.repo.metaString(TG_KNOWN_KEY)?.let { runCatching { json.decodeFromString(knownSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                    cur.putAll(knownUpdates)
+                    model.repo.setMetaString(TG_KNOWN_KEY, json.encodeToString(knownSer, cur))
+                }
+                if (unsentUpdates.isNotEmpty()) {
+                    val cur = (model.repo.metaString(TG_UNSENT_KEY)?.let { runCatching { json.decodeFromString(stringMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                    cur.putAll(unsentUpdates)
+                    model.repo.setMetaString(TG_UNSENT_KEY, json.encodeToString(stringMapSer, cur))
+                }
+                if (deletingRemovals.isNotEmpty()) {
+                    val cur = (model.repo.metaString(TG_DELETING_KEY)?.let { runCatching { json.decodeFromString(longMapSer, it) }.getOrNull() } ?: emptyMap()).toMutableMap()
+                    for (id in deletingRemovals) cur.remove(id)
+                    model.repo.setMetaString(TG_DELETING_KEY, json.encodeToString(longMapSer, cur))
+                }
+            }
+        }
         return soonest
     }
 
@@ -1127,7 +1373,13 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
         onClose()
     }
 
-    DisposableEffect(Unit) { onDispose { cancelJobs() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            cancelJobs()
+            linkJob?.cancel()
+            linkJob = null
+        }
+    }
 
     fun loadChats(who: TelegramLiveUser) {
         chats = null
@@ -1217,8 +1469,13 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
         }
         try {
             val c = TelegramLiveService.ensureClient(model)
-            TelegramLiveService.loadSession(model.repo)?.let { c.loadSession(it) }
-            val who = runCatching { c.getSelf(model.scope) }.getOrNull()
+            val saved = TelegramLiveService.loadSession(model.repo)
+            saved?.let { c.loadSession(it) }
+            if (saved?.authKeyBase64.isNullOrEmpty() || saved?.userId == null) {
+                startQr()
+                return@LaunchedEffect
+            }
+            val who = c.getSelf(model.scope)
             if (who != null) {
                 me = who
                 TelegramLiveService.onSignedIn(model, c, who)
@@ -1226,6 +1483,13 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                 loadChats(who)
             } else {
                 startQr()
+            }
+        } catch (e: TelegramRpcException) {
+            if (e.rpcMessage in setOf("AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN")) {
+                startQr()
+            } else {
+                problem = TelegramLiveService.describeRpcError(e)
+                stage = TgConnectStage.Qr
             }
         } catch (e: Exception) {
             problem = TelegramLiveService.describeRpcError(e)

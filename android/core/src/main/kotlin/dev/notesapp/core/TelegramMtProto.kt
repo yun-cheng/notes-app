@@ -254,6 +254,63 @@ object MtProtoCrypto {
         return large.copyOfRange(8, 24)
     }
 
+    /** MTProto 2.0 `new_nonce_hash{1,2,3}` (last 16 bytes of SHA-1(new_nonce || num || auth_key_aux_hash)). */
+    fun newNonceHash(newNonce: ByteArray, num: Byte, authKey: ByteArray): ByteArray {
+        val auxHash = sha1(authKey).copyOfRange(0, 8)
+        return sha1(newNonce, byteArrayOf(num), auxHash).copyOfRange(4, 20)
+    }
+
+    private val DH_MIN_BOUND = BigInteger.ONE.shiftLeft(2048 - 64)
+
+    /** Verifies MTProto 2.0 DH parameters: 2048-bit prime, safe generator `g`, and `g_a`/`g_b` safety range. */
+    fun verifyDhParams(g: BigInteger, p: BigInteger, gVal: BigInteger) {
+        require(g in BigInteger.valueOf(2)..BigInteger.valueOf(7)) { "Unsafe DH generator: $g" }
+        require(p.bitLength() == 2048) { "DH prime must be 2048 bits (got ${p.bitLength()})" }
+        require(p.isProbablePrime(30)) { "DH prime failed primality check" }
+        require(gVal > BigInteger.ONE && gVal < p.subtract(BigInteger.ONE)) { "DH public value out of range (1, p-1)" }
+        require(gVal >= DH_MIN_BOUND && gVal <= p.subtract(DH_MIN_BOUND)) { "DH public value outside safe 2^(2048-64) margin" }
+    }
+
+    data class DecryptedIncomingFrame(
+        val salt: Long,
+        val sessionId: Long,
+        val msgId: Long,
+        val seqNo: Int,
+        val body: ByteArray,
+    )
+
+    /** Decrypts and authenticates an incoming MTProto 2.0 server frame (verifying auth_key_id, msg_key, session_id, msg_id parity, and padding). */
+    fun decryptIncomingFrame(
+        frame: ByteArray,
+        authKey: ByteArray,
+        expectedAuthKeyId: Long,
+        expectedSessionId: Long,
+    ): DecryptedIncomingFrame? {
+        if (frame.size < 40) return null
+        val encLen = frame.size - 24
+        if (encLen % 16 != 0) return null
+        val frameKeyId = ByteBuffer.wrap(frame, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+        if (frameKeyId != expectedAuthKeyId) return null
+        val msgKey = frame.copyOfRange(8, 24)
+        val enc = frame.copyOfRange(24, frame.size)
+        val (aesKey, aesIv) = mtp2KeyIv(authKey, msgKey, fromClient = false)
+        val plain = AesIge.decrypt(enc, aesKey, aesIv)
+        val expectedMsgKey = mtp2MsgKey(authKey, plain, fromClient = false)
+        if (!MessageDigest.isEqual(expectedMsgKey, msgKey)) return null
+        val buf = ByteBuffer.wrap(plain).order(ByteOrder.LITTLE_ENDIAN)
+        val salt = buf.long
+        val sessId = buf.long
+        if (sessId != expectedSessionId) return null
+        val msgId = buf.long
+        if ((msgId and 1L) != 1L) return null
+        val seq = buf.int
+        val len = buf.int
+        if (len <= 0 || 32 + len > plain.size) return null
+        val pad = plain.size - (32 + len)
+        if (pad !in 12..1024) return null
+        return DecryptedIncomingFrame(salt, sessId, msgId, seq, plain.copyOfRange(32, 32 + len))
+    }
+
     /** Telegram 2FA SRP-6a parameters (`inputCheckPasswordSRP`), matching `@mtcute/core/utils/crypto/password.js`. */
     fun computeSrp(password: String, srpId: Long, srpB: ByteArray, gInt: Int, pBytes: ByteArray, salt1: ByteArray, salt2: ByteArray): TlObject {
         fun sh(data: ByteArray, salt: ByteArray) = sha256(salt, data, salt)
@@ -267,6 +324,7 @@ object MtProtoCrypto {
         val gBytes = toFixedBytes(g, 256)
         val p = fromUnsignedBytes(pBytes)
         val gB = fromUnsignedBytes(srpB)
+        require(p.bitLength() == 2048 && gB > BigInteger.ONE && gB < p && gB.mod(p) != BigInteger.ZERO) { "Invalid SRP parameters" }
         val a = fromUnsignedBytes(randomBytes(256))
         val gA = g.modPow(a, p)
         val gABytes = toFixedBytes(gA, 256)
@@ -391,12 +449,15 @@ class TelegramMtProtoClient(
     private val sendLock = Mutex()
     private val connectLock = Mutex()
     private val pending = LinkedHashMap<Long, CompletableDeferred<Any?>>()
-    private val pendingLock = Mutex()
     private val ackQueue = mutableListOf<Long>()
+    private val ackLock = Mutex()
+    private val dcWorkers = LinkedHashMap<Int, TelegramMtProtoClient>()
+    private val dcWorkerLock = Mutex()
     private var readerJob: Job? = null
     private var pingJob: Job? = null
 
     var onUpdate: ((TlObject) -> Unit)? = null
+    var onDisconnect: ((Throwable) -> Unit)? = null
 
     fun loadSession(state: TelegramSessionState) {
         dcId = state.dcId.takeIf { it in 1..5 } ?: 2
@@ -501,10 +562,13 @@ class TelegramMtProtoClient(
             .array()
         writeFrameRaw(packet)
         val resp = readFrameRaw()
+        if (resp.size < 20) throw IllegalStateException("Unencrypted MTProto frame too short: ${resp.size}")
         val buf = ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN)
-        buf.long // auth_key_id = 0
+        val keyId = buf.long
+        if (keyId != 0L) throw IllegalStateException("Expected unencrypted auth_key_id 0, got $keyId")
         buf.long // msg_id
         val rLen = buf.int
+        if (rLen <= 0 || rLen > resp.size - 20) throw IllegalStateException("Invalid unencrypted payload length: $rLen")
         val rBody = ByteArray(rLen)
         buf.get(rBody)
         return TelegramTl.decode(rBody) as TlObject
@@ -514,6 +578,8 @@ class TelegramMtProtoClient(
     private suspend fun createAuthKey() = withContext(Dispatchers.IO) {
         val nonce = MtProtoCrypto.randomBytes(16)
         val resPq = sendUnencrypted(TlObject("mt_req_pq_multi", mapOf("nonce" to nonce)))
+        if (resPq.name != "mt_resPQ") throw IllegalStateException("Unexpected PQ response: ${resPq.name}")
+        require(MessageDigest.isEqual(resPq.bytes("nonce"), nonce)) { "PQ response nonce mismatch" }
         val serverNonce = resPq.bytes("server_nonce")!!
         val pq = resPq.bytes("pq")!!
         val fps = resPq.longList("server_public_key_fingerprints")
@@ -551,17 +617,31 @@ class TelegramMtProtoClient(
             ),
         )
         if (dhParams.name != "mt_server_DH_params_ok") throw IllegalStateException("DH failed: ${dhParams.name}")
+        require(MessageDigest.isEqual(dhParams.bytes("nonce"), nonce)) { "DH params nonce mismatch" }
+        require(MessageDigest.isEqual(dhParams.bytes("server_nonce"), serverNonce)) { "DH params server_nonce mismatch" }
         val (tmpKey, tmpIv) = MtProtoCrypto.dhKeyIv(serverNonce, newNonce)
-        val answerWithHash = AesIge.decrypt(dhParams.bytes("encrypted_answer")!!, tmpKey, tmpIv)
-        val innerDh = TelegramTl.Reader(answerWithHash, 20).readObject() as TlObject
+        val encAnswer = dhParams.bytes("encrypted_answer")!!
+        require(encAnswer.size >= 32 && encAnswer.size % 16 == 0) { "Invalid DH encrypted_answer size" }
+        val answerWithHash = AesIge.decrypt(encAnswer, tmpKey, tmpIv)
+        val reader = TelegramTl.Reader(answerWithHash, 20)
+        val innerDh = reader.readObject() as TlObject
+        val innerEnd = reader.position
+        val padBytes = answerWithHash.size - innerEnd
+        require(padBytes in 0..15) { "Invalid DH inner padding: $padBytes" }
+        val expectedSha1 = MtProtoCrypto.sha1(answerWithHash.copyOfRange(20, innerEnd))
+        require(MessageDigest.isEqual(answerWithHash.copyOfRange(0, 20), expectedSha1)) { "DH answer SHA-1 mismatch" }
+        require(MessageDigest.isEqual(innerDh.bytes("nonce"), nonce)) { "DH inner nonce mismatch" }
+        require(MessageDigest.isEqual(innerDh.bytes("server_nonce"), serverNonce)) { "DH inner server_nonce mismatch" }
         val g = BigInteger.valueOf(innerDh.int("g")!!.toLong())
         val dhPrime = MtProtoCrypto.fromUnsignedBytes(innerDh.bytes("dh_prime")!!)
         val gA = MtProtoCrypto.fromUnsignedBytes(innerDh.bytes("g_a")!!)
+        MtProtoCrypto.verifyDhParams(g, dhPrime, gA)
         val serverTime = innerDh.int("server_time")!!.toLong()
         timeOffset = serverTime - System.currentTimeMillis() / 1000L
 
         val b = MtProtoCrypto.fromUnsignedBytes(MtProtoCrypto.randomBytes(256))
         val gB = g.modPow(b, dhPrime)
+        MtProtoCrypto.verifyDhParams(g, dhPrime, gB)
         val keyBytes = MtProtoCrypto.toFixedBytes(gA.modPow(b, dhPrime), 256)
 
         val clientDh = TelegramTl.encode(
@@ -591,6 +671,10 @@ class TelegramMtProtoClient(
             ),
         )
         if (genAns.name != "mt_dh_gen_ok") throw IllegalStateException("DH gen failed: ${genAns.name}")
+        require(MessageDigest.isEqual(genAns.bytes("nonce"), nonce)) { "DH gen nonce mismatch" }
+        require(MessageDigest.isEqual(genAns.bytes("server_nonce"), serverNonce)) { "DH gen server_nonce mismatch" }
+        val expectedHash1 = MtProtoCrypto.newNonceHash(newNonce, 1, keyBytes)
+        require(MessageDigest.isEqual(genAns.bytes("new_nonce_hash1"), expectedHash1)) { "DH new_nonce_hash1 mismatch" }
 
         authKey = keyBytes
         authKeyId = MtProtoCrypto.authKeyId(keyBytes)
@@ -606,8 +690,10 @@ class TelegramMtProtoClient(
             while (isActive) {
                 val frame = try {
                     readFrameRaw()
-                } catch (_: Exception) {
-                    failAllPending(IllegalStateException("Disconnected from Telegram"))
+                } catch (e: Exception) {
+                    val err = IllegalStateException("Disconnected from Telegram", e)
+                    closeTransportOnly(err)
+                    if (isActive) onDisconnect?.invoke(err)
                     break
                 }
                 try {
@@ -628,35 +714,34 @@ class TelegramMtProtoClient(
         }
     }
 
-    private suspend fun failAllPending(err: Throwable) = pendingLock.withLock {
-        for (d in pending.values) d.completeExceptionally(err)
-        pending.clear()
+    private fun failAllPending(err: Throwable) {
+        synchronized(pending) {
+            for (d in pending.values) d.completeExceptionally(err)
+            pending.clear()
+        }
+    }
+
+    private suspend fun queueAck(msgId: Long) {
+        ackLock.withLock { ackQueue.add(msgId) }
+    }
+
+    private suspend fun flushAcks(scope: CoroutineScope) {
+        val toAck = ackLock.withLock {
+            if (ackQueue.isEmpty()) return
+            ackQueue.toList().also { ackQueue.clear() }
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { sendEncrypted(TlObject("mt_msgs_ack", mapOf("msg_ids" to toAck)), contentRelated = false) }
+        }
     }
 
     private suspend fun handleEncryptedFrame(frame: ByteArray, scope: CoroutineScope) {
         val key = authKey ?: return
-        if (frame.size < 40) return
-        val msgKey = frame.copyOfRange(8, 24)
-        val enc = frame.copyOfRange(24, frame.size)
-        val (aesKey, aesIv) = MtProtoCrypto.mtp2KeyIv(key, msgKey, fromClient = false)
-        val plain = AesIge.decrypt(enc, aesKey, aesIv)
-        val buf = ByteBuffer.wrap(plain).order(ByteOrder.LITTLE_ENDIAN)
-        buf.long // salt
-        buf.long // session_id
-        val msgId = buf.long
-        val seq = buf.int
-        val len = buf.int
-        if (len <= 0 || 32 + len > plain.size) return
-        if ((seq and 1) != 0) ackQueue.add(msgId)
-        val obj = TelegramTl.Reader(plain, 32).readObject()
+        val decoded = MtProtoCrypto.decryptIncomingFrame(frame, key, authKeyId, sessionId) ?: return
+        if ((decoded.seqNo and 1) != 0) queueAck(decoded.msgId)
+        val obj = TelegramTl.Reader(decoded.body).readObject()
         dispatchIncoming(obj, scope)
-        if (ackQueue.size >= 8) {
-            val toAck = ackQueue.toList()
-            ackQueue.clear()
-            scope.launch(Dispatchers.IO) {
-                runCatching { sendEncrypted(TlObject("mt_msgs_ack", mapOf("msg_ids" to toAck)), contentRelated = false) }
-            }
-        }
+        flushAcks(scope)
     }
 
     private suspend fun dispatchIncoming(obj: Any?, scope: CoroutineScope) {
@@ -666,14 +751,14 @@ class TelegramMtProtoClient(
                 for (m in tl.objList("messages")) {
                     val seq = m.int("seqno") ?: 0
                     val mid = m.long("msg_id") ?: 0L
-                    if ((seq and 1) != 0 && mid != 0L) ackQueue.add(mid)
+                    if ((seq and 1) != 0 && mid != 0L) queueAck(mid)
                     dispatchIncoming(m.fields["body"], scope)
                 }
             }
             "mt_rpc_result" -> {
                 val reqId = tl.long("req_msg_id") ?: return
                 val res = tl.fields["result"]
-                val d = pendingLock.withLock { pending.remove(reqId) } ?: return
+                val d = synchronized(pending) { pending.remove(reqId) } ?: return
                 if (res is TlObject && res.name == "mt_rpc_error") {
                     d.completeExceptionally(TelegramRpcException(res.int("error_code") ?: 0, res.str("error_message") ?: "RPC_ERROR"))
                 } else {
@@ -684,12 +769,12 @@ class TelegramMtProtoClient(
                 serverSalt = tl.long("new_server_salt") ?: serverSalt
                 val badId = tl.long("bad_msg_id") ?: return
                 onSessionChanged(snapshotSession())
-                pendingLock.withLock { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(48, "BAD_SERVER_SALT"))
+                synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(48, "BAD_SERVER_SALT"))
             }
             "mt_bad_msg_notification" -> {
                 val badId = tl.long("bad_msg_id") ?: return
                 val code = tl.int("error_code") ?: 0
-                pendingLock.withLock { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(code, "BAD_MSG_$code"))
+                synchronized(pending) { pending.remove(badId) }?.completeExceptionally(TelegramRpcException(code, "BAD_MSG_$code"))
             }
             "mt_new_session_created" -> {
                 serverSalt = tl.long("server_salt") ?: serverSalt
@@ -701,7 +786,11 @@ class TelegramMtProtoClient(
         }
     }
 
-    private suspend fun sendEncrypted(obj: TlObject, contentRelated: Boolean = true): Long = sendLock.withLock {
+    private suspend fun sendEncrypted(
+        obj: TlObject,
+        contentRelated: Boolean = true,
+        beforeWrite: ((Long) -> Unit)? = null,
+    ): Long = sendLock.withLock {
         val key = authKey ?: throw IllegalStateException("Not authorized")
         val body = TelegramTl.encode(obj)
         val msgId = nextMsgId()
@@ -725,7 +814,13 @@ class TelegramMtProtoClient(
         ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).putLong(authKeyId)
         System.arraycopy(msgKey, 0, packet, 8, 16)
         System.arraycopy(enc, 0, packet, 24, enc.size)
-        withContext(Dispatchers.IO) { writeFrameRaw(packet) }
+        beforeWrite?.invoke(msgId)
+        try {
+            withContext(Dispatchers.IO) { writeFrameRaw(packet) }
+        } catch (e: Exception) {
+            closeTransportOnly(IllegalStateException("Disconnected from Telegram", e))
+            throw e
+        }
         msgId
     }
 
@@ -758,9 +853,12 @@ class TelegramMtProtoClient(
             } else method
 
             val deferred = CompletableDeferred<Any?>()
-            val msgId = sendEncrypted(payload, contentRelated = true)
-            pendingLock.withLock { pending[msgId] = deferred }
+            var registeredId = 0L
             try {
+                sendEncrypted(payload, contentRelated = true) { mid ->
+                    registeredId = mid
+                    synchronized(pending) { pending[mid] = deferred }
+                }
                 val res = withTimeout(30_000) { deferred.await() }
                 layerInitialized = true
                 return res
@@ -775,22 +873,35 @@ class TelegramMtProtoClient(
                     continue
                 }
                 throw e
+            } finally {
+                if (registeredId != 0L) synchronized(pending) { pending.remove(registeredId) }
             }
         }
     }
 
     fun close() {
         closeInternal()
+        synchronized(dcWorkers) {
+            for (w in dcWorkers.values) runCatching { w.close() }
+            dcWorkers.clear()
+        }
     }
 
-    private fun closeInternal() {
-        readerJob?.cancel()
+    private fun closeTransportOnly(err: Throwable) {
         pingJob?.cancel()
+        pingJob = null
         runCatching { socket?.close() }
         socket = null
         input = null
         output = null
         layerInitialized = false
+        failAllPending(err)
+    }
+
+    private fun closeInternal() {
+        readerJob?.cancel()
+        readerJob = null
+        closeTransportOnly(IllegalStateException("Telegram client closed"))
     }
 
     // --- High-level Telegram API calls ---
@@ -888,7 +999,16 @@ class TelegramMtProtoClient(
                 ),
             ) as? TlObject ?: break
             val dialogs = res.objList("dialogs")
-            val messages = res.objList("messages").associateBy { it.int("id") ?: 0 }
+            fun msgKey(peer: TlObject?, id: Int): String {
+                val pKey = when (peer?.name) {
+                    "peerUser" -> "u:${peer.long("user_id")}"
+                    "peerChat" -> "c:${peer.long("chat_id")}"
+                    "peerChannel" -> "ch:${peer.long("channel_id")}"
+                    else -> ""
+                }
+                return "$pKey:$id"
+            }
+            val messages = res.objList("messages").associateBy { msgKey(it.obj("peer_id"), it.int("id") ?: 0) }
             val users = res.objList("users").associateBy { it.long("id") ?: 0L }
             val chats = res.objList("chats").associateBy { it.long("id") ?: 0L }
             if (dialogs.isEmpty()) break
@@ -896,7 +1016,7 @@ class TelegramMtProtoClient(
                 if (d.name != "dialog") continue
                 val peer = d.obj("peer") ?: continue
                 val topId = d.int("top_message") ?: 0
-                val last = messages[topId]
+                val last = messages[msgKey(peer, topId)]
                 val lastAt = last?.int("date")?.toLong()?.times(1000L)
                 val preview = last?.str("message")?.take(80)?.takeIf { it.isNotBlank() }
                     ?: if (last?.obj("media") != null) "Media" else ""
@@ -934,10 +1054,10 @@ class TelegramMtProtoClient(
             }
             val lastDlg = dialogs.lastOrNull() ?: break
             val lastTop = lastDlg.int("top_message") ?: 0
-            val lastMsg = messages[lastTop]
+            val lp = lastDlg.obj("peer") ?: break
+            val lastMsg = messages[msgKey(lp, lastTop)]
             offsetDate = lastMsg?.int("date") ?: 0
             offsetId = lastTop
-            val lp = lastDlg.obj("peer") ?: break
             offsetPeer = when (lp.name) {
                 "peerUser" -> { val id = lp.long("user_id") ?: 0L; inputPeer("user", id, users[id]?.long("access_hash") ?: 0L) }
                 "peerChat" -> inputPeer("chat", lp.long("chat_id") ?: 0L, 0L)
@@ -996,32 +1116,56 @@ class TelegramMtProtoClient(
         return HistoryPage(res.objList("messages"), extractPeers(res))
     }
 
-    suspend fun downloadFile(scope: CoroutineScope, ref: LiveMediaRef, maxBytes: Long = TelegramLiveMapper.MOST_LIVE_FILE_BYTES): ByteArray? {
-        val out = ByteArrayOutputStream()
-        var offset = 0L
-        val chunk = 512 * 1024
-        val worker = if (ref.dcId != dcId) {
-            TelegramMtProtoClient(apiId, apiHash, deviceModel, systemVersion, appVersion).also { it.connect(scope, ref.dcId) }
-        } else null
-        try {
-            val active = worker ?: this
-            while (true) {
-                val res = active.invoke(
-                    scope,
-                    TlObject("upload.getFile", mapOf("location" to ref.location, "offset" to offset, "limit" to chunk)),
-                    allowDcMigrate = false,
-                ) as? TlObject ?: break
-                val bytes = res.bytes("bytes") ?: break
-                if (bytes.isEmpty()) break
-                if (out.size().toLong() + bytes.size > maxBytes) return null
-                out.write(bytes)
-                offset += bytes.size
-                if (bytes.size < chunk) break
-            }
-            return out.toByteArray()
-        } finally {
-            worker?.close()
+    private suspend fun getAuthorizedDcWorker(scope: CoroutineScope, targetDc: Int, forceNew: Boolean = false): TelegramMtProtoClient = dcWorkerLock.withLock {
+        if (forceNew) {
+            synchronized(dcWorkers) { dcWorkers.remove(targetDc) }?.close()
+        } else {
+            synchronized(dcWorkers) { dcWorkers[targetDc] }?.let { return@withLock it }
         }
+        val exported = invoke(scope, TlObject("auth.exportAuthorization", mapOf("dc_id" to targetDc)), allowDcMigrate = false) as TlObject
+        val uid = exported.long("id") ?: throw IllegalStateException("Missing exported auth id")
+        val bytes = exported.bytes("bytes") ?: throw IllegalStateException("Missing exported auth bytes")
+        val worker = TelegramMtProtoClient(apiId, apiHash, deviceModel, systemVersion, appVersion)
+        try {
+            worker.connect(scope, targetDc)
+            worker.invoke(scope, TlObject("auth.importAuthorization", mapOf("id" to uid, "bytes" to bytes)), allowDcMigrate = false)
+            synchronized(dcWorkers) { dcWorkers[targetDc] = worker }
+            worker
+        } catch (e: Exception) {
+            worker.close()
+            throw e
+        }
+    }
+
+    suspend fun downloadFile(scope: CoroutineScope, ref: LiveMediaRef, maxBytes: Long = TelegramLiveMapper.MOST_LIVE_FILE_BYTES): ByteArray? {
+        val chunk = 512 * 1024
+        for (attempt in 0..1) {
+            val out = ByteArrayOutputStream()
+            var offset = 0L
+            val active = if (ref.dcId != dcId) {
+                getAuthorizedDcWorker(scope, ref.dcId, forceNew = attempt > 0)
+            } else this
+            try {
+                while (true) {
+                    val res = active.invoke(
+                        scope,
+                        TlObject("upload.getFile", mapOf("location" to ref.location, "offset" to offset, "limit" to chunk)),
+                        allowDcMigrate = false,
+                    ) as? TlObject ?: break
+                    val bytes = res.bytes("bytes") ?: break
+                    if (bytes.isEmpty()) break
+                    if (out.size().toLong() + bytes.size > maxBytes) return null
+                    out.write(bytes)
+                    offset += bytes.size
+                    if (bytes.size < chunk) break
+                }
+                return out.toByteArray()
+            } catch (e: TelegramRpcException) {
+                if (ref.dcId != dcId && attempt == 0 && e.rpcMessage == "AUTH_KEY_UNREGISTERED") continue
+                throw e
+            }
+        }
+        return null
     }
 
     private fun toTlEntities(entities: List<TelegramEntity>): List<TlObject> = entities.map { e ->

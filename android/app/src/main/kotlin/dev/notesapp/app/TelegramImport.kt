@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +112,7 @@ private const val TELEGRAM_ME_KEY = "telegram:me"
 private const val TELEGRAM_NOT_ME = ""
 private const val TELEGRAM_UNDO_LIMIT = 500
 private const val MAX_ZIP_ENTRIES = 100_000
+private const val MAX_ZIP_ENTRY_BYTES = 256L * 1024L * 1024L
 private const val MAX_ZIP_BYTES = 2L * 1024L * 1024L * 1024L
 
 /** Per-device Telegram link state stored in account meta, matching web's `spaceLink.ts`. */
@@ -267,7 +269,7 @@ object TelegramStorage {
         val lottieJson = raw?.let { StickerFile.readSticker(it) }
         val stillFromThumb = if (media.path.isNotEmpty()) openFile(s.files, media.path) else null
         val stillBytes = stillFromThumb ?: lottieJson?.let { renderLottieStill(it) } ?: return null
-        val motion = if (lottieJson != null && raw != null) raw to StickerFile.MIME else null
+        val motion = if (lottieJson != null) raw to StickerFile.MIME else null
         val node = Attachments.addPhoto(
             raw = stillBytes,
             vaultId = s.vaultId,
@@ -580,6 +582,8 @@ fun TelegramImportDialog(onClose: () -> Unit) {
         tempDir?.let { runCatching { it.deleteRecursively() } }
         tempDir = null
     }
+
+    DisposableEffect(Unit) { onDispose { cleanupTemp() } }
 
     fun closeSafe() {
         if (stage == TgImportStage.Importing) {
@@ -1005,7 +1009,7 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                         Text("Say which one is you in ${unsure.first().name}.", fontSize = 12.sp, color = Theme.alert)
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { opened = null; stage = TgImportStage.Pick }) { Text("Back") }
+                        TextButton(onClick = { opened = null; cleanupTemp(); stage = TgImportStage.Pick }) { Text("Back") }
                         Button(
                             enabled = chosen.isNotEmpty() && unsure.isEmpty(),
                             onClick = ::startImport,
@@ -1121,14 +1125,20 @@ private fun collectTgUris(context: Context, uris: List<Uri>, extractDir: File): 
                     var entry = zis.nextEntry
                     while (entry != null) {
                         val rel = entry.name.replace('\\', '/').trimStart('/')
-                        if (!entry.isDirectory && !rel.contains("__MACOSX/") && !rel.contains("..")) {
+                        val segments = rel.split('/')
+                        val safe = segments.isNotEmpty() && segments.none { it == ".." || it == "." || it == "__MACOSX" }
+                        if (!entry.isDirectory && safe) {
                             if (++entryCount > MAX_ZIP_ENTRIES) throw IllegalStateException("This ZIP has too many files to read.")
-                            val outFile = File(extractDir, "e-$entryCount-${rel.substringAfterLast('/')}")
+                            val base = rel.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "file" }
+                            val outFile = File(extractDir, "e-$entryCount-$base")
+                            var entryBytes = 0L
                             outFile.outputStream().use { out ->
                                 val buf = ByteArray(16 * 1024)
                                 var read = zis.read(buf)
                                 while (read >= 0) {
+                                    entryBytes += read
                                     totalBytes += read
+                                    if (entryBytes > MAX_ZIP_ENTRY_BYTES) throw IllegalStateException("A file in this ZIP is too large to unpack.")
                                     if (totalBytes > MAX_ZIP_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
                                     out.write(buf, 0, read)
                                     read = zis.read(buf)

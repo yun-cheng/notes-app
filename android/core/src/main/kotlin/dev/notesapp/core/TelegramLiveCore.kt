@@ -473,16 +473,23 @@ object TelegramTl {
         fun toByteArray(): ByteArray = out.toByteArray()
     }
 
-    class Reader(private val data: ByteArray, offset: Int = 0) {
+    private const val MAX_GZIP_BYTES = 32 * 1024 * 1024
+    private const val MAX_DECODE_DEPTH = 12
+
+    class Reader(private val data: ByteArray, offset: Int = 0, private val depth: Int = 0) {
         private val buf = ByteBuffer.wrap(data, offset, data.size - offset).order(ByteOrder.LITTLE_ENDIAN)
 
         val remaining: Int get() = buf.remaining()
+        val position: Int get() = buf.position()
 
         fun readInt(): Int = buf.int
         fun readLong(): Long = buf.long
         fun readDouble(): Double = buf.double
 
-        fun readRaw(n: Int): ByteArray = ByteArray(n).also { buf.get(it) }
+        fun readRaw(n: Int): ByteArray {
+            if (n < 0 || n > buf.remaining()) throw IllegalStateException("TL readRaw length out of bounds: $n (remaining ${buf.remaining()})")
+            return ByteArray(n).also { buf.get(it) }
+        }
 
         fun readBytes(): ByteArray {
             val first = buf.get().toInt() and 0xff
@@ -498,34 +505,55 @@ object TelegramTl {
                 len = b1 or (b2 shl 8) or (b3 shl 16)
                 header = 4
             }
+            val pad = (4 - ((header + len) % 4)) % 4
+            if (len < 0 || len + pad > buf.remaining()) {
+                throw IllegalStateException("TL bytes length out of bounds: $len (remaining ${buf.remaining()})")
+            }
             val out = ByteArray(len)
             buf.get(out)
-            val pad = (4 - ((header + len) % 4)) % 4
             if (pad > 0) buf.position(buf.position() + pad)
             return out
         }
 
         fun readString(): String = readBytes().toString(Charsets.UTF_8)
 
+        private fun readGzipBounded(packed: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            GZIPInputStream(ByteArrayInputStream(packed)).use { gz ->
+                val chunk = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = gz.read(chunk)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_GZIP_BYTES) throw IllegalStateException("TL gzip payload exceeds $MAX_GZIP_BYTES bytes")
+                    out.write(chunk, 0, n)
+                }
+            }
+            return out.toByteArray()
+        }
+
         fun readObject(expectedCtorId: Int? = null): Any? {
+            if (depth > MAX_DECODE_DEPTH) throw IllegalStateException("TL nesting depth exceeded")
             val id = expectedCtorId ?: readInt()
             when (id) {
                 BOOL_TRUE_ID -> return true
                 BOOL_FALSE_ID -> return false
                 GZIP_PACKED_ID -> {
                     val packed = readBytes()
-                    val plain = GZIPInputStream(ByteArrayInputStream(packed)).use { it.readBytes() }
-                    return Reader(plain).readObject()
+                    val plain = readGzipBounded(packed)
+                    return Reader(plain, 0, depth + 1).readObject()
                 }
                 MSG_CONTAINER_ID -> {
                     val count = readInt()
+                    if (count < 0 || count > buf.remaining() / 16) throw IllegalStateException("TL container count out of bounds: $count")
                     val msgs = ArrayList<TlObject>(count)
                     for (i in 0 until count) {
                         val msgId = readLong()
                         val seqno = readInt()
                         val bytesLen = readInt()
                         val bodyBytes = readRaw(bytesLen)
-                        val body = runCatching { Reader(bodyBytes).readObject() }.getOrNull()
+                        val body = runCatching { Reader(bodyBytes, 0, depth + 1).readObject() }.getOrNull()
                         msgs.add(TlObject("mt_message", mapOf("msg_id" to msgId, "seqno" to seqno, "body" to body)))
                     }
                     return TlObject("mt_msg_container", mapOf("messages" to msgs))
@@ -537,6 +565,7 @@ object TelegramTl {
                 }
                 VECTOR_ID -> {
                     val count = readInt()
+                    if (count < 0 || count > buf.remaining() / 4) throw IllegalStateException("TL vector count out of bounds: $count")
                     val items = ArrayList<Any?>(count)
                     for (i in 0 until count) items.add(readObject())
                     return items
@@ -569,7 +598,8 @@ object TelegramTl {
                         if (vid != VECTOR_ID) throw IllegalStateException("Expected vector 0x1cb5c415, got 0x%08x in ${def.name}.${arg.name}".format(vid))
                     }
                     val count = readInt()
-                    val list = ArrayList<Any?>(count)
+                    if (count < 0 || count > buf.remaining()) throw IllegalStateException("TL vector arg count out of bounds: $count in ${def.name}.${arg.name}")
+                    val list = ArrayList<Any?>(minOf(count, 1024))
                     for (i in 0 until count) list.add(readValue(arg.type, arg.isBareType, arg.bareCtorId))
                     list
                 } else {

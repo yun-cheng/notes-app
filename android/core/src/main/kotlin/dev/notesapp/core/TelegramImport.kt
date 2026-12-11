@@ -80,6 +80,8 @@ data class TelegramLocalLink(
     val peerType: String? = null, // "user" | "chat" | "channel"
     val oldestId: Long? = null,
     val newestId: Long? = null,
+    val since: Long = 0L,
+    val chatType: String? = null,
 )
 
 enum class TelegramChatKind(val label: String) {

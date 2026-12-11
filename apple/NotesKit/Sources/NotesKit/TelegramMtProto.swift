@@ -34,7 +34,7 @@ public struct BigNat: Sendable, Equatable, Comparable, Hashable {
         var start = 0
         while start < bytes.count && bytes[start] == 0 { start += 1 }
         guard start < bytes.count else {
-            self.limbs = []
+            self.init(limbs: [])
             return
         }
         let slice = bytes[start...]

@@ -433,25 +433,193 @@ final class PhotoPeopleService {
         return (state, mutGen)
     }
 
-    /// Scans all readable photos across unlocked spaces (including unlocked encrypted spaces) on-device using Apple Vision.
-    func scanPhotos(model: AppModel) {
-        self.boundModel = model
-        guard !scanning else { return }
+    private static let minScanSaveInterval: TimeInterval = 5.0
+    private static let maxScanSaveInterval: TimeInterval = 60.0
+    private static let facesPerSaveIntervalSecond: Double = 1000.0
+    private static let versionBumpBatchSize = 5
+    private static let versionBumpInterval: TimeInterval = 0.5
+
+    private struct ScanTarget: Sendable {
+        let photoId: String
+        let displayId: String
+        let vaultId: String
+    }
+
+    private enum ScanStepGuard {
+        case proceed
+        case skip
+        case stop
+    }
+
+    private enum ClusterSyncResult {
+        case unchanged
+        case updated(PhotoPeople.ClusterState, UInt64)
+        case skip
+        case stop
+    }
+
+    private struct ScanProgressState {
+        var lastSave = Date()
+        var lastVersionBump = Date()
+        var unbumped = 0
+        var dirty = false
+    }
+
+    private func isScanActive(runId: UUID, accountId: String) -> Bool {
+        !Task.isCancelled && activeScanId == runId && self.accountId == accountId
+    }
+
+    private func scanGuard(for vaultId: String, runId: UUID, accountId: String, model: AppModel) -> ScanStepGuard {
+        guard isScanActive(runId: runId, accountId: accountId) else { return .stop }
+        guard canScan(vaultId, model: model) else { return .skip }
+        return .proceed
+    }
+
+    private func collectUnscannedTargets(model: AppModel) -> [ScanTarget] {
         let scannedSet = Set(_data.scanned)
-        var targets: [(photoId: String, displayId: String, vaultId: String)] = []
+        var targets: [ScanTarget] = []
         var seen = Set<String>()
         for card in model.index.live where card.isEntry && !card.deleted {
             guard canScan(card.vaultId, model: model) else { continue }
             for page in [card.content] + card.morePages {
                 let facts = Doc.mediaFacts(page)
-                for m in Doc.media(page) {
-                    guard case .photo(let pid) = m, facts[pid]?.look != .sticker else { continue }
-                    guard seen.insert(pid).inserted, !scannedSet.contains(pid) else { continue }
-                    let displayId = Doc.displayPhotoId(pid, facts: facts[pid])
-                    targets.append((pid, displayId, card.vaultId))
+                for media in Doc.media(page) {
+                    guard case .photo(let photoId) = media, facts[photoId]?.look != .sticker else { continue }
+                    guard seen.insert(photoId).inserted, !scannedSet.contains(photoId) else { continue }
+                    let displayId = Doc.displayPhotoId(photoId, facts: facts[photoId])
+                    targets.append(ScanTarget(photoId: photoId, displayId: displayId, vaultId: card.vaultId))
                 }
             }
         }
+        return targets
+    }
+
+    private func detectFaces(for item: ScanTarget, model: AppModel) async -> [UnassignedFace]? {
+        guard let raw = await Attachments.shared.data(item.displayId, model: model) else { return nil }
+        return await Task.detached(priority: .utility) {
+            autoreleasepool {
+                Self.detectFaces(in: raw, photoId: item.photoId, vaultId: item.vaultId)
+            }
+        }.value
+    }
+
+    private func syncClusterStateIfMutated(
+        currentMutGen: UInt64,
+        vaultId: String,
+        runId: UUID,
+        accountId: String,
+        model: AppModel
+    ) async -> ClusterSyncResult {
+        guard currentMutGen != dataMutationGen else { return .unchanged }
+        let rebuilt = await makeClusterState()
+        switch scanGuard(for: vaultId, runId: runId, accountId: accountId, model: model) {
+        case .stop: return .stop
+        case .skip: return .skip
+        case .proceed: break
+        }
+        if rebuilt.mutGen == dataMutationGen {
+            return .updated(rebuilt.state, rebuilt.mutGen)
+        }
+        return .updated(PhotoPeople.ClusterState(existing: _data), dataMutationGen)
+    }
+
+    private func flushScanProgress(model: AppModel, progress: inout ScanProgressState) {
+        progress.dirty = true
+        progress.unbumped += 1
+        let now = Date()
+        let scaledInterval = Double(_data.faces.count) / Self.facesPerSaveIntervalSecond
+        let saveInterval = min(Self.maxScanSaveInterval, max(Self.minScanSaveInterval, scaledInterval))
+        if now.timeIntervalSince(progress.lastSave) >= saveInterval {
+            persist(model: model)
+            progress.lastSave = now
+            progress.lastVersionBump = now
+            progress.unbumped = 0
+            progress.dirty = false
+        } else if progress.unbumped >= Self.versionBumpBatchSize
+                    || now.timeIntervalSince(progress.lastVersionBump) >= Self.versionBumpInterval {
+            version += 1
+            progress.lastVersionBump = now
+            progress.unbumped = 0
+        }
+    }
+
+    private func finishScan(runId: UUID, accountId: String, model: AppModel, progress: ScanProgressState) {
+        if progress.dirty && self.accountId == accountId {
+            persist(model: model)
+        } else if progress.unbumped > 0 && self.accountId == accountId {
+            version += 1
+        }
+        if activeScanId == runId {
+            scanning = false
+            scanTask = nil
+            activeScanId = nil
+        }
+    }
+
+    private func runScan(targets: [ScanTarget], runId: UUID, accountId: String, model: AppModel) async {
+        var (cluster, clusterMutGen) = await makeClusterState()
+        var progress = ScanProgressState()
+        defer {
+            finishScan(runId: runId, accountId: accountId, model: model, progress: progress)
+        }
+
+        for item in targets {
+            switch scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model) {
+            case .stop: return
+            case .skip:
+                scanDone += 1
+                continue
+            case .proceed: break
+            }
+
+            guard let faces = await detectFaces(for: item, model: model) else {
+                scanDone += 1
+                continue
+            }
+
+            switch scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model) {
+            case .stop: return
+            case .skip:
+                scanDone += 1
+                continue
+            case .proceed: break
+            }
+
+            switch await syncClusterStateIfMutated(
+                currentMutGen: clusterMutGen,
+                vaultId: item.vaultId,
+                runId: runId,
+                accountId: accountId,
+                model: model
+            ) {
+            case .stop: return
+            case .skip:
+                scanDone += 1
+                continue
+            case .unchanged: break
+            case .updated(let state, let mutGen):
+                cluster = state
+                clusterMutGen = mutGen
+            }
+
+            if model.vault(item.vaultId)?.isPrivate == true {
+                scannedByVault[item.vaultId, default: []].insert(item.photoId)
+            }
+            cluster.assign(into: &_data, faces: faces, photoId: item.photoId)
+            flushScanProgress(model: model, progress: &progress)
+            scanDone += 1
+        }
+
+        if isScanActive(runId: runId, accountId: accountId) {
+            model.say("Finished scanning photos for people.")
+        }
+    }
+
+    /// Scans all readable photos across unlocked spaces (including unlocked encrypted spaces) on-device using Apple Vision.
+    func scanPhotos(model: AppModel) {
+        self.boundModel = model
+        guard !scanning else { return }
+        let targets = collectUnscannedTargets(model: model)
         guard !targets.isEmpty else {
             model.say("All unlocked photos have already been scanned for people.")
             return
@@ -465,80 +633,7 @@ final class PhotoPeopleService {
         let targetAccount = model.accountId
 
         scanTask = Task {
-            var (cluster, clusterMutGen) = await self.makeClusterState()
-            var lastSave = Date()
-            var lastVersionBump = Date()
-            var unbumped = 0
-            var dirty = false
-            defer {
-                if dirty && self.accountId == targetAccount {
-                    self.persist(model: model)
-                } else if unbumped > 0 && self.accountId == targetAccount {
-                    self.version += 1
-                }
-                if self.activeScanId == runId {
-                    self.scanning = false
-                    self.scanTask = nil
-                    self.activeScanId = nil
-                }
-            }
-            for item in targets {
-                if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
-                if !self.canScan(item.vaultId, model: model) {
-                    self.scanDone += 1
-                    continue
-                }
-                if let raw = await Attachments.shared.data(item.displayId, model: model) {
-                    let faces = await Task.detached(priority: .utility) {
-                        autoreleasepool {
-                            Self.detectFaces(in: raw, photoId: item.photoId, vaultId: item.vaultId)
-                        }
-                    }.value
-                    if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
-                    if !self.canScan(item.vaultId, model: model) {
-                        self.scanDone += 1
-                        continue
-                    }
-                    if clusterMutGen != self.dataMutationGen {
-                        let rebuilt = await self.makeClusterState()
-                        if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
-                        if !self.canScan(item.vaultId, model: model) {
-                            self.scanDone += 1
-                            continue
-                        }
-                        if rebuilt.mutGen == self.dataMutationGen {
-                            cluster = rebuilt.state
-                            clusterMutGen = rebuilt.mutGen
-                        } else {
-                            cluster = PhotoPeople.ClusterState(existing: self._data)
-                            clusterMutGen = self.dataMutationGen
-                        }
-                    }
-                    if model.vault(item.vaultId)?.isPrivate == true {
-                        self.scannedByVault[item.vaultId, default: []].insert(item.photoId)
-                    }
-                    cluster.assign(into: &self._data, faces: faces, photoId: item.photoId)
-                    dirty = true
-                    unbumped += 1
-                    let now = Date()
-                    let saveInterval = min(60.0, max(5.0, Double(self._data.faces.count) / 1000.0))
-                    if now.timeIntervalSince(lastSave) >= saveInterval {
-                        self.persist(model: model)
-                        lastSave = now
-                        lastVersionBump = now
-                        unbumped = 0
-                        dirty = false
-                    } else if unbumped >= 5 || now.timeIntervalSince(lastVersionBump) >= 0.5 {
-                        self.version += 1
-                        lastVersionBump = now
-                        unbumped = 0
-                    }
-                }
-                self.scanDone += 1
-            }
-            if !Task.isCancelled && self.activeScanId == runId && self.accountId == targetAccount {
-                model.say("Finished scanning photos for people.")
-            }
+            await self.runScan(targets: targets, runId: runId, accountId: targetAccount, model: model)
         }
     }
 
@@ -615,130 +710,182 @@ final class PhotoPeopleService {
         return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
     }
 
+    private nonisolated static let descriptorCropSize = 32
+    private nonisolated static let descriptorDimensions = 128
+    private nonisolated static let luminanceStdFloor: Float = 0.05
+    private nonisolated static let hogGrid = 4
+    private nonisolated static let hogCellSize = 8
+    private nonisolated static let hogBins = 6
+    private nonisolated static let hogCellNormFloor: Float = 1e-4
+    private nonisolated static let chromaGrid = 2
+    private nonisolated static let chromaCellSize = 16
+    private nonisolated static let chromaWeight: Float = 4.0
+    private nonisolated static let minEyeDistance: CGFloat = 0.05
+    private nonisolated static let descriptorNormFloor: Float = 1e-5
+
+    private struct YCbCrRaster: Sendable {
+        let luminance: [Float]
+        let cb: [Float]
+        let cr: [Float]
+    }
+
     /// Computes a deterministic L2-normalized 128-dim descriptor from a 32x32 face crop (4x4 HOG + YCbCr stats + Vision landmarks).
     private nonisolated static func extractDescriptor(crop: CGImage, landmarks: VNFaceLandmarks2D?) -> [Float] {
-        let sz = 32
-        var rgba = [UInt8](repeating: 0, count: sz * sz * 4)
+        let raster = rasterizeYCbCr(from: crop)
+        var features = [Float]()
+        features.reserveCapacity(descriptorDimensions)
+        appendHOGFeatures(from: raster.luminance, into: &features)
+        appendLuminanceMeans(from: raster.luminance, into: &features)
+        appendChromaMeans(cb: raster.cb, cr: raster.cr, into: &features)
+        features.append(contentsOf: landmarkGeometry(from: landmarks))
+        return l2Normalized(features)
+    }
+
+    /// Draws the crop into a 32x32 RGBA grid and converts to z-scored luminance plus Cb/Cr maps.
+    private nonisolated static func rasterizeYCbCr(from crop: CGImage) -> YCbCrRaster {
+        let size = descriptorCropSize
+        let pixelCount = size * size
+        var rgba = [UInt8](repeating: 0, count: pixelCount * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         rgba.withUnsafeMutableBytes { buf in
             if let ctx = CGContext(
-                data: buf.baseAddress, width: sz, height: sz, bitsPerComponent: 8, bytesPerRow: sz * 4,
+                data: buf.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                 space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) {
                 ctx.interpolationQuality = .medium
-                ctx.draw(crop, in: CGRect(x: 0, y: 0, width: sz, height: sz))
+                ctx.draw(crop, in: CGRect(x: 0, y: 0, width: size, height: size))
             }
         }
 
-        // Convert to luminance + chroma maps (32x32).
-        var lum = [Float](repeating: 0, count: sz * sz)
-        var cb = [Float](repeating: 0, count: sz * sz)
-        var cr = [Float](repeating: 0, count: sz * sz)
-        var meanL: Float = 0
-        for i in 0..<(sz * sz) {
+        var luminance = [Float](repeating: 0, count: pixelCount)
+        var cb = [Float](repeating: 0, count: pixelCount)
+        var cr = [Float](repeating: 0, count: pixelCount)
+        var meanLuminance: Float = 0
+        for i in 0..<pixelCount {
             let r = Float(rgba[i * 4]) / 255.0
             let g = Float(rgba[i * 4 + 1]) / 255.0
             let b = Float(rgba[i * 4 + 2]) / 255.0
             let y = 0.299 * r + 0.587 * g + 0.114 * b
-            lum[i] = y
+            luminance[i] = y
             cb[i] = -0.1687 * r - 0.3313 * g + 0.5 * b
             cr[i] = 0.5 * r - 0.4187 * g - 0.0813 * b
-            meanL += y
+            meanLuminance += y
         }
-        meanL /= Float(sz * sz)
-        var varL: Float = 0
-        for y in lum { let d = y - meanL; varL += d * d }
-        let stdL = max(0.05, (varL / Float(sz * sz)).squareRoot())
-        for i in 0..<lum.count { lum[i] = (lum[i] - meanL) / stdL }
+        meanLuminance /= Float(pixelCount)
+        var variance: Float = 0
+        for y in luminance {
+            let delta = y - meanLuminance
+            variance += delta * delta
+        }
+        let stdDev = max(luminanceStdFloor, (variance / Float(pixelCount)).squareRoot())
+        for i in 0..<luminance.count {
+            luminance[i] = (luminance[i] - meanLuminance) / stdDev
+        }
+        return YCbCrRaster(luminance: luminance, cb: cb, cr: cr)
+    }
 
-        var feat = [Float]()
-        feat.reserveCapacity(128)
-
-        // 4x4 grid: 6-bin oriented gradient histogram (96 dims) + 2 chroma means (16 dims? wait: 4x4 * 1 = 16 dims for luminance/chroma).
-        // 4x4 cells (8x8 pixels each) * 6 gradient bins = 96 dims.
-        for cy in 0..<4 {
-            for cx in 0..<4 {
-                var bins = [Float](repeating: 0, count: 6)
-                for dy in 0..<8 {
-                    let y = cy * 8 + dy
-                    let ym = max(0, y - 1)
-                    let yp = min(sz - 1, y + 1)
-                    for dx in 0..<8 {
-                        let x = cx * 8 + dx
-                        let xm = max(0, x - 1)
-                        let xp = min(sz - 1, x + 1)
-                        let gx = lum[y * sz + xp] - lum[y * sz + xm]
-                        let gy = lum[yp * sz + x] - lum[ym * sz + x]
-                        let mag = (gx * gx + gy * gy).squareRoot()
+    /// Appends a 4x4 grid of 6-bin oriented gradient histograms (96 dims).
+    private nonisolated static func appendHOGFeatures(from luminance: [Float], into features: inout [Float]) {
+        let size = descriptorCropSize
+        for cellY in 0..<hogGrid {
+            for cellX in 0..<hogGrid {
+                var bins = [Float](repeating: 0, count: hogBins)
+                for dy in 0..<hogCellSize {
+                    let y = cellY * hogCellSize + dy
+                    let yPrev = max(0, y - 1)
+                    let yNext = min(size - 1, y + 1)
+                    for dx in 0..<hogCellSize {
+                        let x = cellX * hogCellSize + dx
+                        let xPrev = max(0, x - 1)
+                        let xNext = min(size - 1, x + 1)
+                        let gx = luminance[y * size + xNext] - luminance[y * size + xPrev]
+                        let gy = luminance[yNext * size + x] - luminance[yPrev * size + x]
+                        let magnitude = (gx * gx + gy * gy).squareRoot()
                         var angle = atan2(gy, gx)
                         if angle < 0 { angle += .pi }
-                        let idx = min(5, max(0, Int((angle / .pi) * 6.0)))
-                        bins[idx] += mag
+                        let binIndex = min(hogBins - 1, max(0, Int((angle / .pi) * Float(hogBins))))
+                        bins[binIndex] += magnitude
                     }
                 }
-                let cellNorm = max(1e-4, bins.reduce(0) { $0 + $1 * $1 }.squareRoot())
-                for b in bins { feat.append(b / cellNorm) }
+                let cellNorm = max(hogCellNormFloor, bins.reduce(0) { $0 + $1 * $1 }.squareRoot())
+                for value in bins { features.append(value / cellNorm) }
             }
         }
+    }
 
-        // 4x4 cell normalized luminance mean (16 dims -> 112 total).
-        for cy in 0..<4 {
-            for cx in 0..<4 {
-                var sumL: Float = 0
-                for dy in 0..<8 {
-                    for dx in 0..<8 {
-                        sumL += lum[(cy * 8 + dy) * sz + (cx * 8 + dx)]
+    /// Appends 4x4 cell normalized luminance means (16 dims -> 112 total).
+    private nonisolated static func appendLuminanceMeans(from luminance: [Float], into features: inout [Float]) {
+        let size = descriptorCropSize
+        let cellArea = Float(hogCellSize * hogCellSize)
+        for cellY in 0..<hogGrid {
+            for cellX in 0..<hogGrid {
+                var sum: Float = 0
+                for dy in 0..<hogCellSize {
+                    for dx in 0..<hogCellSize {
+                        sum += luminance[(cellY * hogCellSize + dy) * size + (cellX * hogCellSize + dx)]
                     }
                 }
-                feat.append(sumL / 64.0)
+                features.append(sum / cellArea)
             }
         }
+    }
 
-        // 2x2 chroma means (8 dims -> 120 total).
-        for cy in 0..<2 {
-            for cx in 0..<2 {
+    /// Appends 2x2 weighted Cb/Cr cell means (8 dims -> 120 total).
+    private nonisolated static func appendChromaMeans(cb: [Float], cr: [Float], into features: inout [Float]) {
+        let size = descriptorCropSize
+        let cellArea = Float(chromaCellSize * chromaCellSize)
+        for cellY in 0..<chromaGrid {
+            for cellX in 0..<chromaGrid {
                 var sumCb: Float = 0
                 var sumCr: Float = 0
-                for dy in 0..<16 {
-                    for dx in 0..<16 {
-                        let idx = (cy * 16 + dy) * sz + (cx * 16 + dx)
+                for dy in 0..<chromaCellSize {
+                    for dx in 0..<chromaCellSize {
+                        let idx = (cellY * chromaCellSize + dy) * size + (cellX * chromaCellSize + dx)
                         sumCb += cb[idx]
                         sumCr += cr[idx]
                     }
                 }
-                feat.append((sumCb / 256.0) * 4.0)
-                feat.append((sumCr / 256.0) * 4.0)
+                features.append((sumCb / cellArea) * chromaWeight)
+                features.append((sumCr / cellArea) * chromaWeight)
             }
         }
+    }
 
-        // 8 geometric landmark proportions (128 total).
-        func centerOf(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
-            guard let pts = region?.normalizedPoints, !pts.isEmpty else { return nil }
-            var sx: CGFloat = 0, sy: CGFloat = 0
-            for p in pts { sx += p.x; sy += p.y }
-            return CGPoint(x: sx / CGFloat(pts.count), y: sy / CGFloat(pts.count))
+    private nonisolated static func landmarkCenter(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
+        guard let points = region?.normalizedPoints, !points.isEmpty else { return nil }
+        var sumX: CGFloat = 0
+        var sumY: CGFloat = 0
+        for point in points {
+            sumX += point.x
+            sumY += point.y
         }
-        let le = centerOf(landmarks?.leftEye) ?? CGPoint(x: 0.32, y: 0.62)
-        let re = centerOf(landmarks?.rightEye) ?? CGPoint(x: 0.68, y: 0.62)
-        let nose = centerOf(landmarks?.nose) ?? CGPoint(x: 0.50, y: 0.45)
-        let mouth = centerOf(landmarks?.outerLips) ?? CGPoint(x: 0.50, y: 0.25)
-        let eyeDist = max(0.05, hypot(re.x - le.x, re.y - le.y))
-        let midEye = CGPoint(x: (le.x + re.x) / 2, y: (le.y + re.y) / 2)
-        let geom: [Float] = [
-            Float(eyeDist),
-            Float(hypot(nose.x - midEye.x, nose.y - midEye.y) / eyeDist),
-            Float(hypot(mouth.x - midEye.x, mouth.y - midEye.y) / eyeDist),
-            Float(hypot(mouth.x - nose.x, mouth.y - nose.y) / eyeDist),
-            Float((nose.x - midEye.x) / eyeDist),
-            Float((mouth.x - midEye.x) / eyeDist),
-            Float(le.y - nose.y),
-            Float(re.y - nose.y),
-        ]
-        feat.append(contentsOf: geom)
+        return CGPoint(x: sumX / CGFloat(points.count), y: sumY / CGFloat(points.count))
+    }
 
-        // L2-normalize to unit sphere.
-        let norm = max(1e-5, feat.reduce(0) { $0 + $1 * $1 }.squareRoot())
-        return feat.map { $0 / norm }
+    /// Computes 8 geometric landmark proportions (8 dims -> 128 total).
+    private nonisolated static func landmarkGeometry(from landmarks: VNFaceLandmarks2D?) -> [Float] {
+        let leftEye = landmarkCenter(landmarks?.leftEye) ?? CGPoint(x: 0.32, y: 0.62)
+        let rightEye = landmarkCenter(landmarks?.rightEye) ?? CGPoint(x: 0.68, y: 0.62)
+        let nose = landmarkCenter(landmarks?.nose) ?? CGPoint(x: 0.50, y: 0.45)
+        let mouth = landmarkCenter(landmarks?.outerLips) ?? CGPoint(x: 0.50, y: 0.25)
+        let eyeDistance = max(minEyeDistance, hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y))
+        let midEye = CGPoint(x: (leftEye.x + rightEye.x) / 2, y: (leftEye.y + rightEye.y) / 2)
+        return [
+            Float(eyeDistance),
+            Float(hypot(nose.x - midEye.x, nose.y - midEye.y) / eyeDistance),
+            Float(hypot(mouth.x - midEye.x, mouth.y - midEye.y) / eyeDistance),
+            Float(hypot(mouth.x - nose.x, mouth.y - nose.y) / eyeDistance),
+            Float((nose.x - midEye.x) / eyeDistance),
+            Float((mouth.x - midEye.x) / eyeDistance),
+            Float(leftEye.y - nose.y),
+            Float(rightEye.y - nose.y),
+        ]
+    }
+
+    /// L2-normalizes a feature vector onto the unit sphere.
+    private nonisolated static func l2Normalized(_ vector: [Float]) -> [Float] {
+        let norm = max(descriptorNormFloor, vector.reduce(0) { $0 + $1 * $1 }.squareRoot())
+        return vector.map { $0 / norm }
     }
 }
 
@@ -800,121 +947,146 @@ struct PeopleStripView: View {
     @State private var merging: PersonSummary?
     @State private var showHidden = false
 
+    private var shownPeople: [PersonSummary] {
+        showHidden ? (people + hiddenPeople) : people
+    }
+
     var body: some View {
-        let shown = showHidden ? (people + hiddenPeople) : people
+        let shown = shownPeople
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("People").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                if selectedPersonId != nil {
-                    Button("Show all") { selectedPersonId = nil }
-                        .buttonStyle(.plain)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                }
-                Spacer()
-                if !hiddenPeople.isEmpty {
-                    Button(showHidden ? "Hide hidden" : "Hidden (\(hiddenPeople.count))") {
-                        showHidden.toggle()
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                }
-            }
+            headerRow
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(shown) { person in
-                        let selected = selectedPersonId == person.id
-                        Button {
-                            selectedPersonId = selected ? nil : person.id
-                        } label: {
-                            VStack(spacing: 4) {
-                                FaceAvatarView(dataURL: person.avatar, size: 54)
-                                    .opacity(person.hidden ? 0.5 : 1)
-                                    .overlay(Circle().stroke(selected ? Theme.accent : Theme.line, lineWidth: selected ? 3 : 1))
-                                Text(person.name.isEmpty ? "Add name" : person.name)
-                                    .font(.caption2.weight(selected ? .semibold : .regular))
-                                    .foregroundStyle(person.name.isEmpty ? Theme.muted : Theme.text)
-                                    .lineLimit(1)
-                                    .frame(width: 62)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                renameText = person.name
-                                renaming = person
-                            } label: { Label("Rename…", systemImage: "pencil") }
-                            if shown.count > 1 {
-                                Button { merging = person } label: { Label("Merge with…", systemImage: "person.2") }
-                            }
-                            if person.hidden {
-                                Button {
-                                    model.people.toggleHide(personId: person.id)
-                                } label: { Label("Unhide", systemImage: "eye") }
-                            } else {
-                                Button(role: .destructive) {
-                                    if selectedPersonId == person.id { selectedPersonId = nil }
-                                    model.people.toggleHide(personId: person.id)
-                                } label: { Label("Hide", systemImage: "eye.slash") }
-                            }
-                        }
+                        personChip(person, canMerge: shown.count > 1)
                     }
                 }
                 .padding(.vertical, 2)
             }
         }
         .sheet(item: $renaming) { person in
-            NavigationStack {
-                Form {
-                    Section {
-                        TextField("Person's name", text: $renameText)
-                    }
-                }
-                .formStyle(.grouped)
-                .navigationTitle("Name person")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { renaming = nil } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
-                            model.people.rename(personId: person.id, name: renameText)
-                            renaming = nil
-                        }
-                    }
-                }
-            }
-            #if os(macOS)
-            .frame(minWidth: 340, minHeight: 160)
-            #endif
+            renameSheet(for: person)
         }
         .sheet(item: $merging) { source in
-            NavigationStack {
-                List {
-                    ForEach(people.filter { $0.id != source.id }) { target in
-                        Button {
-                            if selectedPersonId == source.id { selectedPersonId = target.id }
-                            model.people.merge(sourceId: source.id, into: target.id)
-                            merging = nil
-                        } label: {
-                            HStack(spacing: 10) {
-                                FaceAvatarView(dataURL: target.avatar, size: 36)
-                                VStack(alignment: .leading) {
-                                    Text(target.name.isEmpty ? "Unnamed person" : target.name).foregroundStyle(Theme.text)
-                                    Text("\(target.photoIds.count) \(target.photoIds.count == 1 ? "photo" : "photos")").font(.caption).foregroundStyle(Theme.muted)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
+            mergeSheet(for: source)
+        }
+    }
+
+    private var headerRow: some View {
+        HStack {
+            Text("People").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+            if selectedPersonId != nil {
+                Button("Show all") { selectedPersonId = nil }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            Spacer()
+            if !hiddenPeople.isEmpty {
+                Button(showHidden ? "Hide hidden" : "Hidden (\(hiddenPeople.count))") {
+                    showHidden.toggle()
                 }
-                .navigationTitle("Merge with…")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { merging = nil } }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private func personChip(_ person: PersonSummary, canMerge: Bool) -> some View {
+        let selected = selectedPersonId == person.id
+        return Button {
+            selectedPersonId = selected ? nil : person.id
+        } label: {
+            VStack(spacing: 4) {
+                FaceAvatarView(dataURL: person.avatar, size: 54)
+                    .opacity(person.hidden ? 0.5 : 1)
+                    .overlay(Circle().stroke(selected ? Theme.accent : Theme.line, lineWidth: selected ? 3 : 1))
+                Text(person.name.isEmpty ? "Add name" : person.name)
+                    .font(.caption2.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(person.name.isEmpty ? Theme.muted : Theme.text)
+                    .lineLimit(1)
+                    .frame(width: 62)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            personContextMenu(for: person, canMerge: canMerge)
+        }
+    }
+
+    @ViewBuilder
+    private func personContextMenu(for person: PersonSummary, canMerge: Bool) -> some View {
+        Button {
+            renameText = person.name
+            renaming = person
+        } label: { Label("Rename…", systemImage: "pencil") }
+        if canMerge {
+            Button { merging = person } label: { Label("Merge with…", systemImage: "person.2") }
+        }
+        if person.hidden {
+            Button {
+                model.people.toggleHide(personId: person.id)
+            } label: { Label("Unhide", systemImage: "eye") }
+        } else {
+            Button(role: .destructive) {
+                if selectedPersonId == person.id { selectedPersonId = nil }
+                model.people.toggleHide(personId: person.id)
+            } label: { Label("Hide", systemImage: "eye.slash") }
+        }
+    }
+
+    private func renameSheet(for person: PersonSummary) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Person's name", text: $renameText)
                 }
             }
-            #if os(macOS)
-            .frame(minWidth: 360, minHeight: 320)
-            #endif
+            .formStyle(.grouped)
+            .navigationTitle("Name person")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { renaming = nil } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        model.people.rename(personId: person.id, name: renameText)
+                        renaming = nil
+                    }
+                }
+            }
         }
+        #if os(macOS)
+        .frame(minWidth: 340, minHeight: 160)
+        #endif
+    }
+
+    private func mergeSheet(for source: PersonSummary) -> some View {
+        NavigationStack {
+            List {
+                ForEach(people.filter { $0.id != source.id }) { target in
+                    Button {
+                        if selectedPersonId == source.id { selectedPersonId = target.id }
+                        model.people.merge(sourceId: source.id, into: target.id)
+                        merging = nil
+                    } label: {
+                        HStack(spacing: 10) {
+                            FaceAvatarView(dataURL: target.avatar, size: 36)
+                            VStack(alignment: .leading) {
+                                Text(target.name.isEmpty ? "Unnamed person" : target.name).foregroundStyle(Theme.text)
+                                Text("\(target.photoIds.count) \(target.photoIds.count == 1 ? "photo" : "photos")").font(.caption).foregroundStyle(Theme.muted)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .navigationTitle("Merge with…")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { merging = nil } }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 320)
+        #endif
     }
 }

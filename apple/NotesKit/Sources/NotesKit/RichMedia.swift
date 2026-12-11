@@ -27,24 +27,34 @@ public enum BigEmoji {
         }
     }
 
+    private static let asciiDigitRange: ClosedRange<UInt32> = 0x30...0x39
+    private static let numberSignScalar: UInt32 = 0x23
+    private static let asteriskScalar: UInt32 = 0x2A
+    private static let combiningEnclosingKeycap: UInt32 = 0x20E3
+    private static let variationSelector16: UInt32 = 0xFE0F
+    private static let zeroWidthJoiner: UInt32 = 0x200D
+    private static let regionalIndicatorRange: ClosedRange<UInt32> = 0x1F1E6...0x1F1FF
+    private static let tagScalarRange: ClosedRange<UInt32> = 0xE0020...0xE007F
+    private static let asciiUpperBound: UInt32 = 0x80
+
     private static func isKeycap(_ ch: Character) -> Bool {
         let scalars = Array(ch.unicodeScalars)
         guard scalars.count == 2 || scalars.count == 3 else { return false }
         let first = scalars[0].value
-        let isBase = (first >= 0x30 && first <= 0x39) || first == 0x23 || first == 0x2A
+        let isBase = asciiDigitRange.contains(first) || first == numberSignScalar || first == asteriskScalar
         guard isBase else { return false }
-        if scalars.count == 2 { return scalars[1].value == 0x20E3 }
-        return scalars[1].value == 0xFE0F && scalars[2].value == 0x20E3
+        if scalars.count == 2 { return scalars[1].value == combiningEnclosingKeycap }
+        return scalars[1].value == variationSelector16 && scalars[2].value == combiningEnclosingKeycap
     }
 
     private static func isRegionalIndicator(_ s: UnicodeScalar) -> Bool {
-        s.value >= 0x1F1E6 && s.value <= 0x1F1FF
+        regionalIndicatorRange.contains(s.value)
     }
 
     private static func isEmojiPart(_ s: UnicodeScalar) -> Bool {
         let v = s.value
-        if v == 0x200D || v == 0xFE0F || v == 0x20E3 { return true }
-        if v >= 0xE0020 && v <= 0xE007F { return true }
+        if v == zeroWidthJoiner || v == variationSelector16 || v == combiningEnclosingKeycap { return true }
+        if tagScalarRange.contains(v) { return true }
         if isRegionalIndicator(s) { return true }
         return s.properties.isEmojiPresentation || s.properties.isEmojiModifier || s.properties.isEmojiModifierBase || s.properties.isEmoji
     }
@@ -58,13 +68,13 @@ public enum BigEmoji {
         let regionalCount = scalars.filter(isRegionalIndicator).count
         let hasBase = scalars.contains { $0.properties.isEmoji || isRegionalIndicator($0) }
         let drawn = hasBase && (regionalCount >= 2 || scalars.contains { s in
-            s.properties.isEmojiPresentation || s.value == 0xFE0F || s.properties.isEmojiModifier
+            s.properties.isEmojiPresentation || s.value == variationSelector16 || s.properties.isEmojiModifier
         })
         guard drawn else { return false }
         // Reject ASCII/digit/letter/punctuation scalars outside keycaps.
         for s in scalars {
             let v = s.value
-            if v < 0x80 { return false }
+            if v < asciiUpperBound { return false }
             if !isEmojiPart(s) { return false }
         }
         return true
@@ -116,20 +126,32 @@ public enum StickerFile {
     public static let animationMime = "application/x-tgsticker"
     public static let mostStickerBytes = 4 * 1024 * 1024
 
+    private static let gzipMagicByte0: UInt8 = 0x1F
+    private static let gzipMagicByte1: UInt8 = 0x8B
+    /// Maximum zlib sliding window bits (2^15 = 32 KiB), matching zlib's `MAX_WBITS`.
+    private static let maxWindowBits: Int32 = 15
+    /// Adding 32 to `windowBits` enables automatic zlib/gzip header detection in `inflateInit2_`.
+    private static let gzipOrZlibWindowBits: Int32 = maxWindowBits + 32
+    /// Adding 16 to `windowBits` writes a gzip wrapper instead of a raw zlib header in `deflateInit2_`.
+    private static let gzipWindowBits: Int32 = maxWindowBits + 16
+    /// Default zlib deflate memory level (`DEF_MEM_LEVEL`).
+    private static let defaultMemLevel: Int32 = 8
+    private static let streamChunkSize = 16 * 1024
+
     public static func isGzip(_ data: Data) -> Bool {
-        data.count >= 2 && data[data.startIndex] == 0x1F && data[data.startIndex + 1] == 0x8B
+        data.count >= 2 && data[data.startIndex] == gzipMagicByte0 && data[data.startIndex + 1] == gzipMagicByte1
     }
 
     /// Streams gzip decompression via zlib, aborting immediately if output exceeds `maxBytes`.
     public static func gunzip(_ data: Data, maxBytes: Int = mostStickerBytes) -> Data? {
         guard !data.isEmpty, data.count <= Int(UInt32.max), maxBytes > 0 else { return nil }
         var stream = z_stream()
-        let initStatus = inflateInit2_(&stream, 15 + 32, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        let initStatus = inflateInit2_(&stream, gzipOrZlibWindowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         guard initStatus == Z_OK else { return nil }
         defer { inflateEnd(&stream) }
 
         var output = Data()
-        let chunkSize = 16 * 1024
+        let chunkSize = streamChunkSize
         var buffer = [UInt8](repeating: 0, count: chunkSize)
 
         let ok: Bool = data.withUnsafeBytes { rawBuf in
@@ -160,12 +182,21 @@ public enum StickerFile {
     public static func gzip(_ data: Data) -> Data? {
         guard data.count <= Int(UInt32.max) else { return nil }
         var stream = z_stream()
-        let initStatus = deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        let initStatus = deflateInit2_(
+            &stream,
+            Z_DEFAULT_COMPRESSION,
+            Z_DEFLATED,
+            gzipWindowBits,
+            defaultMemLevel,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
         guard initStatus == Z_OK else { return nil }
         defer { deflateEnd(&stream) }
 
         var output = Data()
-        let chunkSize = 16 * 1024
+        let chunkSize = streamChunkSize
         var buffer = [UInt8](repeating: 0, count: chunkSize)
 
         let ok: Bool = data.withUnsafeBytes { rawBuf in

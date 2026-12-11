@@ -392,38 +392,97 @@ struct PhotosPage: View {
         var id: String { media.id }
     }
 
+    private struct PeopleContext {
+        let visible: [PersonSummary]
+        let hidden: [PersonSummary]
+        let selectedPhotoIds: Set<String>
+        let queryPhotoIds: Set<String>
+
+        var hasAny: Bool { !visible.isEmpty || !hidden.isEmpty }
+    }
+
+    private func allowedPeopleVaultIds() -> Set<String> {
+        let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+        if let vid = filter.vaultId {
+            return unlockedVaults.contains(vid) ? [vid] : []
+        }
+        if let scope = model.folderScope {
+            return scope.ids.intersection(unlockedVaults)
+        }
+        return unlockedVaults
+    }
+
+    private func peopleContext(query: String) -> PeopleContext {
+        let allPeople = model.people.visiblePeople(allowed: allowedPeopleVaultIds(), includeHidden: true)
+        let visible = allPeople.filter { !$0.hidden }
+        let hidden = allPeople.filter(\.hidden)
+        let selectedPhotoIds: Set<String>
+        if let pid = selectedPersonId, let match = allPeople.first(where: { $0.id == pid }) {
+            selectedPhotoIds = Set(match.photoIds)
+        } else {
+            selectedPhotoIds = []
+        }
+        let queryPhotoIds = query.isEmpty ? [] : PhotoPeople.photosMatchingPersonQuery(in: allPeople, query: query)
+        return PeopleContext(
+            visible: visible,
+            hidden: hidden,
+            selectedPhotoIds: selectedPhotoIds,
+            queryPhotoIds: queryPhotoIds
+        )
+    }
+
+    private func emptyStateCopy(query: String) -> (title: String, description: String) {
+        if !query.isEmpty {
+            return ("No photos here have “\(query)”", "Try other words.")
+        }
+        if selectedPersonId != nil {
+            return ("No photos of this person here", "Clear the person filter or change filters above.")
+        }
+        if favoritesOnly {
+            return ("No favorited photos here yet", "Star any photo from its viewer or menu.")
+        }
+        if filter.isNarrowed || kind != .all {
+            return ("No photos here match", "Take a filter off above, or pick another.")
+        }
+        return ("No photos yet", "Add one to an entry with the photo button\(canUpload ? ", or here" : "").")
+    }
+
+    private func emptyStateView(query: String) -> some View {
+        let copy = emptyStateCopy(query: query)
+        return ContentUnavailableView {
+            Label(copy.title, systemImage: "photo")
+        } description: {
+            Text(copy.description)
+        } actions: {
+            if selectedPersonId != nil {
+                Button("Show all photos") { selectedPersonId = nil }
+                    .buttonStyle(.borderedProminent)
+            } else if canUpload && query.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
+                HStack(spacing: 10) {
+                    Button("Add photos or videos") { addingMedia = true }
+                        .buttonStyle(.borderedProminent)
+                    Button("Import photo library…") { importingLibrary = true }
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         // Asked here too, as what they find may be ready only later, and the page is drawn again then.
         let _ = model.textSearchHits(q)
         let _ = model.photoTextMatches(q)
         let _ = model.index
-        let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
-        let allowedVaultIds: Set<String> = {
-            if let vid = filter.vaultId {
-                return unlockedVaults.contains(vid) ? [vid] : []
-            }
-            if let scope = model.folderScope {
-                return scope.ids.intersection(unlockedVaults)
-            }
-            return unlockedVaults
-        }()
-        let allVisiblePeople = model.people.visiblePeople(allowed: allowedVaultIds, includeHidden: true)
-        let visiblePeople = allVisiblePeople.filter { !$0.hidden }
-        let hiddenPeople = allVisiblePeople.filter(\.hidden)
-        let selectedPersonPhotos: Set<String> = {
-            guard let pid = selectedPersonId,
-                  let match = allVisiblePeople.first(where: { $0.id == pid }) else { return [] }
-            return Set(match.photoIds)
-        }()
-        let queryPersonPhotos: Set<String> = q.isEmpty ? [] : PhotoPeople.photosMatchingPersonQuery(in: allVisiblePeople, query: q)
+        let people = peopleContext(query: q)
         let prefs = DisplayPrefs.shared
         let shown = shelf.content(PhotoShelf.Key(
             index: model.indexVersion, filter: model.scoped(filter), today: model.today, sharedInto: model.sharedInto, kind: kind,
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
             semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
             looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil,
-            personId: selectedPersonId, selectedPersonPhotoIds: selectedPersonPhotos, queryPersonPhotoIds: queryPersonPhotos
+            personId: selectedPersonId, selectedPersonPhotoIds: people.selectedPhotoIds, queryPersonPhotoIds: people.queryPhotoIds
         ), model: model)
         let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"
@@ -453,27 +512,7 @@ struct PhotosPage: View {
             }
             if searching { PageSearchField(query: $query, placeholder: "Search \(pageTitle)", close: { searching = false; query = "" }) }
             if all.isEmpty {
-                ContentUnavailableView {
-                    Label(
-                        !q.isEmpty ? "No photos here have “\(q)”" : (selectedPersonId != nil ? "No photos of this person here" : (favoritesOnly ? "No favorited photos here yet" : (filter.isNarrowed || kind != .all ? "No photos here match" : "No photos yet"))),
-                        systemImage: "photo"
-                    )
-                } description: {
-                    Text(!q.isEmpty ? "Try other words." : (selectedPersonId != nil ? "Clear the person filter or change filters above." : (favoritesOnly ? "Star any photo from its viewer or menu." : (filter.isNarrowed || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button\(canUpload ? ", or here" : "")."))))
-                } actions: {
-                    if selectedPersonId != nil {
-                        Button("Show all photos") { selectedPersonId = nil }
-                            .buttonStyle(.borderedProminent)
-                    } else if canUpload && q.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
-                        HStack(spacing: 10) {
-                            Button("Add photos or videos") { addingMedia = true }
-                                .buttonStyle(.borderedProminent)
-                            Button("Import photo library…") { importingLibrary = true }
-                                .buttonStyle(.bordered)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyStateView(query: q)
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
@@ -481,8 +520,8 @@ struct PhotosPage: View {
                         if !shown.memories.isEmpty {
                             memoriesStrip(shown.memories)
                         }
-                        if !visiblePeople.isEmpty || !hiddenPeople.isEmpty {
-                            PeopleStripView(people: visiblePeople, hiddenPeople: hiddenPeople, selectedPersonId: $selectedPersonId)
+                        if people.hasAny {
+                            PeopleStripView(people: people.visible, hiddenPeople: people.hidden, selectedPersonId: $selectedPersonId)
                         }
                         Text(shown.count)
                             .font(.subheadline).foregroundStyle(Theme.muted)

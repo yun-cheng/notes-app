@@ -72,6 +72,7 @@ import java.io.File
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.sqrt
@@ -164,7 +165,7 @@ object PhotoPeopleStore {
         val accountAtStart = activeAccount
 
         scanJob = model.scope.launch {
-            val myJob = coroutineContext[kotlinx.coroutines.Job]
+            val myJob = coroutineContext[Job]
             val detector = FaceDetection.getClient(
                 FaceDetectorOptions.Builder()
                     .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
@@ -278,7 +279,7 @@ object PhotoPeopleStore {
         val re = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
         val rotated = if (le != null && re != null) {
             val angleDeg = Math.toDegrees(atan2((re.y - le.y).toDouble(), (re.x - le.x).toDouble())).toFloat()
-            if (kotlin.math.abs(angleDeg) in 2f..45f) {
+            if (abs(angleDeg) in 2f..45f) {
                 val m = Matrix().apply { postRotate(-angleDeg, sub.width / 2f, sub.height / 2f) }
                 Bitmap.createBitmap(sub, 0, 0, sub.width, sub.height, m, true).also { sub.recycle() }
             } else sub
@@ -512,7 +513,7 @@ fun PeopleStripView(
                             TextButton(onClick = {
                                 PhotoPeopleStore.rename(selected.id, draftName)
                                 renaming = false
-                                model.say(if (draftName.trim().isNotEmpty()) "Named ${draftName.trim()}" else "Name cleared")
+                                model.say(if (draftName.isNotBlank()) "Named ${draftName.trim()}" else "Name cleared")
                             }) { Text("Save") }
                             TextButton(onClick = { renaming = false }) { Text("Cancel") }
                         }

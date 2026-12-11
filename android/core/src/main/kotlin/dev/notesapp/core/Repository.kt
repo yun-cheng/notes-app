@@ -5,16 +5,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** All card reads and writes go through here, one at a time, as the web app's `CardRepository`. */
 class Repository(
@@ -48,7 +47,8 @@ class Repository(
 
     fun decode(r: CardRecord): Card {
         keyring.decode(r.payload, r.id, r.vault_id)?.let { return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, modernPayload(it)) }
-        return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, jobj("type" to j("note"), "title" to j(""), "tags" to jarr(emptyList()), "content" to Doc.empty), sealed = true)
+        val placeholder = jobj("type" to j("note"), "title" to j(""), "tags" to jarr(emptyList()), "content" to Doc.empty)
+        return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, placeholder, sealed = true)
     }
 
     /**
@@ -77,7 +77,7 @@ class Repository(
     /** `CardStore.recentCards`, read: the newest entries and the tags, to show while every card is read (`allCards`). */
     suspend fun recentCards(n: Int) = locked {
         // The tags as last read in full (`keepTagIds`): looked up by ID, as finding them among thousands reads them all.
-        val tags = store.getMeta(TAG_IDS)?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
+        val tags = store.getMeta(TAG_IDS)?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
         store.recentCards(n, tags).map { r ->
             val hit = parsed[r.id]
             if (hit != null && hit.first == r.payload) Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, hit.second)
@@ -129,7 +129,7 @@ class Repository(
         cards.requireNoNulls().toList()
     }
     suspend fun card(id: String) = locked { read(id) }
-    suspend fun isKept(id: String): Boolean = locked { read(id)?.let { !it.deleted } == true }
+    suspend fun isKept(id: String): Boolean = locked { read(id)?.deleted == false }
     private fun read(id: String) = (recordMirror?.get(id) ?: store.getCard(id))?.let(::decode)
     suspend fun vaults() = locked { store.listVaults() }
 
@@ -151,26 +151,29 @@ class Repository(
         return card
     }
 
-    private fun log(group: String, typedIn: Boolean, auto: Boolean = false, prior: CardRecord?, before: Card?, card: Card, record: CardRecord) {
+    private fun log(group: String, typedIn: Boolean, auto: Boolean, prior: CardRecord?, before: Card?, card: Card, record: CardRecord) {
         val made = prior == null || before == null || before.isBlank
         if (made && card.isBlank) return
-        val fields = if (made) emptyList() else Changes.changed(before!!, card)
+        val fields = if (made) emptyList() else Changes.changed(before, card)
         if (!made && fields.isEmpty()) return
         val typed = typedIn && (made || Changes.isTextChange(fields))
         val at = card.updatedAt
         if (typed && !made) {
             val last = store.lastChange()
-            if (last != null && last.joins == true && last.undoneAt == null && last.cardId == card.id && last.after.updated_at == prior!!.updated_at &&
+            if (last != null && last.joins == true && last.undoneAt == null && last.cardId == card.id && last.after.updated_at == prior.updated_at &&
                 last.after.vault_id == record.vault_id && at - last.until <= 5 * 60_000 && at - last.at <= 30 * 60_000
             ) {
                 store.putChange(last.copy(fields = if (last.before != null) (last.fields + fields).distinct().sorted() else last.fields, after = record, until = at))
                 return
             }
         }
-        var entry = ChangeEntry(at = at, until = at, group = group, cardId = card.id, before = if (made) null else prior, after = record, fields = fields, joins = if (typed) true else null, auto = if (auto) true else null)
-        if (prior != null && !made && prior.vault_id != record.vault_id) {
+        var entry = ChangeEntry(
+            at = at, until = at, group = group, cardId = card.id, before = if (made) null else prior, after = record, fields = fields,
+            joins = if (typed) true else null, auto = if (auto) true else null,
+        )
+        if (!made && prior.vault_id != record.vault_id) {
             // Stored the way its new vault stores cards, so a move into an encrypted vault leaves nothing readable.
-            entry = entry.copy(beforeVault = prior.vault_id, before = runCatching { encode(before!!.copy(vaultId = record.vault_id)) }.getOrNull())
+            entry = entry.copy(beforeVault = prior.vault_id, before = runCatching { encode(before.copy(vaultId = record.vault_id)) }.getOrNull())
         }
         store.putChange(entry)
         if (entry.beforeVault != null && keyring.isEncrypted(record.vault_id)) {
@@ -182,7 +185,7 @@ class Repository(
     private fun defaultVaultId(): String {
         val vaults = store.listVaults()
         mainVaultId?.let { id -> if (vaults.any { it.id == id }) return id }
-        return vaults.minByOrNull { it.created_at }?.id ?: throw IllegalStateException("No space yet. Sync first.")
+        return vaults.minByOrNull { it.created_at }?.id ?: error("No space yet. Sync first.")
     }
 
     private fun newCard(id: String?, vaultId: String?, createdAt: Long?, fields: JsonObject): Card {
@@ -218,7 +221,10 @@ class Repository(
         content: JsonElement = Doc.empty, pages: List<JsonElement> = emptyList(), tags: List<String> = emptyList(), vaultId: String? = null,
         done: Boolean = false, waiting: Boolean = false, createdAt: Long? = null, extra: JsonObject = JsonObject(emptyMap()), group: String? = null,
     ): Card = locked {
-        var f = jobj("type" to j("todo"), "title" to j(title), "content" to content, "tags" to jstrings(tags), "status" to j(if (done) "done" else "open"), "due" to j(due), "completedAt" to JsonNull)
+        var f = jobj(
+            "type" to j("todo"), "title" to j(title), "content" to content, "tags" to jstrings(tags),
+            "status" to j(if (done) "done" else "open"), "due" to j(due), "completedAt" to JsonNull,
+        )
         if (pages.isNotEmpty()) f = f.with("pages", jarr(pages))
         if (due != null && dueTime != null) f = f.with("dueTime", j(dueTime))
         if (start != null) f = f.with("start", j(start))
@@ -229,7 +235,10 @@ class Repository(
         write(c, group ?: action())
     }
 
-    suspend fun createTag(id: String? = null, title: String, vaultId: String? = null, members: List<String>? = null, choosesOne: Boolean = false, ordered: Boolean = false, group: String? = null): Card = locked {
+    suspend fun createTag(
+        id: String? = null, title: String, vaultId: String? = null, members: List<String>? = null, choosesOne: Boolean = false,
+        ordered: Boolean = false, group: String? = null,
+    ): Card = locked {
         var f = jobj("type" to j("tag"), "title" to j(title), "pinned" to j(false))
         if (members != null) f = f.with("members", jstrings(members)).with("choice", j(if (choosesOne) "one" else "many")).with("ordered", j(ordered))
         else if (vaultId != null) f = f.with("scope", j("vault"))
@@ -256,13 +265,23 @@ class Repository(
 
     suspend fun setTagScope(id: String, vaultId: String?, group: String? = null) {
         val home = locked { defaultVaultId() }
-        update(id, group) { c -> if (c.type != CardType.tag) c else if (vaultId != null) c.copy(vaultId = vaultId).with("scope", j("vault")) else c.copy(vaultId = home).with("scope", null) }
+        update(id, group) { c ->
+            when {
+                c.type != CardType.tag -> c
+                vaultId != null -> c.copy(vaultId = vaultId).with("scope", j("vault"))
+                else -> c.copy(vaultId = home).with("scope", null)
+            }
+        }
     }
 
     /** Stores every readable card in a vault again, after its key was unlocked or its encryption changed. */
     suspend fun recodeVault(vaultId: String) = locked {
         val records = store.listCards().filter { it.vault_id == vaultId }.map(::decode).filter { !it.sealed }.map(::encode)
-        if (records.isNotEmpty()) { store.putCards(records); mirrorPut(records); onChange?.invoke() }
+        if (records.isNotEmpty()) {
+            store.putCards(records)
+            mirrorPut(records)
+            onChange?.invoke()
+        }
         store.deleteChanges(store.listChanges().filter { it.after.vault_id == vaultId || it.beforeVault == vaultId }.mapNotNull { it.n })
     }
 
@@ -273,7 +292,7 @@ class Repository(
         if (next != c) write(next.copy(updatedAt = now()))
     }
 
-    fun decodeChange(e: ChangeEntry): Change {
+    private fun decodeChange(e: ChangeEntry): Change {
         val after = decode(e.after)
         var before = e.before?.let(::decode)
         if (e.beforeVault != null) before = before?.copy(vaultId = e.beforeVault)
@@ -292,7 +311,8 @@ class Repository(
             val entry = store.getChange(n) ?: continue
             val current = read(entry.cardId)?.takeIf { !it.sealed } ?: continue
             val change = decodeChange(entry)
-            if (!(if (undo) Changes.canUndo(change, current) else Changes.canRedo(change, current))) continue
+            val canApply = if (undo) Changes.canUndo(change, current) else Changes.canRedo(change, current)
+            if (!canApply) continue
             val at = now()
             if (runCatching { write(Changes.revert(current, change, undo).copy(updatedAt = at)) }.isFailure) continue
             stamp = stamp ?: at
@@ -363,7 +383,11 @@ class Repository(
         locked { store.listDirty().any { it.seq != 0L || VaultCrypto.isEncrypted(it.payload) || !decode(it).isBlank } }
 
     private val pendingOpsSer = ListSerializer(PendingVaultOp.serializer())
-    private fun readPendingOps(): List<PendingVaultOp> = meta(VaultOps.PENDING_KEY, pendingOpsSer) ?: emptyList()
+    private val chatFoldersSer = ListSerializer(ChatFolder.serializer())
+    private val sharedCardsSer = ListSerializer(SharedCard.serializer())
+    private val vaultSharesSer = ListSerializer(VaultShare.serializer())
+    private val commentCountsSer = ListSerializer(CommentCount.serializer())
+    private fun readPendingOps(): List<PendingVaultOp> = meta(VaultOps.PENDING_KEY, pendingOpsSer).orEmpty()
     private fun writePendingOps(ops: List<PendingVaultOp>) = setMeta(VaultOps.PENDING_KEY, pendingOpsSer, ops)
     private fun enqueueVaultOp(op: PendingVaultOp) = writePendingOps(VaultOps.enqueue(readPendingOps(), op))
 
@@ -397,9 +421,9 @@ class Repository(
 
     /** Updates default AI access locally and queues it for sync. */
     suspend fun setAiDefaultLocal(ownerId: String, access: String): List<Vault> = locked {
-        val changed = store.listVaults().mapNotNull { v ->
-            if (v.owner_id == ownerId && !v.isPrivate && !v.isEncrypted && v.ai_access_override == null && v.ai_access != access) v.copy(ai_access = access) else null
-        }
+        val changed = store.listVaults()
+            .filter { it.owner_id == ownerId && !it.isPrivate && !it.isEncrypted && it.ai_access_override == null && it.ai_access != access }
+            .map { it.copy(ai_access = access) }
         if (changed.isNotEmpty()) store.putVaults(changed)
         store.setMeta(VaultOps.DEFAULT_AI_KEY, access)
         enqueueVaultOp(PendingVaultOp("ai_default", ai_access = access))
@@ -408,11 +432,11 @@ class Repository(
     }
 
     suspend fun chatFolders(): List<ChatFolder> = locked {
-        meta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer())) ?: emptyList()
+        meta(VaultOps.CHAT_FOLDERS_KEY, chatFoldersSer).orEmpty()
     }
 
     suspend fun setChatFoldersLocal(folders: List<ChatFolder>): List<ChatFolder> = locked {
-        setMeta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer()), folders)
+        setMeta(VaultOps.CHAT_FOLDERS_KEY, chatFoldersSer, folders)
         enqueueVaultOp(PendingVaultOp("folders", folders = folders))
         onChange?.invoke()
         folders
@@ -420,8 +444,8 @@ class Repository(
 
     suspend fun putChatFolders(folders: List<ChatFolder>) = locked {
         if (readPendingOps().any { it.op == "folders" }) return@locked
-        if ((meta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer())) ?: emptyList()) != folders) {
-            setMeta(VaultOps.CHAT_FOLDERS_KEY, ListSerializer(ChatFolder.serializer()), folders)
+        if (meta(VaultOps.CHAT_FOLDERS_KEY, chatFoldersSer).orEmpty() != folders) {
+            setMeta(VaultOps.CHAT_FOLDERS_KEY, chatFoldersSer, folders)
             onChange?.invoke()
         }
     }
@@ -431,34 +455,37 @@ class Repository(
         val ops = readPendingOps()
         val next = mutableListOf<PendingVaultOp>()
         for (item in ops) {
-            if (sent.op == "ai_default" && item.op == "ai_default") {
-                if (item.ai_access != sent.ai_access) next.add(item)
-            } else if (sent.op == "folders" && item.op == "folders") {
-                if (item.folders != sent.folders) next.add(item)
-            } else if ((sent.op == "create" || sent.op == "update") && item.op == sent.op && item.id == sent.id) {
-                val c = item.changes
-                val s = sent.changes
-                if (c != null && s != null && c != s) {
-                    val rem = VaultChanges(
-                        name = if (c.name != s.name) c.name else null,
-                        pin = if (c.pin != s.pin) c.pin else null,
-                        clearPin = c.clearPin && !s.clearPin,
-                        hidden = if (c.hidden != s.hidden) c.hidden else null,
-                        ai_access = if (c.ai_access != s.ai_access) c.ai_access else null,
-                        encryption = if (c.encryption != s.encryption) c.encryption else null,
-                        clearEncryption = c.clearEncryption && !s.clearEncryption,
-                        members_need_pin = if (c.members_need_pin != s.members_need_pin) c.members_need_pin else null,
-                        notify = if (c.notify != s.notify) c.notify else null,
-                        clearNotify = c.clearNotify && !s.clearNotify,
-                        chat = if (c.chat != s.chat) c.chat else null,
-                        clearChat = c.clearChat && !s.clearChat,
-                        pinned_at = if (c.pinned_at != s.pinned_at) c.pinned_at else null,
-                        clearPinnedAt = c.clearPinnedAt && !s.clearPinnedAt,
-                    )
-                    if (rem != VaultChanges()) next.add(PendingVaultOp("update", item.id, rem))
+            when {
+                sent.op == "ai_default" && item.op == "ai_default" -> {
+                    if (item.ai_access != sent.ai_access) next.add(item)
                 }
-            } else {
-                next.add(item)
+                sent.op == "folders" && item.op == "folders" -> {
+                    if (item.folders != sent.folders) next.add(item)
+                }
+                (sent.op == "create" || sent.op == "update") && item.op == sent.op && item.id == sent.id -> {
+                    val c = item.changes
+                    val s = sent.changes
+                    if (c != null && s != null && c != s) {
+                        val rem = VaultChanges(
+                            name = if (c.name != s.name) c.name else null,
+                            pin = if (c.pin != s.pin) c.pin else null,
+                            clearPin = c.clearPin && !s.clearPin,
+                            hidden = if (c.hidden != s.hidden) c.hidden else null,
+                            ai_access = if (c.ai_access != s.ai_access) c.ai_access else null,
+                            encryption = if (c.encryption != s.encryption) c.encryption else null,
+                            clearEncryption = c.clearEncryption && !s.clearEncryption,
+                            members_need_pin = if (c.members_need_pin != s.members_need_pin) c.members_need_pin else null,
+                            notify = if (c.notify != s.notify) c.notify else null,
+                            clearNotify = c.clearNotify && !s.clearNotify,
+                            chat = if (c.chat != s.chat) c.chat else null,
+                            clearChat = c.clearChat && !s.clearChat,
+                            pinned_at = if (c.pinned_at != s.pinned_at) c.pinned_at else null,
+                            clearPinnedAt = c.clearPinnedAt && !s.clearPinnedAt,
+                        )
+                        if (rem != VaultChanges()) next.add(PendingVaultOp("update", item.id, rem))
+                    }
+                }
+                else -> next.add(item)
             }
         }
         writePendingOps(next)
@@ -475,22 +502,24 @@ class Repository(
     suspend fun unsyncedIds(): Set<String> = locked { store.listDirty().map { it.id }.toSet() }
 
     /** Account-wide default notification mode for shared spaces. */
-    suspend fun notifyDefault(): String = locked { store.getMeta("notifyDefault") ?: "all" }
+    suspend fun notifyDefault(): String = locked { store.getMeta(NOTIFY_DEFAULT_KEY) ?: "all" }
 
     suspend fun putNotifyDefault(mode: String) = locked {
-        if ((store.getMeta("notifyDefault") ?: "all") != mode) {
-            store.setMeta("notifyDefault", mode)
+        if ((store.getMeta(NOTIFY_DEFAULT_KEY) ?: "all") != mode) {
+            store.setMeta(NOTIFY_DEFAULT_KEY, mode)
             onChange?.invoke()
         }
     }
 
-    private fun <T> meta(key: String, ser: kotlinx.serialization.KSerializer<T>): T? = store.getMeta(key)?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
-    private fun <T> setMeta(key: String, ser: kotlinx.serialization.KSerializer<T>, value: T?) = store.setMeta(key, value?.let { json.encodeToString(ser, it) })
+    private fun <T> meta(key: String, ser: KSerializer<T>): T? =
+        store.getMeta(key)?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
+    private fun <T> setMeta(key: String, ser: KSerializer<T>, value: T?) =
+        store.setMeta(key, value?.let { json.encodeToString(ser, it) })
 
     suspend fun applyAccess(vaults: List<Vault>, shared: List<SharedCard>, vaultShares: List<VaultShare> = emptyList()): Boolean = locked {
-        if ((meta("vaultShares", ListSerializer(VaultShare.serializer())) ?: emptyList()) != vaultShares) setMeta("vaultShares", ListSerializer(VaultShare.serializer()), vaultShares)
+        if (meta(VAULT_SHARES_KEY, vaultSharesSer).orEmpty() != vaultShares) setMeta(VAULT_SHARES_KEY, vaultSharesSer, vaultShares)
         val known = store.listVaults()
-        val knownShared = meta("shared", ListSerializer(SharedCard.serializer())) ?: emptyList()
+        val knownShared = meta(SHARED_KEY, sharedCardsSer).orEmpty()
         val pendingOps = readPendingOps()
         val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "off"
         val effectiveVaults = VaultOps.overlay(vaults, known, pendingOps, defaultAi)
@@ -499,7 +528,11 @@ class Repository(
         val outOfReach = { r: CardRecord -> r.vault_id !in vaultIds && r.id !in sharedIds }
         if (known.toSet() == effectiveVaults.toSet() && knownShared.toSet() == shared.toSet()) {
             val stray = store.listDirty().filter(outOfReach).map { it.id }
-            if (stray.isNotEmpty()) { store.deleteCards(stray); mirrorRemove(stray); onChange?.invoke() }
+            if (stray.isNotEmpty()) {
+                store.deleteCards(stray)
+                mirrorRemove(stray)
+                onChange?.invoke()
+            }
             keyring.setVaults(effectiveVaults)
             return@locked false
         }
@@ -517,23 +550,25 @@ class Repository(
             val prev = knownById[r.vault_id]
             prev != null && !prev.isWithheld && !prev.isEncrypted
         }
-        val rescued = mutableListOf<Card>()
-        for (lostRec in dirtyLost) {
-            val card = decode(lostRec)
-            if (!card.sealed && !card.deleted && card.type != CardType.tag && !card.isBlank) rescued.add(card)
-        }
+        val rescued = dirtyLost.map(::decode).filter { !it.sealed && !it.deleted && it.type != CardType.tag && !it.isBlank }
         store.replaceVaults(effectiveVaults)
-        setMeta("shared", ListSerializer(SharedCard.serializer()), shared)
+        setMeta(SHARED_KEY, sharedCardsSer, shared)
         keyring.setVaults(effectiveVaults)
         val rescueTarget = if (rescued.isNotEmpty()) writableFallbackVaultId(effectiveVaults) else null
         val rescuedIds = if (rescueTarget != null) emptySet() else rescued.map { it.id }.toSet()
         val toDelete = if (rescuedIds.isEmpty()) gone else gone.filter { it !in rescuedIds }
-        if (toDelete.isNotEmpty()) { store.deleteCards(toDelete); mirrorRemove(toDelete) }
+        if (toDelete.isNotEmpty()) {
+            store.deleteCards(toDelete)
+            mirrorRemove(toDelete)
+        }
         if (rescueTarget != null) {
             for (card in rescued) saveCopy(card, rescueTarget, "rescued copy")
         }
         val deletedSet = toDelete.toSet()
-        store.deleteChanges(store.listChanges().filter { it.cardId in deletedSet || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload)) }.mapNotNull { it.n })
+        val staleChanges = store.listChanges().filter {
+            it.cardId in deletedSet || (it.after.vault_id in encrypted && !VaultCrypto.isEncrypted(it.after.payload))
+        }
+        store.deleteChanges(staleChanges.mapNotNull { it.n })
         onChange?.invoke()
         after.any { it !in before }
     }
@@ -550,19 +585,21 @@ class Repository(
         val known = store.listVaults().associateBy { it.id }
         store.putVaults(vaults)
         keyring.setVaults(store.listVaults())
-        if (vaults.any { !it.isWithheld && known[it.id]?.isWithheld == true }) store.setMeta("cursor", "0")
+        if (vaults.any { !it.isWithheld && known[it.id]?.isWithheld == true }) store.setMeta(CURSOR_KEY, "0")
         onChange?.invoke()
     }
 
-    suspend fun sharedCards() = locked { meta("shared", ListSerializer(SharedCard.serializer())) ?: emptyList() }
-    suspend fun vaultShares() = locked { meta("vaultShares", ListSerializer(VaultShare.serializer())) ?: emptyList() }
+    suspend fun sharedCards() = locked { meta(SHARED_KEY, sharedCardsSer).orEmpty() }
+    suspend fun vaultShares() = locked { meta(VAULT_SHARES_KEY, vaultSharesSer).orEmpty() }
     suspend fun putCommentCounts(counts: List<CommentCount>) = locked {
-        if ((meta("commentCounts", ListSerializer(CommentCount.serializer())) ?: emptyList()) != counts) {
-            setMeta("commentCounts", ListSerializer(CommentCount.serializer()), counts)
+        if (meta(COMMENT_COUNTS_KEY, commentCountsSer).orEmpty() != counts) {
+            setMeta(COMMENT_COUNTS_KEY, commentCountsSer, counts)
             onChange?.invoke()
         }
     }
-    suspend fun commentCounts(): Map<String, Int> = locked { (meta("commentCounts", ListSerializer(CommentCount.serializer())) ?: emptyList()).associate { it.card_id to it.open } }
+    suspend fun commentCounts(): Map<String, Int> = locked {
+        meta(COMMENT_COUNTS_KEY, commentCountsSer).orEmpty().associate { it.card_id to it.open }
+    }
 
     suspend fun dropCards(ids: List<String>) = locked {
         store.deleteCards(ids)
@@ -580,14 +617,19 @@ class Repository(
         }
     }
     suspend fun forceRemote(record: CardRecord, ifUpdatedAt: Long? = null): Boolean = locked {
-        store.forceRemote(record, ifUpdatedAt).also { if (it) { mirrorPut(listOf(record)); onChange?.invoke() } }
+        store.forceRemote(record, ifUpdatedAt).also {
+            if (it) {
+                mirrorPut(listOf(record))
+                onChange?.invoke()
+            }
+        }
     }
     suspend fun markSynced(id: String, updatedAt: Long, seq: Long) = locked {
         store.markSynced(id, updatedAt, seq)
         recordMirror?.get(id)?.let { recordMirror?.put(id, it.copy(seq = seq)) }
     }
-    suspend fun cursor() = locked { store.getMeta("cursor")?.toLongOrNull() ?: 0L }
-    suspend fun setCursor(seq: Long) = locked { store.setMeta("cursor", seq.toString()) }
+    suspend fun cursor() = locked { store.getMeta(CURSOR_KEY)?.toLongOrNull() ?: 0L }
+    suspend fun setCursor(seq: Long) = locked { store.setMeta(CURSOR_KEY, seq.toString()) }
 
     suspend fun saveConflictCopy(loserRecord: CardRecord, winnerRecord: CardRecord) = locked {
         val loser = decode(loserRecord)
@@ -602,8 +644,16 @@ class Repository(
     }
 
     private suspend fun saveCopy(card: Card, targetVault: String, suffix: String) {
-        var f = jobj("type" to j("note"), "title" to j("${card.displayTitle} ($suffix)"), "content" to card.content, "tags" to jstrings(card.tags), "createdAt" to j(card.createdAt))
-        if (card.type == CardType.todo) f = f.with("type", j("todo")).with("status", card.payload["status"] ?: j("open")).with("due", card.payload["due"] ?: JsonNull).with("completedAt", card.payload["completedAt"] ?: JsonNull)
+        var f = jobj(
+            "type" to j("note"), "title" to j("${card.displayTitle} ($suffix)"), "content" to card.content, "tags" to jstrings(card.tags),
+            "createdAt" to j(card.createdAt),
+        )
+        if (card.type == CardType.todo) {
+            f = f.with("type", j("todo"))
+                .with("status", card.payload["status"] ?: j("open"))
+                .with("due", card.payload["due"] ?: JsonNull)
+                .with("completedAt", card.payload["completedAt"] ?: JsonNull)
+        }
         write(newCard(null, targetVault, card.createdAt, f))
     }
 
@@ -612,22 +662,40 @@ class Repository(
 
     suspend fun deviceId(): String = locked { store.getMeta("deviceId") ?: newId().also { store.setMeta("deviceId", it) } }
 
-    suspend fun clear() = locked { store.clear(); recordMirror = null; parsed.clear(); keyring.forgetAll(); keyring.setVaults(emptyList()); onChange?.invoke() }
+    suspend fun clear() = locked {
+        store.clear()
+        recordMirror = null
+        parsed.clear()
+        keyring.forgetAll()
+        keyring.setVaults(emptyList())
+        onChange?.invoke()
+    }
 
     suspend fun importBackup(cards: List<Card>): Triple<Int, Int, Int> = locked {
         val known = store.listVaults().map { it.id }.toSet()
         // This account's own vault, not merely the oldest here, which may be someone else's shared one.
         val target = runCatching { defaultVaultId() }.getOrNull()
-        var added = 0; var updated = 0; var skipped = 0
+        var added = 0
+        var updated = 0
+        var skipped = 0
         val pending = LinkedHashMap<String, Pair<Card, CardRecord>>()
         for (c0 in cards) {
             var c = if (c0.vaultId !in known && target != null) c0.copy(vaultId = target) else c0
-            if (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId)) { skipped++; continue }
+            if (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId)) {
+                skipped++
+                continue
+            }
             val current = pending[c.id]?.first ?: read(c.id)
             if (current != null) {
-                if (current.updatedAt >= c.updatedAt) { skipped++; continue }
-                c = c.copy(seq = current.seq); updated++
-            } else added++
+                if (current.updatedAt >= c.updatedAt) {
+                    skipped++
+                    continue
+                }
+                c = c.copy(seq = current.seq)
+                updated++
+            } else {
+                added++
+            }
             val rec = encode(c)
             pending[c.id] = c to rec
             parsed.remove(c.id)
@@ -648,3 +716,10 @@ private val CORES = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
 
 /** Where `keepTagIds` keeps the tags' IDs. */
 private const val TAG_IDS = "tagIds"
+
+/** Meta keys for the sync cursor and account-level state read back from the server. */
+private const val CURSOR_KEY = "cursor"
+private const val NOTIFY_DEFAULT_KEY = "notifyDefault"
+private const val SHARED_KEY = "shared"
+private const val VAULT_SHARES_KEY = "vaultShares"
+private const val COMMENT_COUNTS_KEY = "commentCounts"

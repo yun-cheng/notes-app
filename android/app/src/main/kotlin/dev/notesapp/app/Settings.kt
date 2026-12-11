@@ -1,47 +1,52 @@
 package dev.notesapp.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.notesapp.core.FolderTab
+import dev.notesapp.core.json
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 
 /** Settings kept on this device only, as the web app keeps them in the browser: how previews show and how Copy copies. */
 object Settings {
-    private var prefs: android.content.SharedPreferences? = null
+    private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
-        prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        copyStyle = prefs?.getString("copyStyle", null) ?: "rich"
-        pasteStyle = prefs?.getString("pasteStyle", null) ?: "rich"
-        photoStyle = prefs?.getString("photoStyle", null) ?: "large"
-        linkStyle = prefs?.getString("linkStyle", null) ?: "card"
-        railYears = prefs?.getString("railYears", null) ?: "entries"
-        theme = prefs?.getString("theme", null) ?: "system"
-        textSize = prefs?.getString("textSize", null) ?: "default"
-        weekStart = prefs?.getString("weekStart", null) ?: "auto"
-        lockAfter = prefs?.getString("lockAfter", null) ?: "5"
-        addPlace = prefs?.getString("addPlace", null) ?: "off"
-        placeChoices = prefs?.getString("placeChoices", null)?.let { raw ->
-            runCatching { dev.notesapp.core.json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE).also { this.prefs = it }
+        copyStyle = prefs.getString("copyStyle", null) ?: "rich"
+        pasteStyle = prefs.getString("pasteStyle", null) ?: "rich"
+        photoStyle = prefs.getString("photoStyle", null) ?: "large"
+        linkStyle = prefs.getString("linkStyle", null) ?: "card"
+        railYears = prefs.getString("railYears", null) ?: "entries"
+        theme = prefs.getString("theme", null) ?: "system"
+        textSize = prefs.getString("textSize", null) ?: "default"
+        weekStart = prefs.getString("weekStart", null) ?: "auto"
+        lockAfter = prefs.getString("lockAfter", null) ?: "5"
+        addPlace = prefs.getString("addPlace", null) ?: "off"
+        placeChoices = prefs.getString("placeChoices", null)?.let { raw ->
+            runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
         } ?: emptyMap()
-        voiceVolume = prefs?.getFloat("voiceVolume", 1f) ?: 1f
-        voiceMuted = prefs?.getBoolean("voiceMuted", false) ?: false
-        sidebarTab = prefs?.getString("sidebarTab", null) ?: ""
-        sidebarHidden = prefs?.getBoolean("sidebarHidden", false) ?: false
-        chatFolder = prefs?.getString("chatFolder", null) ?: dev.notesapp.core.FolderTab.ALL
-        mapLook = prefs?.getString("mapLook", null) ?: "auto"
-        mapPins = prefs?.getBoolean("mapPins", true) ?: true
+        voiceVolume = prefs.getFloat("voiceVolume", 1f)
+        voiceMuted = prefs.getBoolean("voiceMuted", false)
+        sidebarTab = prefs.getString("sidebarTab", null) ?: ""
+        sidebarHidden = prefs.getBoolean("sidebarHidden", false)
+        chatFolder = prefs.getString("chatFolder", null) ?: FolderTab.ALL
+        mapLook = prefs.getString("mapLook", null) ?: "auto"
+        mapPins = prefs.getBoolean("mapPins", true)
         // Clear of the date rail: below it on a wide screen, at the other edge on a phone, as the web's.
         val wide = context.resources.configuration.screenWidthDp >= 840
-        feedbackLeft = prefs?.getBoolean("feedbackLeft", !wide) ?: !wide
-        feedbackY = prefs?.getFloat("feedbackY", if (wide) 0.94f else 0.62f) ?: 0.62f
-        feedbackOff = prefs?.getBoolean("feedbackOff", false) ?: false
-        photoStacks = prefs?.getBoolean("photoStacks", true) ?: true
+        feedbackLeft = prefs.getBoolean("feedbackLeft", !wide)
+        feedbackY = prefs.getFloat("feedbackY", if (wide) 0.94f else 0.62f)
+        feedbackOff = prefs.getBoolean("feedbackOff", false)
+        photoStacks = prefs.getBoolean("photoStacks", true)
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
-        photoSearch = prefs?.getBoolean("photoScan", false) ?: false
-        unstackedPhotoStacks = prefs?.getStringSet("unstackedPhotoStacks", null)?.toSet() ?: emptySet()
-        photoStackTopPicks = prefs?.getString("photoStackTopPicks", null)?.let { raw ->
-            runCatching { dev.notesapp.core.json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        photoSearch = prefs.getBoolean("photoScan", false)
+        unstackedPhotoStacks = prefs.getStringSet("unstackedPhotoStacks", null)?.toSet() ?: emptySet()
+        photoStackTopPicks = prefs.getString("photoStackTopPicks", null)?.let { raw ->
+            runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
         } ?: emptyMap()
     }
 
@@ -49,7 +54,7 @@ object Settings {
      * The folder picked above the list of spaces, as the web keeps it: besides narrowing the list, it keeps the views
      * across spaces (Today, a tag, the calendar, Photos, Search) to its spaces (`AppModel.scoped`).
      */
-    var chatFolder by mutableStateOf(dev.notesapp.core.FolderTab.ALL)
+    var chatFolder by mutableStateOf(FolderTab.ALL)
         private set
 
     fun chatFolderAs(id: String) { chatFolder = id; save("chatFolder", id) }
@@ -134,7 +139,7 @@ object Settings {
         val next = placeChoices.toMutableMap()
         if (choice == "on" || choice == "off") next[vaultId] = choice else next.remove(vaultId)
         placeChoices = next
-        save("placeChoices", dev.notesapp.core.json.encodeToString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<String>()), next))
+        save("placeChoices", json.encodeToString(MapSerializer(String.serializer(), String.serializer()), next))
     }
 
     fun shouldAddPlace(vaultId: String?): Boolean {
@@ -201,6 +206,6 @@ object Settings {
         val next = photoStackTopPicks.toMutableMap()
         next[key] = photoId
         photoStackTopPicks = next
-        save("photoStackTopPicks", dev.notesapp.core.json.encodeToString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<String>()), next))
+        save("photoStackTopPicks", json.encodeToString(MapSerializer(String.serializer(), String.serializer()), next))
     }
 }

@@ -65,7 +65,7 @@ private const val AWAKE_MS = 1500L
  * the items it falls at. Screen readers skip it: the page scrolls as ever.
  */
 @Composable
-fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: Modifier, go: (Float, Double) -> Unit) {
+private fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: Modifier, go: (Float, Double) -> Unit) {
     var height by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<Float?>(null) }
     // Spaced by nearness, the year it's spaced around: the one being read, but kept while the handle is held, so
@@ -105,9 +105,10 @@ fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: 
         // The marks, while it's dragged.
         if (drag != null) for (mark in marks) {
             val top = y(mark.at.toFloat())
-            if (mark.label != null) {
+            val label = mark.label
+            if (label != null) {
                 Text(
-                    mark.label!!, Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = top).shadow(2.dp, RoundedCornerShape(50))
+                    label, Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = top).shadow(2.dp, RoundedCornerShape(50))
                         .background(Theme.surface, RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp).alpha(0.85f),
                     fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted, maxLines = 1,
                 )
@@ -239,7 +240,7 @@ fun LaidRail(state: ScrollState, keys: List<String>, tops: List<Float>, bottoms:
     val scrollable = state.maxValue.toDouble()
     if (n < 2 || viewport <= 0 || scrollable <= viewport / 2) return
     val x by remember(state, tops, bottoms, viewport, scrollable) {
-        androidx.compose.runtime.derivedStateOf {
+        derivedStateOf {
             val scrolled = state.value.toDouble()
             val line = Rail.readingLine(scrolled, scrollable, scrolled, viewport)
             var lo = 0
@@ -299,7 +300,7 @@ object KeptPlaces {
 
     /** Follows `list` as it's scrolled, keeping its place under `key`, until the page goes. */
     suspend fun follow(key: String, list: LazyListState, chat: Boolean, counts: (Any) -> Boolean) {
-        androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { keep(key, list, chat, counts) }
+        snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { keep(key, list, chat, counts) }
     }
 
     /** Scrolls `list` to a kept place, at row `row`. */
@@ -330,9 +331,9 @@ fun KeepPlace(key: String, list: LazyListState, rowOf: (Any) -> Int?) {
 fun KeepPlace(key: String, scroll: ScrollState) {
     LaunchedEffect(key) {
         KeptPlaces.pixels(key)?.let { y ->
-            kotlinx.coroutines.withTimeoutOrNull(1500) { androidx.compose.runtime.snapshotFlow { scroll.maxValue }.first { it >= y } }
+            kotlinx.coroutines.withTimeoutOrNull(1500) { snapshotFlow { scroll.maxValue }.first { it >= y } }
             scroll.scrollTo(minOf(y, scroll.maxValue))
         }
-        androidx.compose.runtime.snapshotFlow { scroll.value }.collect { KeptPlaces.keepPixels(key, it) }
+        snapshotFlow { scroll.value }.collect { KeptPlaces.keepPixels(key, it) }
     }
 }

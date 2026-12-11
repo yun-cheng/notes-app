@@ -540,14 +540,14 @@ private fun PickMenuRow(item: FilterPickItem, dismiss: () -> Unit) {
  * an × to show every space, as the web's "In Personal ×".
  */
 @Composable
-fun FolderChip(filter: StreamFilter) {
+private fun FolderChip(filter: StreamFilter) {
     val scope = LocalModel.current.folderScope
     if (filter.vaultId == null && scope != null) SetChip("In ${scope.first.label}", Icons.Outlined.Layers) { Settings.chatFolderAs(FolderTab.ALL) }
 }
 
 /** A chip with an icon and × to clear (used for `In <folder> ×` which has no menu). */
 @Composable
-fun SetChip(label: String, icon: ImageVector, clear: () -> Unit) {
+private fun SetChip(label: String, icon: ImageVector, clear: () -> Unit) {
     Row(
         Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50)).background(Theme.accentSoft).padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -575,17 +575,21 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
 
     LaunchedEffect(Unit) {
         val w = filter.`when`
-        if (startDay != null) {
-            from = startDay
-            month = DateKey.monthKey(startDay)
-        } else if (w != null && w !in StreamLabels.presets && (DateKey.isKey(w) || Stream.dayRange(w) != null)) {
-            val (a, b) = Stream.whenRange(w, model.today)
-            from = a
-            to = if (b == a) null else b
-            month = DateKey.monthKey(b)
-        } else if (w != null) {
-            val (_, b) = Stream.whenRange(w, model.today)
-            month = DateKey.monthKey(b)
+        when {
+            startDay != null -> {
+                from = startDay
+                month = DateKey.monthKey(startDay)
+            }
+            w != null && w !in StreamLabels.presets && (DateKey.isKey(w) || Stream.dayRange(w) != null) -> {
+                val (a, b) = Stream.whenRange(w, model.today)
+                from = a
+                to = if (b == a) null else b
+                month = DateKey.monthKey(b)
+            }
+            w != null -> {
+                val (_, b) = Stream.whenRange(w, model.today)
+                month = DateKey.monthKey(b)
+            }
         }
     }
 
@@ -846,7 +850,7 @@ fun MonthGrid(month: String, marked: Set<String>, selected: ClosedRange<String>?
 
 /** Quiet trailing button at the filter row's right: icon + label on wide screens, icon alone on narrow phones. */
 @Composable
-fun FilterRowEndButton(
+private fun FilterRowEndButton(
     title: String,
     label: String,
     icon: ImageVector,
@@ -901,7 +905,7 @@ fun SortOrColumnsMenu(filter: StreamFilter, set: (StreamFilter) -> Unit, compact
     }
 }
 
-private fun layoutIcon(l: SpaceLayout): ImageVector = when (l) {
+private fun layoutIcon(layout: SpaceLayout): ImageVector = when (layout) {
     SpaceLayout.List -> Icons.AutoMirrored.Outlined.List
     SpaceLayout.Board -> Icons.Outlined.ViewKanban
     SpaceLayout.Calendar -> Icons.Outlined.CalendarMonth

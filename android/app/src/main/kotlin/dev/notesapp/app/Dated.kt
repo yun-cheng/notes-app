@@ -105,14 +105,14 @@ data class Span(val card: Card, val from: String, val to: String) {
 
 /** A span's tint, as the web's chips and bars: the todo's color, waiting grey, the accent otherwise. */
 @Composable
-fun spanFill(card: Card): Color = when {
+private fun spanFill(card: Card): Color = when {
     card.waiting && !card.isDone -> Theme.sunken
     else -> card.color?.let { Theme.tint(it).copy(alpha = 0.35f) } ?: Theme.accentSoft
 }
 
 /** Paging through months or weeks, with Today, at the top of the page at every width, matching the web's head row. */
 @Composable
-fun DateNav(label: String, earlier: String, later: String, onEarlier: () -> Unit, onLater: () -> Unit, onToday: () -> Unit) {
+private fun DateNav(label: String, earlier: String, later: String, onEarlier: () -> Unit, onLater: () -> Unit, onToday: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         OutlinedButton(onClick = onToday) { Text("Today") }
@@ -154,7 +154,7 @@ fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search", tint = Theme.text)
+                Icon(Icons.Outlined.Search, "Search", tint = Theme.text)
             }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
@@ -308,7 +308,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
             IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search", tint = Theme.text)
+                Icon(Icons.Outlined.Search, "Search", tint = Theme.text)
             }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
@@ -355,7 +355,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
 }
 
 /** The first day of the week a date is in. */
-fun weekOf(day: String): String {
+private fun weekOf(day: String): String {
     val date = LocalDate.parse(day)
     val offset = (date.dayOfWeek.value - weekStart.value + 7) % 7
     return DateKey.adding(-offset, day)
@@ -377,12 +377,31 @@ private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, da
     val shape = RoundedCornerShape(topStart = if (cutStart) 0.dp else 7.dp, bottomStart = if (cutStart) 0.dp else 7.dp, topEnd = if (cutEnd) 0.dp else 7.dp, bottomEnd = if (cutEnd) 0.dp else 7.dp)
     Row(
         modifier.offset(x = dayWidth * at + 2.dp + with(density) { (drag + stretchStart).toDp() }, y = 5.dp).width(width).height(22.dp).clip(shape).background(spanFill(span.card))
-            .then(if (movable) Modifier.pointerInput(span.card.id) { detectHorizontalDragGestures(onDragEnd = { model.shift(span.card.id, days(drag)); drag = 0f }, onDragCancel = { drag = 0f }) { _, d -> drag += d } } else Modifier)
+            .then(
+                if (movable) Modifier.pointerInput(span.card.id) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { model.shift(span.card.id, days(drag)); drag = 0f },
+                        onDragCancel = { drag = 0f },
+                    ) { _, d -> drag += d }
+                } else Modifier
+            )
             .clickable { model.openEntry = span.card.id },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (movable) Box(Modifier.width(7.dp).fillMaxHeight().pointerInput(span.card.id) { detectHorizontalDragGestures(onDragEnd = { model.stretch(span.card.id, false, days(stretchStart)); stretchStart = 0f }) { _, d -> stretchStart += d } })
+        if (movable) Box(
+            Modifier.width(7.dp).fillMaxHeight().pointerInput(span.card.id) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { model.stretch(span.card.id, false, days(stretchStart)); stretchStart = 0f },
+                ) { _, d -> stretchStart += d }
+            }
+        )
         Text(if (width > dayWidth * 2) span.card.displayTitle else "", Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text)
-        if (movable) Box(Modifier.width(7.dp).fillMaxHeight().pointerInput(span.card.id) { detectHorizontalDragGestures(onDragEnd = { model.stretch(span.card.id, true, days(stretchEnd)); stretchEnd = 0f }) { _, d -> stretchEnd += d } })
+        if (movable) Box(
+            Modifier.width(7.dp).fillMaxHeight().pointerInput(span.card.id) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { model.stretch(span.card.id, true, days(stretchEnd)); stretchEnd = 0f },
+                ) { _, d -> stretchEnd += d }
+            }
+        )
     }
 }

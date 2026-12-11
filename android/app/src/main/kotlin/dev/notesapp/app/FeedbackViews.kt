@@ -161,7 +161,7 @@ private fun rows(vararg pairs: Pair<String, Any?>): Map<String, JsonPrimitive> =
 }
 
 /** What a page is, never what's in it. */
-fun plainPage(page: Page): String {
+private fun plainPage(page: Page): String {
     val filter = when (page) {
         is Page.Journal -> page.filter
         is Page.Trash -> page.filter
@@ -193,12 +193,12 @@ fun plainPage(page: Page): String {
     return listOfNotNull(name, filter?.let(Trail::plainFilter)?.takeIf { it.isNotEmpty() }).joinToString(": ")
 }
 
-val appPlatform get() = "Android app on ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+private val appPlatform get() = "Android app on ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
 
 /** About the app, device, account and sync, as they are now; never what's in the notes. */
-fun reportDetails(context: Context, model: AppModel, crash: dev.notesapp.core.Crash?): ReportDetails {
-    val c = context.resources.configuration
-    val d = context.resources.displayMetrics
+private fun reportDetails(context: Context, model: AppModel, crash: dev.notesapp.core.Crash?): ReportDetails {
+    val config = context.resources.configuration
+    val metrics = context.resources.displayMetrics
     val now = System.currentTimeMillis()
     val here = (model.page as? Page.Journal)?.filter?.vaultId?.let(model::vault)
     val sync = model.syncStatus
@@ -209,8 +209,8 @@ fun reportDetails(context: Context, model: AppModel, crash: dev.notesapp.core.Cr
         ),
         "Device" to rows(
             "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-            "window" to "${c.screenWidthDp} × ${c.screenHeightDp} dp", "density" to d.density, "font scale" to c.fontScale,
-            "dark" to (c.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES),
+            "window" to "${config.screenWidthDp} × ${config.screenHeightDp} dp", "density" to metrics.density, "font scale" to config.fontScale,
+            "dark" to (config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES),
             "language" to Locale.getDefault().toLanguageTag(), "time zone" to TimeZone.getDefault().id,
             "online" to (context.getSystemService(ConnectivityManager::class.java).activeNetwork != null),
             "notifications" to context.getSystemService(NotificationManager::class.java).areNotificationsEnabled(),
@@ -344,7 +344,7 @@ private fun ReportForm(asked: Feedback.Asked) {
             }
             Column(Modifier.weight(1f).widthIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Segmented(ReportKind.entries.map { it.label to it }, kind) { kind = it }
-                WordsField(body, { body = it }, if (asked.crash != null) "What were you doing? (optional)" else asks[kind]!!, focus = true)
+                WordsField(body, { body = it }, if (asked.crash != null) "What were you doing? (optional)" else asks.getValue(kind), focus = true)
                 ShotsField(shots, { shots = it(shots) }, screen)
                 Column {
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).toggleable(include, role = Role.Checkbox) { include = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

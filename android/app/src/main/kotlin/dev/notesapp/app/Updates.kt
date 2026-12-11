@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.AppUpdate
@@ -174,7 +175,10 @@ object Updates {
 
     /** Downloads the release straight into an install, checks it, and asks Android to put it in. */
     suspend fun install(c: Context) {
-        if (!c.packageManager.canRequestPackageInstalls()) return run { asking = true }
+        if (!c.packageManager.canRequestPackageInstalls()) {
+            asking = true
+            return
+        }
         // The newest there is by now: one found days ago may have been followed by others.
         check(c, asked = false)
         val update = found ?: return
@@ -230,7 +234,7 @@ object Updates {
     /** What Android says of the install: that it needs the person's word, or that it didn't go in. Once it's in, this process is gone. */
     class InstallReceiver : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
-            when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     @Suppress("DEPRECATION") val ask = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                     runCatching { c.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -239,7 +243,7 @@ object Updates {
                 else -> {
                     prefs(c).edit().remove("updating").apply()
                     step = Step.idle
-                    said = when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0)) {
+                    said = when (status) {
                         PackageInstaller.STATUS_FAILURE_ABORTED -> null
                         PackageInstaller.STATUS_FAILURE_STORAGE -> "There isn't enough room on this device to update."
                         else -> "Android couldn't install the update."
@@ -268,7 +272,7 @@ object Updates {
 @Composable
 fun UpdateBanner(top: androidx.compose.ui.unit.Dp) {
     val model = LocalModel.current
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val context = LocalContext.current.applicationContext
     Column(Modifier.fillMaxWidth().background(Theme.accentSoft).padding(top = top).padding(horizontal = 14.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(Updates.said ?: updateWords(), Modifier.weight(1f), fontSize = 14.sp, color = Theme.text)
@@ -294,7 +298,7 @@ private fun updateWords() = when (Updates.step) {
 @Composable
 fun UpdateQuestion() {
     if (!Updates.asking) return
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { Updates.answer(context, false) },
         title = { Text("Let Notes update itself") },
@@ -309,7 +313,7 @@ fun UpdateQuestion() {
 @Composable
 fun UpdateSection() {
     val model = LocalModel.current
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val context = LocalContext.current.applicationContext
     FormSection("App version") {
         FormText("Notes ${BuildConfig.VERSION_NAME}", muted = false)
         if (!Updates.on) return@FormSection

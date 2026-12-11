@@ -10,19 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,8 +49,6 @@ import dev.notesapp.core.modernPayload
 import dev.notesapp.core.restoreFields
 import dev.notesapp.core.str
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
 private val roles = listOf("view" to "Can view", "comment" to "Can comment", "edit" to "Can edit")
 
@@ -79,7 +72,7 @@ fun SharePanel(id: String) {
     val isPrivate = home?.isPrivate == true
     var confirmed by remember(id) { mutableStateOf(!isPrivate) }
     fun people(n: Int) = if (n == 1) "1 person" else "$n people"
-    fun run(done: String? = null, missing: String? = null, work: suspend (ServerApi) -> CardShares) {
+    fun request(done: String? = null, missing: String? = null, work: suspend (ServerApi) -> CardShares) {
         val api = model.api
         model.scope.launch {
             try { shares = work(api); failed = null; done?.let { model.say(it) } }
@@ -87,10 +80,10 @@ fun SharePanel(id: String) {
             catch (_: Exception) { failed = missing ?: "That didn't work. Try again." }
         }
     }
-    LaunchedEffect(id) { run(missing = "This card can't be shared until it has synced.") { it.shares(id) } }
-    fun change(email: String, r: String) = run { it.share(id, email = email, role = r) }
-    fun changeVault(vaultId: String, r: String, done: String? = null) { run(done) { it.share(id, vaultId = vaultId, role = r) }; model.sync?.schedule(model.scope, 500) }
-    fun remove(type: String, target: String) { run { it.unshare(id, type, target) }; model.sync?.schedule(model.scope, 500) }
+    LaunchedEffect(id) { request(missing = "This card can't be shared until it has synced.") { it.shares(id) } }
+    fun change(email: String, r: String) = request { it.share(id, email = email, role = r) }
+    fun changeVault(vaultId: String, r: String, done: String? = null) { request(done) { it.share(id, vaultId = vaultId, role = r) }; model.sync?.schedule(model.scope, 500) }
+    fun remove(type: String, target: String) { request { it.unshare(id, type, target) }; model.sync?.schedule(model.scope, 500) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         if (home != null) FormText("This card is in ${home.name}${if ((home.members ?: 1) > 1) " (${people(home.members ?: 1)})" else ""}. Sharing it doesn't share the cards it links to.")
         if (home?.isEncrypted == true) {
@@ -108,8 +101,8 @@ fun SharePanel(id: String) {
             FormField(email, { email = it }, "Email address", keyboard = androidx.compose.ui.text.input.KeyboardType.Email)
             ChoiceRow("Access for this person", roles.first { it.first == role }.second) { close -> for ((r, l) in roles) MenuCheck(l, role == r) { role = r; close() } }
             FormButton("Share", enabled = email.isNotBlank()) { val a = email.trim(); email = ""; change(a, role) }
-            for (p in shares?.people ?: emptyList()) { FormDivider(); ShareRow(p.name.ifEmpty { p.email }, p.email, p.role, { remove("user", p.user_id) }) { change(p.email, it) } }
-            for (i in shares?.invites ?: emptyList()) { FormDivider(); ShareRow(i.email, "invited, sees it after signing up", i.role, { remove("invite", i.email) }) { change(i.email, it) } }
+            for (p in shares?.people.orEmpty()) { FormDivider(); ShareRow(p.name.ifEmpty { p.email }, p.email, p.role, { remove("user", p.user_id) }) { change(p.email, it) } }
+            for (i in shares?.invites.orEmpty()) { FormDivider(); ShareRow(i.email, "invited, sees it after signing up", i.role, { remove("invite", i.email) }) { change(i.email, it) } }
         }
         val others = model.vaults.filter { it.id != card?.vaultId && !it.isEncrypted && !it.isWithheld && it.id !in model.lockedVaults }
         if (others.isNotEmpty()) FormSection("A space's members") {
@@ -120,7 +113,7 @@ fun SharePanel(id: String) {
                 FormText("This card is in ${home?.name ?: "its space"}${home?.members?.let { " (${people(it)})" } ?: ""}. Share it with ${chosen.name}${chosen.members?.let { " (${people(it)})" } ?: ""}?", muted = false)
                 FormButton("Share with ${chosen.name}") { changeVault(chosen.id, vaultRole, "Shared with ${chosen.name}"); target = "" }
             }
-            for (v in shares?.vaults ?: emptyList()) {
+            for (v in shares?.vaults.orEmpty()) {
                 FormDivider()
                 // Only a vault the sharer is in can have its access changed by them.
                 if (model.vault(v.vault_id) != null) ShareRow(v.name, people(v.members), v.role, { remove("vault", v.vault_id) }) { changeVault(v.vault_id, it) }
@@ -132,9 +125,9 @@ fun SharePanel(id: String) {
         }
         FormSection("Anyone with the link", "Read only. The link isn't listed anywhere, and you can turn it off.") {
             val labels = mapOf(0 to "Never expires", 1 to "Expires in 1 day", 7 to "Expires in 7 days", 30 to "Expires in 30 days")
-            ChoiceRow("Link expiry", labels[expires]!!) { close -> for ((d, l) in labels) MenuCheck(l, expires == d) { expires = d; close() } }
-            FormButton("Create link") { run("Link created") { it.createLink(id, if (expires == 0) null else expires) } }
-            for (link in shares?.links ?: emptyList()) {
+            ChoiceRow("Link expiry", labels.getValue(expires)) { close -> for ((d, l) in labels) MenuCheck(l, expires == d) { expires = d; close() } }
+            FormButton("Create link") { request("Link created") { it.createLink(id, if (expires == 0) null else expires) } }
+            for (link in shares?.links.orEmpty()) {
                 FormDivider()
                 val url = model.api.publicLink(link.token)
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -142,7 +135,7 @@ fun SharePanel(id: String) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(link.expires_at?.let { "Until " + formatMillis(it, time = null) } ?: "No expiry", Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted)
                         TextButton(onClick = { copyToClipboard(context, url, "Share link"); model.say("Link copied") }) { Text("Copy") }
-                        TextButton(onClick = { run("Link turned off") { it.deleteLink(id, link.token) } }) { Text("Turn off") }
+                        TextButton(onClick = { request("Link turned off") { it.deleteLink(id, link.token) } }) { Text("Turn off") }
                     }
                 }
             }
@@ -173,13 +166,13 @@ fun CommentsSection(card: Card) {
     var showResolved by remember { mutableStateOf(false) }
     val encrypted = model.vault(card.vaultId)?.isEncrypted == true
     val key = if (encrypted) model.repo.keyring.key(card.vaultId) else null
-    fun run(work: suspend (ServerApi) -> List<CardComment>) {
+    fun requestComments(work: suspend (ServerApi) -> List<CardComment>) {
         val api = model.api
         model.scope.launch {
             try { comments = work(api); failed = false; model.sync?.schedule(model.scope, 500) } catch (_: Exception) { failed = true }
         }
     }
-    LaunchedEffect(card.id) { run { it.comments(card.id) } }
+    LaunchedEffect(card.id) { requestComments { it.comments(card.id) } }
     fun text(c: CardComment): String {
         if (!VaultCrypto.isEncrypted(c.body)) return c.body
         key ?: return "Locked comment"
@@ -223,8 +216,8 @@ fun CommentsSection(card: Card) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(c.author, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
                     Text(DateUtils.getRelativeTimeSpanString(c.created_at).toString(), Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted)
-                    Text(if (c.resolved_at == null) "Resolve" else "Reopen", Modifier.clickable { run { it.resolveComment(card.id, c.id, c.resolved_at == null) } }, fontSize = 12.sp, color = Theme.accent)
-                    if (c.author_id == model.accountId) Text("Delete", Modifier.clickable { run { it.deleteComment(card.id, c.id) } }, fontSize = 12.sp, color = Theme.alert)
+                    Text(if (c.resolved_at == null) "Resolve" else "Reopen", Modifier.clickable { requestComments { it.resolveComment(card.id, c.id, c.resolved_at == null) } }, fontSize = 12.sp, color = Theme.accent)
+                    if (c.author_id == model.accountId) Text("Delete", Modifier.clickable { requestComments { it.deleteComment(card.id, c.id) } }, fontSize = 12.sp, color = Theme.alert)
                 }
                 SelectionContainer { Text(text(c), color = if (c.resolved_at == null) Theme.text else Theme.muted) }
             }

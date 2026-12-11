@@ -93,7 +93,7 @@ object TimeKey {
 }
 
 /** Repeating todos: ticking one moves its due date to the next time, as the web app's `repeat.ts`. */
-val Repeat.isValid get() = every in 1..999 && (unit != Repeat.Unit.weekday || every == 1)
+private val Repeat.isValid get() = every in 1..999 && (unit != Repeat.Unit.weekday || every == 1)
 
 private fun isWeekend(key: String) = DateKey.weekday(key).let { it == DayOfWeek.SATURDAY || it == DayOfWeek.SUNDAY }
 

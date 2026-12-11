@@ -3,7 +3,6 @@ package dev.notesapp.core
 import kotlinx.serialization.Serializable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Base64
 import java.util.UUID
 import kotlin.math.sqrt
 
@@ -67,12 +66,12 @@ object PhotoPeople {
     fun encodeDescriptor(vec: FloatArray): String {
         val buf = ByteBuffer.allocate(vec.size * 4).order(ByteOrder.LITTLE_ENDIAN)
         for (v in vec) buf.putFloat(v)
-        return Base64.getEncoder().encodeToString(buf.array())
+        return b64(buf.array())
     }
 
     fun decodeDescriptor(b64: String?): FloatArray? {
         if (b64.isNullOrEmpty()) return null
-        val bytes = runCatching { Base64.getDecoder().decode(b64) }.getOrNull() ?: return null
+        val bytes = unb64(b64) ?: return null
         if (bytes.isEmpty() || bytes.size % 4 != 0) return null
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         return FloatArray(bytes.size / 4) { buf.getFloat() }
@@ -213,7 +212,7 @@ object PhotoPeople {
         }
         val splitId = newPersonId()
         val faces = data.faces.map { if (it.id == faceId) it.copy(personId = splitId) else it }
-        val people = data.people + PersonRecord(splitId, "", false, faceId, now)
+        val people = data.people + PersonRecord(id = splitId, name = "", coverFaceId = faceId, updatedAt = now)
         return pruneEmptyPeople(data.copy(faces = faces, people = people))
     }
 

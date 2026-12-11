@@ -2,7 +2,9 @@ package dev.notesapp.app
 
 import dev.notesapp.core.ApiError
 import dev.notesapp.core.Doc
-import dev.notesapp.core.ServerApi
+import dev.notesapp.core.PhotoMeta
+import dev.notesapp.core.PlacePatch
+import dev.notesapp.core.PlaceStrip
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TrashMark
 import dev.notesapp.core.Vault
@@ -26,12 +28,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import java.util.UUID
 
 /** A PIN's verifier, worked out off the main thread: PBKDF2 at 300,000 rounds takes a moment on a phone. */
 suspend fun hashPin(pin: String) = withContext(Dispatchers.Default) { VaultPin.hash(pin) }
 
 /** Whether a PIN matches its verifier, worked out off the main thread too. */
-suspend fun pinMatches(pin: String, verifier: kotlinx.serialization.json.JsonElement?) = withContext(Dispatchers.Default) { VaultPin.verify(pin, verifier) }
+suspend fun pinMatches(pin: String, verifier: JsonElement?) = withContext(Dispatchers.Default) { VaultPin.verify(pin, verifier) }
 
 /** Opens a private vault. An encrypted one gets its key, so its cards can be read and written. */
 suspend fun AppModel.unlock(vault: Vault, pin: String, recoveryKey: Boolean): Boolean {
@@ -39,8 +42,8 @@ suspend fun AppModel.unlock(vault: Vault, pin: String, recoveryKey: Boolean): Bo
     // Argon2id takes a moment, so it runs off the main thread.
     val opened = withContext(Dispatchers.Default) {
         val encryption = vault.encryption
-        if (!encryption.isNull) {
-            val key = if (recoveryKey) VaultCrypto.unlock(encryption!!, pin) else VaultKeys.unlock(encryption!!, pin, vault.id)
+        if (encryption != null && !encryption.isNull) {
+            val key = if (recoveryKey) VaultCrypto.unlock(encryption, pin) else VaultKeys.unlock(encryption, pin, vault.id)
             if (key == null) false else { keyring.set(vault.id, key); true }
         } else VaultPin.verify(pin, vault.pin)
     }
@@ -193,7 +196,7 @@ class VaultEncryption(private val model: AppModel) {
         val photoFactsById = linkedMapOf<String, dev.notesapp.core.PhotoFacts>()
         for (card in cards) for (page in listOf(card.content) + card.morePages) {
             for (id in Doc.photoIds(page)) if (id !in held) held[id] = null
-            for ((id, f) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) if (id !in photoFactsById) photoFactsById[id] = f
+            for ((id, f) in PhotoMeta.mediaFacts(page)) if (id !in photoFactsById) photoFactsById[id] = f
             for (f in Doc.files(page)) if (held[f.id] == null) held[f.id] = f
         }
         if (held.isEmpty()) return 0
@@ -206,7 +209,7 @@ class VaultEncryption(private val model: AppModel) {
         val renamed = mutableMapOf<String, String?>()
         val hides = Attachments.hidesPlaces(vaultId, model, seal)
         // What was taken out of the copies' files, by their IDs, for whoever added them.
-        val patches = mutableMapOf<String, dev.notesapp.core.PlacePatch>()
+        val patches = mutableMapOf<String, PlacePatch>()
         var failed = 0
         for ((id, file) in held) {
             val there = stored[id]
@@ -226,7 +229,7 @@ class VaultEncryption(private val model: AppModel) {
                 if (data != null) parts[part] = data
                 else if (part in stored || part in waitingHere || System.currentTimeMillis() - there.created_at < 7 * 86_400_000L) { missing = true; break }
             }
-            val by = java.util.UUID.randomUUID().toString().lowercase()
+            val by = UUID.randomUUID().toString().lowercase()
             if (missing || copy(id, vaultId, file, seal, by, hides) { patches[by] = it } == null) { failed++; continue }
             renamed[id] = by
             // One that can't be kept here (no room) stays as it was, still in its entry, for another try.
@@ -242,19 +245,19 @@ class VaultEncryption(private val model: AppModel) {
             }
             facts?.original?.let { orig ->
                 val data = parts[orig.id] ?: return@let
-                val clean = if (hides) withContext(Dispatchers.Default) { dev.notesapp.core.PlaceStrip.photo(data, strict = true) } else dev.notesapp.core.PlaceStrip.Clean(data, emptyList())
-                val newId = dev.notesapp.core.PhotoMeta.originalId(by)
+                val clean = if (hides) withContext(Dispatchers.Default) { PlaceStrip.photo(data, strict = true) } else PlaceStrip.Clean(data, emptyList())
+                val newId = PhotoMeta.originalId(by)
                 // Where it was taken can't be taken out of it: not kept, as when one is added to the space.
                 if (clean == null) renamed[orig.id] = null
                 else if (keep(orig.id, clean.data, newId, orig.name, orig.mime, drop = true)) patches[newId] = clean.patch
             }
             facts?.motion?.let { motion ->
                 val clean = Attachments.withoutPlace(parts[motion.id] ?: return@let, hides)
-                val newId = dev.notesapp.core.PhotoMeta.motionId(by)
+                val newId = PhotoMeta.motionId(by)
                 if (keep(motion.id, clean.data, newId, "live.mp4", motion.mime)) patches[newId] = clean.patch
             }
             facts?.edited?.let { edited ->
-                keep(edited, parts[edited] ?: return@let, java.util.UUID.randomUUID().toString().lowercase(), null, "image/jpeg")
+                keep(edited, parts[edited] ?: return@let, UUID.randomUUID().toString().lowercase(), null, "image/jpeg")
             }
         }
         if (renamed.isEmpty()) return failed
@@ -279,7 +282,7 @@ class VaultEncryption(private val model: AppModel) {
      * One photo or file copied under a new ID, sealed or opened as `seal` says (not as the vault is now: while encryption
      * goes off, the vault is still encrypted), and queued to upload.
      */
-    private suspend fun copy(id: String, vaultId: String, file: Doc.FileInfo?, seal: Boolean, newId: String, hides: Boolean = false, onPatch: (dev.notesapp.core.PlacePatch) -> Unit = {}): String? {
+    private suspend fun copy(id: String, vaultId: String, file: Doc.FileInfo?, seal: Boolean, newId: String, hides: Boolean = false, onPatch: (PlacePatch) -> Unit = {}): String? {
         val data = Attachments.data(id, model) ?: return null
         return runCatching {
             // A video's is taken out in place.
@@ -292,10 +295,10 @@ class VaultEncryption(private val model: AppModel) {
 }
 
 /** A document with each photo and file in `renamed` holding its copy instead; a still that couldn't be copied goes. */
-fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
-    var o = node as? JsonObject ?: return node
-    val type = o["type"].str
-    val attrs0 = o["attrs"].obj
+private fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
+    var obj = node as? JsonObject ?: return node
+    val type = obj["type"].str
+    val attrs0 = obj["attrs"].obj
     if ((type == "photo" || type == "file") && attrs0 != null) {
         var attrs: JsonObject = attrs0
         attrs["id"].str?.let { id ->
@@ -326,10 +329,10 @@ fun withCopies(node: JsonElement, renamed: Map<String, String?>): JsonElement {
             }
         }
         if (type == "file") attrs["poster"].str?.let { p -> if (renamed.containsKey(p)) attrs = attrs.with("poster", renamed[p]?.let(::j) ?: JsonNull) }
-        o = o.with("attrs", attrs)
+        obj = obj.with("attrs", attrs)
     }
-    o["content"].arr?.let { o = o.with("content", jarr(it.map { c -> withCopies(c, renamed) })) }
-    return o
+    obj["content"].arr?.let { obj = obj.with("content", jarr(it.map { c -> withCopies(c, renamed) })) }
+    return obj
 }
 
 /** What went wrong with a vault change, in a sentence. */

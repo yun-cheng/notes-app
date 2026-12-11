@@ -21,7 +21,7 @@ object Markdown {
     }
 
     private fun renderText(n: JsonElement): String {
-        val marks = n["marks"].arr ?: emptyList()
+        val marks = n["marks"].arr.orEmpty()
         val types = marks.mapNotNull { it["type"].str }
         val text = n["text"].str ?: ""
         var out = if ("code" in types) "`$text`" else escape(text)
@@ -44,7 +44,7 @@ object Markdown {
         return if (href == text || bare == text) href else "$text ($href)"
     }
 
-    private fun renderInline(nodes: List<JsonElement>?, title: Doc.TitleOf, plain: Boolean = false) = (nodes ?: emptyList()).joinToString("") { n ->
+    private fun renderInline(nodes: List<JsonElement>?, title: Doc.TitleOf, plain: Boolean = false) = nodes.orEmpty().joinToString("") { n ->
         when (Doc.type(n)) {
             "text" -> if (plain) plainInline(n) else renderText(n)
             "hardBreak" -> if (plain) "\n" else "  \n"
@@ -54,7 +54,7 @@ object Markdown {
     }.let { if (plain) it else it.replace("||||", "") }
 
     private fun indent(text: String, by: String) = text.split("\n").mapIndexed { i, l -> if (i > 0 && l.isNotEmpty()) by + l else l }.joinToString("\n")
-    private fun items(n: JsonElement) = n["content"].arr ?: emptyList()
+    private fun items(n: JsonElement) = n["content"].arr.orEmpty()
 
     private fun plainBlock(n: JsonElement, title: Doc.TitleOf): String = when (Doc.type(n)) {
         "bulletList" -> items(n).joinToString("\n") { "- " + indent(plainBlocks(it["content"].arr, title), "  ") }
@@ -70,7 +70,7 @@ object Markdown {
         else -> renderInline(n["content"].arr, title, plain = true)
     }
 
-    private fun plainBlocks(nodes: List<JsonElement>?, title: Doc.TitleOf) = (nodes ?: emptyList()).map { plainBlock(it, title) }.filter { it.isNotEmpty() }.joinToString("\n\n")
+    private fun plainBlocks(nodes: List<JsonElement>?, title: Doc.TitleOf) = nodes.orEmpty().map { plainBlock(it, title) }.filter { it.isNotEmpty() }.joinToString("\n\n")
 
     fun plain(doc: JsonElement, title: Doc.TitleOf = Doc.TitleOf { _, l -> l }) = plainBlocks(doc["content"].arr, title).trim()
 
@@ -95,7 +95,7 @@ object Markdown {
         else -> renderInline(n["content"].arr, title)
     }
 
-    private fun renderBlocks(nodes: List<JsonElement>?, title: Doc.TitleOf) = (nodes ?: emptyList()).joinToString("\n\n") { renderBlock(it, title) }
+    private fun renderBlocks(nodes: List<JsonElement>?, title: Doc.TitleOf) = nodes.orEmpty().joinToString("\n\n") { renderBlock(it, title) }
 
     fun from(doc: JsonElement, title: Doc.TitleOf = Doc.TitleOf { _, l -> l }) = renderBlocks(doc["content"].arr, title).trim()
 
@@ -112,7 +112,14 @@ object Markdown {
                 (if (body.isEmpty()) head else "$head\n$body") to body.isEmpty()
             } else listOf(card.title.trim(), body, tags).filter { it.isNotEmpty() }.joinToString("\n") to false
         }
-        return parts.withIndex().joinToString("") { (i, p) -> (if (i == 0) "" else if (p.second && parts[i - 1].second) "\n" else "\n\n") + p.first }
+        return parts.withIndex().joinToString("") { (i, p) ->
+            val gap = when {
+                i == 0 -> ""
+                p.second && parts[i - 1].second -> "\n"
+                else -> "\n\n"
+            }
+            gap + p.first
+        }
     }
 
     fun words(card: Card, index: CardIndex): String {

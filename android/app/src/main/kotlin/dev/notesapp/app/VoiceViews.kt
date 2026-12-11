@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,8 +44,9 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,8 +81,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import dev.notesapp.core.Card
@@ -95,7 +93,6 @@ import dev.notesapp.core.ServerApi
 import dev.notesapp.core.Voice
 import dev.notesapp.core.get
 import dev.notesapp.core.j
-import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
 import dev.notesapp.core.str
 import kotlinx.coroutines.Dispatchers
@@ -109,7 +106,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDateTime
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * The voice message playing, for every player and the bar along the top of the journal, as the web's: one plays at a
@@ -120,11 +119,16 @@ import kotlin.math.roundToInt
 object VoicePlayback {
     data class Item(val file: Doc.FileInfo, val cardId: String?, val vaultId: String)
 
-    var item by mutableStateOf<Item?>(null); private set
-    var playing by mutableStateOf(false); private set
-    var time by mutableDoubleStateOf(0.0); private set
-    var total by mutableDoubleStateOf(0.0); private set
-    var rate by mutableFloatStateOf(1f); private set
+    var item by mutableStateOf<Item?>(null)
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    var time by mutableDoubleStateOf(0.0)
+        private set
+    var total by mutableDoubleStateOf(0.0)
+        private set
+    var rate by mutableFloatStateOf(1f)
+        private set
     private var player: MediaPlayer? = null
     private var enhancer: LoudnessEnhancer? = null
     private var model: AppModel? = null
@@ -247,7 +251,11 @@ object VoicePlayback {
 
     /** 1×, 1.5×, 2× and round. */
     fun faster() {
-        rate = if (rate == 1f) 1.5f else if (rate == 1.5f) 2f else 1f
+        rate = when (rate) {
+            1f -> 1.5f
+            1.5f -> 2f
+            else -> 1f
+        }
         player?.let { if (playing) speed(it) }
     }
 
@@ -362,7 +370,7 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
     var showWords by remember(file.id) { mutableStateOf(file.id !in hiddenTranscripts) }
     fun play(at: Double? = null) = playback.play(file, card?.id, vaultId, model, at)
     val current = if (isCurrent) file.cues.indexOfLast { it.start <= time }.takeIf { it >= 0 } else null
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val canTranscribe = card != null && model.canEdit(card) && model.vault(vaultId)?.isEncrypted == false
     val working = file.id in Transcriber.working
     fun transcribe() {
@@ -427,10 +435,10 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
                 }
             }
         }
-        androidx.compose.material3.DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
+        DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
             val transcript = file.transcript
             if (transcript != null) {
-                androidx.compose.material3.DropdownMenuItem(
+                DropdownMenuItem(
                     text = { Text(if (showWords) "Hide transcript" else "Show transcript") },
                     onClick = {
                         menuOpen = false
@@ -439,7 +447,7 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
                     },
                 )
                 if (transcript.isNotEmpty()) {
-                    androidx.compose.material3.DropdownMenuItem(
+                    DropdownMenuItem(
                         text = { Text("Copy transcript") },
                         onClick = {
                             menuOpen = false
@@ -449,13 +457,13 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
                     )
                 }
                 if (canTranscribe && !working) {
-                    androidx.compose.material3.DropdownMenuItem(
+                    DropdownMenuItem(
                         text = { Text("Transcribe again") },
                         onClick = { menuOpen = false; transcribe() },
                     )
                 }
             } else if (canTranscribe && !working) {
-                androidx.compose.material3.DropdownMenuItem(
+                DropdownMenuItem(
                     text = { Text("Transcribe") },
                     onClick = { menuOpen = false; transcribe() },
                 )
@@ -465,25 +473,37 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
 }
 
 /** Transcripts hidden from their players, on this device, as the web keeps them. */
-val hiddenTranscripts = androidx.compose.runtime.mutableStateListOf<String>()
+private val hiddenTranscripts = androidx.compose.runtime.mutableStateListOf<String>()
 
-fun rateLabel(rate: Float) = "${if (rate == 1f) "1" else if (rate == 1.5f) "1.5" else "2"}×"
+private fun rateLabel(rate: Float): String {
+    val label = when (rate) {
+        1f -> "1"
+        1.5f -> "1.5"
+        else -> "2"
+    }
+    return "$label×"
+}
 
 /**
  * The volume all voice messages play at, as the web's: a press shows the slider (a mouse's press mutes them, as a
  * computer's click does there).
  */
 @Composable
-fun VolumeButton() {
+private fun VolumeButton() {
     var open by remember { mutableStateOf(false) }
     val silent = Settings.voiceMuted || Settings.voiceVolume == 0f
+    val volumeIcon = when {
+        silent -> Icons.AutoMirrored.Outlined.VolumeOff
+        Settings.voiceVolume < 0.5f -> Icons.AutoMirrored.Outlined.VolumeDown
+        else -> Icons.AutoMirrored.Outlined.VolumeUp
+    }
     Box {
         Icon(
-            if (silent) Icons.AutoMirrored.Outlined.VolumeOff else if (Settings.voiceVolume < 0.5f) Icons.AutoMirrored.Outlined.VolumeDown else Icons.AutoMirrored.Outlined.VolumeUp,
+            volumeIcon,
             if (silent) "Unmute voice messages" else "Mute voice messages",
             Modifier.size(20.dp).clip(CircleShape).clickable { open = true }, tint = Theme.muted,
         )
-        androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
+        DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
             Row(Modifier.padding(horizontal = 12.dp).widthIn(min = 200.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(if (silent) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, if (silent) "Unmute" else "Mute", Modifier.size(22.dp).clickable { VoicePlayback.toggleMute() }, tint = Theme.text)
                 androidx.compose.material3.Slider(if (Settings.voiceMuted) 0f else Settings.voiceVolume, { VoicePlayback.setVolume(it) }, Modifier.widthIn(min = 160.dp))
@@ -529,7 +549,7 @@ fun VoiceBar() {
 
 /** A sound's loudness as bars, the part played in the accent color; pressed at a point, the fraction of the way along, to play from there. */
 @Composable
-fun Waveform(peaks: List<Double>, progress: Double, modifier: Modifier, line: Boolean = false, seek: ((Double) -> Unit)? = null) {
+private fun Waveform(peaks: List<Double>, progress: Double, modifier: Modifier = Modifier, line: Boolean = false, seek: ((Double) -> Unit)? = null) {
     val accent = Theme.accent
     val muted = Theme.muted.copy(alpha = 0.5f)
     val lineColor = Theme.line
@@ -582,7 +602,7 @@ class VoiceRecording {
     /** Takes how loud it is now, and stops it once it's run as long as one can. */
     fun sample() {
         val r = recorder ?: return
-        levels = levels.drop(1) + minOf(100f, kotlin.math.round(r.level * 400f))
+        levels = levels.drop(1) + minOf(100f, round(r.level * 400f))
         if (System.currentTimeMillis() - started >= MAX_SECONDS * 1000) finish(true)
     }
 
@@ -633,8 +653,8 @@ fun VoiceRecordingBar(recording: VoiceRecording) {
                 val bars = recording.levels
                 val gap = 2.dp.toPx()
                 val w = (size.width - gap * (bars.size - 1)) / bars.size
-                bars.forEachIndexed { i, l ->
-                    val h = size.height * maxOf(8f, l) / 100f
+                bars.forEachIndexed { i, level ->
+                    val h = size.height * maxOf(8f, level) / 100f
                     drawRoundRect(accent, Offset(i * (w + gap), (size.height - h) / 2), Size(w, h), CornerRadius(2.dp.toPx()))
                 }
             }
@@ -737,7 +757,7 @@ class Recorder {
                     val v = ((buf[2 * i].toInt() and 0xff) or (buf[2 * i + 1].toInt() shl 8)).toShort() / 32768.0
                     sum += v * v
                 }
-                level = kotlin.math.sqrt(sum / maxOf(1, n / 2)).toFloat()
+                level = sqrt(sum / maxOf(1, n / 2)).toFloat()
             }
         }.apply { start() }
         return true
@@ -839,43 +859,43 @@ object Transcriber {
     }
 
     /** A sound file as 16 kHz mono samples, as the model hears it: decoded, its channels mixed, its rate changed. */
-    suspend fun samples(file: java.io.File): FloatArray? = withContext(Dispatchers.Default) {
+    suspend fun samples(file: File): FloatArray? = withContext(Dispatchers.Default) {
         runCatching {
             val extractor = android.media.MediaExtractor()
-            var codec: android.media.MediaCodec? = null
+            var codec: MediaCodec? = null
             try {
                 extractor.setDataSource(file.path)
-                val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return@runCatching null
+                val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return@runCatching null
                 extractor.selectTrack(track)
                 val format = extractor.getTrackFormat(track)
-                codec = android.media.MediaCodec.createDecoderByType(format.getString(android.media.MediaFormat.KEY_MIME)!!)
+                codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
                 codec.configure(format, null, null, 0)
                 codec.start()
-                var rate = format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
-                var channels = format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
-                val pcm = java.io.ByteArrayOutputStream()
-                val info = android.media.MediaCodec.BufferInfo()
+                var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                val pcm = ByteArrayOutputStream()
+                val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 while (true) {
                     if (!inputDone) {
                         val i = codec.dequeueInputBuffer(10_000)
                         if (i >= 0) {
                             val n = extractor.readSampleData(codec.getInputBuffer(i)!!, 0)
-                            if (n < 0) { codec.queueInputBuffer(i, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                            if (n < 0) { codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
                             else { codec.queueInputBuffer(i, 0, n, extractor.sampleTime, 0); extractor.advance() }
                         }
                     }
                     val o = codec.dequeueOutputBuffer(info, 10_000)
-                    if (o == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        rate = codec.outputFormat.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
-                        channels = codec.outputFormat.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                    if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     } else if (o >= 0) {
                         val buf = codec.getOutputBuffer(o)!!
                         val bytes = ByteArray(info.size)
                         buf.position(info.offset); buf.get(bytes)
                         pcm.write(bytes)
                         codec.releaseOutputBuffer(o, false)
-                        if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                     }
                 }
                 val raw = pcm.toByteArray()
@@ -906,32 +926,30 @@ object Transcriber {
         val api = model.api
         if (id !in working) working.add(id)
         model.scope.launch {
-            try { run(id, samples, vaultId, model, api) } finally { working.remove(id) }
+            try { transcribe(id, samples, vaultId, model, api) } finally { working.remove(id) }
         }
     }
 
-    private suspend fun run(id: String, samples: FloatArray, vaultId: String, model: AppModel, api: ServerApi) {
-        run {
-            val cuts = listOf(0) + Voice.cutPoints(samples) + samples.size
-            val pieces = mutableListOf<Voice.Piece>()
-            for (i in 0 until cuts.size - 1) {
-                if (cuts[i] >= cuts[i + 1]) continue
-                try {
-                    val wav = withContext(Dispatchers.Default) { Voice.wav(samples, cuts[i], cuts[i + 1]) }
-                    val r = api.transcribe(vaultId, wav)
-                    pieces.add(Voice.Piece(cuts[i].toDouble() / Voice.RATE, r.text, r.language, r.cues))
-                } catch (e: ServerApi.TranscribeError) {
-                    when (e) {
-                        is ServerApi.TranscribeError.Limit -> model.say("That's an hour of voice today. It wasn't transcribed.")
-                        is ServerApi.TranscribeError.Offline -> model.say("The voice message will be transcribed when you're online.")
-                        else -> {}
-                    }
-                    return
+    private suspend fun transcribe(id: String, samples: FloatArray, vaultId: String, model: AppModel, api: ServerApi) {
+        val cuts = listOf(0) + Voice.cutPoints(samples) + samples.size
+        val pieces = mutableListOf<Voice.Piece>()
+        for (i in 0 until cuts.size - 1) {
+            if (cuts[i] >= cuts[i + 1]) continue
+            try {
+                val wav = withContext(Dispatchers.Default) { Voice.wav(samples, cuts[i], cuts[i + 1]) }
+                val r = api.transcribe(vaultId, wav)
+                pieces.add(Voice.Piece(cuts[i].toDouble() / Voice.RATE, r.text, r.language, r.cues))
+            } catch (e: ServerApi.TranscribeError) {
+                when (e) {
+                    is ServerApi.TranscribeError.Limit -> model.say("That's an hour of voice today. It wasn't transcribed.")
+                    is ServerApi.TranscribeError.Offline -> model.say("The voice message will be transcribed when you're online.")
+                    else -> {}
                 }
+                return
             }
-            done[id] = Voice.join(pieces)
-            apply(model)
         }
+        done[id] = Voice.join(pieces)
+        apply(model)
     }
 
     /** Writes finished transcripts into the entries that hold their voice messages. */

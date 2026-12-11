@@ -1,10 +1,11 @@
 package dev.notesapp.app
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
-import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -48,11 +48,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
+import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
+import java.io.File
 import kotlinx.coroutines.launch
 
 /**
@@ -64,7 +66,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var picked by remember { mutableStateOf(setOf<String>()) }
     var query by remember { mutableStateOf("") }
@@ -75,11 +77,11 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, q) {
         val match = Stream.matcher(model.scoped(filter), model.today, model.sharedInto)
         model.index.trash.filter { c ->
-            c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || dev.notesapp.core.Doc.plainText(c.content).lowercase().contains(q))
+            c.isEntry && match(c, null) && (q.isEmpty() || c.displayTitle.lowercase().contains(q) || Doc.plainText(c.content).lowercase().contains(q))
         }.sortedByDescending { it.updatedAt }
     }
     val tags = remember(model.index, filter, q) {
-        if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == dev.notesapp.core.CardType.tag }
+        if (filter.isFiltered || q.isNotEmpty()) emptyList() else model.index.trash.filter { it.type == CardType.tag }
     }
     fun restore(ids: List<String>) {
         val ok = ids.filter { id -> model.card(id)?.let { model.canWrite(it) } == true }
@@ -100,8 +102,8 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 TextButton(onClick = { picked = items.map { it.id }.toSet() }) { Text("Select all") }
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
             } else {
-                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                    Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search Trash", tint = Theme.text)
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(Icons.Outlined.Search, "Search Trash", tint = Theme.text)
                 }
                 if (inSpace != null) SpaceMenuButton(inSpace, here = SpacePlace.Trash)
             }
@@ -133,7 +135,11 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 }
                 if (items.isEmpty()) item {
                     Text(
-                        if (filter.isNarrowed) "Nothing in the Trash matches these filters." else if (tags.isNotEmpty() || AttachmentKeeper.trash.value.isNotEmpty()) "No entries in the Trash." else "The Trash is empty. Entries you move to the Trash wait here until you restore them.",
+                        when {
+                            filter.isNarrowed -> "Nothing in the Trash matches these filters."
+                            tags.isNotEmpty() || AttachmentKeeper.trash.value.isNotEmpty() -> "No entries in the Trash."
+                            else -> "The Trash is empty. Entries you move to the Trash wait here until you restore them."
+                        },
                         Modifier.fillMaxWidth().padding(vertical = 40.dp), color = Theme.muted, textAlign = TextAlign.Center,
                     )
                 }
@@ -186,7 +192,12 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                     Modifier.fillMaxWidth().clickable { if (hit.card.isEntry) model.openEntry = hit.card.id else model.page = Page.Journal(StreamFilter(tagId = hit.card.id)) }.padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(if (hit.card.type == dev.notesapp.core.CardType.tag) Icons.AutoMirrored.Outlined.Label else if (hit.card.type == dev.notesapp.core.CardType.todo) Icons.Outlined.CheckBox else Icons.Outlined.Description, null, Modifier.size(20.dp), tint = Theme.muted)
+                    val icon = when (hit.card.type) {
+                        CardType.tag -> Icons.AutoMirrored.Outlined.Label
+                        CardType.todo -> Icons.Outlined.CheckBox
+                        else -> Icons.Outlined.Description
+                    }
+                    Icon(icon, null, Modifier.size(20.dp), tint = Theme.muted)
                     Column {
                         Text(hit.card.displayTitle, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1)
                         if (hit.snippet.isNotEmpty()) Text(hit.snippet, fontSize = 13.sp, color = Theme.muted, maxLines = 2)
@@ -249,12 +260,12 @@ fun DatedFilter(filter: StreamFilter, layout: SpaceLayout = SpaceLayout.Calendar
     )
 }
 
-fun shareFiles(context: android.content.Context, files: List<java.io.File>, mime: String = "*/*") {
+fun shareFiles(context: Context, files: List<File>, mime: String = "*/*") {
     val uris = ArrayList(files.map { Attachments.uriFor(context, it) })
-    val send = (if (uris.size == 1) android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
-        else android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris))
-        .setType(mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    runCatching { context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    val send = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris))
+        .setType(mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 /** A row of choices, one picked, as the journal's All · Notes · Todos switch: each a label and the value it picks. */

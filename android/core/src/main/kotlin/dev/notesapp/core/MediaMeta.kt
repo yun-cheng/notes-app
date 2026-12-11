@@ -1,17 +1,22 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** A photo's original camera file stored beside its display copy, matching the web's `PhotoOriginal`. */
 data class PhotoOriginal(
@@ -64,7 +69,8 @@ data class PhotoFacts(
     val place: PhotoPlace? = null,
 ) {
     val isEmpty: Boolean
-        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null && width == null && height == null && place == null
+        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null &&
+            width == null && height == null && place == null
 }
 
 object PhotoMeta {
@@ -98,7 +104,7 @@ object PhotoMeta {
     }
 
     /** Parses `PhotoFacts` from a `photo` or `file` node's `attrs` object. */
-    fun photoFacts(attrs: JsonElement?): PhotoFacts {
+    private fun photoFacts(attrs: JsonElement?): PhotoFacts {
         val taken = attrs["taken"].str?.takeIf { TAKEN_RX.matches(it) }
         val camera = parseCamera(attrs["camera"])
         val o = attrs["original"]
@@ -176,7 +182,7 @@ object PhotoInfo {
         return if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"
     }
 
-    fun exposureLabel(seconds: Double): String =
+    private fun exposureLabel(seconds: Double): String =
         if (seconds >= 1.0) "${round1(seconds)} s" else "1/${(1.0 / seconds).roundToInt()} s"
 
     fun megapixels(width: Int, height: Int): String {
@@ -208,7 +214,7 @@ object PhotoInfo {
 
     fun parseTakenMs(taken: String): Long? {
         val m = TAKEN_PARTS.matchEntire(taken)
-        if (m == null) return runCatching { OffsetDateTime.parse(taken).toInstant().toEpochMilli() }.getOrNull()
+            ?: return runCatching { OffsetDateTime.parse(taken).toInstant().toEpochMilli() }.getOrNull()
         val hasZone = m.groupValues[7].isNotEmpty()
         if (hasZone) {
             runCatching { return OffsetDateTime.parse(taken).toInstant().toEpochMilli() }
@@ -246,7 +252,7 @@ object PhotoInfo {
         return TakenParts(day, time, zone)
     }
 
-    fun localOffset(instant: Instant = Instant.now()): String {
+    private fun localOffset(instant: Instant = Instant.now()): String {
         val mins = ZoneId.systemDefault().rules.getOffset(instant).totalSeconds / 60
         val sign = if (mins >= 0) "+" else "-"
         val a = abs(mins)
@@ -273,7 +279,7 @@ object PhotoInfo {
     fun formatTakenFields(date: String, time: String, zone: String = ""): String? {
         val d = date.trim()
         val tRaw = time.trim()
-        val t = (if (tRaw.isEmpty()) "12:00" else tRaw).take(5)
+        val t = tRaw.ifEmpty { "12:00" }.take(5)
         if (!DateKey.isKey(d) || !TimeKey.isKey(t)) return null
         val z = if (zone == "Z" || ZONE_RX.matches(zone)) zone else ""
         val out = "${d}T$t:00$z"
@@ -299,7 +305,7 @@ object PhotoInfo {
 
 /** Pure media entry helpers, matching `mediaEntry.ts`. */
 object MediaEntry {
-    val VALID_KINDS = setOf("photo", "video", "audio", "file")
+    private val VALID_KINDS = setOf("photo", "video", "audio", "file")
     private const val MAX_CAPTION_CHARS = 280
     private const val MAX_CAPTION_PARAGRAPHS = 2
 
@@ -365,14 +371,14 @@ object MediaEntry {
         if (card.media in VALID_KINDS) return kind
         // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's
         // an attachment alone, without a word: otherwise it shows as an empty bubble over its attachment.
-        val alone = (card.content["content"].arr ?: emptyList()).all { nodeMediaKind(it) != null || paragraphText(it).isEmpty() }
+        val alone = card.content["content"].arr.orEmpty().all { nodeMediaKind(it) != null || paragraphText(it).isEmpty() }
         return if (alone) kind else null
     }
 
     fun isPureMedia(card: Card): Boolean = mediaKind(card) != null
 
     fun mediaCaption(card: Card): String =
-        (card.content["content"].arr ?: emptyList())
+        card.content["content"].arr.orEmpty()
             .filter { Doc.type(it) == "paragraph" }
             .map(::paragraphText)
             .filter { it.isNotEmpty() }
@@ -394,7 +400,7 @@ object MediaEntry {
         if (!isPureMedia(card)) return null
         val trimmed = caption.trim()
         if (trimmed == mediaCaption(card)) return null
-        val mediaBlock = (card.content["content"].arr ?: emptyList()).firstOrNull { nodeMediaKind(it) != null } ?: return null
+        val mediaBlock = card.content["content"].arr.orEmpty().firstOrNull { nodeMediaKind(it) != null } ?: return null
         val para = captionParagraph(trimmed)
         return Doc.of(if (para != null) listOf(mediaBlock, para) else listOf(mediaBlock))
     }
@@ -404,7 +410,7 @@ object MediaEntry {
         if ((t == "photo" || t == "file") && node["attrs"]["id"].str == mediaId) {
             return node["attrs"]["alt"].str?.trim() ?: ""
         }
-        for (child in node["content"].arr ?: emptyList()) {
+        for (child in node["content"].arr.orEmpty()) {
             findMediaAlt(child, mediaId)?.let { return it }
         }
         return null
@@ -419,7 +425,7 @@ object MediaEntry {
     }
 
     fun extractShortCaption(doc: JsonElement): String? {
-        val blocks = doc["content"].arr ?: emptyList()
+        val blocks = doc["content"].arr.orEmpty()
         val lines = mutableListOf<String>()
         var chars = 0
         for (block in blocks) {
@@ -452,20 +458,20 @@ object MediaEntry {
                 val kind = mediaKind(item.card)
                 if (kind == "photo" || kind == "video") {
                     val run = mutableListOf(item)
-                    var j = i + 1
-                    while (j < items.size) {
-                        val next = items[j]
+                    var end = i + 1
+                    while (end < items.size) {
+                        val next = items[end]
                         if (next.card.batch == batch &&
                             next.card.vaultId == item.card.vaultId && next.card.author?.id == item.card.author?.id &&
                             mediaKind(next.card).let { it == "photo" || it == "video" }
                         ) {
                             run.add(next)
-                            j++
+                            end++
                         } else break
                     }
                     if (run.size > 1) {
                         units.add(StreamUnit.Batch(batch, run))
-                        i = j
+                        i = end
                         continue
                     }
                 }
@@ -668,7 +674,7 @@ object PhotoMemories {
             val ago = todayYear - year
             val title = if (ago == 1) "1 year ago" else "$ago years ago"
             val dateStr = runCatching {
-                java.time.LocalDate.parse("$year-$mmdd").format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+                LocalDate.parse("$year-$mmdd").format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
             }.getOrDefault("$year-$mmdd")
             PhotoMemory("on-this-day:$year", title, "$dateStr · ${summary(list, isVideo)}", pickCover(list, isVideo, isFavorite), list)
         }
@@ -681,13 +687,21 @@ object PhotoMemories {
         val videos = items.count(isVideo)
         val photos = items.size - videos
         return listOfNotNull(
-            if (photos == 0) null else if (photos == 1) "1 photo" else "$photos photos",
-            if (videos == 0) null else if (videos == 1) "1 video" else "$videos videos",
+            when (photos) {
+                0 -> null
+                1 -> "1 photo"
+                else -> "$photos photos"
+            },
+            when (videos) {
+                0 -> null
+                1 -> "1 video"
+                else -> "$videos videos"
+            },
         ).joinToString(", ")
     }
 
     /** Home, from the densest half-degree square (about 55 km) of places: at least 6 places, a quarter of them there. */
-    fun estimateHome(points: List<PhotoPlace>): PhotoPlace? {
+    private fun estimateHome(points: List<PhotoPlace>): PhotoPlace? {
         if (points.size < 6) return null
         val best = points.groupBy { (it.lat * 2).roundToInt() to (it.lng * 2).roundToInt() }.values.maxBy { it.size }
         if (best.size < maxOf(3, (points.size + 3) / 4)) return null
@@ -736,7 +750,7 @@ object PhotoMemories {
         val top = counts.entries.sortedByDescending { it.value }
         val first = top.firstOrNull() ?: return "Trip"
         val second = top.getOrNull(1)
-        if (second != null && second.value >= maxOf(2, kotlin.math.ceil(first.value * 0.4).toInt())) return "${first.key.first} & ${second.key.first}"
+        if (second != null && second.value >= maxOf(2, ceil(first.value * 0.4).toInt())) return "${first.key.first} & ${second.key.first}"
         return "Trip to ${first.key.first}"
     }
 
@@ -759,11 +773,11 @@ data class PhotoStackSlot<T>(
 )
 
 object PhotoStacks {
-    const val DEBOUNCE_MS = 20_000L
+    private const val DEBOUNCE_MS = 20_000L
 
     fun stackKeyOf(ids: List<String>): String = ids.sorted().joinToString("|")
 
-    fun topPickScore(facts: PhotoFacts?): Int {
+    private fun topPickScore(facts: PhotoFacts?): Int {
         var score = 0
         if (facts?.favorite == true) score += 10_000
         if (facts?.edit != null) score += 5_000
@@ -780,7 +794,10 @@ object PhotoStacks {
         fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
         val out = mutableListOf<T>()
         val run = mutableListOf<Pair<T, Long>>()
-        fun flush() { if (run.size >= 2) for (p in run) out.add(p.first); run.clear() }
+        fun flush() {
+            if (run.size >= 2) run.mapTo(out) { it.first }
+            run.clear()
+        }
         for (item in items) {
             val t = takenMs(item)
             if (t == null) { flush(); continue }
@@ -825,12 +842,12 @@ object PhotoStacks {
         fun flush() {
             if (run.isEmpty()) return
             if (run.size == 1) {
-                val it = run[0].first
-                out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+                val only = run[0].first
+                out.add(PhotoStackSlot(idOf(only), only, listOf(only), null))
             } else {
                 val key = stackKeyOf(run.map { idOf(it.first) })
                 if (key in unstacked) {
-                    for ((it, _) in run) out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+                    for ((item, _) in run) out.add(PhotoStackSlot(idOf(item), item, listOf(item), null))
                 } else {
                     val orderedPairs = run.sortedBy { it.second }
                     val ordered = orderedPairs.map { it.first }
@@ -850,14 +867,10 @@ object PhotoStacks {
                 continue
             }
             val prev = run.lastOrNull()
-            if (prev != null && abs(t - prev.second) <= DEBOUNCE_MS && visuallySimilar(prev.first, item) &&
+            val joins = prev != null && abs(t - prev.second) <= DEBOUNCE_MS && visuallySimilar(prev.first, item) &&
                 (run.size <= 1 || visuallySimilar(run[0].first, item))
-            ) {
-                run.add(item to t)
-            } else {
-                flush()
-                run.add(item to t)
-            }
+            if (!joins) flush()
+            run.add(item to t)
         }
         flush()
         return out
@@ -887,9 +900,9 @@ class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
     fun encode(): String = "${h.toString(16)}:${v.toString(16)}:" + c.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     companion object {
-        const val MAX_GRAD_BITS = 30
-        const val MAX_COLOR_DIFF = 38.0
-        const val TIGHT_GRAD_BITS = 14
+        private const val MAX_GRAD_BITS = 30
+        private const val MAX_COLOR_DIFF = 38.0
+        private const val TIGHT_GRAD_BITS = 14
 
         fun decode(raw: String): PhotoSignature? {
             val parts = raw.split(':')
@@ -979,7 +992,7 @@ data class PhotoPlace(val lat: Double, val lng: Double) {
     }
 }
 
-@kotlinx.serialization.Serializable
+@Serializable
 data class PhotoPlaceRow(
     val photo_id: String,
     val vault_id: String,
@@ -987,14 +1000,14 @@ data class PhotoPlaceRow(
     val mine: Boolean = false,
 )
 
-@kotlinx.serialization.Serializable
+@Serializable
 /** All of them; no `places` when nothing changed since the version given. */
 data class PhotoPlacesResponse(val places: List<PhotoPlaceRow>? = null, val version: String? = null)
 
 data class KnownPhotoPlace(val vaultId: String, val mine: Boolean, val place: PhotoPlace)
 
 /** Server-recognized scene summary, labels, OCR text, and optional Int8 embedding for a non-encrypted photo (`photo_vision`). */
-@kotlinx.serialization.Serializable
+@Serializable
 data class PhotoVisionRow(
     val photo_id: String,
     val vault_id: String,
@@ -1005,11 +1018,11 @@ data class PhotoVisionRow(
     val updated_at: Long = 0L,
 )
 
-@kotlinx.serialization.Serializable
+@Serializable
 /** Those changed since the time given, and how many there are in all; no `items` when nothing changed since the version given. */
 data class PhotoVisionListResponse(val items: List<PhotoVisionRow>? = null, val count: Int? = null, val version: String? = null)
 
-@kotlinx.serialization.Serializable
+@Serializable
 data class PhotoVisionEmbedResponse(val embedding: String? = null)
 
 sealed class VisionAnalyzeResult {
@@ -1109,10 +1122,10 @@ object PhotoVision {
 
     fun decodeEmbedding(b64: String?): ByteArray? {
         if (b64.isNullOrEmpty()) return null
-        return runCatching { java.util.Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        return runCatching { Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
+    private fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
         val n = minOf(a.size, b.size)
         if (n == 0) return 0.0
         var dot = 0.0
@@ -1125,7 +1138,7 @@ object PhotoVision {
             na += x * x
             nb += y * y
         }
-        val denom = kotlin.math.sqrt(na * nb)
+        val denom = sqrt(na * nb)
         return if (denom > 0.0) dot / denom else 0.0
     }
 
@@ -1152,8 +1165,8 @@ object PhotoVision {
 
 /** Live Photo and Android Motion Photo extraction & upload pairing, matching `src/photos/motionPhoto.ts`. */
 object MotionPhoto {
-    const val MAX_LIVE_PAIR_BYTES = 30 * 1024 * 1024
-    const val MIN_MP4_BYTES = 1024
+    private const val MAX_LIVE_PAIR_BYTES = 30 * 1024 * 1024
+    private const val MIN_MP4_BYTES = 1024
     private const val MAX_SOURCE_BYTES = 80 * 1024 * 1024
 
     private val MICRO_ATTR_RX = Regex("""MicroVideoOffset\s*=\s*["'](\d+)["']""")
@@ -1211,10 +1224,7 @@ object MotionPhoto {
             if (segLen < 2 || pos + 2 + segLen > bytes.size) break
             if (marker == 0xE1 && segLen > header.size + 2) {
                 val start = pos + 4
-                var match = true
-                for (i in header.indices) {
-                    if (bytes[start + i] != header[i]) { match = false; break }
-                }
+                val match = header.indices.all { bytes[start + it] == header[it] }
                 if (match) {
                     val bodyStart = start + header.size
                     val bodyLen = (pos + 2 + segLen) - bodyStart
@@ -1227,7 +1237,7 @@ object MotionPhoto {
     }
 
     /** Finds the byte offset of an embedded Motion Photo MP4 inside JPEG/HEIC bytes, or null for regular stills. */
-    fun findMotionVideoOffset(bytes: ByteArray): Int? {
+    private fun findMotionVideoOffset(bytes: ByteArray): Int? {
         if (bytes.size < MIN_MP4_BYTES + 64 || bytes.size > MAX_SOURCE_BYTES) return null
 
         // 1. Google / Android XMP metadata (MicroVideoOffset and Container:Directory MotionPhoto Length).

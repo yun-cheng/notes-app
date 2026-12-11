@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import dev.notesapp.core.PhotoSignature
 import dev.notesapp.core.Repository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -63,7 +64,7 @@ class PhotoLooks {
                     val out = found.entries.mapNotNull { (id, s) ->
                         if (s != null && id !in sealed) id to JsonPrimitive(s.encode()) else null
                     }.takeLast(MAX_KEPT)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    withContext(NonCancellable) {
                         runCatching { repo.setMetaString(KEY, JsonObject(out.toMap()).toString()) }
                     }
                 }

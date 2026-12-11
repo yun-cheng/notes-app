@@ -1,6 +1,5 @@
 package dev.notesapp.app
 
-import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -95,8 +94,9 @@ fun VaultNotifyControls(vault: Vault) {
 
     if (effectiveMode != "off") {
         FormDivider()
-        if (tempMuted && current.mutedUntil != null) {
-            val zdt = Instant.ofEpochMilli(current.mutedUntil!!).atZone(ZoneId.systemDefault())
+        val mutedUntil = current.mutedUntil
+        if (tempMuted && mutedUntil != null) {
+            val zdt = Instant.ofEpochMilli(mutedUntil).atZone(ZoneId.systemDefault())
             val sameDay = zdt.toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate()
             val fmt = if (sameDay) DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) else DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
             FormRow("Muted until", zdt.format(fmt)) {
@@ -169,7 +169,7 @@ fun VaultNotifyControls(vault: Vault) {
                             .clip(RoundedCornerShape(999.dp))
                             .background(bg)
                             .clickable {
-                                val nextDays = (quiet.days ?: emptyList()).toMutableSet()
+                                val nextDays = quiet.days.orEmpty().toMutableSet()
                                 if (day in nextDays) nextDays.remove(day) else nextDays.add(day)
                                 val cleaned = nextDays.sorted().takeIf { it.isNotEmpty() && it.size < 7 }
                                 save(current.copy(quiet = quiet.copy(days = cleaned), timeZone = ZoneId.systemDefault().id))

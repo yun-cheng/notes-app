@@ -4,7 +4,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.text.BreakIterator
 import java.util.zip.GZIPInputStream
 
 /**
@@ -154,28 +153,29 @@ object StickerFile {
 
     fun isGzip(bytes: ByteArray): Boolean = bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
 
-    private fun unzipCapped(bytes: ByteArray, most: Int): ByteArray? {
-        return runCatching {
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { gz ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val n = gz.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > most) return@runCatching null
-                    out.write(buf, 0, n)
-                }
-                out.toByteArray()
+    private fun unzipCapped(bytes: ByteArray, most: Int): ByteArray? = runCatching {
+        GZIPInputStream(ByteArrayInputStream(bytes)).use { gz ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = gz.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > most) return@runCatching null
+                out.write(buf, 0, n)
             }
-        }.getOrNull()
-    }
+            out.toByteArray()
+        }
+    }.getOrNull()
 
     /** Returns validated Lottie JSON text, or null if invalid or larger than `most` bytes once decompressed. */
     fun readSticker(bytes: ByteArray, most: Int = MOST_BYTES): String? {
-        val plain = if (isGzip(bytes)) unzipCapped(bytes, most) else if (bytes.size <= most) bytes else null
-        plain ?: return null
+        val plain = when {
+            isGzip(bytes) -> unzipCapped(bytes, most)
+            bytes.size <= most -> bytes
+            else -> null
+        } ?: return null
         val text = plain.toString(Charsets.UTF_8)
         val obj = parseJson(text) as? JsonObject ?: return null
         obj["w"].double?.takeIf { it.isFinite() && it > 0.0 } ?: return null

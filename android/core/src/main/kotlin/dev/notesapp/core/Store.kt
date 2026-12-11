@@ -1,5 +1,6 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -112,7 +113,7 @@ class Keyring {
 
     class Locked : Exception("This space is locked on this device.")
 
-    fun encode(payload: kotlinx.serialization.json.JsonObject, id: String, vaultId: String): String {
+    fun encode(payload: JsonObject, id: String, vaultId: String): String {
         val text = payload.sortedText()
         if (vaultId !in encrypted) return text
         val key = keys[vaultId] ?: throw Locked()
@@ -120,7 +121,7 @@ class Keyring {
     }
 
     /** The payload, or null when it's encrypted and this device doesn't have the key. */
-    fun decode(data: String, id: String, vaultId: String): kotlinx.serialization.json.JsonObject? {
+    fun decode(data: String, id: String, vaultId: String): JsonObject? {
         if (!VaultCrypto.isEncrypted(data)) return parseJson(data).obj
         val key = keys[vaultId] ?: return null
         return VaultCrypto.decryptPayload(key, data, id, vaultId)?.let { parseJson(it).obj }

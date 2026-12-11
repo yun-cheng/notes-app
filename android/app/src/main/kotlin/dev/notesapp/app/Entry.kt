@@ -1,5 +1,9 @@
 package dev.notesapp.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
@@ -91,7 +95,6 @@ import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.isOverdue
 import dev.notesapp.core.Markdown
-import dev.notesapp.core.Repeat
 import dev.notesapp.core.TimeKey
 import dev.notesapp.core.arr
 import dev.notesapp.core.fromTemplate
@@ -105,6 +108,7 @@ import dev.notesapp.core.str
 import dev.notesapp.core.tagNamed
 import dev.notesapp.core.tagsFor
 import dev.notesapp.core.with
+import java.util.Calendar
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
@@ -182,88 +186,88 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     // As the web's on a phone: a sheet from the foot as tall as what's in it (up to most of the screen), over the dimmed
     // page, closed by a tap above it.
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
-      val tallest = maxHeight * 0.88f
-      Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).clickable(interactionSource = null, indication = null, onClick = close))
-      Column(
-          Modifier.align(Alignment.BottomCenter).widthIn(max = 660.dp).fillMaxWidth().heightIn(max = tallest)
-              .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(Theme.bg).clickable(interactionSource = null, indication = null) {}
-              .navigationBarsPadding(),
-      ) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (card.viewOnly || !model.canWrite(card)) {
-                IconText(Icons.Outlined.Visibility, if (card.viewOnly) "View only. Turn it off in the entry's menu to change it." else "You can view this entry.")
-            }
-            if (card.template) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.FileCopy, null, Modifier.size(16.dp), tint = Theme.accent)
-                    Text("Template: entries started from it get a copy, its checklists unticked and {date} filled in.", Modifier.weight(1f), color = Theme.muted, fontSize = 14.sp)
-                    if (!model.viewOnly) androidx.compose.material3.Button(onClick = { model.startFrom(card) }) { Text("Use it") }
-                }
-            }
-            if (showTitle) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (isTodo) TodoCheck(card)
-                    TitleField(title, if (isTodo) "Todo" else if (card.isStack) "Stack" else "Title", edit, bold = !isTodo) { title = it }
-                }
-            }
-            if (behind > 0) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(14.dp), tint = Theme.muted)
-                    for (i in 0..behind) {
-                        Text(
-                            "${i + 1}",
-                            Modifier.size(28.dp).clip(CircleShape).background(if (page == i) Theme.accentSoft else Color.Transparent).border(1.dp, if (page == i) Theme.accent else Theme.line, CircleShape).clickable { page = i }.wrapContentHeight(),
-                            textAlign = TextAlign.Center, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (page == i) Theme.text else Theme.muted,
-                        )
+        BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+            val tallest = maxHeight * 0.88f
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).clickable(interactionSource = null, indication = null, onClick = close))
+            Column(
+                Modifier.align(Alignment.BottomCenter).widthIn(max = 660.dp).fillMaxWidth().heightIn(max = tallest)
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(Theme.bg).clickable(interactionSource = null, indication = null) {}
+                    .navigationBarsPadding(),
+            ) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (card.viewOnly || !model.canWrite(card)) {
+                        IconText(Icons.Outlined.Visibility, if (card.viewOnly) "View only. Turn it off in the entry's menu to change it." else "You can view this entry.")
                     }
-                    if (edit && page < stored.size) {
-                        Box(Modifier.size(28.dp).clip(CircleShape).border(1.dp, Theme.line, CircleShape).clickable { page = behind + 1 }, contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Add, "Add a page", Modifier.size(14.dp), tint = Theme.muted)
+                    if (card.template) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.FileCopy, null, Modifier.size(16.dp), tint = Theme.accent)
+                            Text("Template: entries started from it get a copy, its checklists unticked and {date} filled in.", Modifier.weight(1f), color = Theme.muted, fontSize = 14.sp)
+                            if (!model.viewOnly) androidx.compose.material3.Button(onClick = { model.startFrom(card) }) { Text("Use it") }
                         }
                     }
-                    if (edit && page > 0) Text("Take out page ${page + 1}", Modifier.padding(start = 6.dp).clickable {
-                        val at = page
-                        page -= 1
-                        if (at < stored.size) {
-                            model.update(id) { c -> c.withMorePages(c.morePages.toMutableList().also { if (at - 1 < it.size) it.removeAt(at - 1) }) }
-                            model.say("Took out page ${at + 1}")
+                    if (showTitle) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (isTodo) TodoCheck(card)
+                            TitleField(title, if (isTodo) "Todo" else if (card.isStack) "Stack" else "Title", edit, bold = !isTodo) { title = it }
                         }
-                    }, fontSize = 13.sp, color = Theme.muted)
-                }
-            }
-            androidx.compose.runtime.key("$id:$page") {
-                DocEditor(pages[page], edit, { doc -> savePage(model, id, page, doc) }, onTools = { tools = it }, placeholder = if (page > 0) "Page ${page + 1}" else if (isTodo) "Details" else "Note", card = card)
-            }
-            // Its photos, voice messages and files are in the text, where they are (`DocEditor`); its links' previews
-            // under it, as the journal shows them.
-            if (page == 0) EntryLinks(card)
-            SheetTags(card, edit)
-            // Pressed to change it, where this account may, with a way to see it on the Map and an × to take it off.
-            card.location?.let { loc ->
-                val show = { model.showOnMap(loc.place, card.id) }
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { if (edit) model.panel = EntryPanel.Place(card.id) else show() }.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.LocationOn, if (edit) "Change where it was written" else "Show on map", Modifier.size(14.dp), tint = Theme.muted)
-                    Text(PlaceNames.name(loc), Modifier.weight(1f, fill = false), fontSize = 13.sp, color = Theme.text, maxLines = 1)
-                    if (edit) {
-                        Icon(Icons.Outlined.Map, "Show on map", Modifier.size(18.dp).clickable(onClick = show), tint = Theme.muted)
-                        Icon(Icons.Outlined.Close, "Remove location", Modifier.size(18.dp).clickable { model.update(card.id) { it.withLocation(null) } }, tint = Theme.muted)
                     }
+                    if (behind > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(14.dp), tint = Theme.muted)
+                            for (i in 0..behind) {
+                                Text(
+                                    "${i + 1}",
+                                    Modifier.size(28.dp).clip(CircleShape).background(if (page == i) Theme.accentSoft else Color.Transparent).border(1.dp, if (page == i) Theme.accent else Theme.line, CircleShape).clickable { page = i }.wrapContentHeight(),
+                                    textAlign = TextAlign.Center, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (page == i) Theme.text else Theme.muted,
+                                )
+                            }
+                            if (edit && page < stored.size) {
+                                Box(Modifier.size(28.dp).clip(CircleShape).border(1.dp, Theme.line, CircleShape).clickable { page = behind + 1 }, contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.Add, "Add a page", Modifier.size(14.dp), tint = Theme.muted)
+                                }
+                            }
+                            if (edit && page > 0) Text("Take out page ${page + 1}", Modifier.padding(start = 6.dp).clickable {
+                                val at = page
+                                page -= 1
+                                if (at < stored.size) {
+                                    model.update(id) { c -> c.withMorePages(c.morePages.toMutableList().also { if (at - 1 < it.size) it.removeAt(at - 1) }) }
+                                    model.say("Took out page ${at + 1}")
+                                }
+                            }, fontSize = 13.sp, color = Theme.muted)
+                        }
+                    }
+                    androidx.compose.runtime.key("$id:$page") {
+                        DocEditor(pages[page], edit, { doc -> savePage(model, id, page, doc) }, onTools = { tools = it }, placeholder = if (page > 0) "Page ${page + 1}" else if (isTodo) "Details" else "Note", card = card)
+                    }
+                    // Its photos, voice messages and files are in the text, where they are (`DocEditor`); its links' previews
+                    // under it, as the journal shows them.
+                    if (page == 0) EntryLinks(card)
+                    SheetTags(card, edit)
+                    // Pressed to change it, where this account may, with a way to see it on the Map and an × to take it off.
+                    card.location?.let { loc ->
+                        val show = { model.showOnMap(loc.place, card.id) }
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { if (edit) model.panel = EntryPanel.Place(card.id) else show() }.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Outlined.LocationOn, if (edit) "Change where it was written" else "Show on map", Modifier.size(14.dp), tint = Theme.muted)
+                            Text(PlaceNames.name(loc), Modifier.weight(1f, fill = false), fontSize = 13.sp, color = Theme.text, maxLines = 1)
+                            if (edit) {
+                                Icon(Icons.Outlined.Map, "Show on map", Modifier.size(18.dp).clickable(onClick = show), tint = Theme.muted)
+                                Icon(Icons.Outlined.Close, "Remove location", Modifier.size(18.dp).clickable { model.update(card.id) { it.withLocation(null) } }, tint = Theme.muted)
+                            }
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
+                    if (card.isStack && page == 0) StackList(card)
+                    CommentsSection(card)
+                    Backlinks(card)
                 }
+                if (showTools) tools?.let { HorizontalDivider(color = Theme.line); it() }
+                HorizontalDivider(color = Theme.line)
+                SheetBar(card, edit, showTools, { showTools = !showTools }, showTitle, { titled = true }, behind, { page = stored.size }, original, close)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
-            if (card.isStack && page == 0) StackList(card)
-            CommentsSection(card)
-            Backlinks(card)
         }
-        if (showTools) tools?.let { HorizontalDivider(color = Theme.line); it() }
-        HorizontalDivider(color = Theme.line)
-        SheetBar(card, edit, showTools, { showTools = !showTools }, showTitle, { titled = true }, behind, { page = stored.size }, original, close)
-      }
-     }
     }
 }
 
@@ -274,7 +278,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SheetTags(card: Card, edit: Boolean) {
+private fun SheetTags(card: Card, edit: Boolean) {
     val model = LocalModel.current
     val groups = model.index.tagGroups
     val tags = model.index.resolveTags(groups.order(card.tags))
@@ -297,7 +301,7 @@ fun SheetTags(card: Card, edit: Boolean) {
 
 /** A group's tags in a menu, as the web's `GroupChip`: in a group of one choice, picking one swaps it in, and "No priority" takes it off; in a group of any number, each is added or taken off. */
 @Composable
-fun GroupChipMenu(card: Card, group: dev.notesapp.core.TagGroup, chip: @Composable (open: () -> Unit) -> Unit) {
+private fun GroupChipMenu(card: Card, group: dev.notesapp.core.TagGroup, chip: @Composable (open: () -> Unit) -> Unit) {
     val model = LocalModel.current
     var open by remember { mutableStateOf(false) }
     fun pick(id: String?) {
@@ -314,7 +318,7 @@ fun GroupChipMenu(card: Card, group: dev.notesapp.core.TagGroup, chip: @Composab
     }
     Box {
         chip { open = true }
-        androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
+        DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
             Text(group.title, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
             for (m in group.members) MenuCheck(m.displayTitle, m.id in card.tags) { pick(m.id) }
             if (group.choosesOne) MenuCheck("No ${group.title.lowercase()}", false) { pick(null) }
@@ -325,7 +329,7 @@ fun GroupChipMenu(card: Card, group: dev.notesapp.core.TagGroup, chip: @Composab
 /** The sheet's bar, as the web's: its tools in the web's order, then when it was edited, Undo, Redo, Discard and Done. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit, showTitle: Boolean, addTitle: () -> Unit, behind: Int, addPage: () -> Unit, original: JsonObject, close: () -> Unit) {
+private fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit, showTitle: Boolean, addTitle: () -> Unit, behind: Int, addPage: () -> Unit, original: JsonObject, close: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     var style by remember { mutableStateOf(false) }
@@ -363,7 +367,7 @@ fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit,
                 model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) }
             }
             if (edit && !card.isStack && !card.template) tool(Icons.Outlined.FileCopy, "Save a copy as a template") { model.saveAsTemplate(card) }
-            model.index.stackOf[card.id]?.let { stack -> if (edit) tool(Icons.Outlined.Layers, "Take out of the stack") { model.update(stack) { s -> s.withStack((s.stack ?: emptyList()).filter { x -> x != card.id }) } } }
+            model.index.stackOf[card.id]?.let { stack -> if (edit) tool(Icons.Outlined.Layers, "Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } } }
             tool(Icons.Outlined.ContentCopy, "Copy") { copyEntry(context, model, card) }
             if (model.canManage(card)) {
                 tool(Icons.Outlined.Share, "Share") { model.panel = EntryPanel.Share(card.id) }
@@ -391,15 +395,15 @@ fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit,
 
 /** "Edited 3:55 AM" today, "Edited Nov 18" before, as the web's. */
 fun edited(card: Card): String {
-    val at = java.util.Calendar.getInstance().apply { timeInMillis = card.updatedAt }
-    val now = java.util.Calendar.getInstance()
-    val sameDay = at.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) && at.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+    val at = Calendar.getInstance().apply { timeInMillis = card.updatedAt }
+    val now = Calendar.getInstance()
+    val sameDay = at.get(Calendar.YEAR) == now.get(Calendar.YEAR) && at.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR)
     return "Edited " + if (sameDay) formatMillis(card.updatedAt, date = null) else java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(java.util.Date(card.updatedAt))
 }
 
 /** An entry's color, as swatches, and how its links and photos show, as the web's style menu. */
 @Composable
-fun StyleItems(card: Card, close: () -> Unit) {
+private fun StyleItems(card: Card, close: () -> Unit) {
     val model = LocalModel.current
     Text("Color", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, color = Theme.muted)
     Swatches(card.color) { c -> close(); model.update(card.id) { it.withColor(c) } }
@@ -449,7 +453,7 @@ private fun savePage(model: AppModel, id: String, page: Int, doc: kotlinx.serial
 
 /** What links here, as the web's: "Linked from (2)", each entry named with a line of its text, opening it. */
 @Composable
-fun Backlinks(card: Card) {
+private fun Backlinks(card: Card) {
     val model = LocalModel.current
     val links = (model.index.backlinks[card.id] ?: return).filter { it.kind != dev.notesapp.core.Backlink.Kind.tag || card.type == CardType.tag }.distinctBy { it.from.id }
     if (links.isEmpty()) return
@@ -559,17 +563,16 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         if (model.canManage(card) || (stack != null && edit) || targetStacks.isNotEmpty()) HorizontalDivider()
         if (model.canManage(card)) item("Spaces…") { model.panel = EntryPanel.Vaults(card.id) }()
         if (targetStacks.isNotEmpty()) DropdownMenuItem(text = { Text("Add to stack…") }, onClick = { pickingStack = true })
-        if (stack != null && edit) item("Take out of the stack") { model.update(stack) { s -> s.withStack((s.stack ?: emptyList()).filter { x -> x != card.id }) } }()
+        if (stack != null && edit) item("Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } }()
         if (!inSheet) item("Pick") { onPick() }()
         if (model.canManage(card)) {
             HorizontalDivider()
             item(if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived) }()
             val tg = card.telegram
-            val mineTg = tg != null && (card.author == null || card.author?.id == model.accountId) && TelegramLiveService.currentUser != null
-            if (mineTg) {
+            if (tg != null && (card.author == null || card.author?.id == model.accountId) && TelegramLiveService.currentUser != null) {
                 item("Delete for everyone", Theme.alert) {
                     model.scope.launch {
-                        val queued = TelegramLiveService.askToDeleteForEveryone(model, card.id, tg!!.chat)
+                        val queued = TelegramLiveService.askToDeleteForEveryone(model, card.id, tg.chat)
                         model.trash(listOf(card.id))
                         if (queued) model.say("Deleted for everyone in Telegram", undoable = true)
                     }
@@ -585,31 +588,31 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
  * An entry as the device's copy style says, as on the web: rich text (formatted for apps like Gmail, with the
  * Markdown as its plain text, so it pastes back whole), Markdown, or just its words.
  */
-fun copyEntry(context: android.content.Context, model: AppModel, card: Card) {
+private fun copyEntry(context: Context, model: AppModel, card: Card) {
     val markdown = Markdown.entries(listOf(card), model.index)
     val clip = when (Settings.copyStyle) {
-        "plain" -> android.content.ClipData.newPlainText("Entry", Markdown.words(card, model.index))
-        "markdown" -> android.content.ClipData.newPlainText("Entry", markdown)
-        else -> android.content.ClipData.newHtmlText("Entry", markdown, markdownHtml(markdown))
+        "plain" -> ClipData.newPlainText("Entry", Markdown.words(card, model.index))
+        "markdown" -> ClipData.newPlainText("Entry", markdown)
+        else -> ClipData.newHtmlText("Entry", markdown, markdownHtml(markdown))
     }
-    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
     model.say("Copied")
 }
 
 /** Several entries at once, oldest first, as the device's copy style says. */
-fun copyEntries(context: android.content.Context, model: AppModel, cards: List<Card>) {
+fun copyEntries(context: Context, model: AppModel, cards: List<Card>) {
     val markdown = Markdown.entries(cards, model.index)
     val clip = when (Settings.copyStyle) {
-        "plain" -> android.content.ClipData.newPlainText("Entries", cards.joinToString("\n\n") { Markdown.words(it, model.index) })
-        "markdown" -> android.content.ClipData.newPlainText("Entries", markdown)
-        else -> android.content.ClipData.newHtmlText("Entries", markdown, markdownHtml(markdown))
+        "plain" -> ClipData.newPlainText("Entries", cards.joinToString("\n\n") { Markdown.words(it, model.index) })
+        "markdown" -> ClipData.newPlainText("Entries", markdown)
+        else -> ClipData.newHtmlText("Entries", markdown, markdownHtml(markdown))
     }
-    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
     model.say("Copied ${cards.size}")
 }
 
 /** Markdown as simple HTML, for apps that paste formatted text: bold, italics, links and lines. */
-fun markdownHtml(md: String): String {
+private fun markdownHtml(md: String): String {
     fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
     return md.lines().joinToString("<br>") { line ->
         esc(line)
@@ -627,7 +630,7 @@ private fun setPreview(model: AppModel, card: Card, key: String, value: String) 
 }
 
 /** A copy under Templates, to start new entries from; the entry stays where it is. */
-fun AppModel.saveAsTemplate(source: Card) {
+private fun AppModel.saveAsTemplate(source: Card) {
     perform { repo ->
         var extra = jobj("template" to j(true))
         source.color?.let { extra = extra.with("color", j(it.name)) }
@@ -641,7 +644,7 @@ fun AppModel.startFrom(template: Card) {
     val fields = template.fromTemplate(today)
     perform { repo ->
         val tags = fields["tags"].arr?.mapNotNull { it.str } ?: emptyList()
-        val pages = fields["pages"].arr ?: emptyList()
+        val pages = fields["pages"].arr.orEmpty()
         var extra = jobj()
         fields["color"]?.let { extra = extra.with("color", it) }
         fields["preview"]?.let { extra = extra.with("preview", it) }
@@ -683,7 +686,7 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
 }
 
 @Composable
-fun CheckRow(label: String, checked: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+private fun CheckRow(label: String, checked: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), color = if (enabled) Theme.text else Theme.muted)
         if (checked) Icon(Icons.Outlined.Check, null, tint = Theme.accent)
@@ -691,13 +694,13 @@ fun CheckRow(label: String, checked: Boolean, enabled: Boolean = true, onClick: 
 }
 
 @Composable
-fun SectionTitle(text: String) {
+private fun SectionTitle(text: String) {
     Text(text, Modifier.padding(start = 20.dp, top = 18.dp, bottom = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
 }
 
 /** Picks an entry's tags: those offered in its vault, a group's tags by its rule, and a new one typed in. */
 @Composable
-fun TagPicker(id: String) {
+private fun TagPicker(id: String) {
     val model = LocalModel.current
     val card = model.card(id) ?: return
     var query by remember { mutableStateOf("") }
@@ -747,7 +750,7 @@ fun SwitchRow(label: String, on: Boolean, enabled: Boolean = true, set: (Boolean
 
 /** A todo's due date, time, start, repeat and Waiting. */
 @Composable
-fun DuePicker(id: String) {
+private fun DuePicker(id: String) {
     val model = LocalModel.current
     val context = LocalContext.current
     val card = model.card(id) ?: return
@@ -802,7 +805,7 @@ fun DuePicker(id: String) {
 
 /** One day picked from a month. */
 @Composable
-fun DayPicker(day: String?, dismiss: () -> Unit, pick: (String) -> Unit) {
+private fun DayPicker(day: String?, dismiss: () -> Unit, pick: (String) -> Unit) {
     var month by remember { mutableStateOf(DateKey.monthKey(day ?: DateKey.today())) }
     Sheet(dismiss) {
         Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -814,7 +817,7 @@ fun DayPicker(day: String?, dismiss: () -> Unit, pick: (String) -> Unit) {
 
 /** Which vaults an entry is in: it lives in one, and can be shared into others. */
 @Composable
-fun VaultPicker(id: String) {
+private fun VaultPicker(id: String) {
     val model = LocalModel.current
     val card = model.card(id) ?: return
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

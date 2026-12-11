@@ -1,7 +1,6 @@
 package dev.notesapp.app
 
 import android.Manifest
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -67,6 +66,7 @@ import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TimeKey
+import dev.notesapp.core.VaultChanges
 import dev.notesapp.core.VaultNotify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -88,7 +88,6 @@ fun SettingsPage(
     onInside: (Boolean) -> Unit = {},
 ) {
     val model = LocalModel.current
-    val context = LocalContext.current
     var route by remember { mutableStateOf<SettingsRoute?>(null) }
     androidx.compose.runtime.SideEffect { onInside(route != null) }
     // The phone's Account tab may be there behind it: only the page itself goes on.
@@ -229,21 +228,21 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
             FormSection("Google Drive storage") {
-                val d = drive
-                val s = d?.storage
+                val status = drive
+                val storage = status?.storage
                 when {
                     offline -> FormText("Connect to the internet to check Google Drive storage.")
-                    d == null -> FormText("Checking Google Drive storage…")
-                    !d.configured -> FormText("Photo and file storage isn't set up on this server yet.")
-                    !d.connected -> {
+                    status == null -> FormText("Checking Google Drive storage…")
+                    !status.configured -> FormText("Photo and file storage isn't set up on this server yet.")
+                    !status.connected -> {
                         FormText("Google Drive isn't connected yet. Connect it in Your data to sync photos, originals and files.")
                         FormButton("Manage Drive", onClick = openData)
                     }
-                    s != null -> {
-                        DriveStorageMeter(s, d.appBytes)
-                        FormText("Connected${d.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
+                    storage != null -> {
+                        DriveStorageMeter(storage, status.appBytes)
+                        FormText("Connected${status.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
                         FormButton("Manage Drive", onClick = openData)
-                        val pct = s.limit?.takeIf { it > 0 }?.let { s.used.toDouble() / it.toDouble() } ?: 0.0
+                        val pct = storage.limit?.takeIf { it > 0 }?.let { storage.used.toDouble() / it.toDouble() } ?: 0.0
                         if (pct >= 0.85) {
                             FormButton("Manage Google storage") {
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://one.google.com/storage"))) }
@@ -252,7 +251,7 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                         }
                     }
                     else -> {
-                        FormText("Connected${d.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
+                        FormText("Connected${status.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
                         FormButton("Try again") { reload++ }
                     }
                 }
@@ -304,7 +303,7 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                 ChoiceRow("Todos with a time", leads.firstOrNull { it.first == lead }?.second ?: leads.first().second) { close ->
                     for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index); close() }
                 }
-                FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickableRow {
+                FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickable {
                     showTimeKeyPicker(context, remindAt) { hhmm ->
                         remindAt = hhmm
                         Reminders.set(context, at = remindAt)
@@ -619,7 +618,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             MenuCheck("Off (default)", v.ai_access == "off") {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = "default")) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = "default")) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -627,7 +626,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             for ((k, l) in aiLabels) if (k != "off") MenuCheck(l, v.ai_access == k) {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = k)) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = k)) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -640,7 +639,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             MenuCheck(defaultLabel, current == "default") {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = "default")) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = "default")) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -648,7 +647,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             for ((k, l) in aiLabels) MenuCheck(l, current == k) {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = k)) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = k)) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -663,7 +662,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted space is" else "encrypted spaces are"} always off.")
                 val sharedOpen = model.vaults.filter { !it.isOwner && !it.isPrivate && !it.isWithheld && it.ai_access != "off" }
                 if (sharedOpen.isNotEmpty()) FormText("Shared spaces open to AI (read only): " + sharedOpen.joinToString(", ") { it.name } + ".")
-                for (app in apps ?: emptyList()) FormRow(app.name, app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet") {
+                for (app in apps.orEmpty()) FormRow(app.name, app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet") {
                     TextButton(onClick = { model.scope.launch { runCatching { model.api.disconnectAiApp(app.id) }; reload++ } }) { Text("Disconnect") }
                 }
                 if (apps?.isEmpty() == true) FormText("No AI app is connected.")
@@ -850,8 +849,6 @@ private fun rememberDocumentExporter(): (filename: String, error: String, build:
     }
 }
 
-private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
-
 /** The top of Settings and the phone's Account tab: who's signed in, the other accounts to switch to, and Add another account. */
 @Composable
 private fun AccountSwitcher(account: dev.notesapp.core.Account) {
@@ -882,7 +879,7 @@ private fun AccountSwitcher(account: dev.notesapp.core.Account) {
 
 /** Deleting this account, after it says what goes with it and the account's email is typed to confirm. */
 @Composable
-fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
+private fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
     val model = LocalModel.current
     var summary by remember { mutableStateOf<AccountSummary?>(null) }
     var email by remember { mutableStateOf("") }

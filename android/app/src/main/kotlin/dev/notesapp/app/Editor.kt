@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,7 +28,10 @@ import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -75,25 +79,25 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
 
 /** Colors the editor shows styles in. */
-data class EditorColors(val accent: Color, val sunken: Color, val hidden: Color, val muted: Color, val cover: Color? = null)
+private data class EditorColors(val accent: Color, val sunken: Color, val hidden: Color, val muted: Color, val cover: Color? = null)
 
 /** Rich text as the editor shows it: marks as styles, headings large, links tinted, markers quiet. */
-fun styled(rich: RichText, c: EditorColors): AnnotatedString = buildAnnotatedString {
+private fun styled(rich: RichText, c: EditorColors): AnnotatedString = buildAnnotatedString {
     append(rich.text)
-    for ((a, b, s) in rich.runs()) {
-        s ?: continue
+    for ((from, to, style) in rich.runs()) {
+        style ?: continue
         addStyle(
             SpanStyle(
-                fontWeight = if (s.bold) FontWeight.Bold else null,
-                fontStyle = if (s.italic) FontStyle.Italic else null,
-                fontFamily = if (s.code) Theme.mono else null,
+                fontWeight = if (style.bold) FontWeight.Bold else null,
+                fontStyle = if (style.italic) FontStyle.Italic else null,
+                fontFamily = if (style.code) Theme.mono else null,
                 // Hidden words are covered, as the web draws them, unless shown from the formatting row.
-                background = if (s.hidden) (c.cover ?: c.hidden) else if (s.code) c.sunken else Color.Unspecified,
-                color = if (s.hidden && c.cover != null) Color.Transparent else if (s.link != null || s.card != null || s.node != null) c.accent else Color.Unspecified,
-                textDecoration = listOfNotNull(if (s.strike) TextDecoration.LineThrough else null, if (s.underline || s.link != null) TextDecoration.Underline else null)
+                background = if (style.hidden) (c.cover ?: c.hidden) else if (style.code) c.sunken else Color.Unspecified,
+                color = if (style.hidden && c.cover != null) Color.Transparent else if (style.link != null || style.card != null || style.node != null) c.accent else Color.Unspecified,
+                textDecoration = listOfNotNull(if (style.strike) TextDecoration.LineThrough else null, if (style.underline || style.link != null) TextDecoration.Underline else null)
                     .takeIf { it.isNotEmpty() }?.let { TextDecoration.combine(it) },
             ),
-            a, b,
+            from, to,
         )
     }
     // Headings by their markers, a line at a time.
@@ -197,20 +201,20 @@ private fun InlineAttachment(node: JsonElement, card: Card, media: List<Doc.Medi
     val file = remember(node) { Doc.files(one).firstOrNull() }
     var menu by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box(Modifier.widthIn(max = 560.dp)) {
+    Box(Modifier.widthIn(max = 560.dp)) {
         if (m != null) {
             ShapedThumb(m, card.vaultId, 180.dp, alone = true, modifier = Modifier.combinedClickable(onClick = { viewing = true }, onLongClick = { menu = true }))
-            androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+            DropdownMenu(menu, { menu = false }) {
                 PhotoMenu(m.id, card) { menu = false }
-                remove?.let { r -> androidx.compose.material3.DropdownMenuItem(text = { Text("Remove from the entry") }, onClick = { menu = false; r() }) }
+                remove?.let { r -> DropdownMenuItem(text = { Text("Remove from the entry") }, onClick = { menu = false; r() }) }
             }
         } else if (file != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.foundation.layout.Box(Modifier.weight(1f, fill = false)) { if (file.isAudio) VoicePlayer(file, card.vaultId, card) else FileChip(file, card.vaultId) }
-                if (remove != null) androidx.compose.foundation.layout.Box {
-                    androidx.compose.material3.IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More", tint = Theme.muted) }
-                    androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
-                        androidx.compose.material3.DropdownMenuItem(text = { Text("Remove from the entry") }, onClick = { menu = false; remove() })
+                Box(Modifier.weight(1f, fill = false)) { if (file.isAudio) VoicePlayer(file, card.vaultId, card) else FileChip(file, card.vaultId) }
+                if (remove != null) Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More", tint = Theme.muted) }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("Remove from the entry") }, onClick = { menu = false; remove() })
                     }
                 }
             }
@@ -337,14 +341,18 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
                 val line = next.text.substring(s, at)
                 val task = DocText.taskMarker(line)
                 val list = DocText.listMarker(line)
-                if (task != null || list != null) {
-                    val length = task?.length ?: list!!.length
+                val length = task?.length ?: list?.length
+                if (length != null) {
                     if (line.substring(length).isBlank()) {
                         // An empty item: end the list.
                         edited = edited.replace(s, at + 1, "")
                         selection = TextRange(s)
                     } else {
-                        val marker = if (task != null) "  ".repeat(task.indent) + "☐ " else "  ".repeat(list!!.indent) + if (list.ordered) "${list.number + 1}. " else "• "
+                        val marker = when {
+                            task != null -> "  ".repeat(task.indent) + "☐ "
+                            list != null -> "  ".repeat(list.indent) + if (list.ordered) "${list.number + 1}. " else "• "
+                            else -> ""
+                        }
                         edited = edited.replace(at + 1, at + 1, marker)
                         selection = TextRange(at + 1 + marker.length)
                     }
@@ -397,7 +405,7 @@ private fun TextStretch(content: JsonElement, editable: Boolean, onSave: (JsonEl
     Column(modifier) {
         BasicTextField(
             value, ::changed, Modifier.fillMaxWidth().heightIn(min = minHeight).onFocusChanged { if (it.isFocused) onTools(tools) },
-            decorationBox = { inner -> androidx.compose.foundation.layout.Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f)); inner() } },
+            decorationBox = { inner -> Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f)); inner() } },
             textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(24f)),
             cursorBrush = SolidColor(Theme.accent),
             visualTransformation = visual,

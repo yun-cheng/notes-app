@@ -116,6 +116,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -177,8 +178,7 @@ object TelegramLiveService {
     private val stringMapSer = MapSerializer(String.serializer(), String.serializer())
     private val longMapSer = MapSerializer(String.serializer(), Long.serializer())
 
-    var activeAccountId: String? = null
-        private set
+    private var activeAccountId: String? = null
     var currentUser by mutableStateOf<TelegramLiveUser?>(null)
         private set
     var problem by mutableStateOf<String?>(null)
@@ -246,7 +246,7 @@ object TelegramLiveService {
         boundModel = model
         if (!hasKeys) return
         connectJob = model.scope.launch {
-            var backoffMs = 5_000L
+            var backoffMs = TG_RECONNECT_INITIAL_MS
             while (isActive && activeAccountId == model.accountId) {
                 val saved = loadSession(model.repo) ?: return@launch
                 if (saved.authKeyBase64.isNullOrEmpty() || saved.userId == null) return@launch
@@ -283,7 +283,7 @@ object TelegramLiveService {
                     updateBridge()
                 }
                 delay(backoffMs)
-                backoffMs = minOf(backoffMs * 2L, 60_000L)
+                backoffMs = minOf(backoffMs * 2L, TG_RECONNECT_MAX_MS)
             }
         }
     }
@@ -369,7 +369,7 @@ object TelegramLiveService {
         return runCatching { json.decodeFromString(TelegramSessionState.serializer(), plain) }.getOrNull()
     }
 
-    suspend fun saveSession(repo: Repository, state: TelegramSessionState?) {
+    private suspend fun saveSession(repo: Repository, state: TelegramSessionState?) {
         val encoded = state?.let { sealSessionJson(json.encodeToString(TelegramSessionState.serializer(), it)) }
         repo.setMetaString(TG_SESSION_KEY, encoded)
     }
@@ -721,8 +721,9 @@ object TelegramLiveService {
             }.getOrNull() ?: continue
             if (outcome != TelegramStorage.SaveOutcome.Had) saved++
             if (outcome == TelegramStorage.SaveOutcome.SavedLater) coming.add(m.id)
-            if (m.pins != null && outcome != TelegramStorage.SaveOutcome.Had) {
-                runCatching { TelegramStorage.savePin(saving, m.pins!!, m.at) }
+            val pinned = m.pins
+            if (pinned != null && outcome != TelegramStorage.SaveOutcome.Had) {
+                runCatching { TelegramStorage.savePin(saving, pinned, m.at) }
             }
             if (outcome == TelegramStorage.SaveOutcome.SavedFile && saved % 10 == 0) {
                 Attachments.upload(model)
@@ -868,7 +869,7 @@ object TelegramLiveService {
                             }
                             if (pick == null) {
                                 try {
-                                    kotlinx.coroutines.withTimeoutOrNull(TG_MEDIA_IDLE_POLL_MS) { wakeFilesCh.receive() }
+                                    withTimeoutOrNull(TG_MEDIA_IDLE_POLL_MS) { wakeFilesCh.receive() }
                                 } catch (_: CancellationException) {
                                     break
                                 }
@@ -932,7 +933,7 @@ object TelegramLiveService {
             while (isActive) {
                 val nextDelay = runCatching { writeBackPass(model, c, user) }.getOrDefault(TG_WRITE_IDLE_MS)
                 try {
-                    kotlinx.coroutines.withTimeoutOrNull(nextDelay.coerceIn(TG_WRITE_MIN_DELAY_MS, TG_WRITE_IDLE_MS)) { wakeWriteCh.receive() }
+                    withTimeoutOrNull(nextDelay.coerceIn(TG_WRITE_MIN_DELAY_MS, TG_WRITE_IDLE_MS)) { wakeWriteCh.receive() }
                 } catch (_: CancellationException) {
                     break
                 }
@@ -994,7 +995,7 @@ object TelegramLiveService {
             return
         }
 
-        val list = when (tl.name) {
+        val updates = when (tl.name) {
             "updates", "updatesCombined" -> tl.objList("updates")
             "updateShort" -> listOfNotNull(tl.obj("update"))
             else -> emptyList()
@@ -1007,10 +1008,10 @@ object TelegramLiveService {
         val chats = tl.objList("chats").associate { ch -> (ch.long("id") ?: 0L) to (ch.str("title") ?: "Group") }
         val peers = TelegramLiveMapper.PeerNames(users, chats)
 
-        for (u in list) {
-            when (u.name) {
+        for (update in updates) {
+            when (update.name) {
                 "updateNewMessage", "updateNewChannelMessage" -> {
-                    val m = u.obj("message") ?: continue
+                    val m = update.obj("message") ?: continue
                     val peer = m.obj("peer_id") ?: continue
                     val cid = peerChatId(peer) ?: continue
                     val link = links[cid] ?: continue
@@ -1029,12 +1030,12 @@ object TelegramLiveService {
                     }
                 }
                 "updateEditMessage", "updateEditChannelMessage" -> {
-                    val m = u.obj("message") ?: continue
+                    val m = update.obj("message") ?: continue
                     applyLiveEdit(model, user, m, peers, links)
                 }
                 "updateMessageReactions" -> {
-                    val peer = u.obj("peer") ?: continue
-                    val msgId = u.int("msg_id") ?: continue
+                    val peer = update.obj("peer") ?: continue
+                    val msgId = update.int("msg_id") ?: continue
                     val cid = peerChatId(peer) ?: continue
                     val link = links[cid] ?: continue
                     val pid = cid.toLongOrNull() ?: continue
@@ -1044,8 +1045,8 @@ object TelegramLiveService {
                     }
                 }
                 "updateDeleteMessages", "updateDeleteChannelMessages" -> {
-                    val chanId = u.long("channel_id")
-                    val ids = u.intList("messages")
+                    val chanId = update.long("channel_id")
+                    val ids = update.intList("messages")
                     val targets = if (chanId != null) links.values.filter { it.chatId == chanId.toString() }
                     else links.values.filter { it.peerType != "channel" }
                     for (link in targets) {
@@ -1397,7 +1398,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
     var qrJob by remember { mutableStateOf<Job?>(null) }
     var linkJob by remember { mutableStateOf<Job?>(null) }
 
-    fun cancelJobs() {
+    fun cancelQrLogin() {
         qrJob?.cancel()
         qrJob = null
     }
@@ -1408,13 +1409,13 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
             stage = TgConnectStage.Chats
             return
         }
-        cancelJobs()
+        cancelQrLogin()
         onClose()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            cancelJobs()
+            cancelQrLogin()
             linkJob?.cancel()
             linkJob = null
         }
@@ -1444,7 +1445,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
     }
 
     fun startQr() {
-        cancelJobs()
+        cancelQrLogin()
         stage = TgConnectStage.Qr
         qrUrl = ""
         problem = ""
@@ -1606,7 +1607,7 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                         color = Theme.muted,
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { cancelJobs(); problem = ""; stage = TgConnectStage.Phone }) {
+                        TextButton(onClick = { cancelQrLogin(); problem = ""; stage = TgConnectStage.Phone }) {
                             Text("Sign in with phone number")
                         }
                     }
@@ -1824,8 +1825,17 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                         Column(Modifier.weight(1f)) {
                                             Text(c.chat.name, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             val facts = buildList {
-                                                if (link != null) add(if (link.mode == "scroll") (if (link.complete) "Linked · as you scroll, all in" else "Linked · as you scroll") else "Linked · everything")
-                                                else if (c.preview.isNotEmpty()) add(c.preview)
+                                                if (link != null) {
+                                                    add(
+                                                        when {
+                                                            link.mode != "scroll" -> "Linked · everything"
+                                                            link.complete -> "Linked · as you scroll, all in"
+                                                            else -> "Linked · as you scroll"
+                                                        },
+                                                    )
+                                                } else if (c.preview.isNotEmpty()) {
+                                                    add(c.preview)
+                                                }
                                                 tgWhen(c.lastAt).takeIf { it.isNotEmpty() }?.let(::add)
                                                 if (c.unread > 0) add("${c.unread} unread")
                                                 if (comingN > 0) add("$comingN ${if (comingN == 1) "photo or file" else "photos and files"} to come")
@@ -1927,7 +1937,15 @@ fun TelegramConnectDialog(onClose: () -> Unit) {
                                     stage = TgConnectStage.Chats
                                 }
                             },
-                        ) { Text(if (picked.size == 1) "Link 1 chat" else if (picked.size > 1) "Link ${picked.size} chats" else "Link") }
+                        ) {
+                            Text(
+                                when {
+                                    picked.size == 1 -> "Link 1 chat"
+                                    picked.size > 1 -> "Link ${picked.size} chats"
+                                    else -> "Link"
+                                },
+                            )
+                        }
                     }
                 }
 

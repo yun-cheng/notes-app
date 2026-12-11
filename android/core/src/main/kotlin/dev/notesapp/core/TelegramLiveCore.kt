@@ -42,7 +42,7 @@ object TelegramToText {
 
     private fun textIn(node: JsonObject): String {
         if (node["type"].str == "text") return node["text"].str ?: ""
-        return node["content"].arr?.mapNotNull { it as? JsonObject }?.joinToString("") { textIn(it) } ?: ""
+        return node["content"].arr?.filterIsInstance<JsonObject>()?.joinToString("") { textIn(it) } ?: ""
     }
 
     /** Converts a note or todo into Telegram plain text + UTF-16 entities (matching web's `telegramText`). */
@@ -58,7 +58,7 @@ object TelegramToText {
                     continue
                 }
                 if (type != "text") {
-                    val children = n["content"].arr?.mapNotNull { it as? JsonObject }
+                    val children = n["content"].arr?.filterIsInstance<JsonObject>()
                     if (children != null) inline(children, extra)
                     else n["attrs"]["label"].str?.let { sb.append(it) }
                     continue
@@ -68,7 +68,7 @@ object TelegramToText {
                 val offset = sb.length
                 sb.append(t)
                 for (kind in extra) entities.add(TelegramEntity(kind, offset, t.length))
-                for (m in n["marks"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()) {
+                for (m in n["marks"].arr?.filterIsInstance<JsonObject>().orEmpty()) {
                     val mType = m["type"].str ?: continue
                     MARKS[mType]?.let { kind -> entities.add(TelegramEntity(kind, offset, t.length)) }
                     if (mType == "link") {
@@ -87,7 +87,7 @@ object TelegramToText {
 
         fun block(node: JsonObject, prefix: String = "", extra: List<String> = emptyList()) {
             val type = node["type"].str
-            val children = node["content"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()
+            val children = node["content"].arr?.filterIsInstance<JsonObject>().orEmpty()
             when (type) {
                 "paragraph" -> {
                     if (STAND_IN.matches(textIn(node))) return
@@ -115,7 +115,7 @@ object TelegramToText {
                     var first = true
                     for (child in children) {
                         if (first && child["type"].str == "paragraph") {
-                            inline(child["content"].arr?.mapNotNull { it as? JsonObject } ?: emptyList(), extra)
+                            inline(child["content"].arr?.filterIsInstance<JsonObject>().orEmpty(), extra)
                             first = false
                         } else {
                             block(child, "", extra)
@@ -131,7 +131,7 @@ object TelegramToText {
                             "orderedList" -> "${n++}. "
                             else -> if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
                         }
-                        val itemChildren = item["content"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()
+                        val itemChildren = item["content"].arr?.filterIsInstance<JsonObject>().orEmpty()
                         itemChildren.forEachIndexed { i, child ->
                             block(child, if (i == 0) prefix + mark else "$prefix   ", extra)
                         }
@@ -156,10 +156,10 @@ object TelegramToText {
         if (card.type == CardType.todo) {
             sb.append(if (card.isDone) "☑ " else "☐ ").append(card.title)
         }
-        val topBlocks = card.content["content"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val topBlocks = card.content["content"].arr?.filterIsInstance<JsonObject>().orEmpty()
         for (node in topBlocks) block(node)
 
-        val trimmed = sb.toString().trimEnd { it.isWhitespace() }
+        val trimmed = sb.toString().trimEnd()
         val clamped = entities
             .filter { it.offset < trimmed.length }
             .map { it.copy(length = minOf(it.length, trimmed.length - it.offset)) }
@@ -172,14 +172,14 @@ object TelegramToText {
         val out = mutableListOf<TelegramEntity>()
         for (e in sorted) {
             val last = out.lastOrNull()
-            val same = last != null &&
+            if (last != null &&
                 last.type == e.type &&
                 last.offset + last.length == e.offset &&
                 last.url == e.url &&
                 e.type != "messageEntityPre" &&
                 e.type != "messageEntityBlockquote"
-            if (same) {
-                out[out.lastIndex] = last!!.copy(length = last.length + e.length)
+            ) {
+                out[out.lastIndex] = last.copy(length = last.length + e.length)
             } else {
                 out.add(e)
             }
@@ -191,8 +191,8 @@ object TelegramToText {
     fun hash(s: String): String {
         var a = 0x811c9dc5.toInt()
         var b = 0x01000193 xor 0x5bd1e995
-        for (i in s.indices) {
-            val c = s[i].code
+        for (ch in s) {
+            val c = ch.code
             a = (a xor c) * 0x01000193
             b = ((b xor c) * 0x5bd1e995) xor (b ushr 15)
         }
@@ -213,13 +213,13 @@ object TelegramToText {
     }
 
     fun myReactions(reactions: Map<String, List<String>>, me: String): List<String> =
-        reactions.entries.filter { me in it.value }.map { it.key }.sorted()
+        reactions.filterValues { me in it }.keys.sorted()
 
     /** Deterministic 64-bit random_id from a card's ID so retries never double-send. */
     fun randomIdLong(cardId: String): Long {
         val hex = cardId.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.lowercase()
         val chosen = if (hex.length >= 16) hex.substring(0, 16) else hash(cardId)
-        return java.lang.Long.parseUnsignedLong(chosen, 16)
+        return chosen.toULong(16).toLong()
     }
 }
 
@@ -239,8 +239,8 @@ data class ComingChatQueue(
 
 object TelegramFileOrder {
     const val DOWNLOADS_AT_ONCE = 4
-    const val ASK_AT_ONCE = 8
-    const val WANTED_FOR = 60_000L
+    private const val ASK_AT_ONCE = 8
+    private const val WANTED_FOR = 60_000L
 
     data class Want(val chatId: String, val ids: List<Long>, val at: Long)
     data class Pick(val chatId: String, val ids: List<Long>, val onScreen: Boolean)
@@ -253,7 +253,7 @@ object TelegramFileOrder {
         now: Long,
         busy: Set<String> = emptySet(),
     ): Pick? {
-        val fresh = if (want != null && now - want.at < WANTED_FOR) want else null
+        val fresh = want?.takeIf { now - it.at < WANTED_FOR }
         if (fresh != null) {
             val chatIds = coming[fresh.chatId]?.ids
             if (!chatIds.isNullOrEmpty()) {
@@ -303,18 +303,18 @@ data class TlObject(val name: String, val fields: Map<String, Any?> = emptyMap()
     fun obj(key: String): TlObject? = fields[key] as? TlObject
     @Suppress("UNCHECKED_CAST")
     fun list(key: String): List<Any?> = (fields[key] as? List<Any?>) ?: emptyList()
-    fun objList(key: String): List<TlObject> = list(key).mapNotNull { it as? TlObject }
+    fun objList(key: String): List<TlObject> = list(key).filterIsInstance<TlObject>()
     fun longList(key: String): List<Long> = list(key).mapNotNull { (it as? Number)?.toLong() }
     fun intList(key: String): List<Int> = list(key).mapNotNull { (it as? Number)?.toInt() }
 }
 
 object TelegramTl {
     const val VECTOR_ID = 0x1cb5c415
-    const val BOOL_TRUE_ID = 0x997275b5.toInt()
-    const val BOOL_FALSE_ID = 0xbc799737.toInt()
-    const val GZIP_PACKED_ID = 0x3072cfa1
-    const val MSG_CONTAINER_ID = 0x73f1f8dc
-    const val RPC_RESULT_ID = 0xf35c6d01.toInt()
+    private const val BOOL_TRUE_ID = 0x997275b5.toInt()
+    private const val BOOL_FALSE_ID = 0xbc799737.toInt()
+    private const val GZIP_PACKED_ID = 0x3072cfa1
+    private const val MSG_CONTAINER_ID = 0x73f1f8dc
+    private const val RPC_RESULT_ID = 0xf35c6d01.toInt()
 
     data class ArgDef(
         val name: String,
@@ -343,7 +343,7 @@ object TelegramTl {
         layer = root["layer"].long?.toInt() ?: 236
         val idMap = HashMap<Int, CtorDef>(1200)
         val nameMap = HashMap<String, CtorDef>(1200)
-        for (raw in root["entries"].arr ?: emptyList()) {
+        for (raw in root["entries"].arr.orEmpty()) {
             val arr = raw as? JsonArray ?: continue
             val id = (arr[0] as JsonPrimitive).content.toLong().toInt()
             val name = arr[1].str ?: continue
@@ -373,7 +373,7 @@ object TelegramTl {
         byName = nameMap
     }
 
-    fun ctorByName(name: String): CtorDef = byName[name] ?: error("Unknown TL constructor: $name")
+    private fun ctorByName(name: String): CtorDef = byName[name] ?: error("Unknown TL constructor: $name")
 
     class Writer {
         private val out = ByteArrayOutputStream(256)
@@ -389,7 +389,7 @@ object TelegramTl {
             for (i in 0 until 8) out.write(((v ushr (i * 8)) and 0xffL).toInt())
         }
 
-        fun writeDouble(v: Double) = writeLong(java.lang.Double.doubleToRawLongBits(v))
+        fun writeDouble(v: Double) = writeLong(v.toRawBits())
 
         fun writeRaw(b: ByteArray) = out.write(b)
 
@@ -409,7 +409,7 @@ object TelegramTl {
                 total = 4 + len
             }
             val pad = (4 - (total % 4)) % 4
-            for (i in 0 until pad) out.write(0)
+            repeat(pad) { out.write(0) }
         }
 
         fun writeString(s: String) = writeBytes(s.toByteArray(Charsets.UTF_8))
@@ -442,7 +442,7 @@ object TelegramTl {
                 val v = obj.fields[arg.name]
                 if (arg.isVector || arg.isBareVector) {
                     if (!arg.isBareVector) writeInt(VECTOR_ID)
-                    val list = (v as? List<*>) ?: emptyList<Any?>()
+                    val list = (v as? List<*>).orEmpty()
                     writeInt(list.size)
                     for (item in list) writeValue(arg.type, item, arg.isBareType)
                 } else {
@@ -504,7 +504,7 @@ object TelegramTl {
         fun readDouble(): Double = buf.double
 
         fun readRaw(n: Int): ByteArray {
-            if (n < 0 || n > buf.remaining()) throw IllegalStateException("TL readRaw length out of bounds: $n (remaining ${buf.remaining()})")
+            check(n in 0..buf.remaining()) { "TL readRaw length out of bounds: $n (remaining ${buf.remaining()})" }
             return ByteArray(n).also { buf.get(it) }
         }
 
@@ -523,9 +523,7 @@ object TelegramTl {
                 header = 4
             }
             val pad = (4 - ((header + len) % 4)) % 4
-            if (len < 0 || len + pad > buf.remaining()) {
-                throw IllegalStateException("TL bytes length out of bounds: $len (remaining ${buf.remaining()})")
-            }
+            check(len >= 0 && len + pad <= buf.remaining()) { "TL bytes length out of bounds: $len (remaining ${buf.remaining()})" }
             val out = ByteArray(len)
             buf.get(out)
             if (pad > 0) buf.position(buf.position() + pad)
@@ -543,7 +541,7 @@ object TelegramTl {
                     val n = gz.read(chunk)
                     if (n < 0) break
                     total += n
-                    if (total > MAX_GZIP_BYTES) throw IllegalStateException("TL gzip payload exceeds $MAX_GZIP_BYTES bytes")
+                    check(total <= MAX_GZIP_BYTES) { "TL gzip payload exceeds $MAX_GZIP_BYTES bytes" }
                     out.write(chunk, 0, n)
                 }
             }
@@ -551,7 +549,7 @@ object TelegramTl {
         }
 
         fun readObject(expectedCtorId: Int? = null): Any? {
-            if (depth > MAX_DECODE_DEPTH) throw IllegalStateException("TL nesting depth exceeded")
+            check(depth <= MAX_DECODE_DEPTH) { "TL nesting depth exceeded" }
             val id = expectedCtorId ?: readInt()
             when (id) {
                 BOOL_TRUE_ID -> return true
@@ -563,9 +561,9 @@ object TelegramTl {
                 }
                 MSG_CONTAINER_ID -> {
                     val count = readInt()
-                    if (count < 0 || count > buf.remaining() / 16) throw IllegalStateException("TL container count out of bounds: $count")
+                    check(count in 0..buf.remaining() / 16) { "TL container count out of bounds: $count" }
                     val msgs = ArrayList<TlObject>(count)
-                    for (i in 0 until count) {
+                    repeat(count) {
                         val msgId = readLong()
                         val seqno = readInt()
                         val bytesLen = readInt()
@@ -582,13 +580,13 @@ object TelegramTl {
                 }
                 VECTOR_ID -> {
                     val count = readInt()
-                    if (count < 0 || count > buf.remaining() / 4) throw IllegalStateException("TL vector count out of bounds: $count")
+                    check(count in 0..buf.remaining() / 4) { "TL vector count out of bounds: $count" }
                     val items = ArrayList<Any?>(count)
-                    for (i in 0 until count) items.add(readObject())
+                    repeat(count) { items.add(readObject()) }
                     return items
                 }
             }
-            val def = byId[id] ?: throw IllegalStateException("Unknown TL constructor 0x%08x".format(id))
+            val def = byId[id] ?: error("Unknown TL constructor 0x%08x".format(id))
             val fields = LinkedHashMap<String, Any?>(def.args.size)
             val flags = HashMap<String, Int>()
             for (arg in def.args) {
@@ -612,12 +610,12 @@ object TelegramTl {
                 val value: Any? = if (arg.isVector || arg.isBareVector) {
                     if (!arg.isBareVector) {
                         val vid = readInt()
-                        if (vid != VECTOR_ID) throw IllegalStateException("Expected vector 0x1cb5c415, got 0x%08x in ${def.name}.${arg.name}".format(vid))
+                        check(vid == VECTOR_ID) { "Expected vector 0x1cb5c415, got 0x%08x in ${def.name}.${arg.name}".format(vid) }
                     }
                     val count = readInt()
-                    if (count < 0 || count > buf.remaining()) throw IllegalStateException("TL vector arg count out of bounds: $count in ${def.name}.${arg.name}")
+                    check(count in 0..buf.remaining()) { "TL vector arg count out of bounds: $count in ${def.name}.${arg.name}" }
                     val list = ArrayList<Any?>(minOf(count, 1024))
-                    for (i in 0 until count) list.add(readValue(arg.type, arg.isBareType, arg.bareCtorId))
+                    repeat(count) { list.add(readValue(arg.type, arg.isBareType, arg.bareCtorId)) }
                     list
                 } else {
                     readValue(arg.type, arg.isBareType, arg.bareCtorId)
@@ -686,13 +684,16 @@ object TelegramLiveMapper {
         return out
     }
 
-    fun strippedThumbDataUri(thumbs: List<TlObject>): String? {
+    private fun strippedThumbDataUri(thumbs: List<TlObject>): String? {
         val stripped = thumbs.firstOrNull { it.name == "photoStrippedSize" }?.bytes("bytes") ?: return null
         val jpg = strippedPhotoToJpg(stripped) ?: return null
         return "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpg)
     }
 
-    fun exportChatType(peerType: String, peerId: Long, selfId: Long, isBot: Boolean = false, isMegagroup: Boolean = false, isBroadcast: Boolean = false, hasUsername: Boolean = false): String = when (peerType) {
+    fun exportChatType(
+        peerType: String, peerId: Long, selfId: Long, isBot: Boolean = false, isMegagroup: Boolean = false, isBroadcast: Boolean = false,
+        hasUsername: Boolean = false,
+    ): String = when (peerType) {
         "user" -> when {
             peerId == selfId -> "saved_messages"
             isBot -> "bot_chat"
@@ -778,7 +779,10 @@ object TelegramLiveMapper {
             val inside = text.substring(off, end)
             if (b.name == "messageEntityPre") {
                 val lang = b.str("language")?.takeIf { it.isNotEmpty() }
-                parts.add(if (lang != null) jobj("type" to j("pre"), "text" to j(inside), "language" to j(lang)) else jobj("type" to j("pre"), "text" to j(inside)))
+                parts.add(
+                    if (lang != null) jobj("type" to j("pre"), "text" to j(inside), "language" to j(lang))
+                    else jobj("type" to j("pre"), "text" to j(inside)),
+                )
             } else {
                 parts.add(jobj("type" to j("blockquote"), "text" to j(inside)))
             }
@@ -836,9 +840,18 @@ object TelegramLiveMapper {
             fields["actor_id"] = j(fromId)
             fields["actor"] = j(fromName)
             when (act.name) {
-                "messageActionChatCreate" -> { fields["action"] = j("create_group"); act.str("title")?.let { fields["title"] = j(it) } }
-                "messageActionChannelCreate" -> { fields["action"] = j("create_channel"); act.str("title")?.let { fields["title"] = j(it) } }
-                "messageActionChatEditTitle" -> { fields["action"] = j("edit_group_title"); act.str("title")?.let { fields["title"] = j(it) } }
+                "messageActionChatCreate" -> {
+                    fields["action"] = j("create_group")
+                    act.str("title")?.let { fields["title"] = j(it) }
+                }
+                "messageActionChannelCreate" -> {
+                    fields["action"] = j("create_channel")
+                    act.str("title")?.let { fields["title"] = j(it) }
+                }
+                "messageActionChatEditTitle" -> {
+                    fields["action"] = j("edit_group_title")
+                    act.str("title")?.let { fields["title"] = j(it) }
+                }
                 "messageActionChatEditPhoto" -> fields["action"] = j("edit_group_photo")
                 "messageActionChatDeletePhoto" -> fields["action"] = j("delete_group_photo")
                 "messageActionChatAddUser" -> {
@@ -1051,7 +1064,7 @@ object TelegramLiveMapper {
                 val poll = media.obj("poll")
                 if (poll != null) {
                     val q = poll.obj("question")?.str("text") ?: poll.str("question") ?: ""
-                    val results = media.obj("results")?.objList("results") ?: emptyList()
+                    val results = media.obj("results")?.objList("results").orEmpty()
                     val answers = poll.objList("answers").map { ans ->
                         val opt = ans.bytes("option")
                         val voters = results.firstOrNull { it.bytes("option")?.contentEquals(opt ?: ByteArray(0)) == true }?.int("voters") ?: 0

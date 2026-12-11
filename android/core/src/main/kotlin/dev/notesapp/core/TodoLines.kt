@@ -67,7 +67,7 @@ object TodoLines {
         val words = mutableListOf<String>()
         fun flush() {
             if (items.isNotEmpty()) { blocks.add(jobj("type" to j("taskList"), "content" to jarr(items.toList()))); items.clear() }
-            if (words.isNotEmpty()) { blocks.addAll(Doc.fromText(words.joinToString("\n"))["content"].arr ?: emptyList()); words.clear() }
+            if (words.isNotEmpty()) { blocks.addAll(Doc.fromText(words.joinToString("\n"))["content"].arr.orEmpty()); words.clear() }
         }
         for (line in lines(text)) {
             if (boxed(line)) {

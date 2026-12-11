@@ -72,7 +72,10 @@ object Drafts {
         cached = key to kept
         storing?.cancel()
         val store = { prefs?.edit()?.putString(key, json.encodeToString(Kept.serializer(), kept))?.apply() }
-        val m = model ?: return run { store() }
+        val m = model ?: run {
+            store()
+            return
+        }
         storing = m.scope.launch { delay(500); store() }
     }
 

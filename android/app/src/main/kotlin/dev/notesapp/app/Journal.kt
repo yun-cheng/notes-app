@@ -51,12 +51,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,13 +73,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import dev.notesapp.core.DateKey
+import dev.notesapp.core.MediaEntry
+import dev.notesapp.core.MediaEntry.StreamUnit
+import dev.notesapp.core.SpaceEvents
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamItem
 import dev.notesapp.core.StreamLabels
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.material.icons.outlined.Check
+import kotlin.math.abs
 
 private const val PAGE_SIZE = 150
 private const val SCROLL_TO_FOOT_PX = 100_000f
@@ -151,7 +158,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         model.spaceEventsCache[liveSharedVault.id].orEmpty()
     } else emptyList()
     if (spaceEvents.isNotEmpty()) {
-        all = remember(all, spaceEvents, model.accountId) { dev.notesapp.core.SpaceEvents.withEvents(all, spaceEvents, model.accountId) }
+        all = remember(all, spaceEvents, model.accountId) { SpaceEvents.withEvents(all, spaceEvents, model.accountId) }
     }
     var highlightedEntry by remember { mutableStateOf<String?>(null) }
     var showNotify by remember { mutableStateOf(false) }
@@ -198,7 +205,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             if (picked.isNotEmpty()) {
-                TextButton(onClick = { picked = all.map { it.card.id }.filterNot(dev.notesapp.core.SpaceEvents::isEventLine).toSet() }) { Text("Select all") }
+                TextButton(onClick = { picked = all.map { it.card.id }.filterNot(SpaceEvents::isEventLine).toSet() }) { Text("Select all") }
                 androidx.compose.material3.OutlinedButton(onClick = { picked = emptySet() }) { Text("Done") }
                 return@TopBar
             }
@@ -207,7 +214,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
             }
             if (liveSharedVault != null) {
-                val silenced = liveSharedVault.notify?.isMuted() ?: false
+                val silenced = liveSharedVault.notify?.isMuted() == true
                 IconButton(onClick = { showNotify = true }) {
                     Icon(
                         if (silenced) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
@@ -304,7 +311,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val list = rememberLazyListState()
                 val listScope = rememberCoroutineScope()
                 val groups = remember(visible) { dayGroups(visible) }
-                val dayUnits = remember(groups) { groups.map { (day, items) -> day to dev.notesapp.core.MediaEntry.groupBatches(items) } }
+                val dayUnits = remember(groups) { groups.map { (day, items) -> day to MediaEntry.groupBatches(items) } }
                 // Rows in the list, in order, for scrolling to an entry: a header and its units (mapping every batched card ID too).
                 val rowOf = remember(dayUnits) {
                     val m = mutableMapOf<String, Int>()
@@ -313,8 +320,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         i++
                         for (u in g.second) {
                             when (u) {
-                                is dev.notesapp.core.MediaEntry.StreamUnit.Single -> m[u.item.card.id] = i++
-                                is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> {
+                                is StreamUnit.Single -> m[u.item.card.id] = i++
+                                is StreamUnit.Batch -> {
                                     for (it in u.items) m[it.card.id] = i
                                     i++
                                 }
@@ -335,8 +342,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     if (at >= 0) {
                         val need = if (chat) all.size - at else at + 1
                         if (need > shown) shown = minOf(all.size, need + 20)
-                        val row = kotlinx.coroutines.withTimeoutOrNull(2_000) {
-                            androidx.compose.runtime.snapshotFlow { latestRowOf[targetId] }.first { it != null }
+                        val row = withTimeoutOrNull(2_000) {
+                            snapshotFlow { latestRowOf[targetId] }.first { it != null }
                         }
                         if (row != null) {
                             list.scrollToItem(row)
@@ -360,8 +367,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     if (kept != null && at >= 0) {
                         val need = if (chat) all.size - at else at + 1
                         if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
-                        val row = kotlinx.coroutines.withTimeoutOrNull(2_000) {
-                            androidx.compose.runtime.snapshotFlow { latestRowOf[kept.key] }.first { it != null }
+                        val row = withTimeoutOrNull(2_000) {
+                            snapshotFlow { latestRowOf[kept.key] }.first { it != null }
                         }
                         if (row != null) KeptPlaces.goTo(list, row, kept)
                     } else if (chat) list.scrollToFoot(rows)
@@ -370,7 +377,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 // More are drawn as their button comes into view, as the web's: scrolling goes on into them. Not while
                 // the list opens (drawn from its top for a moment), and, in a chat, keeping the entry at the top where
                 // it is, as they come in above it.
-                val nearMore by remember(list) { androidx.compose.runtime.derivedStateOf { list.layoutInfo.visibleItemsInfo.any { it.key == MORE_KEY } } }
+                val nearMore by remember(list) { derivedStateOf { list.layoutInfo.visibleItemsInfo.any { it.key == MORE_KEY } } }
                 // Again after each is drawn and the place kept, while the button is still in view. Run apart from this
                 // effect, which drawing more starts again: cancelled midway, the place wasn't kept, the button stayed in
                 // view, and it drew on and on to the first entry.
@@ -385,8 +392,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             shown += PAGE_SIZE
                             if (chat && keep != null) {
                                 // Once the longer list is laid out, with the rows it has now.
-                                kotlinx.coroutines.withTimeoutOrNull(2_000) {
-                                    androidx.compose.runtime.snapshotFlow { list.layoutInfo.totalItemsCount }.first { it != before }
+                                withTimeoutOrNull(2_000) {
+                                    snapshotFlow { list.layoutInfo.totalItemsCount }.first { it != before }
                                 }
                                 latestRowOf[keep.key as String]?.let { row -> list.scrollToItem(row); list.scrollBy(-keep.offset.toFloat()) }
                             }
@@ -402,7 +409,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 var anchorAtFoot by remember(filter) { mutableStateOf(chat) }
                 val footThresholdPx = with(LocalDensity.current) { 40.dp.toPx() }
                 LaunchedEffect(list, chat, filter) {
-                    androidx.compose.runtime.snapshotFlow {
+                    snapshotFlow {
                         val info = list.layoutInfo
                         val vis = info.visibleItemsInfo
                         if (vis.isEmpty()) Triple<String?, Int, Boolean>(null, 0, chat)
@@ -426,7 +433,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         val k = anchorKey ?: return@LaunchedEffect
                         val newRow = latestRowOf[k] ?: return@LaunchedEffect
                         val current = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k }
-                        if (current == null || kotlin.math.abs(current.offset - anchorOffset) > 2) {
+                        if (current == null || abs(current.offset - anchorOffset) > 2) {
                             list.scrollToItem(newRow, -anchorOffset)
                         }
                     }
@@ -437,10 +444,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 LaunchedEffect(list, tgChatId, dayUnits) {
                     val cid = tgChatId ?: return@LaunchedEffect
                     val byId = model.index.byId
-                    androidx.compose.runtime.snapshotFlow {
+                    snapshotFlow {
                         val vis = list.layoutInfo.visibleItemsInfo
                         val mid = (list.layoutInfo.viewportStartOffset + list.layoutInfo.viewportEndOffset) / 2
-                        vis.sortedBy { kotlin.math.abs((it.offset + it.size / 2) - mid) }
+                        vis.sortedBy { abs((it.offset + it.size / 2) - mid) }
                             .mapNotNull { info ->
                                 val key = info.key as? String ?: return@mapNotNull null
                                 val c = byId[key] ?: return@mapNotNull null
@@ -453,7 +460,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
                 // Auto-fetch earlier 50 messages from Telegram when approaching the top of an "As I scroll" linked chat.
                 val nearTopForTg by remember(list) {
-                    androidx.compose.runtime.derivedStateOf {
+                    derivedStateOf {
                         val first = list.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: Int.MAX_VALUE
                         first <= 12
                     }
@@ -479,34 +486,34 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             }
                             itemsIndexed(units, key = { _, u ->
                                 when (u) {
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> u.item.card.id
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> u.id
+                                    is StreamUnit.Single -> u.item.card.id
+                                    is StreamUnit.Batch -> u.id
                                 }
                             }) { idx, unit ->
                                 val lead = when (unit) {
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> unit.item
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> unit.items.first()
+                                    is StreamUnit.Single -> unit.item
+                                    is StreamUnit.Batch -> unit.items.first()
                                 }
                                 val tail = when (unit) {
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> unit.item
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> unit.items.last()
+                                    is StreamUnit.Single -> unit.item
+                                    is StreamUnit.Batch -> unit.items.last()
                                 }
                                 val prev = if (idx > 0) when (val p = units[idx - 1]) {
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> p.item
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> p.items.last()
+                                    is StreamUnit.Single -> p.item
+                                    is StreamUnit.Batch -> p.items.last()
                                 } else null
                                 val next = if (idx + 1 < units.size) when (val n = units[idx + 1]) {
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Single -> n.item
-                                    is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> n.items.first()
+                                    is StreamUnit.Single -> n.item
+                                    is StreamUnit.Batch -> n.items.first()
                                 } else null
                                 val service = lead.card.isService
                                 val mine = chatRoom && !service && lead.card.author?.id == model.accountId
                                 val grouped = chat && prev != null && !service && !prev.card.isService &&
                                     prev.card.author?.id == lead.card.author?.id &&
-                                    kotlin.math.abs(lead.at - prev.at) <= BUBBLE_GROUP_WINDOW_MS
+                                    abs(lead.at - prev.at) <= BUBBLE_GROUP_WINDOW_MS
                                 val groupedNext = chat && next != null && !service && !next.card.isService &&
                                     next.card.author?.id == tail.card.author?.id &&
-                                    kotlin.math.abs(next.at - tail.at) <= BUBBLE_GROUP_WINDOW_MS
+                                    abs(next.at - tail.at) <= BUBBLE_GROUP_WINDOW_MS
                                 androidx.compose.runtime.CompositionLocalProvider(LocalOneOnOne provides oneOnOne) {
                                     Column(
                                         Modifier
@@ -516,7 +523,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         when (unit) {
-                                            is dev.notesapp.core.MediaEntry.StreamUnit.Single -> {
+                                            is StreamUnit.Single -> {
                                                 val item = unit.item
                                                 if (item.card.isService) {
                                                     ServiceLineView(
@@ -524,11 +531,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                         picked = item.card.id in picked,
                                                         picking = picked.isNotEmpty(),
                                                     ) {
-                                                        if (!dev.notesapp.core.SpaceEvents.isEventLine(item.card.id)) {
+                                                        if (!SpaceEvents.isEventLine(item.card.id)) {
                                                             picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
                                                         }
                                                     }
-                                                } else if (dev.notesapp.core.MediaEntry.isPureMedia(item.card)) {
+                                                } else if (MediaEntry.isPureMedia(item.card)) {
                                                     MediaBubbleView(
                                                         item.card, bubbleWidth,
                                                         picked = item.card.id in picked,
@@ -555,7 +562,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                 }
                                                 if (item.card.isStack && item.card.id in model.openStacks) StackCards(item.card, bubbleWidth)
                                             }
-                                            is dev.notesapp.core.MediaEntry.StreamUnit.Batch -> {
+                                            is StreamUnit.Batch -> {
                                                 MediaBatchBubbleView(
                                                     unit.items, bubbleWidth,
                                                     picked = picked,
@@ -586,9 +593,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     // A round button back to the newest entries, as the web's `ScrollJump`: once the list is more than
                     // 400 dp from the end it opens at (the foot in a chat, the top otherwise), just above the box.
-                    val awayPx = with(androidx.compose.ui.platform.LocalDensity.current) { 400.dp.toPx() }
+                    val awayPx = with(LocalDensity.current) { 400.dp.toPx() }
                     val away by remember(chat, awayPx) {
-                        androidx.compose.runtime.derivedStateOf {
+                        derivedStateOf {
                             val info = list.layoutInfo
                             val shownRows = info.visibleItemsInfo
                             if (shownRows.isEmpty()) return@derivedStateOf false
@@ -604,21 +611,23 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         listScope.launch { if (chat) list.scrollToFoot(rows) else list.scrollToItem(0) }
                     }
                 }
-                if (picked.isNotEmpty()) BatchBar(picked, all.map { it.card.id }) { picked = it }
-                else if (model.viewOnly) ViewOnlyBar()
-                else if (openVault != null && !openVault.canPost) {
-                    Box(
-                        Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (openVault.chat?.onlyAdminsPost == true && openVault.role != "viewer") "Only admins can post in this space." else "You have view-only access to this space.",
-                            fontSize = 13.sp,
-                            color = Theme.muted,
-                        )
+                when {
+                    picked.isNotEmpty() -> BatchBar(picked, all.map { it.card.id }) { picked = it }
+                    model.viewOnly -> ViewOnlyBar()
+                    openVault != null && !openVault.canPost -> {
+                        Box(
+                            Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 16.dp, vertical = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (openVault.chat?.onlyAdminsPost == true && openVault.role != "viewer") "Only admins can post in this space." else "You have view-only access to this space.",
+                                fontSize = 13.sp,
+                                color = Theme.muted,
+                            )
+                        }
                     }
+                    else -> JournalBox(filter)
                 }
-                else JournalBox(filter)
             }
         }
     }
@@ -694,7 +703,7 @@ fun MenuCheck(label: String, checked: Boolean, onClick: () -> Unit) {
 }
 
 /** What a day (or a group sort's tag) is called, on its badge and on the rail. */
-fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): String = when {
+private fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): String = when {
     sort is StreamFilter.Sort.Group -> model.card(day)?.displayTitle ?: "No tag"
     day.isEmpty() -> "No due date"
     else -> DateKey.relativeDay(day, model.today)
@@ -716,7 +725,7 @@ fun DayBadge(day: String, sort: StreamFilter.Sort, pick: (String) -> Unit) {
 
 /** A quiet line in a list, saying what's still being read. */
 @Composable
-fun LoadingLine(text: String) {
+private fun LoadingLine(text: String) {
     Text(text, Modifier.fillMaxWidth().padding(vertical = 10.dp), color = Theme.muted, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
 }
 
@@ -729,11 +738,21 @@ fun LoadingNotes(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun EmptyJournal(filter: StreamFilter, searching: Boolean) {
+private fun EmptyJournal(filter: StreamFilter, searching: Boolean) {
     Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(if (searching) Icons.Outlined.Search else Icons.Outlined.ChatBubbleOutline, null, Modifier.size(40.dp), tint = Theme.muted)
-        Text(if (searching) "Nothing found" else if (filter.isNarrowed) "Nothing here" else "Nothing yet", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text)
-        Text(if (searching) "Try other words." else if (filter.isNarrowed) "No entries match this filter." else "Write a note below, or [] for a todo.", color = Theme.muted)
+        val heading = when {
+            searching -> "Nothing found"
+            filter.isNarrowed -> "Nothing here"
+            else -> "Nothing yet"
+        }
+        val hint = when {
+            searching -> "Try other words."
+            filter.isNarrowed -> "No entries match this filter."
+            else -> "Write a note below, or [] for a todo."
+        }
+        Text(heading, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text)
+        Text(hint, color = Theme.muted)
     }
 }
 
@@ -757,7 +776,7 @@ fun PageSearchField(query: String, set: (String) -> Unit, placeholder: String = 
 
 /** In the writing box's place while view only is on, as the web's: says so, with a way back to writing. */
 @Composable
-fun ViewOnlyBar() {
+private fun ViewOnlyBar() {
     val model = LocalModel.current
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(RoundedCornerShape(20.dp)).background(Theme.surface)

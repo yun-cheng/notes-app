@@ -43,28 +43,28 @@ fun interface Transport { fun send(request: HttpRequest): HttpResponse }
 /** Plain `HttpURLConnection`, which on Android takes PATCH as well. */
 object UrlConnectionTransport : Transport {
     override fun send(request: HttpRequest): HttpResponse {
-        val c = URI(request.url).toURL().openConnection() as HttpURLConnection
+        val connection = URI(request.url).toURL().openConnection() as HttpURLConnection
         try {
             try {
-                c.requestMethod = request.method
+                connection.requestMethod = request.method
             } catch (_: java.net.ProtocolException) {
                 // A desktop JVM refuses PATCH; set it anyway, as Android's does.
-                HttpURLConnection::class.java.getDeclaredField("method").apply { isAccessible = true }.set(c, request.method)
+                HttpURLConnection::class.java.getDeclaredField("method").apply { isAccessible = true }.set(connection, request.method)
             }
-            c.connectTimeout = 15_000
-            c.readTimeout = 60_000
-            c.instanceFollowRedirects = true
-            for ((k, v) in request.headers) c.setRequestProperty(k, v)
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
+            connection.instanceFollowRedirects = true
+            for ((k, v) in request.headers) connection.setRequestProperty(k, v)
             if (request.body != null) {
-                c.doOutput = true
-                c.setFixedLengthStreamingMode(request.body.size)
-                c.outputStream.use { it.write(request.body) }
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(request.body.size)
+                connection.outputStream.use { it.write(request.body) }
             }
-            val status = c.responseCode
-            val bytes = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
+            val status = connection.responseCode
+            val bytes = (if (status >= 400) connection.errorStream else connection.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
             return HttpResponse(status, bytes)
         } finally {
-            c.disconnect()
+            connection.disconnect()
         }
     }
 }
@@ -137,7 +137,7 @@ data class VaultChanges(
             next != null -> next
             else -> cur
         }
-        val cleared = if (next != null) false else (nextClear || curClear)
+        val cleared = next == null && (nextClear || curClear)
         return value to cleared
     }
 
@@ -173,8 +173,8 @@ class ServerApi(
     companion object {
         const val PRODUCTION = "https://notes-app.yuncheng-dev.workers.dev"
         /** A file bigger than this goes up in pieces, which can pick up where they left off. */
-        const val WHOLE_BYTES = 5 * 1024 * 1024
-        const val UPLOAD_PIECE = 8 * 1024 * 1024
+        private const val WHOLE_BYTES = 5 * 1024 * 1024
+        private const val UPLOAD_PIECE = 8 * 1024 * 1024
         fun part(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20").replace("%7E", "~").replace("*", "%2A")
         fun card(id: String) = "/cards/${part(id)}"
         fun vault(id: String) = "/vaults/${part(id)}"
@@ -230,7 +230,7 @@ class ServerApi(
 
     override suspend fun push(records: List<CardRecord>): List<PushResult> {
         val body = jobj("records" to json.encodeToJsonElement(ListSerializer(CardRecord.serializer()), records))
-        return obj("/sync/push", "POST", body)["results"].arr?.mapNotNull { it.obj?.let(PushResult::from) } ?: emptyList()
+        return obj("/sync/push", "POST", body)["results"].arr?.mapNotNull { it.obj?.let(PushResult::from) }.orEmpty()
     }
 
     override suspend fun pull(since: Long) = json(PullResponse.serializer(), "/sync/pull?since=$since")
@@ -277,7 +277,7 @@ class ServerApi(
 
     /** Whether the server is on this computer (`npm run dev`; the emulator's 10.0.2.2 too), where a dev build can sign in to the demo. */
     val isLocal: Boolean
-        get() = runCatching { java.net.URI(site).host }.getOrNull()?.let { it == "localhost" || it == "127.0.0.1" || it == "10.0.2.2" || it.endsWith(".local") } == true
+        get() = runCatching { URI(site).host }.getOrNull()?.let { it == "localhost" || it == "127.0.0.1" || it == "10.0.2.2" || it.endsWith(".local") } == true
 
     /**
      * Signs in to the demo account `npm run demo` made (or Sam's, the other side of what it shares), as the web's /demo
@@ -308,11 +308,12 @@ class ServerApi(
             ChatFoldersResponse.serializer(),
             "/chat-folders",
             "PUT",
-            jobj("folders" to dev.notesapp.core.json.encodeToJsonElement(ListSerializer(ChatFolder.serializer()), folders)),
+            jobj("folders" to json.encodeToJsonElement(ListSerializer(ChatFolder.serializer()), folders)),
         ).folders
     override suspend fun syncSaveChatFolders(folders: List<ChatFolder>): List<ChatFolder> = saveChatFolders(folders)
     suspend fun vaultPeople(id: String) = json(VaultPeople.serializer(), vault(id) + "/members")
-    suspend fun addMember(vaultId: String, email: String, role: String) = json(VaultPeople.serializer(), vault(vaultId) + "/members", "POST", jobj("email" to j(email), "role" to j(role)))
+    suspend fun addMember(vaultId: String, email: String, role: String) =
+        json(VaultPeople.serializer(), vault(vaultId) + "/members", "POST", jobj("email" to j(email), "role" to j(role)))
     suspend fun removeMember(vaultId: String, userId: String) { ok(send(vault(vaultId) + "/members/" + part(userId), "DELETE")) }
     suspend fun cancelInvite(vaultId: String, email: String) = json(VaultPeople.serializer(), vault(vaultId) + "/invites/" + part(email), "DELETE")
     /** The owner lets someone into an encrypted vault, with its key sealed to the public key they asked with. */
@@ -335,7 +336,8 @@ class ServerApi(
         json(CardShares.serializer(), card(cardId) + "/shares", "POST", jobj("email" to j(email), "vault_id" to j(vaultId), "role" to j(role)))
     /** `type` is `user`, `vault` or `invite`. */
     suspend fun unshare(cardId: String, type: String, target: String) = json(CardShares.serializer(), card(cardId) + "/shares/$type/" + part(target), "DELETE")
-    suspend fun createLink(cardId: String, expiresInDays: Int?) = json(CardShares.serializer(), card(cardId) + "/links", "POST", jobj("expires_in_days" to (expiresInDays?.let(::j) ?: JsonNull)))
+    suspend fun createLink(cardId: String, expiresInDays: Int?) =
+        json(CardShares.serializer(), card(cardId) + "/links", "POST", jobj("expires_in_days" to (expiresInDays?.let(::j) ?: JsonNull)))
     suspend fun deleteLink(cardId: String, token: String) = json(CardShares.serializer(), card(cardId) + "/links/" + part(token), "DELETE")
     fun publicLink(token: String) = site.trimEnd('/') + "/s/" + token
 
@@ -343,7 +345,8 @@ class ServerApi(
 
     suspend fun comments(cardId: String) = list(CardComment.serializer(), "comments", card(cardId) + "/comments")
     suspend fun addComment(cardId: String, body: String) = list(CardComment.serializer(), "comments", card(cardId) + "/comments", "POST", jobj("body" to j(body)))
-    suspend fun resolveComment(cardId: String, id: String, resolved: Boolean) = list(CardComment.serializer(), "comments", card(cardId) + "/comments/" + part(id), "PATCH", jobj("resolved" to j(resolved)))
+    suspend fun resolveComment(cardId: String, id: String, resolved: Boolean) =
+        list(CardComment.serializer(), "comments", card(cardId) + "/comments/" + part(id), "PATCH", jobj("resolved" to j(resolved)))
     suspend fun deleteComment(cardId: String, id: String) = list(CardComment.serializer(), "comments", card(cardId) + "/comments/" + part(id), "DELETE")
 
     // History
@@ -372,7 +375,8 @@ class ServerApi(
 
     /** An entry's pieces translated by the server into `to`, or into `otherwise` when they're in `to` already. */
     suspend fun translate(cardId: String, pieces: List<String>, to: String, otherwise: String?): Translated {
-        val r = runCatching { send("/translate", "POST", jobj("cardId" to j(cardId), "pieces" to jstrings(pieces), "to" to j(to), "otherwise" to j(otherwise))) }.getOrNull() ?: return Translated.Failed
+        val body = jobj("cardId" to j(cardId), "pieces" to jstrings(pieces), "to" to j(to), "otherwise" to j(otherwise))
+        val r = runCatching { send("/translate", "POST", body) }.getOrNull() ?: return Translated.Failed
         if (r.status == 429) return Translated.Limit
         if (r.status !in 200..299) return Translated.Failed
         val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull() ?: return Translated.Failed
@@ -397,7 +401,11 @@ class ServerApi(
         when (r.status) {
             in 200..299 -> {
                 val o = runCatching { parseJson(r.body.decodeToString()) }.getOrNull() ?: throw TranscribeError.Failed()
-                val cues = o["cues"].arr?.mapNotNull { c -> val s = c["start"].double; val t = c["text"].str; if (s != null && t != null) Doc.Cue(s, t) else null } ?: emptyList()
+                val cues = o["cues"].arr?.mapNotNull { c ->
+                    val s = c["start"].double
+                    val t = c["text"].str
+                    if (s != null && t != null) Doc.Cue(s, t) else null
+                }.orEmpty()
                 return Heard(o["text"].str ?: throw TranscribeError.Failed(), o["language"].str, cues)
             }
             403 -> throw TranscribeError.Encrypted()
@@ -429,7 +437,8 @@ class ServerApi(
 
     /** Uploads a photo or file as the web app's `photoTransport.upload`. A sealed one says nothing of what it is. */
     suspend fun upload(
-        id: String, data: ByteArray, mime: String, vaultId: String, sealed: Boolean, fileName: String? = null, width: Double? = null, height: Double? = null, duration: Double? = null,
+        id: String, data: ByteArray, mime: String, vaultId: String, sealed: Boolean,
+        fileName: String? = null, width: Double? = null, height: Double? = null, duration: Double? = null,
     ): UploadResult {
         val q = mutableListOf("vault" to vaultId)
         if (sealed) q.add("sealed" to "1") else {
@@ -484,7 +493,11 @@ class ServerApi(
         val r = send("/attachments/" + part(id), "DELETE")
         if (r.status in 200..299) return DeleteResult.Ok
         if (r.status == 404) return DeleteResult.Gone
-        return when (errorOf(r)) { "in_use" -> DeleteResult.InUse; "drive_not_connected" -> DeleteResult.NeedsDrive; else -> DeleteResult.Error }
+        return when (errorOf(r)) {
+            "in_use" -> DeleteResult.InUse
+            "drive_not_connected" -> DeleteResult.NeedsDrive
+            else -> DeleteResult.Error
+        }
     }
 
     /** Lets anyone with its Drive link open it, and answers with the link, or a sentence saying why not. */

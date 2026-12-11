@@ -24,8 +24,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
+import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 // ---------------------------------------------------------------------------
@@ -84,7 +83,7 @@ object MtProtoCrypto {
     private val rng = SecureRandom()
 
     data class RsaPublicKey(val fingerprintHex: String, val modulusHex: String, val exponentHex: String) {
-        val fingerprintLong: Long get() = java.lang.Long.parseUnsignedLong(fingerprintHex, 16)
+        val fingerprintLong: Long get() = fingerprintHex.toULong(16).toLong()
         val n: BigInteger get() = BigInteger(modulusHex, 16)
         val e: BigInteger get() = BigInteger(exponentHex, 16)
     }
@@ -132,7 +131,7 @@ object MtProtoCrypto {
     /** Factors 64-bit semiprime `pq` into `(p, q)` with `p <= q` using Brent's Pollard-rho. */
     fun factorizePq(pqBytes: ByteArray): Pair<ByteArray, ByteArray> {
         val n = fromUnsignedBytes(pqBytes)
-        if (n.testBit(0).not()) {
+        if (!n.testBit(0)) {
             val p = BigInteger.TWO
             val q = n.divide(p)
             return trimBigInt(p) to trimBigInt(q)
@@ -150,12 +149,12 @@ object MtProtoCrypto {
             g = BigInteger.ONE
             while (g == BigInteger.ONE) {
                 x = y
-                for (i in 0 until r) y = y.multiply(y).add(c).mod(n)
+                repeat(r) { y = y.multiply(y).add(c).mod(n) }
                 var k = 0
                 while (k < r && g == BigInteger.ONE) {
                     ys = y
                     val bound = minOf(m, r - k)
-                    for (i in 0 until bound) {
+                    repeat(bound) {
                         y = y.multiply(y).add(c).mod(n)
                         qAcc = qAcc.multiply(x.subtract(y).abs()).mod(n)
                     }
@@ -352,8 +351,8 @@ object MtProtoCrypto {
     }
 
     /** RFC 2898 PBKDF2-HMAC-SHA512 using raw binary password bytes (Java's PBEKeySpec takes chars, so implement directly via HmacSHA512). */
-    fun pbkdf2HmacSha512(password: ByteArray, salt: ByteArray, iterations: Int, dkLen: Int): ByteArray {
-        val mac = javax.crypto.Mac.getInstance("HmacSHA512")
+    private fun pbkdf2HmacSha512(password: ByteArray, salt: ByteArray, iterations: Int, dkLen: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA512")
         mac.init(SecretKeySpec(password, "HmacSHA512"))
         val hLen = 64
         val blocks = (dkLen + hLen - 1) / hLen
@@ -368,7 +367,7 @@ object MtProtoCrypto {
             mac.update(intBuf)
             var u = mac.doFinal()
             val t = u.copyOf()
-            for (i in 1 until iterations) {
+            repeat(iterations - 1) {
                 u = mac.doFinal(u)
                 for (j in 0 until hLen) t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
             }
@@ -438,7 +437,7 @@ class TelegramMtProtoClient(
         private const val RPC_TIMEOUT_MS = 30_000L
         private const val DOWNLOAD_CHUNK_BYTES = 512 * 1024
 
-        val PRODUCTION_DCS = mapOf(
+        private val PRODUCTION_DCS = mapOf(
             1 to ("149.154.175.50" to 443),
             2 to ("149.154.167.50" to 443),
             3 to ("149.154.175.100" to 443),
@@ -531,7 +530,7 @@ class TelegramMtProtoClient(
             authKeyId = 0L
             serverSalt = 0L
         }
-        val (host, port) = PRODUCTION_DCS[dcId] ?: PRODUCTION_DCS[2]!!
+        val (host, port) = PRODUCTION_DCS[dcId] ?: PRODUCTION_DCS.getValue(2)
         withContext(Dispatchers.IO) {
             val s = Socket()
             s.soTimeout = 60_000
@@ -556,7 +555,7 @@ class TelegramMtProtoClient(
     }
 
     private fun writeFrameRaw(payload: ByteArray) {
-        val dos = output ?: throw IllegalStateException("Not connected")
+        val dos = output ?: error("Not connected")
         val lenBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(payload.size).array()
         dos.write(lenBuf)
         dos.write(payload)
@@ -564,7 +563,7 @@ class TelegramMtProtoClient(
     }
 
     private fun readFrameRaw(stream: DataInputStream? = input): ByteArray {
-        val dis = stream ?: throw IllegalStateException("Not connected")
+        val dis = stream ?: error("Not connected")
         val lenBytes = ByteArray(4)
         dis.readFully(lenBytes)
         val len = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
@@ -575,7 +574,7 @@ class TelegramMtProtoClient(
             val code = ByteBuffer.wrap(errBytes).order(ByteOrder.LITTLE_ENDIAN).int
             throw TelegramRpcException(code, "TRANSPORT_ERROR_$code")
         }
-        if (len < 0 || len > 32 * 1024 * 1024) throw IllegalStateException("Invalid MTProto frame length: $len")
+        check(len in 0..32 * 1024 * 1024) { "Invalid MTProto frame length: $len" }
         val buf = ByteArray(len)
         dis.readFully(buf)
         return buf
@@ -592,13 +591,13 @@ class TelegramMtProtoClient(
             .array()
         writeFrameRaw(packet)
         val resp = readFrameRaw()
-        if (resp.size < 20) throw IllegalStateException("Unencrypted MTProto frame too short: ${resp.size}")
+        check(resp.size >= 20) { "Unencrypted MTProto frame too short: ${resp.size}" }
         val buf = ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN)
         val keyId = buf.long
-        if (keyId != 0L) throw IllegalStateException("Expected unencrypted auth_key_id 0, got $keyId")
+        check(keyId == 0L) { "Expected unencrypted auth_key_id 0, got $keyId" }
         buf.long // msg_id
         val rLen = buf.int
-        if (rLen <= 0 || rLen > resp.size - 20) throw IllegalStateException("Invalid unencrypted payload length: $rLen")
+        check(rLen > 0 && rLen <= resp.size - 20) { "Invalid unencrypted payload length: $rLen" }
         val rBody = ByteArray(rLen)
         buf.get(rBody)
         return TelegramTl.decode(rBody) as TlObject
@@ -608,13 +607,13 @@ class TelegramMtProtoClient(
     private suspend fun createAuthKey() = withContext(Dispatchers.IO) {
         val nonce = MtProtoCrypto.randomBytes(16)
         val resPq = sendUnencrypted(TlObject("mt_req_pq_multi", mapOf("nonce" to nonce)))
-        if (resPq.name != "mt_resPQ") throw IllegalStateException("Unexpected PQ response: ${resPq.name}")
+        check(resPq.name == "mt_resPQ") { "Unexpected PQ response: ${resPq.name}" }
         require(MessageDigest.isEqual(resPq.bytes("nonce"), nonce)) { "PQ response nonce mismatch" }
         val serverNonce = resPq.bytes("server_nonce")!!
         val pq = resPq.bytes("pq")!!
         val fps = resPq.longList("server_public_key_fingerprints")
         val rsaKey = MtProtoCrypto.PRODUCTION_RSA_KEYS.firstOrNull { k -> fps.any { it == k.fingerprintLong } }
-            ?: throw IllegalStateException("No matching Telegram RSA public key")
+            ?: error("No matching Telegram RSA public key")
 
         val (p, q) = MtProtoCrypto.factorizePq(pq)
         val newNonce = MtProtoCrypto.randomBytes(32)
@@ -646,7 +645,7 @@ class TelegramMtProtoClient(
                 ),
             ),
         )
-        if (dhParams.name != "mt_server_DH_params_ok") throw IllegalStateException("DH failed: ${dhParams.name}")
+        check(dhParams.name == "mt_server_DH_params_ok") { "DH failed: ${dhParams.name}" }
         require(MessageDigest.isEqual(dhParams.bytes("nonce"), nonce)) { "DH params nonce mismatch" }
         require(MessageDigest.isEqual(dhParams.bytes("server_nonce"), serverNonce)) { "DH params server_nonce mismatch" }
         val (tmpKey, tmpIv) = MtProtoCrypto.dhKeyIv(serverNonce, newNonce)
@@ -700,7 +699,7 @@ class TelegramMtProtoClient(
                 mapOf("nonce" to nonce, "server_nonce" to serverNonce, "encrypted_data" to clientEnc),
             ),
         )
-        if (genAns.name != "mt_dh_gen_ok") throw IllegalStateException("DH gen failed: ${genAns.name}")
+        check(genAns.name == "mt_dh_gen_ok") { "DH gen failed: ${genAns.name}" }
         require(MessageDigest.isEqual(genAns.bytes("nonce"), nonce)) { "DH gen nonce mismatch" }
         require(MessageDigest.isEqual(genAns.bytes("server_nonce"), serverNonce)) { "DH gen server_nonce mismatch" }
         val expectedHash1 = MtProtoCrypto.newNonceHash(newNonce, 1, keyBytes)
@@ -829,7 +828,7 @@ class TelegramMtProtoClient(
         contentRelated: Boolean = true,
         beforeWrite: ((Long) -> Unit)? = null,
     ): Long = sendLock.withLock {
-        val key = authKey ?: throw IllegalStateException("Not authorized")
+        val key = authKey ?: error("Not authorized")
         val body = TelegramTl.encode(obj)
         val msgId = nextMsgId()
         val seq = nextSeqNo(contentRelated)
@@ -993,11 +992,11 @@ class TelegramMtProtoClient(
 
     suspend fun checkPassword(scope: CoroutineScope, password: String): TlObject {
         val info = getPassword(scope)
-        val algo = info.obj("current_algo") ?: throw IllegalStateException("No 2FA algorithm")
+        val algo = info.obj("current_algo") ?: error("No 2FA algorithm")
         val srp = MtProtoCrypto.computeSrp(
             password = password,
-            srpId = info.long("srp_id") ?: throw IllegalStateException("Missing srp_id"),
-            srpB = info.bytes("srp_B") ?: throw IllegalStateException("Missing srp_B"),
+            srpId = info.long("srp_id") ?: error("Missing srp_id"),
+            srpB = info.bytes("srp_B") ?: error("Missing srp_B"),
             gInt = algo.int("g") ?: 2,
             pBytes = algo.bytes("p")!!,
             salt1 = algo.bytes("salt1")!!,
@@ -1011,7 +1010,7 @@ class TelegramMtProtoClient(
         close()
     }
 
-    fun inputPeer(peerType: String, peerId: Long, accessHash: Long): TlObject = when (peerType) {
+    private fun inputPeer(peerType: String, peerId: Long, accessHash: Long): TlObject = when (peerType) {
         "user" -> TlObject("inputPeerUser", mapOf("user_id" to peerId, "access_hash" to accessHash))
         "chat" -> TlObject("inputPeerChat", mapOf("chat_id" to peerId))
         "channel" -> TlObject("inputPeerChannel", mapOf("channel_id" to peerId, "access_hash" to accessHash))
@@ -1099,9 +1098,15 @@ class TelegramMtProtoClient(
             offsetDate = lastMsg?.int("date") ?: 0
             offsetId = lastTop
             offsetPeer = when (lp.name) {
-                "peerUser" -> { val id = lp.long("user_id") ?: 0L; inputPeer("user", id, users[id]?.long("access_hash") ?: 0L) }
+                "peerUser" -> {
+                    val id = lp.long("user_id") ?: 0L
+                    inputPeer("user", id, users[id]?.long("access_hash") ?: 0L)
+                }
                 "peerChat" -> inputPeer("chat", lp.long("chat_id") ?: 0L, 0L)
-                "peerChannel" -> { val id = lp.long("channel_id") ?: 0L; inputPeer("channel", id, chats[id]?.long("access_hash") ?: 0L) }
+                "peerChannel" -> {
+                    val id = lp.long("channel_id") ?: 0L
+                    inputPeer("channel", id, chats[id]?.long("access_hash") ?: 0L)
+                }
                 else -> break
             }
             if (dialogs.size < limit) break
@@ -1163,8 +1168,8 @@ class TelegramMtProtoClient(
             synchronized(dcWorkers) { dcWorkers[targetDc] }?.let { return@withLock it }
         }
         val exported = invoke(scope, TlObject("auth.exportAuthorization", mapOf("dc_id" to targetDc)), allowDcMigrate = false) as TlObject
-        val uid = exported.long("id") ?: throw IllegalStateException("Missing exported auth id")
-        val bytes = exported.bytes("bytes") ?: throw IllegalStateException("Missing exported auth bytes")
+        val uid = exported.long("id") ?: error("Missing exported auth id")
+        val bytes = exported.bytes("bytes") ?: error("Missing exported auth bytes")
         val worker = TelegramMtProtoClient(apiId, apiHash, deviceModel, systemVersion, appVersion)
         try {
             worker.connect(scope, targetDc)
@@ -1261,7 +1266,8 @@ class TelegramMtProtoClient(
 
     suspend fun deleteMessages(scope: CoroutineScope, peerType: String, peerId: Long, accessHash: Long, ids: List<Int>, revoke: Boolean = true) {
         if (peerType == "channel") {
-            invoke(scope, TlObject("channels.deleteMessages", mapOf("channel" to TlObject("inputChannel", mapOf("channel_id" to peerId, "access_hash" to accessHash)), "id" to ids)))
+            val channel = TlObject("inputChannel", mapOf("channel_id" to peerId, "access_hash" to accessHash))
+            invoke(scope, TlObject("channels.deleteMessages", mapOf("channel" to channel, "id" to ids)))
         } else {
             invoke(scope, TlObject("messages.deleteMessages", mapOf("revoke" to revoke, "id" to ids)))
         }

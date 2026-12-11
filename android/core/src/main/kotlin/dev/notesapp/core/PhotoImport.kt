@@ -5,7 +5,6 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Base64
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -198,7 +197,7 @@ object PhotoImport {
     /** Deterministic short hash for tracking small imported photos without exposing encrypted filenames. */
     fun unnamedImportHash(vaultId: String, name: String, size: Long): String {
         val digest = MessageDigest.getInstance("SHA-256").digest("$vaultId|$name|$size".toByteArray(Charsets.UTF_8))
-        return Base64.getEncoder().encodeToString(digest.copyOf(12))
+        return b64(digest.copyOf(12))
     }
 
     /**

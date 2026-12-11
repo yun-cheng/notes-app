@@ -2,7 +2,6 @@ package dev.notesapp.core
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * What the journal box turns typed text into, as the web app's `entry.ts`: `[] ` or `TODO ` (or `#todo`) makes a
@@ -34,8 +33,8 @@ data class Entry(
 object EntryParser {
     private val todoMarker = Regex("""^(?:\[[ xX]?\]\s*|TODO\s+)""")
     private val doneMarker = Regex("""^\[[xX]\]""")
-    val tag = Regex("""(^|\s)#([\p{L}\p{N}_-]+)""")
-    val dueWord = Regex("""(^|\s)@([\p{L}\p{N}:-]+)""")
+    private val tag = Regex("""(^|\s)#([\p{L}\p{N}_-]+)""")
+    private val dueWord = Regex("""(^|\s)@([\p{L}\p{N}:-]+)""")
     private val tagsOnly = Regex("""^\s*(#[\p{L}\p{N}_-]+\s*)+$""")
     private val weekdays = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -54,7 +53,7 @@ object EntryParser {
 
     enum class DueKind { date, time, repeat }
 
-    fun dueKind(word: String, today: String): DueKind? = when {
+    private fun dueKind(word: String, today: String): DueKind? = when {
         parseDue(word, today) != null -> DueKind.date
         TimeKey.parse(word) != null -> DueKind.time
         parseRepeat(word) != null -> DueKind.repeat
@@ -74,7 +73,7 @@ object EntryParser {
             if (marked) lines[first] = head.replaceFirst(todoMarker, "")
         }
         val body = Doc.fromText(lines.joinToString("\n").trim())
-        return entryFrom(body["content"].arr ?: emptyList(), marked, done, emptyList(), today)
+        return entryFrom(body["content"].arr.orEmpty(), marked, done, emptyList(), today)
     }
 
     /** Several entries from one text: each line starting with `[] ` or `TODO ` begins a new one. */
@@ -99,35 +98,38 @@ object EntryParser {
     }
 
     private fun isEmptyBlock(b: JsonElement) =
-        Doc.type(b) == "paragraph" && Doc.inlineText(b).isBlank() && (b["content"].arr ?: emptyList()).all { Doc.type(it) == "text" }
+        Doc.type(b) == "paragraph" && Doc.inlineText(b).isBlank() && b["content"].arr.orEmpty().all { Doc.type(it) == "text" }
 
     private fun hasSubstance(blocks: List<JsonElement>) = blocks.any { b ->
         Doc.inlineText(b).isNotBlank() || Doc.photoIds(b).isNotEmpty() || Doc.fileIds(b).isNotEmpty() || Doc.type(b) == "horizontalRule"
     }
 
-    private fun taskItems(list: JsonElement): List<JsonElement> = (list["content"].arr ?: emptyList()).flatMap { item ->
-        val children = item["content"].arr ?: emptyList()
+    private fun taskItems(list: JsonElement): List<JsonElement> = list["content"].arr.orEmpty().flatMap { item ->
+        val children = item["content"].arr.orEmpty()
         val own = (item as JsonObject).with("content", jarr(children.filter { Doc.type(it) != "taskList" }))
         listOf<JsonElement>(own) + children.filter { Doc.type(it) == "taskList" }.flatMap(::taskItems)
     }
 
     /** Entries from the journal box's rich text: each checkbox a todo, the blocks between them one note. */
     fun entries(doc: JsonElement, today: String): List<Entry> {
-        val blocks = (doc["content"].arr ?: emptyList()).toMutableList()
+        val blocks = doc["content"].arr.orEmpty().toMutableList()
         val shared = mutableListOf<String>()
         while (blocks.isNotEmpty()) {
             val last = blocks.last()
-            if (isEmptyBlock(last)) blocks.removeAt(blocks.size - 1)
-            else if (Doc.type(last) == "paragraph" && tagsOnly.matches(Doc.inlineText(last))) {
-                blocks.removeAt(blocks.size - 1)
-                shared.add(0, Doc.inlineText(last).trim())
-            } else break
+            when {
+                isEmptyBlock(last) -> blocks.removeAt(blocks.size - 1)
+                Doc.type(last) == "paragraph" && tagsOnly.matches(Doc.inlineText(last)) -> {
+                    blocks.removeAt(blocks.size - 1)
+                    shared.add(0, Doc.inlineText(last).trim())
+                }
+                else -> break
+            }
         }
         data class Chunk(val todo: Boolean, val done: Boolean, val blocks: MutableList<JsonElement>)
         val chunks = mutableListOf<Chunk>()
         for (block in blocks) {
             if (Doc.type(block) == "taskList") {
-                for (item in taskItems(block)) chunks.add(Chunk(true, item["attrs"]["checked"].bool == true, (item["content"].arr ?: emptyList()).toMutableList()))
+                for (item in taskItems(block)) chunks.add(Chunk(true, item["attrs"]["checked"].bool == true, item["content"].arr.orEmpty().toMutableList()))
                 continue
             }
             val text = if (Doc.type(block) == "paragraph") Doc.inlineText(block).trimStart() else ""
@@ -149,7 +151,7 @@ object EntryParser {
     }
 
     /** Removes matching words from the text in some blocks, leaving code alone. A paragraph left empty goes away. */
-    fun strip(blocks: List<JsonElement>, pattern: Regex, take: (String) -> Boolean): List<JsonElement> {
+    private fun strip(blocks: List<JsonElement>, pattern: Regex, take: (String) -> Boolean): List<JsonElement> {
         fun inText(node: JsonElement): Pair<JsonElement, Boolean> {
             val type = Doc.type(node)
             if (type == "codeBlock" || (type == "text" && "code" in Doc.marks(node))) return node to false
@@ -170,7 +172,7 @@ object EntryParser {
             for (child in children) {
                 val (n, t) = inText(child)
                 touched = touched || t
-                if (Doc.type(n) == "text" && (n["text"].str ?: "").isEmpty()) continue
+                if (Doc.type(n) == "text" && n["text"].str.isNullOrEmpty()) continue
                 kept.add(n)
             }
             return (node as JsonObject).with("content", jarr(kept)) to touched
@@ -178,10 +180,10 @@ object EntryParser {
         return blocks.flatMap { block ->
             val (node, touched) = inText(block)
             if (!touched || Doc.type(node) != "paragraph") return@flatMap listOf(node)
-            val content = (node["content"].arr ?: emptyList()).toMutableList()
+            val content = node["content"].arr.orEmpty().toMutableList()
             content.firstOrNull()?.let { head -> if (Doc.type(head) == "text") content[0] = (head as JsonObject).with("text", j((head["text"].str ?: "").trimStart())) }
             content.lastOrNull()?.let { last -> if (Doc.type(last) == "text") content[content.size - 1] = (last as JsonObject).with("text", j((last["text"].str ?: "").trimEnd())) }
-            val kept = content.filter { Doc.type(it) != "text" || !(it["text"].str ?: "").isEmpty() }
+            val kept = content.filter { Doc.type(it) != "text" || !it["text"].str.isNullOrEmpty() }
             if (kept.isEmpty()) emptyList() else listOf((node as JsonObject).with("content", jarr(kept)))
         }
     }

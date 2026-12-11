@@ -1,6 +1,5 @@
 package dev.notesapp.core
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -124,7 +123,7 @@ data class Vault(
     val isEncrypted get() = !encryption.isNull
     val isOwner get() = (role ?: "owner") == "owner"
     val isAdmin get() = (role ?: "owner").let { it == "owner" || it == "admin" }
-    val canPost get() = if (isAdmin) true else if (role == "viewer") false else chat?.onlyAdminsPost != true
+    val canPost get() = isAdmin || (role != "viewer" && chat?.onlyAdminsPost != true)
     val canPin get() = canPost && (chat?.onlyAdminsPin != true || isAdmin)
     val isWithheld get() = withheld == true
     val needsMemberPins get() = members_need_pin == true
@@ -179,8 +178,8 @@ data class CommentCount(val card_id: String, val open: Int)
 data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>) {
     companion object {
         const val TELEGRAM_ID = "telegram"
-        const val MAX_FOLDERS = 20
-        const val MAX_FOLDER_SPACES = 200
+        private const val MAX_FOLDERS = 20
+        private const val MAX_FOLDER_SPACES = 200
 
         /** Adds `vaultId` to the `"Telegram"` folder (creating it last if absent), or null if already in it or full. */
         fun withTelegramFolder(folders: List<ChatFolder>, vaultId: String): List<ChatFolder>? {

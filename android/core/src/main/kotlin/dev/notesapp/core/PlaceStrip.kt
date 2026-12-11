@@ -3,7 +3,6 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import java.util.Base64
 
 /** Bytes changed in a file, by where they were: a run starting at `at`, as it was. */
 class PlaceRun(val at: Int, val was: ByteArray) {
@@ -423,18 +422,18 @@ data class PlaceRecord(val place: PhotoPlace?, val patches: Map<String, PlacePat
         val o = linkedMapOf<String, JsonElement>()
         place?.let { o["lat"] = j(it.lat); o["lng"] = j(it.lng) }
         val taken = patches.filterValues { it.isNotEmpty() }
-        if (taken.isNotEmpty()) o["patches"] = JsonObject(taken.mapValues { (_, p) -> JsonArray(p.map { JsonArray(listOf(j(it.at.toLong()), j(Base64.getEncoder().encodeToString(it.was)))) }) })
+        if (taken.isNotEmpty()) o["patches"] = JsonObject(taken.mapValues { (_, p) -> JsonArray(p.map { JsonArray(listOf(j(it.at.toLong()), j(b64(it.was)))) }) })
         return JsonObject(o).toString()
     }
 
     companion object {
         fun parse(text: String): PlaceRecord? {
-            val v = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+            val v = parseJson(text) as? JsonObject ?: return null
             val patches = (v["patches"] as? JsonObject).orEmpty().mapValues { (_, runs) ->
                 (runs as? JsonArray).orEmpty().mapNotNull { run ->
                     val pair = run as? JsonArray ?: return@mapNotNull null
                     val at = pair.getOrNull(0).double?.takeIf { it >= 0 && it <= Int.MAX_VALUE } ?: return@mapNotNull null
-                    val was = pair.getOrNull(1).str?.let { s -> runCatching { Base64.getDecoder().decode(s) }.getOrNull() } ?: return@mapNotNull null
+                    val was = unb64(pair.getOrNull(1).str) ?: return@mapNotNull null
                     PlaceRun(at.toInt(), was)
                 }
             }

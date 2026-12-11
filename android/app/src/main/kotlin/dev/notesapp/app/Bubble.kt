@@ -93,6 +93,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -120,8 +121,10 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardReply
 import dev.notesapp.core.CardType
+import dev.notesapp.core.CodeHighlight
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
+import dev.notesapp.core.SaveResult
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.TimeKey
 import dev.notesapp.core.commonReactions
@@ -324,8 +327,26 @@ fun BubbleView(
         if (paged) {
             // The previous and next page, each the full height of a side, going round past the last or the first.
             Box(Modifier.matchParentSize()) {
-                Icon(Icons.Outlined.ChevronLeft, "Previous page", Modifier.align(Alignment.CenterStart).fillMaxHeight().width(22.dp).clickable { page = (shown - 1 + pages.size) % pages.size }.padding(horizontal = 2.dp), tint = Theme.accent.copy(alpha = 0.6f))
-                Icon(Icons.Outlined.ChevronRight, "Next page", Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(22.dp).clickable { page = (shown + 1) % pages.size }.padding(horizontal = 2.dp), tint = Theme.accent.copy(alpha = 0.6f))
+                Icon(
+                    Icons.Outlined.ChevronLeft, "Previous page",
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(22.dp)
+                        .clickable { page = (shown - 1 + pages.size) % pages.size }
+                        .padding(horizontal = 2.dp),
+                    tint = Theme.accent.copy(alpha = 0.6f),
+                )
+                Icon(
+                    Icons.Outlined.ChevronRight, "Next page",
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(22.dp)
+                        .clickable { page = (shown + 1) % pages.size }
+                        .padding(horizontal = 2.dp),
+                    tint = Theme.accent.copy(alpha = 0.6f),
+                )
             }
         }
         EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
@@ -495,9 +516,9 @@ fun MediaBatchBubbleView(
     var viewing by remember { mutableStateOf<String?>(null) }
     data class Tile(val card: Card, val media: Doc.Media, val facts: dev.notesapp.core.PhotoFacts?)
     val entries = remember(items) {
-        items.mapNotNull { it ->
-            val m = Doc.media(it.card.content).firstOrNull() ?: return@mapNotNull null
-            Tile(it.card, m, dev.notesapp.core.PhotoMeta.mediaFactsIn(it.card, m.id))
+        items.mapNotNull { item ->
+            val m = Doc.media(item.card.content).firstOrNull() ?: return@mapNotNull null
+            Tile(item.card, m, dev.notesapp.core.PhotoMeta.mediaFactsIn(item.card, m.id))
         }
     }
     val lead = entries.firstOrNull()?.card ?: return
@@ -770,7 +791,7 @@ fun TodoCheck(card: Card) {
  * under dots until shown, folded to six lines.
  */
 @Composable
-fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = false, memo: String? = null) {
+private fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = false, memo: String? = null) {
     val model = LocalModel.current
     // `memo` names the card version and page shown, a cheaper key than the document; links show under the index's titles.
     val parts = remember(memo ?: doc, model.shown) { Doc.previewParts(doc, model.shown.titleOf, markCode = true, hidden = Doc.Hidden.mark) }
@@ -807,7 +828,7 @@ fun BubbleText(doc: JsonElement, folded: Boolean = true, revealed: Boolean = fal
 }
 
 /** The first `lines` lines of a preview. */
-fun fold(parts: List<Doc.PreviewPart>, lines: Int): List<Doc.PreviewPart> {
+private fun fold(parts: List<Doc.PreviewPart>, lines: Int): List<Doc.PreviewPart> {
     var left = lines
     val out = mutableListOf<Doc.PreviewPart>()
     for (part in parts) {
@@ -815,9 +836,9 @@ fun fold(parts: List<Doc.PreviewPart>, lines: Int): List<Doc.PreviewPart> {
         when (part) {
             is Doc.PreviewPart.Text -> { out.add(Doc.PreviewPart.Text(part.lines.take(left))); left -= minOf(left, part.lines.size) }
             is Doc.PreviewPart.Code -> {
-                val l = part.text.split("\n")
-                out.add(part.copy(text = l.take(left).joinToString("\n")))
-                left -= minOf(left, l.size)
+                val codeLines = part.text.split("\n")
+                out.add(part.copy(text = codeLines.take(left).joinToString("\n")))
+                left -= minOf(left, codeLines.size)
             }
         }
     }
@@ -828,8 +849,8 @@ fun fold(parts: List<Doc.PreviewPart>, lines: Int): List<Doc.PreviewPart> {
  * Text with inline code in a code font, hidden words as dots (each pressed to show it, and again to hide it, by
  * `toggle`), and web addresses as links. `from` numbers its first hidden stretch.
  */
-fun attributed(
-    text: String, revealed: Boolean, sunken: androidx.compose.ui.graphics.Color, muted: androidx.compose.ui.graphics.Color, accent: androidx.compose.ui.graphics.Color,
+private fun attributed(
+    text: String, revealed: Boolean, sunken: Color, muted: Color, accent: Color,
     shown: Set<Int> = emptySet(), from: Int = 0, toggle: ((Int) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var inCode = false
@@ -981,22 +1002,22 @@ private fun DrawScope.drawDustLayer(rect: Rect, tileW: Float, tileH: Float, dots
 
 /** A code block in a bubble: in a code font, kept as typed, colored by its language, its language named over it, with a copy button. */
 @Composable
-fun CodeSnippet(text: String, language: String?) {
+private fun CodeSnippet(text: String, language: String?) {
     val context = LocalContext.current
     val palette = Theme.p
-    val label = remember(language) { dev.notesapp.core.CodeHighlight.languageLabel(language) }
+    val label = remember(language) { CodeHighlight.languageLabel(language) }
     val styled = remember(text, language, palette) {
         buildAnnotatedString {
-            for (token in dev.notesapp.core.CodeHighlight.tokenize(text, language)) {
+            for (token in CodeHighlight.tokenize(text, language)) {
                 val style = when (token.role) {
-                    dev.notesapp.core.CodeHighlight.Role.KEYWORD -> SpanStyle(color = palette.codeKeyword)
-                    dev.notesapp.core.CodeHighlight.Role.STRING -> SpanStyle(color = palette.codeString)
-                    dev.notesapp.core.CodeHighlight.Role.NUMBER -> SpanStyle(color = palette.codeNumber)
-                    dev.notesapp.core.CodeHighlight.Role.COMMENT -> SpanStyle(color = palette.codeComment, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                    dev.notesapp.core.CodeHighlight.Role.TITLE -> SpanStyle(color = palette.codeTitle)
-                    dev.notesapp.core.CodeHighlight.Role.TYPE -> SpanStyle(color = palette.codeType)
-                    dev.notesapp.core.CodeHighlight.Role.META -> SpanStyle(color = palette.codeMeta)
-                    dev.notesapp.core.CodeHighlight.Role.PLAIN -> SpanStyle(color = palette.text)
+                    CodeHighlight.Role.KEYWORD -> SpanStyle(color = palette.codeKeyword)
+                    CodeHighlight.Role.STRING -> SpanStyle(color = palette.codeString)
+                    CodeHighlight.Role.NUMBER -> SpanStyle(color = palette.codeNumber)
+                    CodeHighlight.Role.COMMENT -> SpanStyle(color = palette.codeComment, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                    CodeHighlight.Role.TITLE -> SpanStyle(color = palette.codeTitle)
+                    CodeHighlight.Role.TYPE -> SpanStyle(color = palette.codeType)
+                    CodeHighlight.Role.META -> SpanStyle(color = palette.codeMeta)
+                    CodeHighlight.Role.PLAIN -> SpanStyle(color = palette.text)
                 }
                 withStyle(style) { append(token.text) }
             }
@@ -1017,7 +1038,7 @@ fun CodeSnippet(text: String, language: String?) {
 
 /** The first few entries in a closed stack, named under its own words, as the web's `.stack__peek`. */
 @Composable
-fun StackPreview(stack: Card) {
+private fun StackPreview(stack: Card) {
     val model = LocalModel.current
     val entries = model.shown.stackEntries(stack)
     if (entries.isEmpty()) return
@@ -1030,7 +1051,7 @@ fun StackPreview(stack: Card) {
     ) {
         for (entry in entries.take(3)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (entry.type == CardType.todo) (if (entry.isDone) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank) else Icons.Outlined.Description, null, Modifier.size(14.dp), tint = Theme.muted)
+                Icon(entryIcon(entry), null, Modifier.size(14.dp), tint = Theme.muted)
                 Text(entry.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.muted, fontSize = 14.sp)
             }
         }
@@ -1165,7 +1186,7 @@ fun StackList(stack: Card) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("${index + 1}.", fontSize = 12.sp, color = Theme.muted)
-                    Icon(if (entry.type == CardType.todo) (if (entry.isDone) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank) else Icons.Outlined.Description, null, Modifier.size(14.dp), tint = Theme.muted)
+                    Icon(entryIcon(entry), null, Modifier.size(14.dp), tint = Theme.muted)
                     Text(entry.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text, fontSize = 15.sp)
                 }
             }
@@ -1178,7 +1199,7 @@ fun StackList(stack: Card) {
 
 /** Inline quick-entry input to write a new note or todo directly inside a stack, as one undoable action. */
 @Composable
-fun AddToStackRow(stack: Card) {
+private fun AddToStackRow(stack: Card) {
     val model = LocalModel.current
     var open by remember(stack.id) { mutableStateOf(false) }
     var text by remember(stack.id) { mutableStateOf("") }
@@ -1190,9 +1211,9 @@ fun AddToStackRow(stack: Card) {
         val opts = dev.notesapp.core.SaveOptions(vaultId = stack.vaultId, template = stack.template, stackId = stack.id)
         model.scope.launch {
             when (model.save(entries, opts)) {
-                is dev.notesapp.core.SaveResult.Saved -> text = ""
-                is dev.notesapp.core.SaveResult.Unlock -> model.say("Unlock the space first.")
-                dev.notesapp.core.SaveResult.Nothing -> {}
+                is SaveResult.Saved -> text = ""
+                is SaveResult.Unlock -> model.say("Unlock the space first.")
+                SaveResult.Nothing -> {}
             }
         }
     }
@@ -1233,7 +1254,7 @@ fun AddToStackRow(stack: Card) {
 /** An entry's tags, grouped ones first, in their tags' colors, with a todo's dates kept to the right on the same row, as the web's `bubble__tags`. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BubbleTags(card: Card, dates: Boolean = true) {
+private fun BubbleTags(card: Card, dates: Boolean = true) {
     val model = LocalModel.current
     val tags = model.shown.resolveTags(model.shown.tagGroups.order(card.tags))
     val dated = dates && card.type == CardType.todo && (card.due != null || card.start != null)
@@ -1268,7 +1289,7 @@ fun TagChip(tag: Card, modifier: Modifier = Modifier, large: Boolean = false) {
 
 /** Waiting on someone else, as the web's mark beside a todo's dates. */
 @Composable
-fun WaitingMark() = IconText(Icons.Outlined.HourglassEmpty, "Waiting")
+private fun WaitingMark() = IconText(Icons.Outlined.HourglassEmpty, "Waiting")
 
 /**
  * The bubble's bottom row, as the web's: on the left, whether it's view only, its reactions; on the right, Use template,
@@ -1276,7 +1297,7 @@ fun WaitingMark() = IconText(Icons.Outlined.HourglassEmpty, "Waiting")
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boolean, timePill: Boolean = false, fold: () -> Unit) {
+private fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boolean, timePill: Boolean = false, fold: () -> Unit) {
     val model = LocalModel.current
     val muted = Theme.muted
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
@@ -1310,7 +1331,7 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
             }
             remember(card.id, card.updatedAt) { Doc.checklistProgress(card.content) }?.let { (done, total) ->
                 val all = done == total
-                Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (all) Theme.tint(dev.notesapp.core.CardColor.green).copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = if (all) 5.dp else 0.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (all) Theme.tint(dev.notesapp.core.CardColor.green).copy(alpha = 0.22f) else Color.Transparent).padding(horizontal = if (all) 5.dp else 0.dp)) {
                     IconText(Icons.Outlined.Checklist, "$done/$total", if (all) Theme.text else Theme.muted)
                 }
             }
@@ -1354,9 +1375,9 @@ fun BubbleMeta(card: Card, page: Int, pages: Int, long: Boolean, unfolded: Boole
  * journal already shows its one vault. An entry shared with this account alone says so.
  */
 @Composable
-fun VaultLabel(card: Card) {
+private fun VaultLabel(card: Card) {
     val model = LocalModel.current
-    val vaults = (listOf(card.vaultId) + (model.sharedInto[card.id] ?: emptyList())).mapNotNull { model.vault(it) }
+    val vaults = (listOf(card.vaultId) + model.sharedInto[card.id].orEmpty()).mapNotNull { model.vault(it) }
     if (vaults.isEmpty()) {
         if (model.vault(card.vaultId) == null) Text("Shared with you")
         return
@@ -1372,7 +1393,7 @@ fun VaultLabel(card: Card) {
 }
 
 @Composable
-fun IconText(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, color: androidx.compose.ui.graphics.Color = Theme.muted) {
+fun IconText(icon: ImageVector, text: String, color: Color = Theme.muted) {
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(13.dp), tint = color)
         Text(text, color = color, fontSize = 12.sp)
@@ -1384,7 +1405,7 @@ fun IconText(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String
  * 6:00 PM", "Starts Mon, Nov 30, due Fri, Dec 4", "↻ Every 3 days".
  */
 @Composable
-fun DueLabel(card: Card, short: Boolean = false) {
+private fun DueLabel(card: Card, short: Boolean = false) {
     val model = LocalModel.current
     val text = dueText(card, model.today, short)
     if (text.isEmpty()) return
@@ -1462,23 +1483,23 @@ fun Reactions(card: Card, large: Boolean = false) {
     if (canReact) {
         Box {
             Smiley(Modifier.size(if (large) 28.dp else 22.dp).clip(CircleShape).clickable { picking = true }.padding(if (large) 6.dp else 4.dp), Theme.muted.copy(alpha = if (picking) 1f else 0.6f))
-            if (picking) ReactionPicker(mine = { e -> model.accountId in (card.reactions[e] ?: emptyList()) }, onDismiss = { picking = false }) { toggle(it); picking = false }
+            if (picking) ReactionPicker(mine = { e -> model.accountId in card.reactions[e].orEmpty() }, onDismiss = { picking = false }) { toggle(it); picking = false }
         }
     }
 }
 
 /** An outline smiley, as the web's icon. */
 @Composable
-fun Smiley(modifier: Modifier, color: androidx.compose.ui.graphics.Color) {
+private fun Smiley(modifier: Modifier, color: Color) {
     androidx.compose.foundation.Canvas(modifier) {
         val r = size.minDimension / 2 - 1f
         val c = center
         val line = maxOf(1.5f, size.minDimension / 11)
         drawCircle(color, r, c, style = androidx.compose.ui.graphics.drawscope.Stroke(line))
         val eye = r * 0.13f
-        drawCircle(color, eye, androidx.compose.ui.geometry.Offset(c.x - r * 0.33f, c.y - r * 0.28f))
-        drawCircle(color, eye, androidx.compose.ui.geometry.Offset(c.x + r * 0.33f, c.y - r * 0.28f))
-        drawArc(color, 25f, 130f, false, androidx.compose.ui.geometry.Offset(c.x - r * 0.5f, c.y + r * 0.05f - r * 0.5f), androidx.compose.ui.geometry.Size(r, r), style = androidx.compose.ui.graphics.drawscope.Stroke(line, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        drawCircle(color, eye, Offset(c.x - r * 0.33f, c.y - r * 0.28f))
+        drawCircle(color, eye, Offset(c.x + r * 0.33f, c.y - r * 0.28f))
+        drawArc(color, 25f, 130f, false, Offset(c.x - r * 0.5f, c.y + r * 0.05f - r * 0.5f), androidx.compose.ui.geometry.Size(r, r), style = androidx.compose.ui.graphics.drawscope.Stroke(line, cap = androidx.compose.ui.graphics.StrokeCap.Round))
     }
 }
 
@@ -1488,27 +1509,27 @@ fun Smiley(modifier: Modifier, color: androidx.compose.ui.graphics.Color) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pick: (String) -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+private fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pick: (String) -> Unit) {
+    val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reactions", android.content.Context.MODE_PRIVATE) }
     var more by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    val recent = remember { (prefs.getString("recent", "") ?: "").split(" ").filter { it.isNotEmpty() } }
+    val recent = remember { prefs.getString("recent", "").orEmpty().split(" ").filter { it.isNotEmpty() } }
     fun choose(e: String) {
         prefs.edit().putString("recent", (listOf(e) + recent.filter { it != e }).take(16).joinToString(" ")).apply()
         pick(e)
     }
     @Composable
-    fun cell(e: String, big: Boolean) {
+    fun Cell(e: String, big: Boolean) {
         Box(
-            Modifier.size(if (big) 36.dp else 34.dp).clip(RoundedCornerShape(8.dp)).background(if (mine(e)) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent).clickable { choose(e) },
+            Modifier.size(if (big) 36.dp else 34.dp).clip(RoundedCornerShape(8.dp)).background(if (mine(e)) Theme.accentSoft else Color.Transparent).clickable { choose(e) },
             contentAlignment = Alignment.Center,
         ) { Text(e, fontSize = if (big) 22.sp else 20.sp) }
     }
     Popup(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
         Column(Modifier.width(296.dp).clip(RoundedCornerShape(14.dp)).background(Theme.raised).border(1.dp, Theme.line, RoundedCornerShape(14.dp)).padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                for (e in commonReactions) cell(e, true)
+                for (e in commonReactions) Cell(e, true)
                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { more = !more }, contentAlignment = Alignment.Center) {
                     Icon(if (more) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.Add, "More emoji", tint = Theme.muted)
                 }
@@ -1520,12 +1541,12 @@ fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pick: (Stri
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.height(232.dp)) {
                     if (q.isNotEmpty()) {
                         if (found.isEmpty()) item { Text("No emoji called that. Type or paste one, from the keyboard's emoji.", color = Theme.muted, fontSize = 13.sp, modifier = Modifier.padding(4.dp)) }
-                        else item { FlowRow { for (e in found) cell(e, false) } }
+                        else item { FlowRow { for (e in found) Cell(e, false) } }
                     } else {
                         val groups = (if (recent.isNotEmpty()) listOf("Recent" to recent) else emptyList()) + EmojiData.groups.map { g -> g.name to g.emoji.map { it.char }.distinct() }
                         for ((name, list) in groups) {
                             item { Text(name, color = Theme.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp)) }
-                            item { FlowRow { for (e in list) cell(e, false) } }
+                            item { FlowRow { for (e in list) Cell(e, false) } }
                         }
                     }
                 }
@@ -1586,18 +1607,25 @@ private fun ComingMediaPreview(coming: dev.notesapp.core.TelegramComing, maxWidt
 }
 
 /** The emoji in what was typed or pasted, one per character as seen, in order and without repeats. */
-fun emojisIn(text: String): List<String> {
-    val it = java.text.BreakIterator.getCharacterInstance()
-    it.setText(text)
+private fun emojisIn(text: String): List<String> {
+    val boundaries = java.text.BreakIterator.getCharacterInstance()
+    boundaries.setText(text)
     val out = LinkedHashSet<String>()
-    var start = it.first()
-    var end = it.next()
+    var start = boundaries.first()
+    var end = boundaries.next()
     while (end != java.text.BreakIterator.DONE) {
-        val g = text.substring(start, end)
-        val cp = g.codePointAt(0)
-        if (Character.getType(cp) == Character.OTHER_SYMBOL.toInt() || g.codePointCount(0, g.length) > 1 && cp > 0x2000) out.add(g)
+        val grapheme = text.substring(start, end)
+        val cp = grapheme.codePointAt(0)
+        if (Character.getType(cp) == Character.OTHER_SYMBOL.toInt() || (grapheme.codePointCount(0, grapheme.length) > 1 && cp > 0x2000)) out.add(grapheme)
         start = end
-        end = it.next()
+        end = boundaries.next()
     }
     return out.toList()
+}
+
+/** The icon an entry is shown with in a stack: a checkbox for a to-do, a page otherwise. */
+private fun entryIcon(entry: Card): ImageVector = when {
+    entry.type != CardType.todo -> Icons.Outlined.Description
+    entry.isDone -> Icons.Outlined.CheckBox
+    else -> Icons.Outlined.CheckBoxOutlineBlank
 }

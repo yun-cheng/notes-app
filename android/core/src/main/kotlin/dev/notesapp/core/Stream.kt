@@ -5,7 +5,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.time.format.DateTimeFormatter
-import java.util.Arrays
 import kotlin.math.roundToInt
 
 /** One bubble in the journal: the day it's grouped under and where it sorts, as the web app's `stream.ts`. */
@@ -149,7 +148,11 @@ object Stream {
         return if (DateKey.isKey(a) && DateKey.isKey(b) && a <= b) a to b else null
     }
 
-    fun daysWhen(a: String, b: String) = if (a == b) a else if (a < b) "$a..$b" else "$b..$a"
+    fun daysWhen(a: String, b: String) = when {
+        a == b -> a
+        a < b -> "$a..$b"
+        else -> "$b..$a"
+    }
 
     private fun moveBy(day: String, count: Int, unit: DateSpanUnit): String = when (unit) {
         DateSpanUnit.day -> DateKey.adding(count, day)
@@ -229,17 +232,16 @@ object Stream {
             var ok = card.isEntry
             if (ok && type != null) ok = if (type == StreamFilter.EntryType.stack) card.isStack else card.type.name == type.name && !card.isStack
             if (ok && f.tagId != null) ok = f.tagId in card.tags
-            if (ok && f.vaultId != null) ok = card.vaultId == f.vaultId || (sharedInto[card.id] ?: emptyList()).contains(f.vaultId)
-            if (ok && within != null) ok = card.vaultId in within || (sharedInto[card.id] ?: emptyList()).any { it in within }
+            if (ok && f.vaultId != null) ok = card.vaultId == f.vaultId || f.vaultId in sharedInto[card.id].orEmpty()
+            if (ok && within != null) ok = card.vaultId in within || sharedInto[card.id].orEmpty().any { it in within }
             if (ok && f.status != null) ok = card.type == CardType.todo && matchesStatus(card, f.status, today)
             if (ok && f.has != null) ok = contains(card, f.has)
             if (ok && f.archived) ok = card.archived
             if (ok && f.template) ok = card.template
-            if (!ok) false
-            else if (range == null) true
-            else {
-                val d = dayIn ?: entryDay(card)
-                d >= range.first && d <= range.second
+            when {
+                !ok -> false
+                range == null -> true
+                else -> (dayIn ?: entryDay(card)) in range.first..range.second
             }
         }
     }
@@ -287,17 +289,17 @@ object Stream {
 
 /** Search across cards, as the web app's MiniSearch: titles count most, words found by their start or a small typo. */
 class CardSearch private constructor(
-    private val docs: List<D>,
+    private val docs: List<SearchDoc>,
     private val postings: HashMap<String, IntArray>,
     private val uniqueTerms: Array<String>,
 ) {
     constructor(index: CardIndex) : this(buildDocs(index))
 
-    private constructor(docs: List<D>) : this(docs, buildPostings(docs))
-    private constructor(docs: List<D>, built: Pair<HashMap<String, IntArray>, Array<String>>) : this(docs, built.first, built.second)
+    private constructor(docs: List<SearchDoc>) : this(docs, buildPostings(docs))
+    private constructor(docs: List<SearchDoc>, built: Pair<HashMap<String, IntArray>, Array<String>>) : this(docs, built.first, built.second)
 
     data class Hit(val card: Card, val snippet: String)
-    private class D(val card: Card, val text: String, val title: Set<String>, val body: Set<String>, val tags: Set<String>)
+    private class SearchDoc(val card: Card, val text: String, val title: Set<String>, val body: Set<String>, val tags: Set<String>)
 
     fun search(query: String): List<Hit> {
         val words = tokenize(query).map { it.lowercase() }
@@ -339,7 +341,7 @@ class CardSearch private constructor(
     private fun matchingTerms(w: String): Map<String, Double> {
         val scores = HashMap<String, Double>()
         if (postings.containsKey(w)) scores[w] = 1.0
-        var idx = Arrays.binarySearch(uniqueTerms, w)
+        var idx = uniqueTerms.binarySearch(w)
         if (idx < 0) idx = -idx - 1
         while (idx < uniqueTerms.size && uniqueTerms[idx].startsWith(w)) {
             val t = uniqueTerms[idx]
@@ -371,26 +373,17 @@ class CardSearch private constructor(
                 val parts = (0 until live.size step step).map { start ->
                     val end = minOf(start + step, live.size)
                     async(Dispatchers.Default) {
-                        val list = ArrayList<D>(end - start)
-                        for (i in start until end) list.add(docOf(index, live[i]))
-                        list
+                        (start until end).map { docOf(index, live[it]) }
                     }
                 }.awaitAll()
-                val merged = ArrayList<D>(live.size)
-                for (p in parts) merged.addAll(p)
-                merged
+                parts.flatten()
             }
             return CardSearch(docs)
         }
 
-        private fun buildDocs(index: CardIndex): List<D> {
-            val live = index.live
-            val out = ArrayList<D>(live.size)
-            for (card in live) out.add(docOf(index, card))
-            return out
-        }
+        private fun buildDocs(index: CardIndex): List<SearchDoc> = index.live.map { docOf(index, it) }
 
-        private fun docOf(index: CardIndex, card: Card): D {
+        private fun docOf(index: CardIndex, card: Card): SearchDoc {
             val body0 = index.text(card)
             val pages = if (card.turnPages.isEmpty()) "" else index.pagesText(card)
             val text = when {
@@ -405,17 +398,13 @@ class CardSearch private constructor(
                 for (tag in index.resolveTags(card.tags)) addTerms(tag.title, set)
                 set
             }
-            return D(card, text, titleSet, bodySet, tagSet)
+            return SearchDoc(card, text, titleSet, bodySet, tagSet)
         }
 
-        private fun buildPostings(docs: List<D>): Pair<HashMap<String, IntArray>, Array<String>> {
+        private fun buildPostings(docs: List<SearchDoc>): Pair<HashMap<String, IntArray>, Array<String>> {
             val lists = HashMap<String, IntList>(docs.size.coerceAtLeast(16))
             fun add(term: String, docIdx: Int) {
-                var list = lists[term]
-                if (list == null) {
-                    list = IntList()
-                    lists[term] = list
-                }
+                val list = lists.getOrPut(term) { IntList() }
                 if (list.lastOrNeg() != docIdx) list.add(docIdx)
             }
             docs.forEachIndexed { idx, d ->
@@ -432,7 +421,7 @@ class CardSearch private constructor(
             }
             @Suppress("UNCHECKED_CAST")
             val sorted = unique as Array<String>
-            Arrays.sort(sorted)
+            sorted.sort()
             return postings to sorted
         }
 

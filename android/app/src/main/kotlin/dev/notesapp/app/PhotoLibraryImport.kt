@@ -3,7 +3,6 @@ package dev.notesapp.app
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -73,7 +72,6 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.util.zip.ZipInputStream
@@ -256,7 +254,7 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
 
                 try {
                     val bytes = withContext(Dispatchers.IO) { readPayload(context, item.payload) }
-                        ?: throw IllegalStateException("Missing file")
+                        ?: error("Missing file")
                     val mp = item.motionPayload
                     val me = item.motionEntry
                     val motionPair = if (mp != null && me != null) {
@@ -407,17 +405,17 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
                 }
 
                 ImportStage.Review -> {
-                    val p = plan
-                    if (p != null) {
+                    val reviewPlan = plan
+                    if (reviewPlan != null) {
                         val parts = buildList {
-                            if (p.photos > 0) add("${p.photos} ${if (p.photos == 1) "photo" else "photos"}")
-                            if (p.videos > 0) add("${p.videos} ${if (p.videos == 1) "video" else "videos"}")
-                            if (p.livePhotos > 0) add("${p.livePhotos} Live ${if (p.livePhotos == 1) "Photo" else "Photos"} paired")
-                            if (p.withSidecar > 0) add("${p.withSidecar} with Takeout metadata")
+                            if (reviewPlan.photos > 0) add("${reviewPlan.photos} ${if (reviewPlan.photos == 1) "photo" else "photos"}")
+                            if (reviewPlan.videos > 0) add("${reviewPlan.videos} ${if (reviewPlan.videos == 1) "video" else "videos"}")
+                            if (reviewPlan.livePhotos > 0) add("${reviewPlan.livePhotos} Live ${if (reviewPlan.livePhotos == 1) "Photo" else "Photos"} paired")
+                            if (reviewPlan.withSidecar > 0) add("${reviewPlan.withSidecar} with Takeout metadata")
                         }
                         Text(parts.joinToString(" · "), color = Theme.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        if (p.skipped > 0) {
-                            Text("${p.skipped} non-media ${if (p.skipped == 1) "file" else "files"} skipped.", color = Theme.muted, fontSize = 13.sp)
+                        if (reviewPlan.skipped > 0) {
+                            Text("${reviewPlan.skipped} non-media ${if (reviewPlan.skipped == 1) "file" else "files"} skipped.", color = Theme.muted, fontSize = 13.sp)
                         }
 
                         val selectedLabel = writableVaults.firstOrNull { it.id == targetId }?.name ?: "New space (Imported photos)"
@@ -451,7 +449,7 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                             TextButton(onClick = { plan = null; cleanupTemp(); stage = ImportStage.Pick }) { Text("Back") }
-                            Button(onClick = ::startImport) { Text("Import ${p.items.size}") }
+                            Button(onClick = ::startImport) { Text("Import ${reviewPlan.items.size}") }
                         }
                     }
                 }
@@ -518,7 +516,7 @@ private fun unpackZip(
                     continue
                 }
                 val count = ++budget.entries
-                if (count > PhotoImport.MAX_ZIP_ENTRIES) throw IllegalStateException("ZIP archive has too many files (max ${PhotoImport.MAX_ZIP_ENTRIES}).")
+                check(count <= PhotoImport.MAX_ZIP_ENTRIES) { "ZIP archive has too many files (max ${PhotoImport.MAX_ZIP_ENTRIES})." }
                 val norm = PhotoImport.normPath(entry.name)
                 if (PhotoImport.isJunkPath(norm) || norm.split('/').any { it == ".." || it == "." }) {
                     zis.closeEntry()
@@ -540,8 +538,8 @@ private fun unpackZip(
                             while (zis.read(chunk).also { n = it } > 0) {
                                 total += n
                                 budget.bytes += n
-                                if (total > MAX_ZIP_ENTRY_BYTES) throw IllegalStateException("A file in this ZIP is too large to unpack.")
-                                if (budget.bytes > MAX_ZIP_TOTAL_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
+                                check(total <= MAX_ZIP_ENTRY_BYTES) { "A file in this ZIP is too large to unpack." }
+                                check(budget.bytes <= MAX_ZIP_TOTAL_BYTES) { "This ZIP is too large to unpack on this device." }
                                 out.write(chunk, 0, n)
                             }
                         }

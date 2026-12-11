@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import androidx.activity.compose.BackHandler
+import android.Manifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
@@ -13,10 +14,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,7 +30,6 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
@@ -39,6 +40,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -54,6 +56,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +70,7 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChanges
+import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.VaultKeys
 import dev.notesapp.core.VaultMember
 import dev.notesapp.core.VaultPeople
@@ -194,7 +201,7 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
             }
         }
 
-        androidx.compose.material3.HorizontalDivider(color = Theme.line)
+        HorizontalDivider(color = Theme.line)
 
         Row(
             Modifier
@@ -254,19 +261,19 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
                     UnlockStep.Key -> "Recovery key"
                     UnlockStep.NewPin -> "New PIN"
                 }
-                androidx.compose.foundation.text.BasicTextField(
+                BasicTextField(
                     value = value,
                     onValueChange = { value = it },
                     singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 15.sp),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
-                    visualTransformation = if (isKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = if (isKey) androidx.compose.ui.text.input.KeyboardType.Ascii else androidx.compose.ui.text.input.KeyboardType.Password,
-                        imeAction = if (isKey) androidx.compose.ui.text.input.ImeAction.Next else androidx.compose.ui.text.input.ImeAction.Done,
+                    visualTransformation = if (isKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isKey) KeyboardType.Ascii else KeyboardType.Password,
+                        imeAction = if (isKey) ImeAction.Next else ImeAction.Done,
                         autoCorrectEnabled = false,
                     ),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    keyboardActions = KeyboardActions(
                         onNext = { submit() },
                         onDone = { submit() },
                     ),
@@ -285,7 +292,7 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Theme.accent)
                         } else {
                             Icon(
-                                androidx.compose.material.icons.Icons.AutoMirrored.Outlined.Send,
+                                Icons.AutoMirrored.Outlined.Send,
                                 if (isKey) "Next" else "Unlock",
                                 Modifier.size(20.dp),
                                 tint = Theme.accent,
@@ -335,7 +342,7 @@ private fun RecoveryKeySheet(key: String, dismiss: () -> Unit) {
 }
 
 /** What the list says of a vault, as the web's: how many cards, or that it's locked or needs a PIN, whether it's encrypted, and who's waiting to be let in. */
-fun vaultState(model: AppModel, v: Vault, count: Int = model.index.live.count { it.vaultId == v.id }): String {
+private fun vaultState(model: AppModel, v: Vault, count: Int = model.index.live.count { it.vaultId == v.id }): String {
     val first = when {
         v.isWithheld -> if (v.isEncrypted && v.isMemberCopy) "Waiting to be let in" else "Needs your PIN"
         v.id in model.lockedVaults -> "Locked"
@@ -519,22 +526,22 @@ private fun NewSpacePage(back: () -> Unit) {
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     fun create() {
-        val n = name.trim()
-        val p = pin
-        if (n.isEmpty()) return
-        if (p.isNotEmpty() && p.length < VaultPin.MIN_LENGTH) { message = "A PIN needs at least ${VaultPin.MIN_LENGTH} characters."; return }
+        val trimmedName = name.trim()
+        val newPin = pin
+        if (trimmedName.isEmpty()) return
+        if (newPin.isNotEmpty() && newPin.length < VaultPin.MIN_LENGTH) { message = "A PIN needs at least ${VaultPin.MIN_LENGTH} characters."; return }
         working = true
         model.scope.launch {
             try {
-                val hashed = if (p.isEmpty()) null else hashPin(p)
-                val made = if (p.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { dev.notesapp.core.VaultKeys.create(p) } else null
-                val changes = VaultChanges(name = n, pin = hashed, encryption = made?.encryption)
+                val hashed = if (newPin.isEmpty()) null else hashPin(newPin)
+                val made = if (newPin.isNotEmpty() && encrypt) withContext(Dispatchers.Default) { VaultKeys.create(newPin) } else null
+                val changes = VaultChanges(name = trimmedName, pin = hashed, encryption = made?.encryption)
                 val vault = model.repo.createVaultLocal(model.accountId, changes)
                 if (made != null) model.repo.keyring.set(vault.id, made.key)
                 model.refresh()
-                if (p.isNotEmpty()) model.openVault(vault.id)
+                if (newPin.isNotEmpty()) model.openVault(vault.id)
                 model.sync?.schedule(model.scope, 0)
-                model.say("Made $n")
+                model.say("Made $trimmedName")
                 // Back to the list, once an encrypted one's recovery key has been seen.
                 if (made != null) recoveryKey = made.recoveryKey else back()
             } catch (_: Exception) {
@@ -695,7 +702,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
         val askLocation = androidx.activity.compose.rememberLauncherForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
         ) { granted ->
-            if (granted[android.Manifest.permission.ACCESS_FINE_LOCATION] == true || granted[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+            if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true || granted[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
                 Settings.setPlaceChoice(vault.id, "on")
             } else {
                 model.say("Location access is turned off. Allow it in Android's settings.")
@@ -703,10 +710,10 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             if (!vault.isWithheld) {
-                val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
+                val chat = vault.chat ?: VaultChatSettings()
                 val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings
                 val archiveDays = chat.archiveDoneDays ?: 0
-                fun saveChat(next: dev.notesapp.core.VaultChatSettings, done: String) {
+                fun saveChat(next: VaultChatSettings, done: String) {
                     val norm = next.normalized()
                     change(VaultChanges(chat = norm, clearChat = norm == null), done)
                 }
@@ -721,18 +728,21 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             FormField(name, { name = it }, "Space name")
                             FormButton("Rename", enabled = name.isNotBlank() && name != vault.name) { change(VaultChanges(name = name.trim()), "Renamed") }
                             val layoutId = chat.defaultLayout ?: "list"
-                            val layoutLabel = dev.notesapp.core.VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == layoutId }?.second ?: "List"
+                            val layoutLabel = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == layoutId }?.second ?: "List"
                             ChoiceRow("Default layout", layoutLabel) { close ->
-                                for ((lid, label) in dev.notesapp.core.VaultChatSettings.DEFAULT_LAYOUT_OPTIONS) {
+                                for ((lid, label) in VaultChatSettings.DEFAULT_LAYOUT_OPTIONS) {
                                     MenuCheck(label, layoutId == lid) {
                                         close()
                                         saveChat(chat.copy(defaultLayout = lid.takeIf { it != "list" }), "Default layout: $label")
                                     }
                                 }
                             }
-                        } else if (chat.defaultLayout != null) {
-                            val layoutLabel = dev.notesapp.core.VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == chat.defaultLayout }?.second ?: chat.defaultLayout!!
-                            FormText("Default layout: $layoutLabel", muted = false)
+                        } else {
+                            val defaultLayout = chat.defaultLayout
+                            if (defaultLayout != null) {
+                                val layoutLabel = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == defaultLayout }?.second ?: defaultLayout
+                                FormText("Default layout: $layoutLabel", muted = false)
+                            }
                         }
                         if (isRoom) {
                             if (admin) {
@@ -751,9 +761,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                                     saveChat(chat.copy(sharePlaces = if (on) true else null), if (on) "Photo locations shared with members" else "Photo locations private to uploader")
                                 }
                                 val slowSec = chat.slowModeSeconds ?: 0
-                                val slowLabel = dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
+                                val slowLabel = VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
                                 ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
-                                    for ((sec, label) in dev.notesapp.core.VaultChatSettings.SLOW_MODE_OPTIONS) {
+                                    for ((sec, label) in VaultChatSettings.SLOW_MODE_OPTIONS) {
                                         MenuCheck(label, slowSec == sec) {
                                             close()
                                             saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
@@ -767,9 +777,9 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                         }
                         if (admin) {
                             FormDivider()
-                            val archiveLabel = dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays)
+                            val archiveLabel = VaultChatSettings.archiveDoneLabel(archiveDays)
                             ChoiceRow("Archive done todos", archiveLabel) { close ->
-                                for ((days, label) in dev.notesapp.core.VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
+                                for ((days, label) in VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
                                     MenuCheck(label, archiveDays == days) {
                                         close()
                                         saveChat(
@@ -781,7 +791,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                             }
                             FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
                         } else if (archiveDays > 0) {
-                            FormText("Done todos left unchanged move to the Archive ${dev.notesapp.core.VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
+                            FormText("Done todos left unchanged move to the Archive ${VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
                         }
                     }
                 }
@@ -842,21 +852,21 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 if (owner && !vault.isEncrypted) {
                     FormDivider()
-                    val label = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
+                    val aiAccessLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                     if (vault.isPrivate) {
-                        val shown = if (vault.ai_access == "off") "Off (default)" else (label[vault.ai_access] ?: "Off (default)")
+                        val shown = if (vault.ai_access == "off") "Off (default)" else (aiAccessLabels[vault.ai_access] ?: "Off (default)")
                         ChoiceRow("AI access", shown) { close ->
                             MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for ((k, l) in label) if (k != "off") MenuCheck(l, vault.ai_access == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
+                            for ((access, accessLabel) in aiAccessLabels) if (access != "off") MenuCheck(accessLabel, vault.ai_access == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
                         }
                         FormText("Private spaces default to off and don't follow your account default.")
                     } else {
                         val current = vault.aiAccessSetting
-                        val defaultLabel = if (vault.ai_access_override == null) "Default (${label[vault.ai_access] ?: "Off"})" else "Default"
-                        val shown = if (current == "default") defaultLabel else (label[current] ?: "Off")
+                        val defaultLabel = if (vault.ai_access_override == null) "Default (${aiAccessLabels[vault.ai_access] ?: "Off"})" else "Default"
+                        val shown = if (current == "default") defaultLabel else (aiAccessLabels[current] ?: "Off")
                         ChoiceRow("AI access", shown) { close ->
                             MenuCheck(defaultLabel, current == "default") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for ((k, l) in label) MenuCheck(l, current == k) { close(); change(VaultChanges(ai_access = k), "AI access changed") }
+                            for ((access, accessLabel) in aiAccessLabels) MenuCheck(accessLabel, current == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
                         }
                     }
                 }
@@ -874,7 +884,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                     for ((k, l) in placeOptions) MenuCheck(l, selected == k) {
                         close()
                         if (k == "on" && !hasLocationPermission(context)) {
-                            askLocation.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+                            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                         } else {
                             Settings.setPlaceChoice(vault.id, if (k == "default") null else k)
                         }
@@ -882,7 +892,12 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 }
                 FormText("Whether entries you write in this space on this device get where they were written.")
             }
-            busy?.let { b -> Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(b, color = Theme.text) } }
+            busy?.let { b ->
+                Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(b, color = Theme.text)
+                }
+            }
             TelegramSpaceSection(vault)
             DeleteSpaceSection(vault) {
                 if (fromSpace) {
@@ -1138,7 +1153,7 @@ fun Confirm(title: String, text: String, action: String, dismiss: () -> Unit, de
 
 /** Who can see a vault: its members and invites, adding and removing them, and letting members into an encrypted vault after comparing a code. */
 @Composable
-fun VaultPeopleSection(vault: Vault) {
+private fun VaultPeopleSection(vault: Vault) {
     val model = LocalModel.current
     var people by remember(vault.id) { mutableStateOf<VaultPeople?>(null) }
     var offline by remember { mutableStateOf(false) }
@@ -1147,7 +1162,7 @@ fun VaultPeopleSection(vault: Vault) {
     var confirmFirst by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var letting by remember { mutableStateOf<VaultMember?>(null) }
-    fun run(done: String? = null, work: suspend (ServerApi) -> VaultPeople) {
+    fun changePeople(done: String? = null, work: suspend (ServerApi) -> VaultPeople) {
         val api = model.api
         model.scope.launch {
             try {
@@ -1162,12 +1177,12 @@ fun VaultPeopleSection(vault: Vault) {
             }
         }
     }
-    LaunchedEffect("${vault.id}|${vault.isWithheld}|${vault.lock}") { run { it.vaultPeople(vault.id) } }
+    LaunchedEffect("${vault.id}|${vault.isWithheld}|${vault.lock}") { changePeople { it.vaultPeople(vault.id) } }
     fun add() {
         val address = email.trim()
         email = ""
         val r = role
-        run { it.addMember(vault.id, address, r) }
+        changePeople { it.addMember(vault.id, address, r) }
     }
     fun roleLabel(r: String) = when (r) {
         "owner" -> "Owner"
@@ -1186,7 +1201,7 @@ fun VaultPeopleSection(vault: Vault) {
     else "Everyone here sees every card in this space${if (vault.needsMemberPins) ", once they've locked it with a PIN of their own" else ""}. To share just one card, use Share on that card."
     FormSection("People", footer) {
         if (offline) FormText("Connect to the internet to see who can see this space.")
-        for (m in people?.members ?: emptyList()) {
+        for (m in people?.members.orEmpty()) {
             val canManage = m.user_id != model.accountId && m.role != "owner" && (vault.isOwner || (vault.isAdmin && m.role != "admin"))
             FormRow(m.name + if (m.user_id == model.accountId) " (you)" else "", detail(m)) {
                 if (vault.isOwner && m.key?.given == false) TextButton(onClick = { letting = m }) { Text("Let in…") }
@@ -1195,26 +1210,26 @@ fun VaultPeopleSection(vault: Vault) {
                     Box {
                         TextButton(onClick = { menuOpen = true }) { Text(roleLabel(m.role)) }
                         DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
-                            if (vault.isOwner) MenuCheck("Admin", m.role == "admin") { menuOpen = false; run("${m.name}: Admin") { it.addMember(vault.id, m.email, "admin") } }
-                            MenuCheck("Can edit", m.role == "editor") { menuOpen = false; run("${m.name}: Can edit") { it.addMember(vault.id, m.email, "editor") } }
-                            MenuCheck("Can view and comment", m.role == "viewer") { menuOpen = false; run("${m.name}: Can view and comment") { it.addMember(vault.id, m.email, "viewer") } }
+                            if (vault.isOwner) MenuCheck("Admin", m.role == "admin") { menuOpen = false; changePeople("${m.name}: Admin") { it.addMember(vault.id, m.email, "admin") } }
+                            MenuCheck("Can edit", m.role == "editor") { menuOpen = false; changePeople("${m.name}: Can edit") { it.addMember(vault.id, m.email, "editor") } }
+                            MenuCheck("Can view and comment", m.role == "viewer") { menuOpen = false; changePeople("${m.name}: Can view and comment") { it.addMember(vault.id, m.email, "viewer") } }
                             FormDivider()
                             DropdownMenuItem(text = { Text("Remove", color = Theme.alert) }, onClick = {
                                 menuOpen = false
-                                run("Removed ${m.name}") { it.removeMember(vault.id, m.user_id); it.vaultPeople(vault.id) }
+                                changePeople("Removed ${m.name}") { it.removeMember(vault.id, m.user_id); it.vaultPeople(vault.id) }
                             })
                         }
                     }
                 }
             }
         }
-        for (i in people?.invites ?: emptyList()) {
-            FormRow(i.email, "Invited · ${roleLabel(i.role)} · joins when they first sign in") {
-                if (vault.isOwner || (vault.isAdmin && i.role != "admin")) TextButton(onClick = { run { it.cancelInvite(vault.id, i.email) } }) { Text("Cancel") }
+        for (invite in people?.invites.orEmpty()) {
+            FormRow(invite.email, "Invited · ${roleLabel(invite.role)} · joins when they first sign in") {
+                if (vault.isOwner || (vault.isAdmin && invite.role != "admin")) TextButton(onClick = { changePeople { it.cancelInvite(vault.id, invite.email) } }) { Text("Cancel") }
             }
         }
         if (vault.isAdmin && people != null) {
-            FormField(email, { email = it }, "Email address", keyboard = androidx.compose.ui.text.input.KeyboardType.Email)
+            FormField(email, { email = it }, "Email address", keyboard = KeyboardType.Email)
             ChoiceRow("Role", roleLabel(role)) { close ->
                 if (vault.isOwner) MenuCheck("Admin", role == "admin") { role = "admin"; close() }
                 MenuCheck("Can edit", role == "editor") { role = "editor"; close() }
@@ -1232,14 +1247,14 @@ fun VaultPeopleSection(vault: Vault) {
     }
     if (confirmFirst) Confirm("Share ${vault.name}?", "Everything in ${vault.name} will be visible to $email${if (vault.isEncrypted) " once you let them in" else ""}.", "Share", { confirmFirst = false }, confirm = ::add)
     if (confirmLeave) Confirm("Leave ${vault.name}?", "Its cards will be removed from your devices.", "Leave", { confirmLeave = false }, destructive = true) {
-        run("You left ${vault.name}") { it.removeMember(vault.id, model.accountId); VaultPeople(emptyList(), emptyList()) }
+        changePeople("You left ${vault.name}") { it.removeMember(vault.id, model.accountId); VaultPeople(emptyList(), emptyList()) }
     }
     letting?.let { m -> LetInSheet(vault, m, { letting = null }) { people = it } }
 }
 
 /** Letting someone into an encrypted vault, after comparing the code made from the key they asked with. */
 @Composable
-fun LetInSheet(vault: Vault, person: VaultMember, dismiss: () -> Unit, done: (VaultPeople) -> Unit) {
+private fun LetInSheet(vault: Vault, person: VaultMember, dismiss: () -> Unit, done: (VaultPeople) -> Unit) {
     val model = LocalModel.current
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }

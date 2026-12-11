@@ -52,9 +52,9 @@ import dev.notesapp.core.ReportKind
 import dev.notesapp.core.Reports
 import dev.notesapp.core.ReportsWaiting
 import dev.notesapp.core.Trail
+import dev.notesapp.core.json
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import kotlin.coroutines.resume
@@ -131,11 +131,14 @@ object Feedback {
     /** Keeps what went wrong as the app goes down, then lets Android close it as it would. */
     fun watchForCrashes(context: Context) {
         val file = crashFile(context)
-        runCatching { crash = file.takeIf { it.exists() }?.let { dev.notesapp.core.json.decodeFromString(Crash.serializer(), it.readText()) } }
+        runCatching { crash = file.takeIf { it.exists() }?.let { json.decodeFromString(Crash.serializer(), it.readText()) } }
         file.delete()
         val before = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { file.writeText(dev.notesapp.core.json.encodeToString(Crash.serializer(), Crash(System.currentTimeMillis(), BuildConfig.VERSION_NAME, Trail.plainError(error, frames = 25).take(6000), Trail.steps()))) }
+            runCatching {
+                val crashed = Crash(System.currentTimeMillis(), BuildConfig.VERSION_NAME, Trail.plainError(error, frames = 25).take(6000), Trail.steps())
+                file.writeText(json.encodeToString(Crash.serializer(), crashed))
+            }
             before?.uncaughtException(thread, error)
         }
     }
@@ -146,7 +149,7 @@ object Feedback {
 // The screen's picture
 
 /** Every window of the app as it is now, one over the other, without the feedback button: a dialog or an open menu is in it too. */
-suspend fun screenPicture(activity: Activity): Shot? = runCatching {
+private suspend fun screenPicture(activity: Activity): Shot? = runCatching {
     val windows = WindowInspector.getGlobalWindowViews().filter { it !is FeedbackButton.Tab && it.isShown && it.width > 0 && it.height > 0 }
     val base = activity.window.decorView
     val all = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
@@ -289,7 +292,11 @@ object FeedbackButton {
                 setContent {
                     NotesTheme {
                         val left = Settings.feedbackLeft
-                        val shape = if (dragged) CircleShape else if (left) RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp) else RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                        val shape = when {
+                            dragged -> CircleShape
+                            left -> RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
+                            else -> RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                        }
                         Box(Modifier.fillMaxSize().alpha(if (dragged) 1f else 0.75f).clip(shape).background(Theme.raised).border(1.dp, Theme.line, shape), contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.Feedback, null, Modifier.size(18.dp), tint = Theme.accent)
                         }

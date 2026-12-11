@@ -2,7 +2,9 @@ package dev.notesapp.core
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.asin
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.log10
@@ -45,9 +47,9 @@ class Gazetteer(text: String) {
     }
 
     private fun around(at: PhotoPlace, within: Double): List<Town> {
-        val latSpan = kotlin.math.ceil(within / 111.0).toInt().coerceAtLeast(1)
-        val cosLat = maxOf(0.05, cos(at.lat * kotlin.math.PI / 180.0))
-        val lngSpan = kotlin.math.ceil(within / (111.0 * cosLat)).toInt().coerceIn(1, 180)
+        val latSpan = ceil(within / 111.0).toInt().coerceAtLeast(1)
+        val cosLat = maxOf(0.05, cos(at.lat * PI / 180.0))
+        val lngSpan = ceil(within / (111.0 * cosLat)).toInt().coerceIn(1, 180)
         val baseLat = floor(at.lat).toInt()
         val baseLng = floor(at.lng).toInt()
         val seen = HashSet<Int>()
@@ -108,7 +110,7 @@ class Gazetteer(text: String) {
 
         /** Kilometres between two places, near enough. */
         fun km(a: PhotoPlace, b: PhotoPlace): Double {
-            val rad = kotlin.math.PI / 180
+            val rad = PI / 180
             val sLat = sin((b.lat - a.lat) * rad / 2)
             val sLng = sin((b.lng - a.lng) * rad / 2)
             return 12742 * asin(min(1.0, sqrt(sLat * sLat + cos(a.lat * rad) * cos(b.lat * rad) * sLng * sLng)))

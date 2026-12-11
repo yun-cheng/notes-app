@@ -1,8 +1,6 @@
 package dev.notesapp.core
 
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import java.math.BigInteger
 
 /**
@@ -89,7 +87,7 @@ data class SpaceEvent(
 data class SpaceEventsResponse(val events: List<SpaceEvent> = emptyList())
 
 object SpaceEvents {
-    const val EVENT_ID = "space-event:"
+    private const val EVENT_ID = "space-event:"
 
     fun isEventLine(id: String): Boolean = id.startsWith(EVENT_ID)
 
@@ -150,12 +148,12 @@ object SpaceEvents {
             StreamItem(card, DateKey.ofMillis(e.at), e.at)
         }
         val out = ArrayList<StreamItem>(items.size + lines.size)
-        var j = 0
+        var next = 0
         for (item in items) {
-            while (j < lines.size && lines[j].at <= item.at) out.add(lines[j++])
+            while (next < lines.size && lines[next].at <= item.at) out.add(lines[next++])
             out.add(item)
         }
-        while (j < lines.size) out.add(lines[j++])
+        while (next < lines.size) out.add(lines[next++])
         return out
     }
 }

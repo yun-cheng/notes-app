@@ -31,7 +31,7 @@ class TagGroups(cards: List<Card> = emptyList()) {
         for (card in cards.filter { it.isGroup }) {
             val claimed = mutableListOf<String>()
             val members = mutableListOf<Card>()
-            for (id in card.members ?: emptyList()) {
+            for (id in card.members.orEmpty()) {
                 val tag = tags[id] ?: continue
                 if (groupOf.containsKey(id) || id in claimed) continue
                 members.add(tag)
@@ -80,9 +80,9 @@ fun moveMember(members: List<String>, id: String, by: Int): List<String> {
 
 // Tag scope
 
-fun Card.tagVaults(sharedInto: SharedInto): List<String>? = if (keptToVault) listOf(vaultId) + (sharedInto[id] ?: emptyList()).filter { it != vaultId } else null
+fun Card.tagVaults(sharedInto: SharedInto): List<String>? = if (keptToVault) listOf(vaultId) + sharedInto[id].orEmpty().filter { it != vaultId } else null
 fun Card.offeredIn(vault: String?, sharedInto: SharedInto): Boolean =
-    !keptToVault || (vault != null && (vaultId == vault || (sharedInto[id] ?: emptyList()).contains(vault)))
+    !keptToVault || (vault != null && (vaultId == vault || vault in sharedInto[id].orEmpty()))
 
 fun tagsFor(tags: List<Card>, vaultId: String?, sharedInto: SharedInto): List<Card> {
     val offered = tags.filter { it.offeredIn(vaultId, sharedInto) }
@@ -219,11 +219,11 @@ class CardIndex private constructor(
             syncList(nextTrash, wasTrash, nowTrash)
 
             if (wasLive) {
-                val targets = LinkedHashSet<String>().apply { addAll(old!!.tags); addAll(linkedIds(old)) }
+                val targets = LinkedHashSet<String>().apply { addAll(old.tags); addAll(linkedIds(old)) }
                 for (to in targets) {
                     val map = ensureBacklinks()
                     val existing = map[to] ?: continue
-                    val kept = existing.filterTo(ArrayList(existing.size)) { it.from.id != old!!.id }
+                    val kept = existing.filterTo(ArrayList(existing.size)) { it.from.id != old.id }
                     if (kept.isEmpty()) map.remove(to) else map[to] = kept
                 }
             }
@@ -282,7 +282,7 @@ class CardIndex private constructor(
     fun text(card: Card) = Doc.plainText(card.content, titleOf)
     fun pagesText(card: Card) = card.turnPages.joinToString(" ") { Doc.plainText(it, titleOf) }
 
-    fun stackEntries(stack: Card): List<Card> = (stack.stack ?: emptyList()).mapNotNull { id ->
+    fun stackEntries(stack: Card): List<Card> = stack.stack.orEmpty().mapNotNull { id ->
         byId[id]?.takeIf {
             !it.deleted && !it.archived && !it.template && it.isEntry && !it.isStack &&
                 if (stack.deleted) !stackOf.containsKey(id) else stackOf[id] == stack.id
@@ -349,7 +349,7 @@ class CardIndex private constructor(
             for (card in live) {
                 for (t in card.tags) add(t, Backlink(card, Backlink.Kind.tag))
                 val links = linkedIds(card)
-                if (links.isNotEmpty()) for (l in links) add(l, Backlink(card, Backlink.Kind.link))
+                for (l in links) add(l, Backlink(card, Backlink.Kind.link))
             }
             tagCards.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             val tagGroups = TagGroups(tagCards)
@@ -368,10 +368,10 @@ class CardIndex private constructor(
             )
         }
 
-        fun stackIndex(cards: List<Card>): Map<String, String> {
+        private fun stackIndex(cards: List<Card>): Map<String, String> {
             val stacks = cards.filter { it.isStack && !it.deleted }.sortedWith(compareBy({ it.createdAt }, { it.id }))
             val of = mutableMapOf<String, String>()
-            for (s in stacks) for (id in s.stack ?: emptyList()) if (id != s.id && !of.containsKey(id)) of[id] = s.id
+            for (s in stacks) for (id in s.stack.orEmpty()) if (id != s.id && !of.containsKey(id)) of[id] = s.id
             return of
         }
     }
@@ -402,11 +402,11 @@ fun stackPlan(ids: List<String>, into: Card, stacks: List<Card>): Map<String, Li
     val lists = mutableMapOf<String, List<String>>()
     for (s in stacks) {
         if (s.id == into.id) continue
-        val list = s.stack ?: emptyList()
+        val list = s.stack.orEmpty()
         val kept = list.filterNot { it in moving }
         if (kept.size != list.size) lists[s.id] = kept
     }
-    val current = into.stack ?: emptyList()
+    val current = into.stack.orEmpty()
     lists[into.id] = current + moving.filterNot { it in current }
     return lists
 }

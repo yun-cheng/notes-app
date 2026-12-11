@@ -10,7 +10,7 @@ data class HeatSpot(val x: Double, val y: Double, val weight: Double)
 /** The heat map's scale, as the web's `heat.ts`. */
 object Heat {
     /** MapLibre's own: how much of a spot's weight is drawn at its center. */
-    const val AT_CENTER = 0.3989422804014327
+    private const val AT_CENTER = 0.3989422804014327
 
     /**
      * The heat at the busiest spot of those in view, as MapLibre adds it up: each spot's weight, less the farther off, to

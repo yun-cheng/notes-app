@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
@@ -57,6 +58,7 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
+import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.floor
 import kotlin.math.min
@@ -94,18 +96,28 @@ private fun PhotoPlace.latLng() = LatLng(lat, lng)
 private fun PhotoPlace.point(): Point = Point.fromLngLat(lng, lat)
 
 /** The middle of the world, for a map with nowhere to open at. */
-val MAP_START = PhotoPlace(30.0, 10.0)
+private val MAP_START = PhotoPlace(30.0, 10.0)
 
 /** A map view, made once and kept in step with the screen it's on. Turning and tilting are off, as on the web. */
 @Composable
-fun rememberMapView(): MapView {
+private fun rememberMapView(): MapView {
     val context = LocalContext.current
     // What shows until the map does: its land, not a light page in a dark app.
     val land = MapLook.of(Settings.mapLook).shown(appDark()).land.toArgb()
     val view = remember {
         MapLibre.getInstance(context.applicationContext)
         // Drawn as a texture, so what's over it, and the page as it comes and goes, is drawn with it.
-        MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).foregroundLoadColor(land).rotateGesturesEnabled(false).tiltGesturesEnabled(false).logoEnabled(false).compassEnabled(false).attributionGravity(Gravity.BOTTOM or Gravity.END)).also { it.onCreate(null) }
+        MapView(
+            context,
+            MapLibreMapOptions.createFromAttributes(context)
+                .textureMode(true)
+                .foregroundLoadColor(land)
+                .rotateGesturesEnabled(false)
+                .tiltGesturesEnabled(false)
+                .logoEnabled(false)
+                .compassEnabled(false)
+                .attributionGravity(Gravity.BOTTOM or Gravity.END),
+        ).also { it.onCreate(null) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(view, lifecycle) {
@@ -346,7 +358,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             s.addLayer(CircleLayer(PULSE, MARKS))
             s.addLayer(symbols(MARKS))
             s.addLayer(CircleLayer(YOU, YOU).withProperties(
-                PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(0xFF2F7BEF.toInt()), PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(android.graphics.Color.WHITE),
+                PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(0xFF2F7BEF.toInt()), PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(AndroidColor.WHITE),
             ))
             drawHeat()
             drawPins()
@@ -385,7 +397,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         val radius = HEAT_RADIUS.zipWithNext().firstOrNull { zoom < it.second.first }?.let { (a, b) -> a.second + (b.second - a.second) * ((zoom - a.first) / (b.first - a.first)).coerceIn(0.0, 1.0) }
             ?: HEAT_RADIUS.last().second
         val peak = Heat.peak(spots, radius * px) { it.x in 0.0..w && it.y in 0.0..h }
-        if (peak <= 0 || (heat > 0 && kotlin.math.abs(1 / peak / heat - 1) < 0.02)) return
+        if (peak <= 0 || (heat > 0 && abs(1 / peak / heat - 1) < 0.02)) return
         heat = 1 / peak
         style?.getLayer(HEAT)?.setProperties(PropertyFactory.heatmapIntensity(heat.toFloat()))
     }
@@ -433,7 +445,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             }
         }
         // Pictures of pins long gone are let go, as each takes room on the graphics chip.
-        if (pictured.size > 400) for (id in pictured.keys.filter { it !in drawn }) stale += pictured.remove(id)!!
+        if (pictured.size > 400) for (id in pictured.keys.filter { it !in drawn }) pictured.remove(id)?.let { stale += it }
         placePins()
     }
 
@@ -511,7 +523,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
 }
 
 /** The pictures of pins, as the web's: an entry's, a photo's, and a cluster's with its count. */
-class PinFaces(context: Context) {
+private class PinFaces(context: Context) {
     var palette = LightPalette
     private val d = context.resources.displayMetrics.density
     private val dpi = context.resources.displayMetrics.densityDpi
@@ -530,7 +542,7 @@ class PinFaces(context: Context) {
             c.hasPhotos -> square(size + 16, photo, count(c), ringed = false)
             else -> picture(size + 2 * EDGE, size + 2 * EDGE) {
                 val mid = (size / 2 + EDGE) * d
-                drawCircle(mid, mid, size / 2 * d, shaded(android.graphics.Color.WHITE))
+                drawCircle(mid, mid, size / 2 * d, shaded(AndroidColor.WHITE))
                 drawCircle(mid, mid, (size / 2 - 3) * d, paint(palette.accent.toArgb()))
                 words(count(c), mid, mid, 13f)
             }
@@ -560,16 +572,16 @@ class PinFaces(context: Context) {
                 lineTo(x, (h + EDGE - inset * 1.4f) * d)
                 close()
             }
-            drawPath(shape(0f), shaded(android.graphics.Color.WHITE))
+            drawPath(shape(0f), shaded(AndroidColor.WHITE))
             drawPath(shape(3f), paint(palette.accent.toArgb()))
-            drawCircle((w / 2 + EDGE) * d, (w / 2 + EDGE) * d, 4 * d, paint(android.graphics.Color.WHITE))
+            drawCircle((w / 2 + EDGE) * d, (w / 2 + EDGE) * d, 4 * d, paint(AndroidColor.WHITE))
         }
     }
 
     private fun square(side: Float, photo: Bitmap?, count: String?, ringed: Boolean): Bitmap = picture(side + 2 * EDGE, side + 2 * EDGE) {
         fun box(inset: Float) = RectF((EDGE + inset) * d, (EDGE + inset) * d, (EDGE + side - inset) * d, (EDGE + side - inset) * d)
         if (ringed) drawRoundRect(box(-4f), 14 * d, 14 * d, paint(palette.accent.toArgb()))
-        drawRoundRect(box(0f), 10 * d, 10 * d, shaded(android.graphics.Color.WHITE))
+        drawRoundRect(box(0f), 10 * d, 10 * d, shaded(AndroidColor.WHITE))
         val inner = box(3f)
         drawRoundRect(inner, 7 * d, 7 * d, paint(palette.sunken.toArgb()))
         if (photo != null) {
@@ -661,7 +673,7 @@ fun PickerMap(at: PhotoPlace?, set: (PhotoPlace) -> Unit, go: MapGo?, look: MapL
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     val p = held.at?.let { m.projection.toScreenLocation(it.latLng()) } ?: return@setOnTouchListener false
-                    held.dragging = kotlin.math.abs(e.x - p.x) < reach && e.y < p.y + reach / 2 && e.y > p.y - 2 * reach
+                    held.dragging = abs(e.x - p.x) < reach && e.y < p.y + reach / 2 && e.y > p.y - 2 * reach
                     hold = PointF(p.x - e.x, p.y - e.y)
                     held.dragging
                 }

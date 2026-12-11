@@ -2,6 +2,7 @@ package dev.notesapp.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
 /** One change this device made to a card, as the change log stores it, as the web app's `changes.ts`. */
@@ -200,10 +201,10 @@ data class RecentVersions(val versions: List<RecentVersion>, val next: String? =
 fun Card.restoreFields(): JsonObject {
     var out = jobj("title" to j(title), "content" to content)
     if (type == CardType.tag) return out.with("pinned", j(pinned))
-    out = out.with("type", j(type.name)).with("back", payload["back"] ?: kotlinx.serialization.json.JsonNull)
-        .with("pages", payload["pages"] ?: kotlinx.serialization.json.JsonNull).with("tags", jstrings(tags))
+    out = out.with("type", j(type.name)).with("back", payload["back"] ?: JsonNull)
+        .with("pages", payload["pages"] ?: JsonNull).with("tags", jstrings(tags))
     if (type == CardType.note) payload["stack"]?.let { out = out.with("stack", it) }
-    if (type == CardType.todo) for (k in listOf("status", "due", "dueTime", "start", "repeat")) out = out.with(k, payload[k] ?: kotlinx.serialization.json.JsonNull)
+    if (type == CardType.todo) for (k in listOf("status", "due", "dueTime", "start", "repeat")) out = out.with(k, payload[k] ?: JsonNull)
     return out
 }
 
@@ -252,6 +253,8 @@ object SettingsChanges {
 
     private fun onOff(v: JsonElement?) = if (truthy(v)) "On" else "Off"
 
+    private fun aiWords(v: JsonElement?) = v.str.orEmpty().let { aiLabels[it] ?: it }
+
     private fun notifyModeLabel(raw: String?) = when (raw) {
         "replies" -> "Replies to me"
         "off" -> "Off"
@@ -297,11 +300,7 @@ object SettingsChanges {
             "slowModeSeconds" -> Description("Slow mode", durationWords(b), durationWords(a))
             "archiveDoneDays" -> Description("Archive done todos", archiveWords(b), archiveWords(a))
             "sharePlaces" -> Description("Share photo locations", onOff(b), onOff(a))
-            "ai_access" -> {
-                val bs = b.str ?: ""
-                val as_ = a.str ?: ""
-                Description("AI access", aiLabels[bs] ?: bs, aiLabels[as_] ?: as_)
-            }
+            "ai_access" -> Description("AI access", aiWords(b), aiWords(a))
             "private" -> Description(if (truthy(a)) "Made the space private" else "Took the space's PIN off")
             "encrypted" -> Description(if (truthy(a)) "Encrypted the space end to end" else "Stopped encrypting the space")
             "members_need_pin" -> Description(if (truthy(a)) "Asked everyone for a PIN of their own" else "No longer asks everyone for a PIN")
@@ -319,11 +318,7 @@ object SettingsChanges {
                 }
             }
             "notify_default" -> Description("Default notifications for shared spaces", notifyModeLabel(b.str), notifyModeLabel(a.str))
-            "ai_default" -> {
-                val bs = b.str ?: ""
-                val as_ = a.str ?: ""
-                Description("Default AI access for open spaces", aiLabels[bs] ?: bs, aiLabels[as_] ?: as_)
-            }
+            "ai_default" -> Description("Default AI access for open spaces", aiWords(b), aiWords(a))
             "ai_settings" -> Description(if (truthy(a)) "Let AI apps change settings" else "Stopped AI apps changing settings")
             "folders" -> Description("Changed the folders")
             "space_deleted" -> Description("Deleted a space", from = b.str)

@@ -57,8 +57,7 @@ object Doc {
         val out = StringBuilder()
         var pendingSpace = false
         fun appendCollapsed(s: String) {
-            for (i in 0 until s.length) {
-                val ch = s[i]
+            for (ch in s) {
                 if (ch.isWhitespace()) {
                     if (out.isNotEmpty()) pendingSpace = true
                 } else {
@@ -131,7 +130,7 @@ object Doc {
             if (found != null) return@walk
             val t = type(n)
             if (t == "photo" || (t == "file" && n["attrs"]["mime"].str?.startsWith("video/") == true)) {
-                found = n["attrs"]["look"].str?.takeIf { it == "sticker" || it == "round" || it == "gif" }
+                found = parseLook(n["attrs"])
             }
         }
         return found
@@ -169,7 +168,7 @@ object Doc {
                 return titleOf?.title(node["attrs"]["id"].str ?: "", label) ?: label
             }
         }
-        val text = (node["content"].arr ?: emptyList()).joinToString("") { inlineText(it, titleOf, markCode, hidden) }
+        val text = node["content"].arr.orEmpty().joinToString("") { inlineText(it, titleOf, markCode, hidden) }
         return when (hidden) {
             Hidden.mark -> text.replace(HIDE_CLOSE + HIDE_OPEN, "")
             Hidden.mask -> text.replace(HIDDEN_MASK + HIDDEN_MASK, HIDDEN_MASK)
@@ -195,18 +194,18 @@ object Doc {
             buf.add(text)
         }
         fun block(node: JsonElement, prefix: String) {
-            val children = node["content"].arr ?: emptyList()
+            val children = node["content"].arr.orEmpty()
             when (type(node)) {
                 "bulletList", "orderedList" -> {
                     val start = (node["attrs"]["start"].long ?: 1).toInt()
                     children.forEachIndexed { i, item ->
                         val marker = if (type(node) == "bulletList") "• " else "${start + i}. "
-                        (item["content"].arr ?: emptyList()).forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
+                        item["content"].arr.orEmpty().forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
                     }
                 }
                 "taskList" -> children.forEach { item ->
                     val marker = if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
-                    (item["content"].arr ?: emptyList()).forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
+                    item["content"].arr.orEmpty().forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
                 }
                 "blockquote" -> children.forEach { block(it, if (full) "$prefix> " else prefix) }
                 "doc" -> children.forEach { block(it, prefix) }
@@ -217,7 +216,11 @@ object Doc {
                 "file" -> if (full) {
                     val mime = node["attrs"]["mime"].str ?: ""
                     val name = node["attrs"]["name"].str ?: ""
-                    val kind = if (mime.startsWith("video/")) "Video" else if (mime.startsWith("audio/")) "Voice" else "File"
+                    val kind = when {
+                        mime.startsWith("video/") -> "Video"
+                        mime.startsWith("audio/") -> "Voice"
+                        else -> "File"
+                    }
                     line("$prefix[$kind: ${name.ifEmpty { "Untitled" }}]")
                     node["attrs"]["transcript"].str?.takeIf { it.isNotEmpty() }?.let { line("$prefix“$it”") }
                 }
@@ -271,13 +274,13 @@ object Doc {
     /** The first line of text in the body, shortened to fit a title. Hidden words stay hidden. */
     fun firstLine(content: JsonElement): String {
         fun find(node: JsonElement, prefix: String): String? {
-            val children = node["content"].arr ?: emptyList()
+            val children = node["content"].arr.orEmpty()
             return when (type(node)) {
                 "bulletList", "orderedList" -> {
                     val start = (node["attrs"]["start"].long ?: 1).toInt()
                     children.forEachIndexed { i, item ->
                         val m = if (type(node) == "bulletList") "• " else "${start + i}. "
-                        (item["content"].arr ?: emptyList()).forEachIndexed { k, child ->
+                        item["content"].arr.orEmpty().forEachIndexed { k, child ->
                             find(child, if (k == 0) prefix + m else "$prefix  ")?.let { return it }
                         }
                     }
@@ -286,7 +289,7 @@ object Doc {
                 "taskList" -> {
                     for (item in children) {
                         val m = if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
-                        (item["content"].arr ?: emptyList()).forEachIndexed { k, child ->
+                        item["content"].arr.orEmpty().forEachIndexed { k, child ->
                             find(child, if (k == 0) prefix + m else "$prefix  ")?.let { return it }
                         }
                     }
@@ -311,7 +314,7 @@ object Doc {
 
     // Links
 
-    val urlInText = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
+    private val urlInText = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
 
     /** Text cut into plain runs and web addresses. */
     fun splitLinks(text: String): List<Pair<String, String?>> {
@@ -417,7 +420,7 @@ object Doc {
         val comma = url.indexOf(',')
         if (comma < 0 || !url.substring(0, comma).lowercase().contains(";base64")) return null
         val body = url.substring(comma + 1).filterNot { it.isWhitespace() }
-        return runCatching { java.util.Base64.getDecoder().decode(body) }.getOrNull()
+        return unb64(body)
     }
 
     data class PastedPictures(val sources: List<String>, val alone: Boolean)

@@ -58,6 +58,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,7 +78,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.CheckBox
@@ -95,6 +99,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.EntryParser
+import dev.notesapp.core.MediaEntry
 import dev.notesapp.core.TodoLines
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
@@ -140,7 +145,7 @@ fun JournalBox(filter: StreamFilter) {
     var focused by remember { mutableStateOf(false) }
     val attached = remember(targetVault, draftKey) { mutableStateListOf<JsonElement>() }
     val focus = remember { FocusRequester() }
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     var stagedMedia by remember(targetVault, draftKey) { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
     var sending by remember(targetVault, draftKey) { mutableStateOf(false) }
     var sendingStaged by remember { mutableStateOf(false) }
@@ -159,7 +164,7 @@ fun JournalBox(filter: StreamFilter) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return ""
         if ("#" in trimmed || "@" in trimmed || TodoLines.startsTodo(trimmed)) return null
-        return Drafts.doc(trimmed)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
+        return Drafts.doc(trimmed)?.let { MediaEntry.extractShortCaption(it) }
     }
 
     val stageVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -333,9 +338,9 @@ fun JournalBox(filter: StreamFilter) {
         // An empty checkbox: what's added with it is a todo.
         val boxAlone = TodoLines.isBlank(typed) && TodoLines.startsTodo(wordsTrim)
         // Pure media fast path for a single voice message / file / photo / video with empty or short caption.
-        if (added.size == 1 && !wordsTrim.contains("#") && !wordsTrim.contains("@") && !TodoLines.startsTodo(wordsTrim)) {
-            val kind = dev.notesapp.core.MediaEntry.detectPureMediaKind(Doc.of(added))
-            val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { dev.notesapp.core.MediaEntry.extractShortCaption(it) }
+        if (added.size == 1 && "#" !in wordsTrim && "@" !in wordsTrim && !TodoLines.startsTodo(wordsTrim)) {
+            val kind = MediaEntry.detectPureMediaKind(Doc.of(added))
+            val cap = if (wordsTrim.isEmpty()) "" else Drafts.doc(wordsTrim)?.let { MediaEntry.extractShortCaption(it) }
             if (kind != null && cap != null) {
                 val (target, reply) = currentReply()
                 sending = true
@@ -375,7 +380,7 @@ fun JournalBox(filter: StreamFilter) {
             entries = if (entries.isEmpty()) EntryParser.entries(Doc.of(added), model.today)
             else {
                 val last = entries.last()
-                val words = (last.content["content"].arr ?: emptyList()).filterNot { it["type"].str == "paragraph" && it["content"] == null }
+                val words = last.content["content"].arr.orEmpty().filterNot { it["type"].str == "paragraph" && it["content"] == null }
                 entries.dropLast(1) + last.copy(content = Doc.of(words + added))
             }
         }
@@ -411,218 +416,222 @@ fun JournalBox(filter: StreamFilter) {
     }
 
     Box(Modifier.fillMaxWidth().background(Theme.bg).imePadding(), contentAlignment = Alignment.Center) {
-    Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        unlock?.let { UnlockView(it, Modifier.heightIn(max = 300.dp)) }
-        // What's typed after a / that starts the last line, while the menu of things to add is open.
-        val slash = text.substringAfterLast('\n').removePrefix(TodoLines.BOX).takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
-        // The `#` or `@` word being typed at the end, as the web's box suggests tags and due dates for it.
-        val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf { slash == null && (it.startsWith("#") || it.startsWith("@")) }
-        val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault) }.orEmpty()
-        if (word != null && suggestions.isNotEmpty()) TypeaheadMenu(if (word.startsWith("#")) "Tags" else "Due date", suggestions) { item ->
-            val next = text.dropLast(word.length) + item.insert
-            setText(next)
-            Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
-        }
-        if (slash != null) SlashMenu(slash) { item ->
-            val last = text.substringAfterLast('\n')
-            val boxed = last.startsWith(TodoLines.BOX) && item.id != "todo"
-            val next = text.substringBeforeLast('\n', "").let { if (text.contains('\n')) "$it\n" else "" } + (if (boxed) TodoLines.BOX else "") + (item.marker ?: "")
-            setText(next)
-            Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
-            when (item.id) {
-                "photo" -> pickPhotos()
-                "file" -> pickers.files()
-                "voice" -> recordNow++
-                "location" -> locator.request()
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            unlock?.let { UnlockView(it, Modifier.heightIn(max = 300.dp)) }
+            // What's typed after a / that starts the last line, while the menu of things to add is open.
+            val slash = text.substringAfterLast('\n').removePrefix(TodoLines.BOX).takeIf { it.startsWith("/") && ' ' !in it }?.drop(1)
+            // The `#` or `@` word being typed at the end, as the web's box suggests tags and due dates for it.
+            val word = text.substringAfterLast(' ').substringAfterLast('\n').takeIf { slash == null && (it.startsWith("#") || it.startsWith("@")) }
+            val suggestions = word?.let { typeahead(model, it.first(), it.drop(1), targetVault) }.orEmpty()
+            if (word != null && suggestions.isNotEmpty()) TypeaheadMenu(if (word.startsWith("#")) "Tags" else "Due date", suggestions) { item ->
+                val next = text.dropLast(word.length) + item.insert
+                setText(next)
+                Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
             }
-        }
-        if (attached.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                attached.toList().forEach { node -> AttachedThumb(node, targetVault) { attached.remove(node) } }
+            if (slash != null) SlashMenu(slash) { item ->
+                val last = text.substringAfterLast('\n')
+                val boxed = last.startsWith(TodoLines.BOX) && item.id != "todo"
+                val next = text.substringBeforeLast('\n', "").let { if (text.contains('\n')) "$it\n" else "" } + (if (boxed) TodoLines.BOX else "") + (item.marker ?: "")
+                setText(next)
+                Drafts.set("journal", draftKey, Drafts.doc(next), onlyHere = encrypted)
+                when (item.id) {
+                    "photo" -> pickPhotos()
+                    "file" -> pickers.files()
+                    "voice" -> recordNow++
+                    "location" -> locator.request()
+                }
             }
-        }
-        if (recording.isRecording) VoiceRecordingBar(recording)
-        model.replyingTo?.let { target ->
-            val accent = Theme.accent
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Theme.surface)
-                    .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
-                    .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 3.dp.toPx()) }
-                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        "Replying to ${target.author?.name ?: "entry"}",
-                        fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        target.displayTitle,
-                        fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            if (attached.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    attached.toList().forEach { node -> AttachedThumb(node, targetVault) { attached.remove(node) } }
+                }
+            }
+            if (recording.isRecording) VoiceRecordingBar(recording)
+            model.replyingTo?.let { target ->
+                val accent = Theme.accent
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Theme.surface)
+                        .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                        .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 3.dp.toPx()) }
+                        .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            "Replying to ${target.author?.name ?: "entry"}",
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            target.displayTitle,
+                            fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        Icons.Outlined.Close, "Cancel reply",
+                        Modifier.size(24.dp).clip(CircleShape).clickable { model.replyingTo = null }.padding(4.dp),
+                        tint = Theme.muted,
                     )
                 }
-                Icon(
-                    Icons.Outlined.Close, "Cancel reply",
-                    Modifier.size(24.dp).clip(CircleShape).clickable { model.replyingTo = null }.padding(4.dp),
-                    tint = Theme.muted,
+            }
+            val shownLocation = location
+            if (locator.locating || shownLocation != null) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Outlined.LocationOn, null, Modifier.size(14.dp), tint = Theme.muted)
+                    Text(
+                        if (locator.locating || shownLocation == null) "Getting location…" else PlaceNames.name(shownLocation),
+                        Modifier.clickable(enabled = !locator.locating) { placing = true }, fontSize = 12.sp, color = Theme.text, maxLines = 1,
+                    )
+                    if (shownLocation != null && !locator.locating) {
+                        Icon(Icons.Outlined.Close, "Remove location", Modifier.size(14.dp).clickable { location = null }, tint = Theme.muted)
+                    }
+                }
+            }
+            pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
+                PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
+            }
+            val empty = TodoLines.isBlank(text) && attached.isEmpty() && location == null
+            var plusOpen by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface).border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .background(if (todos) Theme.accentSoft else Color.Transparent)
+                            .clickable { plusOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Add, if (todos) "Add · writing todos" else "Add", Modifier.size(22.dp), tint = if (todos) Theme.accent else Theme.muted)
+                    }
+                    DropdownMenu(plusOpen, { plusOpen = false }, containerColor = Theme.raised) {
+                        DropdownMenuItem(
+                            text = { Text("Todo", color = if (todos) Theme.accent else Theme.text) },
+                            leadingIcon = {
+                                Icon(
+                                    if (todos) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+                                    tint = if (todos) Theme.accent else Theme.muted,
+                                )
+                            },
+                            onClick = {
+                                plusOpen = false
+                                val tail = text.length - textState.selection.end
+                                val next = TodoLines.toggled(text, textState.selection.end.coerceIn(0, text.length))
+                                textState.edit { replace(0, length, next); placeCursorBeforeCharAt((next.length - tail).coerceIn(0, next.length)) }
+                                runCatching { focus.requestFocus() }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Photo or video") },
+                            leadingIcon = { Icon(Icons.Outlined.Photo, null, tint = Theme.muted) },
+                            onClick = { plusOpen = false; pickPhotos() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Attach a file") },
+                            leadingIcon = { Icon(Icons.Outlined.AttachFile, null, tint = Theme.muted) },
+                            onClick = { plusOpen = false; pickers.files() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (location == null) "Current location" else "Update location") },
+                            leadingIcon = { Icon(Icons.Outlined.LocationOn, null, tint = if (location != null) Theme.accent else Theme.muted) },
+                            onClick = { plusOpen = false; locator.request() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Choose on map") },
+                            leadingIcon = { Icon(Icons.Outlined.Map, null, tint = Theme.muted) },
+                            onClick = { plusOpen = false; placing = true },
+                        )
+                    }
+                }
+                BasicTextField(
+                    state = textState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 7.dp)
+                        .focusRequester(focus)
+                        .onFocusChanged { focused = it.isFocused }
+                        .contentReceiver { transferable ->
+                            transferable.consume { item ->
+                                val uri = item.uri
+                                if (uri != null) {
+                                    val cap = shortCaptionForSheet()
+                                    if (cap != null || stagedMedia.isNotEmpty()) {
+                                        model.scope.launch {
+                                            val draft = readVisualUri(context, uri, if (stagedMedia.isEmpty()) (cap ?: "") else "", copy = true)
+                                            if (draft != null) stagedMedia = stagedMedia + draft
+                                            else pickers.addUris(listOf(uri))
+                                        }
+                                    } else {
+                                        pickers.addUris(listOf(uri))
+                                    }
+                                    return@consume true
+                                }
+                                val html = item.htmlText
+                                if (html != null) {
+                                    val found = Doc.picturesInHtml(html)
+                                    if (found.sources.isNotEmpty() && found.alone) {
+                                        found.sources.forEach { addImageUrl(it) }
+                                        return@consume true
+                                    }
+                                }
+                                val raw = item.text?.toString()
+                                if (raw != null) {
+                                    val imgUrl = Doc.standaloneImageUrl(raw)
+                                    if (imgUrl != null) {
+                                        val fallback = if (text.isEmpty()) raw else "$text$raw"
+                                        addImageUrl(imgUrl, fallback = fallback)
+                                        return@consume true
+                                    }
+                                    if (TodoLines.isBlank(text)) {
+                                        val rich = html?.let(PastedClip::htmlToRichText)
+                                        val clip = PastedClip(raw, rich)
+                                        val style = PasteStyle.chosen
+                                        val styles = clip.distinct(style)
+                                        if (styles.size > 1) pastedBox = BoxPaste(clip, style, styles, raw)
+                                    }
+                                }
+                                false
+                            }
+                        },
+                    // Checkboxes are made as each key lands, before the next comes: `[] ` makes one, Return the next.
+                    inputTransformation = {
+                        TodoLines.typed(originalText.toString(), toString())?.let { carried ->
+                            val tail = length - selection.end
+                            replace(0, length, carried)
+                            placeCursorBeforeCharAt((carried.length - tail).coerceIn(0, carried.length))
+                        }
+                    },
+                    textStyle = TextStyle(color = Theme.text, fontSize = 16.sp),
+                    cursorBrush = SolidColor(Theme.accent),
+                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
+                )
+                VoiceRecordButton(targetVault, recording, recordNow) { attached.add(it) }
+                if (!empty) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { send() },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
+                }
+            }
+            if (stagedMedia.isNotEmpty()) {
+                MediaSendSheet(
+                    items = stagedMedia,
+                    sending = sendingStaged,
+                    progress = sendProgress,
+                    onUpdate = { stagedMedia = it },
+                    onSend = { sendStagedMedia(it) },
+                    onCancel = { if (!sendingStaged) stagedMedia = emptyList() },
                 )
             }
         }
-        if (locator.locating || location != null) {
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(Icons.Outlined.LocationOn, null, Modifier.size(14.dp), tint = Theme.muted)
-                Text(if (locator.locating) "Getting location…" else PlaceNames.name(location!!), Modifier.clickable(enabled = !locator.locating) { placing = true }, fontSize = 12.sp, color = Theme.text, maxLines = 1)
-                if (location != null && !locator.locating) {
-                    Icon(Icons.Outlined.Close, "Remove location", Modifier.size(14.dp).clickable { location = null }, tint = Theme.muted)
-                }
-            }
-        }
-        pastedBox?.takeIf { it.styles.size > 1 }?.let { offer ->
-            PasteChoiceChip(offer.style, offer.styles, { pastedBox = offer.copy(style = it) }) { pastedBox = null }
-        }
-        val empty = TodoLines.isBlank(text) && attached.isEmpty() && location == null
-        var plusOpen by remember { mutableStateOf(false) }
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Theme.surface).border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(22.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box {
-                Box(
-                    Modifier.size(34.dp).clip(CircleShape)
-                        .background(if (todos) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable { plusOpen = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Outlined.Add, if (todos) "Add · writing todos" else "Add", Modifier.size(22.dp), tint = if (todos) Theme.accent else Theme.muted)
-                }
-                DropdownMenu(plusOpen, { plusOpen = false }, containerColor = Theme.raised) {
-                    DropdownMenuItem(
-                        text = { Text("Todo", color = if (todos) Theme.accent else Theme.text) },
-                        leadingIcon = {
-                            Icon(
-                                if (todos) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
-                                tint = if (todos) Theme.accent else Theme.muted,
-                            )
-                        },
-                        onClick = {
-                            plusOpen = false
-                            val tail = text.length - textState.selection.end
-                            val next = TodoLines.toggled(text, textState.selection.end.coerceIn(0, text.length))
-                            textState.edit { replace(0, length, next); placeCursorBeforeCharAt((next.length - tail).coerceIn(0, next.length)) }
-                            runCatching { focus.requestFocus() }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Photo or video") },
-                        leadingIcon = { Icon(Icons.Outlined.Photo, null, tint = Theme.muted) },
-                        onClick = { plusOpen = false; pickPhotos() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Attach a file") },
-                        leadingIcon = { Icon(Icons.Outlined.AttachFile, null, tint = Theme.muted) },
-                        onClick = { plusOpen = false; pickers.files() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (location == null) "Current location" else "Update location") },
-                        leadingIcon = { Icon(Icons.Outlined.LocationOn, null, tint = if (location != null) Theme.accent else Theme.muted) },
-                        onClick = { plusOpen = false; locator.request() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Choose on map") },
-                        leadingIcon = { Icon(Icons.Outlined.Map, null, tint = Theme.muted) },
-                        onClick = { plusOpen = false; placing = true },
-                    )
-                }
-            }
-            BasicTextField(
-                state = textState,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 7.dp)
-                    .focusRequester(focus)
-                    .onFocusChanged { focused = it.isFocused }
-                    .contentReceiver { transferable ->
-                        transferable.consume { item ->
-                            val uri = item.uri
-                            if (uri != null) {
-                                val cap = shortCaptionForSheet()
-                                if (cap != null || stagedMedia.isNotEmpty()) {
-                                    model.scope.launch {
-                                        val draft = readVisualUri(context, uri, if (stagedMedia.isEmpty()) (cap ?: "") else "", copy = true)
-                                        if (draft != null) stagedMedia = stagedMedia + draft
-                                        else pickers.addUris(listOf(uri))
-                                    }
-                                } else {
-                                    pickers.addUris(listOf(uri))
-                                }
-                                return@consume true
-                            }
-                            val html = item.htmlText
-                            if (html != null) {
-                                val found = Doc.picturesInHtml(html)
-                                if (found.sources.isNotEmpty() && found.alone) {
-                                    found.sources.forEach { addImageUrl(it) }
-                                    return@consume true
-                                }
-                            }
-                            val raw = item.text?.toString()
-                            if (raw != null) {
-                                val imgUrl = Doc.standaloneImageUrl(raw)
-                                if (imgUrl != null) {
-                                    val fallback = if (text.isEmpty()) raw else "$text$raw"
-                                    addImageUrl(imgUrl, fallback = fallback)
-                                    return@consume true
-                                }
-                                if (TodoLines.isBlank(text)) {
-                                    val rich = html?.let(PastedClip::htmlToRichText)
-                                    val clip = PastedClip(raw, rich)
-                                    val style = PasteStyle.chosen
-                                    val styles = clip.distinct(style)
-                                    if (styles.size > 1) pastedBox = BoxPaste(clip, style, styles, raw)
-                                }
-                            }
-                            false
-                        }
-                    },
-                // Checkboxes are made as each key lands, before the next comes: `[] ` makes one, Return the next.
-                inputTransformation = {
-                    TodoLines.typed(originalText.toString(), toString())?.let { carried ->
-                        val tail = length - selection.end
-                        replace(0, length, carried)
-                        placeCursorBeforeCharAt((carried.length - tail).coerceIn(0, carried.length))
-                    }
-                },
-                textStyle = TextStyle(color = Theme.text, fontSize = 16.sp),
-                cursorBrush = SolidColor(Theme.accent),
-                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
-            )
-            VoiceRecordButton(targetVault, recording, recordNow) { attached.add(it) }
-            if (!empty) {
-                Box(
-                    Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { send() },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.ArrowUpward, "Save", tint = Theme.onAccent) }
-            }
-        }
-        if (stagedMedia.isNotEmpty()) {
-            MediaSendSheet(
-                items = stagedMedia,
-                sending = sendingStaged,
-                progress = sendProgress,
-                onUpdate = { stagedMedia = it },
-                onSend = { sendStagedMedia(it) },
-                onCancel = { if (!sendingStaged) stagedMedia = emptyList() },
-            )
-        }
-    }
     }
 }
 
@@ -636,7 +645,7 @@ fun JournalBox(filter: StreamFilter) {
 @Composable
 fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit) {
     val model = LocalModel.current
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val cards = picked.mapNotNull { model.card(it) }.sortedBy { it.createdAt }
     val editable = cards.filter { model.canEdit(it) }
     val manageable = cards.filter { model.canManage(it) }
@@ -651,9 +660,9 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
     var moving by remember { mutableStateOf(false) }
     fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
     @Composable
-    fun tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    fun tool(icon: ImageVector, label: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(if (active) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+            Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(if (active) Theme.accentSoft else Color.Transparent)
                 .clickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) { Icon(icon, label, Modifier.size(22.dp), tint = if (!enabled) Theme.muted.copy(alpha = 0.4f) else if (active) Theme.accent else Theme.text) }
@@ -667,16 +676,16 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
                 panel = null
             }
             val today = model.today
-            androidx.compose.material3.OutlinedButton(onClick = { due(today) }) { Text("Today") }
-            androidx.compose.material3.OutlinedButton(onClick = { due(DateKey.adding(1, today)) }) { Text("Tomorrow") }
-            androidx.compose.material3.OutlinedButton(onClick = { due(DateKey.adding(7, today)) }) { Text("In a week") }
+            OutlinedButton(onClick = { due(today) }) { Text("Today") }
+            OutlinedButton(onClick = { due(DateKey.adding(1, today)) }) { Text("Tomorrow") }
+            OutlinedButton(onClick = { due(DateKey.adding(7, today)) }) { Text("In a week") }
             TextButton(onClick = { due(null) }) { Text("No date") }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(if (cards.isEmpty()) "Pick entries" else "${cards.size} selected", fontWeight = FontWeight.SemiBold, color = Theme.text, modifier = Modifier.padding(end = 6.dp))
             tool(Icons.AutoMirrored.Outlined.Label, "Tags", panel == "tags", cards.isNotEmpty()) { panel = if (panel == "tags") null else "tags" }
             if (todos.isNotEmpty()) {
-                androidx.compose.material3.OutlinedButton(onClick = {
+                OutlinedButton(onClick = {
                     val ids = todos.filter { !it.isDone }.map { it.id }
                     val today = model.today
                     model.performEach(ids, "Marked ${ids.size} done") { repo, id, group -> repo.setDone(id, true, today, group) }
@@ -712,9 +721,9 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
             if (editable.size > 1) tool(Icons.Outlined.Layers, "Stack") { stack(model, cards); set(emptySet()) }
             if (pinnable.isNotEmpty()) tool(Icons.Outlined.PushPin, if (allPinned) "Unpin" else "Pin", active = allPinned) {
                 val pinning = !allPinned
-                val targets = pinnable.filter { (it.pinnedAt != null) != pinning }
+                val toChange = pinnable.filter { (it.pinnedAt != null) != pinning }
                 val now = if (pinning) System.currentTimeMillis() else null
-                model.performEach(targets.map { it.id }, if (pinning) "Pinned ${targets.size}" else "Unpinned ${targets.size}") { repo, id, group ->
+                model.performEach(toChange.map { it.id }, if (pinning) "Pinned ${toChange.size}" else "Unpinned ${toChange.size}") { repo, id, group ->
                     repo.update(id, group) { it.withPinnedAt(now) }
                 }
             }
@@ -730,7 +739,7 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
 /** The picked entries' tags, each × to take it off all of them, and a field to add one to all, making it if it's new. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BatchTags(cards: List<Card>) {
+private fun BatchTags(cards: List<Card>) {
     val model = LocalModel.current
     var query by remember { mutableStateOf("") }
     val counts = cards.flatMap { it.tags }.groupingBy { it }.eachCount()
@@ -771,8 +780,8 @@ fun BatchTags(cards: List<Card>) {
         }
         FormField(query, { query = it }, "Add a tag to all", onDone = ::create)
         if (q.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (t in options) androidx.compose.material3.OutlinedButton(onClick = { add(t.id, t.displayTitle) }) { Text(t.displayTitle) }
-            if (exact == null) androidx.compose.material3.OutlinedButton(onClick = ::create) { Text("Create “${query.trim().removePrefix("#")}”") }
+            for (t in options) OutlinedButton(onClick = { add(t.id, t.displayTitle) }) { Text(t.displayTitle) }
+            if (exact == null) OutlinedButton(onClick = ::create) { Text("Create “${query.trim().removePrefix("#")}”") }
         }
     }
 }
@@ -794,10 +803,10 @@ fun stack(model: AppModel, cards: List<Card>) {
 }
 
 /** One choice in a menu that opens while a `#` or `@` word is typed: what it says, a hint, and what it puts in place of the word. */
-data class TypeaheadItem(val id: String, val label: String, val hint: String?, val icon: androidx.compose.ui.graphics.vector.ImageVector, val insert: String)
+private data class TypeaheadItem(val id: String, val label: String, val hint: String?, val icon: ImageVector, val insert: String)
 
 /** What's offered for a `#` or `@` word, as the web's `tagItems` and `dateItems`: tags, or dates, times and repeats. */
-fun typeahead(model: AppModel, mark: Char, query: String, vaultId: String): List<TypeaheadItem> {
+private fun typeahead(model: AppModel, mark: Char, query: String, vaultId: String): List<TypeaheadItem> {
     val q = query.trim().lowercase()
     if (mark == '#') {
         val tags = dev.notesapp.core.tagsFor(model.index.tags, vaultId, model.sharedInto)
@@ -813,9 +822,9 @@ fun typeahead(model: AppModel, mark: Char, query: String, vaultId: String): List
     val today = model.today
     val weekday = { d: String -> java.time.LocalDate.parse(d).dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()).lowercase() }
     val words = listOf("today", "tomorrow") + (2..7).map { weekday(DateKey.adding(it, today)) }
-    val typed = if (Regex("""\d{4}-\d{2}-\d{2}""").matches(q) && dev.notesapp.core.EntryParser.parseDue(q, today) != null) listOf(q) else emptyList()
+    val typed = if (Regex("""\d{4}-\d{2}-\d{2}""").matches(q) && EntryParser.parseDue(q, today) != null) listOf(q) else emptyList()
     val items = (words + typed).filter { it.startsWith(q) }.mapNotNull { w ->
-        dev.notesapp.core.EntryParser.parseDue(w, today)?.let { TypeaheadItem(w, "@$w", DateKey.relativeDay(it, today), Icons.Outlined.CalendarMonth, "@$w ") }
+        EntryParser.parseDue(w, today)?.let { TypeaheadItem(w, "@$w", DateKey.relativeDay(it, today), Icons.Outlined.CalendarMonth, "@$w ") }
     }.toMutableList()
     dev.notesapp.core.TimeKey.parse(q)?.let { items.add(TypeaheadItem("time", "@$q", dev.notesapp.core.TimeKey.format(it), Icons.Outlined.Schedule, "@$q ")) }
     if (q.isNotEmpty()) for (r in dev.notesapp.core.repeatChoices) {
@@ -826,7 +835,7 @@ fun typeahead(model: AppModel, mark: Char, query: String, vaultId: String): List
 }
 
 @Composable
-fun TypeaheadMenu(title: String, items: List<TypeaheadItem>, pick: (TypeaheadItem) -> Unit) {
+private fun TypeaheadMenu(title: String, items: List<TypeaheadItem>, pick: (TypeaheadItem) -> Unit) {
     Column(Modifier.widthIn(max = 320.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).padding(bottom = 4.dp)) {
         Text(title, Modifier.padding(start = 10.dp, top = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
         for (item in items) Row(Modifier.fillMaxWidth().clickable { pick(item) }.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -838,9 +847,9 @@ fun TypeaheadMenu(title: String, items: List<TypeaheadItem>, pick: (TypeaheadIte
 }
 
 /** The box's menu of things to add, as the web's / menu: a todo, lists, a quote, a heading, a photo, a file or a voice message, narrowed by what's typed after the /. */
-data class SlashItem(val id: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val hint: String?, val words: String, val marker: String?)
+private data class SlashItem(val id: String, val label: String, val icon: ImageVector, val hint: String?, val words: String, val marker: String?)
 
-val slashItems = listOf(
+private val slashItems = listOf(
     SlashItem("todo", "Todo", Icons.Outlined.CheckBox, "[]", "todo task checkbox", TodoLines.BOX),
     SlashItem("bullets", "Bullet list", Icons.AutoMirrored.Outlined.FormatListBulleted, "-", "bullet list", "- "),
     SlashItem("numbers", "Numbered list", Icons.Outlined.FormatListNumbered, "1.", "numbered ordered list", "1. "),
@@ -853,12 +862,12 @@ val slashItems = listOf(
 )
 
 @Composable
-fun SlashMenu(query: String, pick: (SlashItem) -> Unit) {
+private fun SlashMenu(query: String, pick: (SlashItem) -> Unit) {
     val q = query.lowercase()
     val shown = slashItems.filter { q.isEmpty() || it.label.lowercase().startsWith(q) || it.words.split(" ").any { w -> w.startsWith(q) } }
     if (shown.isEmpty()) return
     Column(Modifier.widthIn(max = 320.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).padding(bottom = 4.dp)) {
-        Text("Add", Modifier.padding(start = 10.dp, top = 6.dp), fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = Theme.muted)
+        Text("Add", Modifier.padding(start = 10.dp, top = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
         for (item in shown) Row(Modifier.fillMaxWidth().clickable { pick(item) }.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(item.icon, null, Modifier.size(20.dp), tint = Theme.muted)
             Text(item.label, Modifier.weight(1f), color = Theme.text)

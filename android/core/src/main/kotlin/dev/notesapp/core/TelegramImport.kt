@@ -3,6 +3,7 @@ package dev.notesapp.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.security.MessageDigest
 import java.text.Collator
@@ -10,7 +11,6 @@ import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -103,6 +103,7 @@ object TelegramImport {
     const val SEARCH_FROM = 6
     const val LINKED_META_KEY = "telegram:linked"
     const val SCROLL_PAGE = 50
+    private const val COMING_NOTE = "in Telegram"
 
     private val BRING_IN_TYPES = setOf(
         "personal_chat",
@@ -178,7 +179,7 @@ object TelegramImport {
         val root = parseJson(jsonText) as? JsonObject ?: return null
         fun parseChat(raw: JsonElement): TelegramChat? {
             val o = raw as? JsonObject ?: return null
-            val msgs = o["messages"].arr?.mapNotNull { it as? JsonObject } ?: return null
+            val msgs = o["messages"].arr?.filterIsInstance<JsonObject>() ?: return null
             val idEl = o["id"] ?: return null
             val id = idEl.str ?: idEl.long?.toString() ?: return null
             val type = nonEmpty(o["type"]) ?: "personal_chat"
@@ -260,7 +261,8 @@ object TelegramImport {
         val w = numLong(m["width"])?.toInt()?.takeIf { it > 0 }
         val h = numLong(m["height"])?.toInt()?.takeIf { it > 0 }
         val thumb = nonEmpty(m["thumb_data"])?.takeIf { it.startsWith("data:image/jpeg;base64,") }
-        return Triple(if (w != null && h != null) w else null, if (w != null && h != null) h else null, thumb)
+        val hasShape = w != null && h != null
+        return Triple(w.takeIf { hasShape }, h.takeIf { hasShape }, thumb)
     }
 
     private fun stickerOf(m: JsonObject, file: String, name: String): TelegramMedia? {
@@ -353,10 +355,10 @@ object TelegramImport {
     private fun lines(text: String): List<JsonObject> =
         text.split('\n').map { l -> paragraph(if (l.isNotEmpty()) listOf(jobj("type" to j("text"), "text" to j(l))) else emptyList()) }
 
-    fun textBlocks(text: JsonElement?, entities: JsonElement? = null): List<JsonObject> {
+    private fun textBlocks(text: JsonElement?, entities: JsonElement? = null): List<JsonObject> {
         val textStr = text.str
         val parts: List<JsonObject> = when {
-            entities is JsonArray && entities.isNotEmpty() -> entities.mapNotNull { it as? JsonObject }
+            entities is JsonArray && entities.isNotEmpty() -> entities.filterIsInstance<JsonObject>()
             textStr != null -> listOf(jobj("type" to j("plain"), "text" to j(textStr)))
             text is JsonArray -> text.mapNotNull { p -> p.str?.let { jobj("type" to j("plain"), "text" to j(it)) } ?: (p as? JsonObject) }
             else -> emptyList()
@@ -379,7 +381,7 @@ object TelegramImport {
                 open = false
                 if (kind == "pre") {
                     val lang = nonEmpty(e["language"])
-                    var node = jobj("type" to j("codeBlock"), "attrs" to jobj("language" to (lang?.let(::j) ?: kotlinx.serialization.json.JsonNull)))
+                    var node = jobj("type" to j("codeBlock"), "attrs" to jobj("language" to (lang?.let(::j) ?: JsonNull)))
                     if (t.isNotEmpty()) node = node.with("content", jarr(listOf(jobj("type" to j("text"), "text" to j(t)))))
                     blocks.add(node)
                 } else {
@@ -412,12 +414,13 @@ object TelegramImport {
         val out = mutableListOf<JsonObject>()
         var location: CardLocation? = null
         (m["poll"] as? JsonObject)?.let { poll ->
-            val qNodes = textBlocks(poll["question"]).flatMap { it["content"].arr?.mapNotNull { n -> n as? JsonObject } ?: emptyList() }
+            val qNodes = textBlocks(poll["question"]).flatMap { it["content"].arr?.filterIsInstance<JsonObject>().orEmpty() }
             out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("📊 "))) + qNodes))
-            for (a in poll["answers"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()) {
-                val wNodes = textBlocks(a["text"]).flatMap { it["content"].arr?.mapNotNull { n -> n as? JsonObject } ?: emptyList() }
+            for (a in poll["answers"].arr?.filterIsInstance<JsonObject>().orEmpty()) {
+                val wNodes = textBlocks(a["text"]).flatMap { it["content"].arr?.filterIsInstance<JsonObject>().orEmpty() }
                 val votes = numLong(a["voters"]) ?: 0L
-                out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("• "))) + wNodes + jobj("type" to j("text"), "text" to j(" — $votes ${if (votes == 1L) "vote" else "votes"}"))))
+                val tally = jobj("type" to j("text"), "text" to j(" — $votes ${if (votes == 1L) "vote" else "votes"}"))
+                out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("• "))) + wNodes + tally))
             }
             if (poll["closed"].bool == true) out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("Poll closed")))))
         }
@@ -439,10 +442,10 @@ object TelegramImport {
             nonEmpty(inv["title"])?.let { out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("🧾 $it"))))) }
         }
         (m["todo_list"] as? JsonObject)?.let { tl ->
-            val tNodes = textBlocks(tl["title"]).flatMap { it["content"].arr?.mapNotNull { n -> n as? JsonObject } ?: emptyList() }
+            val tNodes = textBlocks(tl["title"]).flatMap { it["content"].arr?.filterIsInstance<JsonObject>().orEmpty() }
             out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("☑️ "))) + tNodes))
-            for (a in tl["answers"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()) {
-                val wNodes = textBlocks(a["text"]).flatMap { it["content"].arr?.mapNotNull { n -> n as? JsonObject } ?: emptyList() }
+            for (a in tl["answers"].arr?.filterIsInstance<JsonObject>().orEmpty()) {
+                val wNodes = textBlocks(a["text"]).flatMap { it["content"].arr?.filterIsInstance<JsonObject>().orEmpty() }
                 out.add(paragraph(listOf(jobj("type" to j("text"), "text" to j("• "))) + wNodes))
             }
         }
@@ -450,7 +453,7 @@ object TelegramImport {
     }
 
     private fun joinNames(v: JsonElement?): String {
-        val list = v.arr?.map { nonEmpty(it) ?: "Deleted Account" } ?: emptyList()
+        val list = v.arr?.map { nonEmpty(it) ?: "Deleted Account" }.orEmpty()
         return when {
             list.isEmpty() -> "someone"
             list.size == 1 -> list[0]
@@ -508,7 +511,11 @@ object TelegramImport {
                 when (m["discard_reason"].str) {
                     "missed" -> "📞 Missed call from $actor"
                     "busy" -> "📞 Declined call"
-                    else -> if (seconds <= 0) "📞 Cancelled call from $actor" else "📞 Call from $actor, ${if (seconds < 60) "$seconds s" else "${(seconds / 60.0).roundToInt()} min"}"
+                    else -> if (seconds <= 0) {
+                        "📞 Cancelled call from $actor"
+                    } else {
+                        "📞 Call from $actor, ${if (seconds < 60) "$seconds s" else "${(seconds / 60.0).roundToInt()} min"}"
+                    }
                 }
             }
             null -> nonEmpty(m["information_text"])
@@ -559,14 +566,14 @@ object TelegramImport {
             if (rawMedia == null && missing == null && content.isEmpty()) continue
 
             val reactions = LinkedHashMap<String, List<String>>()
-            for (r in m["reactions"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()) {
-                val emoji = nonEmpty(r["emoji"]) ?: if (r["type"].str == "paid") "⭐" else null ?: continue
-                val by = (r["recent"].arr?.mapNotNull { it as? JsonObject } ?: emptyList())
+            for (r in m["reactions"].arr?.filterIsInstance<JsonObject>().orEmpty()) {
+                val emoji = nonEmpty(r["emoji"]) ?: "⭐".takeIf { r["type"].str == "paid" } ?: continue
+                val by = r["recent"].arr?.filterIsInstance<JsonObject>().orEmpty()
                     .map { p -> who(nonEmpty(p["from_id"]), nonEmpty(p["from"])).id }
                     .toMutableList()
                 val count = max((numLong(r["count"]) ?: by.size.toLong()).toInt(), by.size)
                 for (i in by.size until count) by.add("telegram:someone-$i")
-                if (by.isNotEmpty()) reactions[emoji] = (reactions[emoji] ?: emptyList()) + by
+                if (by.isNotEmpty()) reactions[emoji] = reactions[emoji].orEmpty() + by
             }
 
             val edited = numLong(m["edited_unixtime"])?.takeIf { it > 0L }?.let { it * 1000L }
@@ -603,30 +610,30 @@ object TelegramImport {
         }
 
         // Group consecutive photo/video messages from the same sender in the same second into albums.
-        var i = 0
-        while (i < out.size) {
-            val first = out[i]
+        var start = 0
+        while (start < out.size) {
+            val first = out[start]
             val fm = first.media
             if (fm == null || (fm.kind != "photo" && fm.kind != "video") || fm.look != null) {
-                i++
+                start++
                 continue
             }
-            var j = i + 1
-            while (j < out.size) {
-                val cur = out[j]
+            var end = start + 1
+            while (end < out.size) {
+                val cur = out[end]
                 val cm = cur.media
                 if (cm != null && (cm.kind == "photo" || cm.kind == "video") && cm.look == null &&
                     cur.author.id == first.author.id &&
                     cur.at / 1000L == first.at / 1000L &&
                     (cur.forwardedFrom == null) == (first.forwardedFrom == null)
                 ) {
-                    j++
+                    end++
                 } else break
             }
-            if (j - i > 1) {
-                for (k in i until j) out[k] = out[k].copy(album = first.id)
+            if (end - start > 1) {
+                for (k in start until end) out[k] = out[k].copy(album = first.id)
             }
-            i = j
+            start = end
         }
         return out
     }
@@ -647,14 +654,12 @@ object TelegramImport {
         return TelegramChatSummary(messages, media, from, to)
     }
 
-    const val COMING_NOTE = "in Telegram"
-
     /** What a reply shows of the message it answers: its first words, else what it holds. */
     fun previewOf(m: TelegramMessage): String {
         val words = m.content.flatMap { b ->
             val t = b["type"].str
             if (t == "paragraph" || t == "codeBlock") listOf(b)
-            else b["content"].arr?.mapNotNull { it as? JsonObject } ?: emptyList()
+            else b["content"].arr?.filterIsInstance<JsonObject>().orEmpty()
         }.joinToString(" ") { b ->
             b["content"].arr?.mapNotNull { it["text"].str }?.joinToString("") ?: ""
         }.trim()

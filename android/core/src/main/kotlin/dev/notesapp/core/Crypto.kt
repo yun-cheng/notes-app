@@ -1,5 +1,6 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -7,6 +8,8 @@ import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -14,6 +17,7 @@ import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
+import java.text.Normalizer
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
@@ -142,7 +146,7 @@ object VaultKeys {
         val iterations = kdf["iterations"].long ?: return null
         val parallelism = kdf["parallelism"].long ?: return null
         if (memory !in 8..1_048_576 || iterations !in 1..64 || parallelism !in 1..16) return null
-        return Argon2id.hash(java.text.Normalizer.normalize(pin, java.text.Normalizer.Form.NFC).toByteArray(), salt, memoryKiB = memory.toInt(), iterations = iterations.toInt(), parallelism = parallelism.toInt(), length = 32)
+        return Argon2id.hash(Normalizer.normalize(pin, Normalizer.Form.NFC).toByteArray(), salt, memoryKiB = memory.toInt(), iterations = iterations.toInt(), parallelism = parallelism.toInt(), length = 32)
     }
 
     private fun newKdf(k: Kdf) = jobj("name" to j("argon2id"), "salt" to j(b64(VaultCrypto.random(16))), "memory" to j(k.memory.toLong()), "iterations" to j(k.iterations.toLong()), "parallelism" to j(k.parallelism.toLong()))
@@ -183,9 +187,8 @@ object VaultKeys {
 
     fun unlock(encryption: JsonElement, pin: String, vaultId: String): ByteArray? {
         if (isMemberCopy(encryption)) {
-            val member = encryption["member"]
-            if (member.isNull) return null
-            return openMemberKey(member!!, pin, vaultId)
+            val member = encryption["member"]?.takeUnless { it is JsonNull } ?: return null
+            return openMemberKey(member, pin, vaultId)
         }
         val kek = pinKey(pin, encryption["kdf"]) ?: return null
         return VaultCrypto.open(kek, encryption["wrapped"].str ?: return null, VaultCrypto.wrapAAD)
@@ -223,7 +226,7 @@ object VaultKeys {
         return mac.doFinal(info + byteArrayOf(1)).copyOf(32)
     }
 
-    private fun agree(private: java.security.PrivateKey, public: java.security.PublicKey): ByteArray =
+    private fun agree(private: PrivateKey, public: PublicKey): ByteArray =
         KeyAgreement.getInstance("ECDH").apply { init(private); doPhase(public, true) }.generateSecret()
 
     private fun grantAAD(vaultId: String) = "grant|$vaultId".toByteArray()
@@ -283,14 +286,14 @@ object AttachmentSeal {
     const val PIECE = 1024 * 1024
     private const val TAG = 16
 
-    @kotlinx.serialization.Serializable
+    @Serializable
     data class Facts(val mime: String, val size: Int, val name: String? = null, val width: Double? = null, val height: Double? = null, val duration: Double? = null)
 
     /** PADMÉ length padding (matching `attachmentSeal.ts`) to hide exact attachment sizes; `open()` validates against this exact bucket. */
     fun padded(size: Int): Int {
         if (size < 2) return size
-        val msbBit = 31 - Integer.numberOfLeadingZeros(size)
-        val bucketBits = (31 - Integer.numberOfLeadingZeros(msbBit)) + 1
+        val msbBit = 31 - size.countLeadingZeroBits()
+        val bucketBits = (31 - msbBit.countLeadingZeroBits()) + 1
         val step = 1 shl (msbBit - bucketBits)
         return (size + step - 1) / step * step
     }
@@ -349,7 +352,7 @@ object AttachmentSeal {
                 } else {
                     val tmp = cipher.doFinal(d, at, pieceLen)
                     val take = maxOf(0, minOf(tmp.size, facts.size - plainOff))
-                    if (take > 0) System.arraycopy(tmp, 0, result, plainOff, take)
+                    if (take > 0) tmp.copyInto(result, plainOff, 0, take)
                 }
             } catch (_: Exception) {
                 return null
@@ -370,7 +373,7 @@ object AttachmentSeal {
         val headerSize = magic.size + 4 + 2 + vault.size + 4 + sealedFacts.size
         val out = ByteArray(headerSize + paddedLen + count * TAG)
         var pos = 0
-        fun putBytes(b: ByteArray) { System.arraycopy(b, 0, out, pos, b.size); pos += b.size }
+        fun putBytes(b: ByteArray) { b.copyInto(out, pos); pos += b.size }
         fun putBe(v: Int, n: Int) { for (k in 0 until n) out[pos++] = (v ushr (8 * (n - 1 - k))).toByte() }
         putBytes(magic); putBe(PIECE, 4); putBe(vault.size, 2); putBytes(vault); putBe(sealedFacts.size, 4); putBytes(sealedFacts)
         val keySpec = SecretKeySpec(raw, "AES")
@@ -386,7 +389,7 @@ object AttachmentSeal {
                 else -> {
                     val padPiece = ByteArray(pieceLen)
                     val avail = maxOf(0, data.size - start)
-                    if (avail > 0) System.arraycopy(data, start, padPiece, 0, avail)
+                    if (avail > 0) data.copyInto(padPiece, 0, start, start + avail)
                     cipher.doFinal(padPiece, 0, pieceLen, out, pos)
                 }
             }

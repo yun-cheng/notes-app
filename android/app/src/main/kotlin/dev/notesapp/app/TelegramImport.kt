@@ -3,7 +3,6 @@ package dev.notesapp.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -248,9 +247,6 @@ object TelegramStorage {
         }.getOrNull()
     }
 
-    private suspend fun probeAudioDuration(context: Context, bytes: ByteArray, ext: String): Double? =
-        Attachments.probeDuration(bytes, ext)
-
     private suspend fun saveAnimatedSticker(s: Saving, media: TelegramMedia): Pair<JsonObject, String>? {
         val animPath = media.animation ?: return null
         val raw = openFile(s.files, animPath)
@@ -312,7 +308,7 @@ object TelegramStorage {
                 withLook to "video"
             }
             "voice", "audio" -> {
-                val dur = media.duration ?: probeAudioDuration(context, raw, ext)
+                val dur = media.duration ?: Attachments.probeDuration(raw, ext)
                 val node = Attachments.addFile(
                     data = raw,
                     name = name,
@@ -758,7 +754,8 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                         }
                     } catch (e: Exception) {
                         if (!m.service) failed++
-                        if (e.message?.contains("ENOSPC", ignoreCase = true) == true || e.message?.contains("space", ignoreCase = true) == true) {
+                        val message = e.message.orEmpty()
+                        if (message.contains("ENOSPC", ignoreCase = true) || message.contains("space", ignoreCase = true)) {
                             problem = "This device is out of space. Import again once there’s room: it goes on from here."
                             cancelled = true
                         }
@@ -911,11 +908,11 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(shown, key = { it.id }) { chat ->
-                                val sum = summaries[chat.id] ?: TelegramImport.chatSummary(chat)
+                                val summary = summaries[chat.id] ?: TelegramImport.chatSummary(chat)
                                 val senders = remember(chat) { TelegramImport.sendersOf(chat) }
                                 val before = spaceFor(chat.id)
-                                val can = TelegramImport.canBringIn(chat.type)
-                                val on = can && chat.id in picked
+                                val canImport = TelegramImport.canBringIn(chat.type)
+                                val isPicked = canImport && chat.id in picked
                                 var senderMenu by remember(chat.id) { mutableStateOf(false) }
 
                                 Column(
@@ -923,16 +920,16 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
-                                        .alpha(if (can) 1f else 0.55f)
-                                        .clickable(enabled = can) {
+                                        .alpha(if (canImport) 1f else 0.55f)
+                                        .clickable(enabled = canImport) {
                                             picked = if (chat.id in picked) picked - chat.id else picked + chat.id
                                         }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Checkbox(
-                                            checked = on,
-                                            enabled = can,
+                                            checked = isPicked,
+                                            enabled = canImport,
                                             onCheckedChange = { checked ->
                                                 picked = if (checked) picked + chat.id else picked - chat.id
                                             },
@@ -941,18 +938,18 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                                             Text(chat.name, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             val facts = buildList {
                                                 add(tgTypeLabel(chat.type))
-                                                add(tgPlural(sum.messages, "message"))
-                                                if (sum.media > 0) add(tgPlural(sum.media, "photo or file", "photos and files"))
-                                                val fromDay = tgDay(sum.from)
-                                                val toDay = tgDay(sum.to)
+                                                add(tgPlural(summary.messages, "message"))
+                                                if (summary.media > 0) add(tgPlural(summary.media, "photo or file", "photos and files"))
+                                                val fromDay = tgDay(summary.from)
+                                                val toDay = tgDay(summary.to)
                                                 if (fromDay.isNotEmpty()) add(if (toDay.isNotEmpty() && toDay != fromDay) "$fromDay – $toDay" else fromDay)
                                                 if (before != null) add("adds what’s new to “${before.name}”")
-                                                if (!can) add("${if (TelegramImport.chatKind(chat.type) == TelegramChatKind.Bots) "bots" else "channels"} come later")
+                                                if (!canImport) add("${if (TelegramImport.chatKind(chat.type) == TelegramChatKind.Bots) "bots" else "channels"} come later")
                                             }.joinToString(" · ")
                                             Text(facts, fontSize = 12.sp, color = Theme.muted)
                                         }
                                     }
-                                    if (on && senders.size > 1) {
+                                    if (isPicked && senders.size > 1) {
                                         val selectedId = me[chat.id]
                                         val selectedLabel = when (selectedId) {
                                             null -> "Choose…"
@@ -1112,7 +1109,7 @@ private fun collectTgUris(context: Context, uris: List<Uri>, extractDir: File): 
             if (c.moveToFirst()) c.getString(0) else null
         } ?: uri.lastPathSegment ?: "export"
         val isZip = name.endsWith(".zip", ignoreCase = true) ||
-            context.contentResolver.getType(uri)?.let { it == "application/zip" || it == "application/x-zip-compressed" } == true
+            context.contentResolver.getType(uri) in listOf("application/zip", "application/x-zip-compressed")
         if (isZip) {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 ZipInputStream(stream).use { zis ->
@@ -1122,7 +1119,7 @@ private fun collectTgUris(context: Context, uris: List<Uri>, extractDir: File): 
                         val segments = rel.split('/')
                         val safe = segments.isNotEmpty() && segments.none { it == ".." || it == "." || it == "__MACOSX" }
                         if (!entry.isDirectory && safe) {
-                            if (++entryCount > MAX_ZIP_ENTRIES) throw IllegalStateException("This ZIP has too many files to read.")
+                            if (++entryCount > MAX_ZIP_ENTRIES) error("This ZIP has too many files to read.")
                             val base = rel.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "file" }
                             val outFile = File(extractDir, "e-$entryCount-$base")
                             var entryBytes = 0L
@@ -1132,8 +1129,8 @@ private fun collectTgUris(context: Context, uris: List<Uri>, extractDir: File): 
                                 while (read >= 0) {
                                     entryBytes += read
                                     totalBytes += read
-                                    if (entryBytes > MAX_ZIP_ENTRY_BYTES) throw IllegalStateException("A file in this ZIP is too large to unpack.")
-                                    if (totalBytes > MAX_ZIP_BYTES) throw IllegalStateException("This ZIP is too large to unpack on this device.")
+                                    if (entryBytes > MAX_ZIP_ENTRY_BYTES) error("A file in this ZIP is too large to unpack.")
+                                    if (totalBytes > MAX_ZIP_BYTES) error("This ZIP is too large to unpack on this device.")
                                     out.write(buf, 0, read)
                                     read = zis.read(buf)
                                 }

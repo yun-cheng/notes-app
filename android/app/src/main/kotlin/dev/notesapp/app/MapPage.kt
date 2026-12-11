@@ -453,7 +453,7 @@ private fun BoxScope.MapTools(any: Boolean, locate: Boolean, onHere: (PhotoPlace
 
 /** A map look's land and water, in a dot beside its name. */
 @Composable
-fun MapSwatch(look: MapLook) {
+private fun MapSwatch(look: MapLook) {
     val l = look.shown(appDark())
     Box(
         Modifier.size(14.dp).clip(CircleShape).background(Brush.linearGradient(0f to l.land, 0.52f to l.land, 0.52f to l.water, 1f to l.water, start = Offset.Zero, end = Offset.Infinite))
@@ -480,7 +480,7 @@ private fun TownRows(towns: List<Town>, go: (Town) -> Unit) {
 }
 
 /** Where the list stops when slid over the map: over all but a strip of it, or halfway, as the web's (`MapGrip`). */
-enum class MapStop {
+private enum class MapStop {
     Strip, Half;
 
     companion object {

@@ -10,19 +10,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,9 +52,7 @@ import dev.notesapp.core.CardIndex
 import dev.notesapp.core.Doc
 import dev.notesapp.core.LinkPreview
 import dev.notesapp.core.ServerApi
-import dev.notesapp.core.get
 import dev.notesapp.core.json
-import dev.notesapp.core.str
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
@@ -153,7 +148,7 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
     val uri = LocalUriHandler.current
     val context = LocalContext.current
     // What was kept from before shows at once, however old, while the server is asked again past a week.
-    val p by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
+    val linkPreview by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
         if (preview) value = LinkPreviews.preview(url, model.api)
     }
     var menu by remember { mutableStateOf(false) }
@@ -165,10 +160,10 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Link, null, Modifier.size(14.dp), tint = Theme.muted)
-            Text(p?.title ?: (Doc.siteName(url) + path), maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
-            if (p?.title != null) Text(p?.site ?: Doc.siteName(url), maxLines = 1, fontSize = 12.sp, color = Theme.muted)
+            Text(linkPreview?.title ?: (Doc.siteName(url) + path), maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+            if (linkPreview?.title != null) Text(linkPreview?.site ?: Doc.siteName(url), maxLines = 1, fontSize = 12.sp, color = Theme.muted)
         } else {
-            val rich = p?.title != null
+            val rich = linkPreview?.title != null
             val accent = Theme.accent
             val cardMod = if (inBubble) {
                 Modifier
@@ -186,15 +181,15 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
                 cardMod,
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = if (rich) Alignment.Top else Alignment.CenterVertically,
             ) {
-                val src = p?.image
+                val src = linkPreview?.image
                 val image by produceState<ImageBitmap?>(null, src) { value = src?.let { WebImages.load(it) } }
                 val img = image
                 if (img != null) Image(img, null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
                 else Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, Modifier.size(16.dp), tint = Theme.muted) }
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    p?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, color = Theme.text) }
-                    p?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2) }
-                    if (!address || !rich) Text(p?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text)
+                    linkPreview?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, color = Theme.text) }
+                    linkPreview?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2) }
+                    if (!address || !rich) Text(linkPreview?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text)
                     if (address) Text(runCatching { java.net.URLDecoder.decode(url, "UTF-8") }.getOrDefault(url), fontSize = 12.sp, color = Theme.accent, maxLines = 2)
                     else if (path.isNotEmpty() && !rich) Text(path, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
                 }

@@ -89,8 +89,8 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                 val vaults = async { api.vaults() }
                 val access = api.shared()
                 // Newly shared cards can be older than the cursor, so pull everything again when access grows.
-                if (repo.applyAccess(vaults.await(), access.cards, access.vaults ?: emptyList())) repo.setCursor(0)
-                repo.putCommentCounts(access.comments ?: emptyList())
+                if (repo.applyAccess(vaults.await(), access.cards, access.vaults.orEmpty())) repo.setCursor(0)
+                repo.putCommentCounts(access.comments.orEmpty())
                 access.folders?.let { repo.putChatFolders(it) }
                 access.notify_default?.let { repo.putNotifyDefault(it) }
             }

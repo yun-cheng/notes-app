@@ -76,10 +76,9 @@ class LiveSync(
                 open = conn
                 if (!context.isActive) break
                 val code = conn.responseCode
-                if (code == 401) {
-                    unauthorized = true
-                } else if (code == 200) {
-                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                when (code) {
+                    401 -> unauthorized = true
+                    200 -> BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         var currentEvent = ""
                         while (context.isActive) {
                             val line = reader.readLine() ?: break
@@ -95,15 +94,18 @@ class LiveSync(
                                     val newComment = comments != null && comments > lastComments
                                     news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment, obj["changed"].bool == true)
                                 }
-                                if (currentEvent == "hello") {
-                                    gotHello = true
-                                    backoffMs = 1_000L
-                                    parsedComments?.let { if (it > lastComments) lastComments = it }
-                                } else if (currentEvent == "sync") {
-                                    shouldSync = true
-                                    pendingCommentsAt = parsedComments
-                                    backoffMs = 1_000L
-                                    break
+                                when (currentEvent) {
+                                    "hello" -> {
+                                        gotHello = true
+                                        backoffMs = 1_000L
+                                        parsedComments?.let { if (it > lastComments) lastComments = it }
+                                    }
+                                    "sync" -> {
+                                        shouldSync = true
+                                        pendingCommentsAt = parsedComments
+                                        backoffMs = 1_000L
+                                        break
+                                    }
                                 }
                             }
                         }

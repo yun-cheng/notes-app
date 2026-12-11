@@ -3,7 +3,6 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import java.time.Instant
 import java.time.ZoneId
 
 /** Notes and todos are entries in the journal; a tag is a card too. The diary is a vault of ordinary entries. */
@@ -205,7 +204,7 @@ data class Card(
     /** Puts this account's emoji on, or takes it off if it was there. */
     fun toggleReaction(emoji: String, me: String): Card {
         val r = reactions.toMutableMap()
-        val by = (r[emoji] ?: emptyList()).toMutableList()
+        val by = r[emoji].orEmpty().toMutableList()
         if (!by.remove(me)) by.add(me)
         r[emoji] = by
         return withReactions(r)

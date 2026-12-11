@@ -5,10 +5,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.notesapp.core.Account
@@ -79,7 +83,14 @@ class NotesAppE2ETest {
         val model1 = startSignedInModel()
         model1.page = Page.Journal(StreamFilter(vaultId = "notes-${server.account.id}"))
 
+        var clearIme: (() -> Unit)? = null
         composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model1) {
                     Root()
@@ -89,9 +100,13 @@ class NotesAppE2ETest {
 
         composeRule.onNode(hasSetTextAction()).performTextInput("[] E2E smoke todo #smoke")
         composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
 
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            model1.index.todos.any { it.title == "E2E smoke todo" }
+            model1.index.todos.any { it.title == "E2E smoke todo" } &&
+                runCatching {
+                    composeRule.onNodeWithText("E2E smoke todo").performScrollTo().assertIsDisplayed()
+                }.isSuccess
         }
         composeRule.onNodeWithText("E2E smoke todo").assertIsDisplayed()
 
@@ -148,7 +163,10 @@ class NotesAppE2ETest {
         composeRule.onNode(hasSetTextAction()).performTextInput("1357")
         composeRule.onNodeWithContentDescription("Unlock").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            lockedVault.id !in model.lockedVaults && model.pinFailures == 0 && model.index.live.any { it.title == "Hardware keystore secret" }
+            lockedVault.id !in model.lockedVaults &&
+                model.pinFailures == 0 &&
+                model.index.live.any { it.title == "Hardware keystore secret" } &&
+                composeRule.onAllNodesWithText("Hardware keystore secret").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(0, model.pinFailures)
         composeRule.onNodeWithText("Hardware keystore secret").assertIsDisplayed()
@@ -201,7 +219,11 @@ class NotesAppE2ETest {
         private val acceptThread = Thread {
             while (!closed) {
                 val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
-                pool.submit { handleSocket(sock) }
+                if (closed) {
+                    runCatching { sock.close() }
+                    break
+                }
+                runCatching { pool.submit { handleSocket(sock) } }.onFailure { runCatching { sock.close() } }
             }
         }.apply { isDaemon = true; start() }
 

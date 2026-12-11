@@ -3,8 +3,11 @@ package dev.notesapp.app
 import android.content.Context
 import android.os.Looper
 import dev.notesapp.core.Account
+import dev.notesapp.core.CardComment
 import dev.notesapp.core.CardRecord
+import dev.notesapp.core.ChatFolder
 import dev.notesapp.core.PullResponse
+import dev.notesapp.core.Report
 import dev.notesapp.core.SessionInfo
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
@@ -137,6 +140,9 @@ class FakeNotesHttpServer : AutoCloseable {
         Vault(id = "vault-u-demo", name = "Personal", owner_id = "u-demo", created_at = 1_000L),
     )
     val records = linkedMapOf<String, CardRecord>()
+    val commentsByCard = linkedMapOf<String, MutableList<CardComment>>()
+    val chatFolders = mutableListOf<ChatFolder>()
+    val reports = mutableListOf<Report>()
     var seq = 0L
     @Volatile var forceStatusOnSync: Int? = null
     @Volatile var conflictOnNextPush = false
@@ -144,7 +150,11 @@ class FakeNotesHttpServer : AutoCloseable {
     private val acceptThread = Thread {
         while (!closed) {
             val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
-            pool.submit { handleSocket(sock) }
+            if (closed) {
+                runCatching { sock.close() }
+                break
+            }
+            runCatching { pool.submit { handleSocket(sock) } }.onFailure { runCatching { sock.close() } }
         }
     }.apply { isDaemon = true; start() }
 
@@ -285,6 +295,28 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/purge-plaintext") -> {
                     Triple(200, "application/json", """{"ok":true}""")
                 }
+                purePath.startsWith("/api/cards/") && purePath.endsWith("/comments") -> {
+                    val cid = purePath.removePrefix("/api/cards/").removeSuffix("/comments")
+                    val list = commentsByCard.getOrPut(cid) { mutableListOf() }
+                    if (method == "POST") {
+                        val o = parseJson(body).obj
+                        val msg = CardComment(
+                            id = "cmt-${list.size + 1}",
+                            author_id = account.id,
+                            author = account.name,
+                            body = o?.get("body").str ?: "",
+                            created_at = System.currentTimeMillis(),
+                        )
+                        list.add(msg)
+                    }
+                    Triple(200, "application/json", jobj("comments" to JsonArray(list.map { json.encodeToJsonElement(CardComment.serializer(), it) })).toString())
+                }
+                purePath == "/api/chat-folders" && method == "PUT" -> {
+                    val fArr = parseJson(body).obj?.get("folders")?.arr.orEmpty()
+                    chatFolders.clear()
+                    for (el in fArr) runCatching { json.decodeFromJsonElement(ChatFolder.serializer(), el) }.getOrNull()?.let { chatFolders.add(it) }
+                    Triple(200, "application/json", jobj("folders" to JsonArray(chatFolders.map { json.encodeToJsonElement(ChatFolder.serializer(), it) })).toString())
+                }
                 purePath.startsWith("/api/vaults/") && method == "PATCH" -> {
                     val vid = purePath.removePrefix("/api/vaults/")
                     val o = parseJson(body).obj
@@ -296,12 +328,23 @@ class FakeNotesHttpServer : AutoCloseable {
                         val clearPin = o?.get("clearPin").bool == true
                         val clearEnc = o?.get("clearEncryption").bool == true
                         val nextEncryption = if (clearEnc) null else (o?.get("encryption") ?: cur.encryption)
+                        val aiAccessReq = o?.get("ai_access").str
                         val updated = cur.copy(
                             name = o?.get("name").str ?: cur.name,
                             lock = if (clearPin) "none" else (if (o?.containsKey("pin") == true || o?.containsKey("encryption") == true) "pin" else cur.lock),
                             pin = if (clearPin) null else (o?.get("pin") ?: cur.pin),
                             encryption = nextEncryption,
                             hidden = o?.get("hidden").bool ?: cur.hidden,
+                            ai_access = when (aiAccessReq) {
+                                null -> cur.ai_access
+                                "default" -> "off"
+                                else -> aiAccessReq
+                            },
+                            ai_access_override = when (aiAccessReq) {
+                                null -> cur.ai_access_override
+                                "default" -> null
+                                else -> aiAccessReq
+                            },
                         )
                         vaults[idx] = updated
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
@@ -311,8 +354,14 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
                 purePath.startsWith("/api/photo-places") -> Triple(200, "application/json", """{"places":[]}""")
                 purePath.startsWith("/api/photo-vision") -> Triple(200, "application/json", """{"rows":[],"deleted":[]}""")
-                purePath == "/api/reports/summary" -> Triple(200, "application/json", """{"unread":0}""")
-                purePath == "/api/reports" -> Triple(200, "application/json", """{"reports":[]}""")
+                purePath == "/api/reports/summary" -> Triple(200, "application/json", jobj("unread" to j(reports.count { it.unread })).toString())
+                purePath == "/api/reports" && method == "GET" -> Triple(200, "application/json", jobj("reports" to JsonArray(reports.map { json.encodeToJsonElement(Report.serializer(), it) })).toString())
+                purePath.startsWith("/api/reports/") && method == "GET" -> {
+                    val rid = purePath.removePrefix("/api/reports/").toLongOrNull()
+                    val found = reports.firstOrNull { it.id == rid }
+                    if (found == null) Triple(404, "application/json", """{"error":"not found"}""")
+                    else Triple(200, "application/json", json.encodeToString(Report.serializer(), found))
+                }
                 purePath == "/api/versions" -> Triple(200, "application/json", """{"versions":[],"total":0}""")
                 purePath == "/api/ai/apps" -> Triple(200, "application/json", """{"apps":[],"default_access":"off","settings":false}""")
                 purePath == "/api/drive/storage" -> Triple(200, "application/json", """{"configured":false,"connected":false}""")

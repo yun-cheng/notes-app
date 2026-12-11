@@ -955,7 +955,7 @@ struct ShapedFill: View {
         }
         .overlay(alignment: .topTrailing) {
             if case .video(let f) = media { VideoMark(duration: f.duration) }
-            else if facts?.motion != nil && facts?.look != .sticker { LiveBadge() }
+            else if facts?.livePhotoMotion != nil { LiveBadge() }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: "\(media.id):\(facts?.edited ?? "")") {

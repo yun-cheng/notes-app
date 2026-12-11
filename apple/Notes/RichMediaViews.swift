@@ -241,6 +241,12 @@ struct StreamAlbumGrid: View {
     let onTap: (Tile) -> Void
     let onPick: (Tile) -> Void
 
+    private struct AlbumRow: Identifiable {
+        let id: String
+        let tiles: [Tile]
+        let shapes: [CGFloat]
+    }
+
     private let gap: CGFloat = 2
 
     var body: some View {
@@ -251,16 +257,27 @@ struct StreamAlbumGrid: View {
             guard let r, r.isFinite, r > 0 else { return 1.0 }
             return CGFloat(StreamPhotoLayout.shownRatio(r))
         }
+        let albumRows: [AlbumRow] = layout.rows.compactMap { row in
+            let validIndices = row.filter { tiles.indices.contains($0) && clampedShapes.indices.contains($0) }
+            guard !validIndices.isEmpty else { return nil }
+            let rowTiles = validIndices.map { tiles[$0] }
+            let rowShapes = validIndices.map { clampedShapes[$0] }
+            return AlbumRow(
+                id: rowTiles.map(\.id).joined(separator: "|"),
+                tiles: rowTiles,
+                shapes: rowShapes
+            )
+        }
+        let lastRowId = albumRows.last?.id
+        let lastTileId = albumRows.last?.tiles.last?.id
 
         VStack(alignment: .leading, spacing: gap) {
-            ForEach(Array(layout.rows.enumerated()), id: \.offset) { rowIdx, row in
-                let rowShapes = row.map { clampedShapes[$0] }
-                AlbumRowLayout(shapes: rowShapes, targetWidth: targetWidth, gap: gap) {
-                    ForEach(Array(row.enumerated()), id: \.element) { colIdx, itemIdx in
-                        let tile = tiles[itemIdx]
-                        let isLastTile = rowIdx == layout.rows.count - 1 && colIdx == row.count - 1
+            ForEach(albumRows) { row in
+                let isLastRow = row.id == lastRowId
+                AlbumRowLayout(shapes: row.shapes, targetWidth: targetWidth, gap: gap) {
+                    ForEach(row.tiles) { tile in
+                        let isLastTile = isLastRow && tile.id == lastTileId
                         tileView(tile, more: isLastTile ? extraCount : 0)
-                            .id(tile.id)
                     }
                 }
             }

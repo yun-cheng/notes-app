@@ -32,6 +32,7 @@ final class PhotoPeopleService {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var activeScanId: UUID?
     @ObservationIgnored private var storageTask: Task<Void, Never>?
+    @ObservationIgnored private let store = PeopleStore()
     @ObservationIgnored private var storageGen: UInt64 = 0
     @ObservationIgnored private var persistGen: UInt64 = 0
     @ObservationIgnored private var dataMutationGen: UInt64 = 0
@@ -78,16 +79,91 @@ final class PhotoPeopleService {
         AppBuild.folder.appending(path: "people-\(Self.safeKey(accountId))-vault-\(Self.safeKey(vaultId)).bin")
     }
 
-    nonisolated private static func writeProtected(_ bytes: Data, to url: URL) {
-        #if os(iOS)
-        try? bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        #else
-        try? bytes.write(to: url, options: .atomic)
-        #endif
+    private enum VaultReadResult: Sendable {
+        case loaded(PeopleData)
+        case missing
+        case unreadable
+    }
+
+    private struct PrivateVaultSpec: Sendable {
+        let url: URL
+        let vaultId: String
+        let scanned: Set<String>?
+        let key: SymmetricKey?
+    }
+
+    private actor PeopleStore {
+        func readOpen(at url: URL) -> PeopleData? {
+            guard let raw = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(PeopleData.self, from: raw)
+        }
+
+        func readVault(at url: URL, vaultId: String, key: SymmetricKey?) -> VaultReadResult {
+            PhotoPeopleService.readVaultFile(at: url, vaultId: vaultId, key: key)
+        }
+
+        func deleteAccountFiles(openURL: URL, folder: URL, vaultPrefix: String) {
+            let fm = FileManager.default
+            try? fm.removeItem(at: openURL)
+            // Locked vaults' files go too, or their faces come back on the next unlock.
+            if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                for f in files where f.lastPathComponent.hasPrefix(vaultPrefix) {
+                    try? fm.removeItem(at: f)
+                }
+            }
+        }
+
+        func deleteFile(at url: URL) {
+            try? FileManager.default.removeItem(at: url)
+        }
+
+        func writeSnapshot(
+            snapshot: PeopleData,
+            openURL: URL,
+            privateVaults: Set<String>,
+            privateScanned: Set<String>,
+            demotedURLs: [URL],
+            privateSpecs: [PrivateVaultSpec]
+        ) -> Bool {
+            let openData = privateVaults.isEmpty
+                ? snapshot
+                : PhotoPeople.excluding(snapshot, vaults: privateVaults, photoIdsToDrop: privateScanned)
+            let encoder = JSONEncoder()
+            var openWrote = false
+            if let encoded = try? encoder.encode(openData),
+               PhotoPeopleService.writeProtected(encoded, to: openURL) {
+                openWrote = true
+                for u in demotedURLs {
+                    try? FileManager.default.removeItem(at: u)
+                }
+            }
+            for item in privateSpecs {
+                let vData = PhotoPeople.subset(snapshot, vaults: [item.vaultId], scannedInVaults: item.scanned)
+                if let plain = try? encoder.encode(vData),
+                   let out = PhotoPeopleService.sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
+                    PhotoPeopleService.writeProtected(out, to: item.url)
+                }
+            }
+            return openWrote
+        }
+    }
+
+    @discardableResult
+    nonisolated private static func writeProtected(_ bytes: Data, to url: URL) -> Bool {
+        do {
+            #if os(iOS)
+            try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try bytes.write(to: url, options: .atomic)
+            #endif
+        } catch {
+            return false
+        }
         var target = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? target.setResourceValues(values)
+        return true
     }
 
     nonisolated private static func sealVaultData(_ plain: Data, vaultId: String, key: SymmetricKey?) -> Data? {
@@ -103,21 +179,28 @@ final class PhotoPeopleService {
         return try? AES.GCM.open(box, using: key, authenticating: aad)
     }
 
-    /// Reads a private vault's People file, distinguishing a missing file (`exists == false`) from an unreadable one.
-    nonisolated private static func readVaultFile(at url: URL, vaultId: String, key: SymmetricKey?) -> (exists: Bool, data: PeopleData?) {
-        guard let raw = try? Data(contentsOf: url) else {
-            return (FileManager.default.fileExists(atPath: url.path), nil)
+    /// Reads a private vault's People file, distinguishing a missing file from an unreadable one.
+    nonisolated private static func readVaultFile(at url: URL, vaultId: String, key: SymmetricKey?) -> VaultReadResult {
+        let raw: Data
+        do {
+            raw = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .missing
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .missing
+        } catch {
+            return .unreadable
         }
         let decoder = JSONDecoder()
         if let plain = openVaultData(raw, vaultId: vaultId, key: key),
            let decoded = try? decoder.decode(PeopleData.self, from: plain) {
-            return (true, decoded)
+            return .loaded(decoded)
         }
         // Encryption may have been turned on after this file was saved as plain JSON.
         if key != nil, let decoded = try? decoder.decode(PeopleData.self, from: raw) {
-            return (true, decoded)
+            return .loaded(decoded)
         }
-        return (true, nil)
+        return .unreadable
     }
 
     private func resetInMemoryState(accountId: String, preserveOpenPrivateVaults: Bool = false) {
@@ -146,15 +229,9 @@ final class PhotoPeopleService {
         let openURL = openStorageURL(for: accountId)
         let prefix = "people-\(Self.safeKey(accountId))-vault-"
         let folder = AppBuild.folder
+        let store = self.store
         enqueueStorage {
-            let fm = FileManager.default
-            try? fm.removeItem(at: openURL)
-            // Locked vaults' files go too, or their faces come back on the next unlock.
-            if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-                for f in files where f.lastPathComponent.hasPrefix(prefix) {
-                    try? fm.removeItem(at: f)
-                }
-            }
+            await store.deleteAccountFiles(openURL: openURL, folder: folder, vaultPrefix: prefix)
         }
     }
 
@@ -165,15 +242,14 @@ final class PhotoPeopleService {
 
         let url = openStorageURL(for: accountId)
         let targetAccount = accountId
-        Task {
-            let decoded: PeopleData? = await Task.detached(priority: .utility) {
-                guard let raw = try? Data(contentsOf: url) else { return nil }
-                return try? JSONDecoder().decode(PeopleData.self, from: raw)
-            }.value
+        let store = self.store
+        enqueueStorage { [weak self] in
+            guard let self, self.accountId == targetAccount, self.storageGen == gen else { return }
+            let decoded = await store.readOpen(at: url)
             guard self.accountId == targetAccount, self.storageGen == gen else { return }
             if let decoded {
                 // Keep only open-space faces in base memory; private vaults load on unlock.
-                let privateIds = Set((boundModel?.vaults.filter(\.isPrivate) ?? []).map(\.id))
+                let privateIds = Set((self.boundModel?.vaults.filter(\.isPrivate) ?? []).map(\.id))
                 let openPart = privateIds.isEmpty ? decoded : PhotoPeople.excluding(decoded, vaults: privateIds)
                 // A vault opened while this file was read has already merged its faces; keep them.
                 self._data = PhotoPeople.merging(self._data, with: openPart)
@@ -192,21 +268,26 @@ final class PhotoPeopleService {
         let key = vault.isEncrypted ? model.repo.keyring.key(vaultId) : nil
         let targetAccount = accountId
         let gen = storageGen
-        Task {
-            let read = await Task.detached(priority: .utility) {
-                Self.readVaultFile(at: url, vaultId: vaultId, key: key)
-            }.value
-            guard self.accountId == targetAccount, self.storageGen == gen, self.loadingPrivateVaults.remove(vaultId) != nil else { return }
-            if let loaded = read.data {
+        let store = self.store
+        enqueueStorage { [weak self] in
+            guard let self, self.accountId == targetAccount, self.storageGen == gen,
+                  self.loadingPrivateVaults.contains(vaultId) else { return }
+            let read = await store.readVault(at: url, vaultId: vaultId, key: key)
+            guard self.accountId == targetAccount, self.storageGen == gen,
+                  self.loadingPrivateVaults.remove(vaultId) != nil else { return }
+            switch read {
+            case .loaded(let loaded):
                 self.loadedPrivateVaults.insert(vaultId)
                 self.scannedByVault[vaultId, default: []].formUnion(loaded.scanned)
                 self._data = PhotoPeople.merging(self._data, with: loaded)
                 self.dataMutationGen &+= 1
                 self.version += 1
-            } else if !read.exists {
+            case .missing:
                 self.loadedPrivateVaults.insert(vaultId)
+            case .unreadable:
+                // A file that exists but can't be read stays unloaded, so persist never overwrites it.
+                break
             }
-            // A file that exists but can't be read stays unloaded, so persist never overwrites it.
         }
     }
 
@@ -250,13 +331,16 @@ final class PhotoPeopleService {
         onVaultLocked(vaultId)
         guard !accountId.isEmpty else { return }
         let url = vaultStorageURL(for: accountId, vaultId: vaultId)
-        enqueueStorage { _ = try? FileManager.default.removeItem(at: url) }
+        let store = self.store
+        enqueueStorage {
+            await store.deleteFile(at: url)
+        }
         persist()
     }
 
-    private func enqueueStorage(_ work: @escaping @Sendable () async -> Void) {
+    private func enqueueStorage(_ work: @escaping @MainActor @Sendable () async -> Void) {
         let prev = storageTask
-        storageTask = Task.detached(priority: .utility) {
+        storageTask = Task(priority: .utility) { @MainActor in
             await prev?.value
             await work()
         }
@@ -283,37 +367,29 @@ final class PhotoPeopleService {
         let privateVaults = Set((m?.vaults.filter(\.isPrivate) ?? []).map(\.id)).union(loadedPrivateVaults)
         let privateScanned = scannedByVault.filter { privateVaults.contains($0.key) }.values.reduce(into: Set<String>()) { $0.formUnion($1) }
 
-        var privateSpecs: [(url: URL, vaultId: String, scanned: Set<String>?, key: SymmetricKey?)] = []
+        var privateSpecs: [PrivateVaultSpec] = []
         for vid in loadedPrivateVaults {
             let isEnc = m?.vault(vid)?.isEncrypted == true
             let key = isEnc ? m?.repo.keyring.key(vid) : nil
             if isEnc && key == nil { continue }
-            privateSpecs.append((vaultStorageURL(for: accountId, vaultId: vid), vid, scannedByVault[vid], key))
+            privateSpecs.append(PrivateVaultSpec(url: vaultStorageURL(for: accountId, vaultId: vid), vaultId: vid, scanned: scannedByVault[vid], key: key))
         }
 
         let specs = privateSpecs
+        let store = self.store
         enqueueStorage { [weak self] in
-            guard let self else { return }
             // Skip superseded snapshots when a newer persist or reset has already been queued.
-            let stillCurrent = await MainActor.run { self.storageGen == gen && self.persistGen == pGen }
-            guard stillCurrent else { return }
-            let openData = privateVaults.isEmpty ? snapshot : PhotoPeople.excluding(snapshot, vaults: privateVaults, photoIdsToDrop: privateScanned)
-            let encoder = JSONEncoder()
-            if let encoded = try? encoder.encode(openData) {
-                Self.writeProtected(encoded, to: openURL)
-                if !demotedURLs.isEmpty {
-                    for u in demotedURLs { try? FileManager.default.removeItem(at: u) }
-                    await MainActor.run {
-                        for u in demotedURLs { self.pendingDemotedURLs.remove(u) }
-                    }
-                }
-            }
-            for item in specs {
-                let vData = PhotoPeople.subset(snapshot, vaults: [item.vaultId], scannedInVaults: item.scanned)
-                if let plain = try? encoder.encode(vData),
-                   let out = Self.sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
-                    Self.writeProtected(out, to: item.url)
-                }
+            guard let self, self.storageGen == gen, self.persistGen == pGen else { return }
+            let openWrote = await store.writeSnapshot(
+                snapshot: snapshot,
+                openURL: openURL,
+                privateVaults: privateVaults,
+                privateScanned: privateScanned,
+                demotedURLs: demotedURLs,
+                privateSpecs: specs
+            )
+            if openWrote, !demotedURLs.isEmpty, self.storageGen == gen {
+                for u in demotedURLs { self.pendingDemotedURLs.remove(u) }
             }
         }
     }
@@ -423,12 +499,24 @@ final class PhotoPeopleService {
         return true
     }
 
+    fileprivate nonisolated static func runDetached<T: Sendable>(
+        priority: TaskPriority? = .utility,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        let task = Task.detached(priority: priority, operation: work)
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     private func makeClusterState() async -> (state: PhotoPeople.ClusterState, mutGen: UInt64) {
         let snap = _data
         let mutGen = dataMutationGen
-        let state = await Task.detached(priority: .utility) {
+        let state = await Self.runDetached {
             PhotoPeople.ClusterState(existing: snap)
-        }.value
+        }
         return (state, mutGen)
     }
 
@@ -494,12 +582,14 @@ final class PhotoPeopleService {
     }
 
     private func detectFaces(for item: ScanTarget, model: AppModel) async -> [UnassignedFace]? {
-        guard let raw = await Attachments.shared.data(item.displayId, model: model) else { return nil }
-        return await Task.detached(priority: .utility) {
-            autoreleasepool {
+        guard !Task.isCancelled else { return nil }
+        guard let raw = await Attachments.shared.data(item.displayId, model: model), !Task.isCancelled else { return nil }
+        return await Self.runDetached { () -> [UnassignedFace]? in
+            guard !Task.isCancelled else { return nil }
+            return autoreleasepool {
                 Self.detectFaces(in: raw, photoId: item.photoId, vaultId: item.vaultId)
             }
-        }.value
+        }
     }
 
     private func syncClusterStateIfMutated(
@@ -571,17 +661,17 @@ final class PhotoPeopleService {
             case .proceed: break
             }
 
-            guard let faces = await detectFaces(for: item, model: model) else {
-                scanDone += 1
-                continue
-            }
-
+            let faces = await detectFaces(for: item, model: model)
             switch scanGuard(for: item.vaultId, runId: runId, accountId: accountId, model: model) {
             case .stop: return
             case .skip:
                 scanDone += 1
                 continue
             case .proceed: break
+            }
+            guard let faces else {
+                scanDone += 1
+                continue
             }
 
             switch await syncClusterStateIfMutated(
@@ -636,7 +726,9 @@ final class PhotoPeopleService {
     }
 
     nonisolated static func detectFaces(in imageData: Data, photoId: String, vaultId: String) -> [UnassignedFace] {
+        guard !Task.isCancelled else { return [] }
         guard let cg = Attachments.shrink(imageData, pixels: 1024), cg.width > 32, cg.height > 32 else { return [] }
+        guard !Task.isCancelled else { return [] }
         let request = VNDetectFaceLandmarksRequest()
         let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
         do {
@@ -644,13 +736,14 @@ final class PhotoPeopleService {
         } catch {
             return []
         }
-        guard let results = request.results, !results.isEmpty else { return [] }
+        guard !Task.isCancelled, let results = request.results, !results.isEmpty else { return [] }
 
         let imgW = CGFloat(cg.width)
         let imgH = CGFloat(cg.height)
         var out: [UnassignedFace] = []
 
         for obs in results {
+            if Task.isCancelled { return [] }
             guard obs.confidence >= 0.65 else { continue }
             let bb = obs.boundingBox
             guard bb.width >= 0.04, bb.height >= 0.04 else { continue }
@@ -882,25 +975,40 @@ final class PhotoPeopleService {
 
 @MainActor
 private enum AvatarCache {
-    static let cache = NSCache<NSString, PlatformImage>()
+    private static let cache: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.countLimit = 250
+        return c
+    }()
+    private(set) static var generation: UInt64 = 0
 
-    static func image(for dataURL: String) -> PlatformImage? {
+    static func cached(for dataURL: String) -> PlatformImage? {
         guard !dataURL.isEmpty else { return nil }
-        let key = dataURL as NSString
-        if let hit = cache.object(forKey: key) { return hit }
-        guard let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let b64 = String(dataURL[dataURL.index(after: comma)...])
-        guard let bytes = Data(base64Encoded: b64) else { return nil }
+        return cache.object(forKey: dataURL as NSString)
+    }
+
+    static func store(_ image: PlatformImage, for dataURL: String) {
+        guard !dataURL.isEmpty else { return }
+        cache.setObject(image, forKey: dataURL as NSString)
+    }
+
+    static func makePlatformImage(_ cg: CGImage) -> PlatformImage {
         #if os(macOS)
-        guard let img = NSImage(data: bytes) else { return nil }
+        PlatformImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         #else
-        guard let img = UIImage(data: bytes) else { return nil }
+        PlatformImage(cgImage: cg)
         #endif
-        cache.setObject(img, forKey: key)
-        return img
+    }
+
+    nonisolated static func decodeCGImage(from dataURL: String) -> CGImage? {
+        guard let bytes = Doc.decodeDataImage(dataURL),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+        return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
     }
 
     static func clear() {
+        generation &+= 1
         cache.removeAllObjects()
     }
 }
@@ -908,10 +1016,12 @@ private enum AvatarCache {
 struct FaceAvatarView: View {
     let dataURL: String
     let size: CGFloat
+    @State private var loaded: (url: String, image: PlatformImage)?
 
     var body: some View {
+        let img = AvatarCache.cached(for: dataURL) ?? (loaded?.url == dataURL ? loaded?.image : nil)
         Group {
-            if let img = AvatarCache.image(for: dataURL) {
+            if let img {
                 Image(platform: img)
                     .resizable()
                     .scaledToFill()
@@ -923,6 +1033,27 @@ struct FaceAvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        .task(id: dataURL) {
+            guard !dataURL.isEmpty else {
+                loaded = nil
+                return
+            }
+            if let hit = AvatarCache.cached(for: dataURL) {
+                loaded = (dataURL, hit)
+                return
+            }
+            loaded = nil
+            let gen = AvatarCache.generation
+            let url = dataURL
+            let cg = await PhotoPeopleService.runDetached { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                return AvatarCache.decodeCGImage(from: url)
+            }
+            guard !Task.isCancelled, AvatarCache.generation == gen, let cg else { return }
+            let img = AvatarCache.makePlatformImage(cg)
+            AvatarCache.store(img, for: url)
+            loaded = (url, img)
+        }
     }
 }
 

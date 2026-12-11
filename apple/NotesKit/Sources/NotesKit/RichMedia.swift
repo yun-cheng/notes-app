@@ -213,6 +213,19 @@ public enum StickerFile {
         return ok ? output : nil
     }
 
+    private struct IgnoredElement: Decodable {
+        init(from decoder: any Decoder) throws {}
+    }
+
+    private struct LottieHeader: Decodable {
+        let w: Double
+        let h: Double
+        let fr: Double
+        let ip: Double
+        let op: Double
+        let layers: [IgnoredElement?]
+    }
+
     /// Decompresses (if gzipped) and validates Lottie JSON bytes, returning `nil` if invalid or oversized.
     public static func readLottieData(_ data: Data, maxBytes: Int = mostStickerBytes) -> Data? {
         let plain: Data?
@@ -221,19 +234,13 @@ public enum StickerFile {
         } else {
             plain = data.count <= maxBytes ? data : nil
         }
-        guard let plain else { return nil }
-        guard let obj = (try? JSONSerialization.jsonObject(with: plain)) as? [String: Any] else { return nil }
-        func finiteNum(_ key: String) -> Double? {
-            guard let n = obj[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-            let d = n.doubleValue
-            return d.isFinite ? d : nil
-        }
-        guard let w = finiteNum("w"), w > 0,
-              let h = finiteNum("h"), h > 0,
-              let fr = finiteNum("fr"), fr > 0,
-              let ip = finiteNum("ip"),
-              let op = finiteNum("op"), op > ip,
-              obj["layers"] is [Any] else {
+        guard let plain,
+              let header = try? JSONDecoder().decode(LottieHeader.self, from: plain),
+              header.w.isFinite, header.w > 0,
+              header.h.isFinite, header.h > 0,
+              header.fr.isFinite, header.fr > 0,
+              header.ip.isFinite, header.op.isFinite,
+              header.op > header.ip else {
             return nil
         }
         return plain

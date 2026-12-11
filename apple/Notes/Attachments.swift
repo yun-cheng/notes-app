@@ -137,25 +137,36 @@ final class Attachments {
     private var tempFileCache: [String: URL] = [:]
     // Bumped by forgetTempFiles() so in-flight writes delete their file instead of leaking decrypted media after lock.
     private var tempGen: UInt64 = 0
+    private var tempCleanupTask: Task<Void, Never>?
+
+    private static func sanitizedPathComponent(_ raw: String, fallback: String) -> String {
+        guard !raw.isEmpty else { return fallback }
+        let component = URL(filePath: raw).lastPathComponent
+        if component.isEmpty || component == "." || component == ".." || component == "/" || component.contains("/") {
+            return fallback
+        }
+        return component
+    }
 
     /// The bytes in a file of their own, with the name given, for a player or for opening in another app.
     func fileURL(_ id: String, name: String, model: AppModel) async -> URL? {
-        let safeId = URL(fileURLWithPath: id).lastPathComponent
-        let cleanName = URL(fileURLWithPath: name).lastPathComponent
-        let fileName = (cleanName.isEmpty || cleanName == "." || cleanName == "..") ? "file" : cleanName
+        let safeId = Self.sanitizedPathComponent(id, fallback: "media")
+        let fileName = Self.sanitizedPathComponent(name, fallback: "file")
         let cacheKey = "\(safeId)|\(fileName)"
         if let cached = tempFileCache[cacheKey] {
-            if FileManager.default.fileExists(atPath: cached.path) {
+            if FileManager.default.fileExists(atPath: cached.path(percentEncoded: false)) {
                 return cached
             }
             tempFileCache.removeValue(forKey: cacheKey)
         }
         let gen = tempGen
-        guard let data = await data(id, model: model) else { return nil }
+        guard let data = await data(id, model: model), !Task.isCancelled else { return nil }
         guard tempGen == gen else { return nil }
-        let dir = Self.tempMediaDir.appending(path: safeId.isEmpty ? "media" : safeId, directoryHint: .isDirectory)
+        let dir = Self.tempMediaDir.appending(path: safeId, directoryHint: .isDirectory)
         let url = dir.appending(path: fileName)
+        let pendingCleanup = tempCleanupTask
         let wrote: Bool = await Task.detached(priority: .utility) {
+            await pendingCleanup?.value
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 try data.write(to: url, options: .atomic)
@@ -170,6 +181,7 @@ final class Attachments {
             return nil
         }
         tempFileCache[cacheKey] = url
+        guard !Task.isCancelled else { return nil }
         return url
     }
 
@@ -178,7 +190,12 @@ final class Attachments {
         tempGen &+= 1
         tempFileCache.removeAll()
         StickerCache.shared.clear()
-        try? FileManager.default.removeItem(at: Self.tempMediaDir)
+        let dir = Self.tempMediaDir
+        let prev = tempCleanupTask
+        tempCleanupTask = Task.detached(priority: .utility) {
+            await prev?.value
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     /// Drops pending uploads and their staged files for a deleted vault.
@@ -1940,6 +1957,7 @@ struct MediaPage: View {
     @State private var player: AVPlayer?
     @State private var motionPlayer: AVPlayer?
     @State private var motionEndObserver: NSObjectProtocol?
+    @State private var motionTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -1970,12 +1988,15 @@ struct MediaPage: View {
             switch media {
             case .photo(let id):
                 let displayId = Doc.displayPhotoId(id, facts: facts)
-                if let data = await Attachments.shared.data(displayId, model: model) { image = PlatformImage(data: data) }
+                if let data = await Attachments.shared.data(displayId, model: model), !Task.isCancelled {
+                    image = PlatformImage(data: data)
+                }
+                guard !Task.isCancelled else { return }
                 if let motion = facts?.livePhotoMotion, facts?.edited == nil, scale <= 1 {
-                    await startMotion(motion)
+                    startMotion(motion)
                 }
             case .video(let file):
-                if let url = await Attachments.shared.fileURL(file.id, name: file.name, model: model) {
+                if let url = await Attachments.shared.fileURL(file.id, name: file.name, model: model), !Task.isCancelled {
                     player = AVPlayer(url: url)
                     // As the web's viewer, a video plays as it's opened.
                     player?.play()
@@ -1985,7 +2006,7 @@ struct MediaPage: View {
         .onChange(of: liveReplayToken) { _, _ in
             guard case .photo = media, let motion = facts?.livePhotoMotion else { return }
             if livePlaying { stopMotion() }
-            else { Task { await startMotion(motion) } }
+            else { startMotion(motion) }
         }
         // Zoom-to-original: zooming into an unedited photo swaps in the full-resolution original when available.
         .onChange(of: scale) { _, s in
@@ -2004,21 +2025,34 @@ struct MediaPage: View {
         }
     }
 
-    private func startMotion(_ motion: PhotoMotion) async {
+    private func startMotion(_ motion: PhotoMotion) {
         stopMotion()
-        guard let url = await Attachments.shared.fileURL(motion.id, name: "live.mp4", model: model) else { return }
-        let p = AVPlayer(url: url)
-        motionPlayer = p
-        livePlaying = true
-        p.play()
-        motionEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in
-            Task { @MainActor in
-                if motionPlayer === p { stopMotion() }
+        motionTask = Task {
+            guard let url = await Attachments.shared.fileURL(motion.id, name: "live.mp4", model: model),
+                  !Task.isCancelled else { return }
+            motionTask = nil
+            let p = AVPlayer(url: url)
+            let playerId = ObjectIdentifier(p)
+            motionPlayer = p
+            livePlaying = true
+            motionEndObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: p.currentItem,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    if let current = motionPlayer, ObjectIdentifier(current) == playerId {
+                        stopMotion()
+                    }
+                }
             }
+            p.play()
         }
     }
 
     private func stopMotion() {
+        motionTask?.cancel()
+        motionTask = nil
         if let obs = motionEndObserver {
             NotificationCenter.default.removeObserver(obs)
             motionEndObserver = nil

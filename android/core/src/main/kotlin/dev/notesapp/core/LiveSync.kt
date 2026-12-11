@@ -14,6 +14,9 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** What a stream's `sync` event says is new. */
+data class LiveNews(val seq: Long, val comments: Boolean, val changed: Boolean = false)
+
 /**
  * Live message delivery via Server-Sent Events (`/api/sync/events`).
  * Runs while the app is in the foreground, triggering an immediate sync whenever another member writes
@@ -21,9 +24,6 @@ import java.net.URL
  * `onSync` is given what's new (the newest seq the server has for the account, and whether a comment came) and says
  * whether the sync worked.
  */
-/** What a stream's `sync` event says is new. */
-data class LiveNews(val seq: Long, val comments: Boolean)
-
 class LiveSync(
     private val site: String,
     private val token: String,
@@ -61,7 +61,8 @@ class LiveSync(
             val url = URL("${site.trimEnd('/')}/api/sync/events?$query")
             var gotHello = false
             var shouldSync = false
-            var news = LiveNews(Long.MAX_VALUE, true)
+            var news = LiveNews(Long.MAX_VALUE, true, changed = true)
+            var pendingCommentsAt: Long? = null
             var unauthorized = false
             var conn: HttpURLConnection? = null
             try {
@@ -75,10 +76,9 @@ class LiveSync(
                 open = conn
                 if (!context.isActive) break
                 val code = conn.responseCode
-                if (code == 401) {
-                    unauthorized = true
-                } else if (code == 200) {
-                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                when (code) {
+                    401 -> unauthorized = true
+                    200 -> BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         var currentEvent = ""
                         while (context.isActive) {
                             val line = reader.readLine() ?: break
@@ -86,20 +86,26 @@ class LiveSync(
                                 currentEvent = line.substring(6).trim()
                             } else if (line.startsWith("data:")) {
                                 val raw = line.substring(5).trim()
+                                var parsedComments: Long? = null
                                 runCatching {
                                     val obj = Json.parseToJsonElement(raw).jsonObject
-                                    val comments = obj["comments"].long ?: 0L
-                                    val newComment = comments > lastComments
-                                    if (newComment) lastComments = comments
-                                    news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment)
+                                    val comments = obj["comments"].long
+                                    parsedComments = comments
+                                    val newComment = comments != null && comments > lastComments
+                                    news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment, obj["changed"].bool == true)
                                 }
-                                if (currentEvent == "hello") {
-                                    gotHello = true
-                                    backoffMs = 1_000L
-                                } else if (currentEvent == "sync") {
-                                    shouldSync = true
-                                    backoffMs = 1_000L
-                                    break
+                                when (currentEvent) {
+                                    "hello" -> {
+                                        gotHello = true
+                                        backoffMs = 1_000L
+                                        parsedComments?.let { if (it > lastComments) lastComments = it }
+                                    }
+                                    "sync" -> {
+                                        shouldSync = true
+                                        pendingCommentsAt = parsedComments
+                                        backoffMs = 1_000L
+                                        break
+                                    }
                                 }
                             }
                         }
@@ -114,12 +120,13 @@ class LiveSync(
 
             if (!context.isActive) break
             if (unauthorized) {
-                onSync(LiveNews(Long.MAX_VALUE, true))
+                onSync(LiveNews(Long.MAX_VALUE, true, changed = true))
                 break
             }
             if (shouldSync) {
                 // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
                 if (onSync(news)) {
+                    pendingCommentsAt?.let { if (it > lastComments) lastComments = it }
                     failedSyncMs = 1_000L
                     delay(150)
                 } else {

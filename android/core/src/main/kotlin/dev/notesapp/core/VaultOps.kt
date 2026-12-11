@@ -21,7 +21,6 @@ object VaultOps {
     const val DEFAULT_AI_KEY = "aiDefaultAccess"
     const val CHAT_FOLDERS_KEY = "chatFolders"
 
-    /** Builds a local `Vault` for an offline creation, matching the server's defaults. */
     /**
      * A new vault's name as the server takes it: trimmed, never empty, and at most 80 UTF-16 units (as the server
      * counts them), cut between whole code points, so a vault made here can always reach it.
@@ -33,6 +32,7 @@ object VaultOps {
         return trimmed.substring(0, end).trimEnd()
     }
 
+    /** Builds a local `Vault` for an offline creation, matching the server's defaults. */
     fun newLocalVault(id: String, ownerId: String, changes: VaultChanges, now: Long, defaultAi: String = "off"): Vault {
         val pin: JsonElement? = if (changes.clearPin) null else changes.pin?.takeUnless { it.isNull }
         val hasPin = pin != null
@@ -93,20 +93,14 @@ object VaultOps {
             else -> vault.pinned_at
         }
         val name = if (vault.isAdmin) changes.name?.trim()?.takeIf { it.isNotEmpty() } ?: vault.name else vault.name
-        if (!vault.isOwner) {
-            val enc: JsonElement? = when {
-                changes.clearEncryption -> null
-                changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
-                !hasPin -> null
-                else -> vault.encryption
-            }
-            return vault.copy(name = name, lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = enc, notify = notify, chat = chat, pinned_at = pinnedAt)
-        }
         val encryption: JsonElement? = when {
             changes.clearEncryption -> null
             changes.encryption != null -> changes.encryption.takeUnless { it.isNull }
             !hasPin -> null
             else -> vault.encryption
+        }
+        if (!vault.isOwner) {
+            return vault.copy(name = name, lock = if (hasPin) "pin" else "none", pin = pin, hidden = hidden, encryption = encryption, notify = notify, chat = chat, pinned_at = pinnedAt)
         }
         val hasEnc = encryption != null
         val membersNeedPin = when {

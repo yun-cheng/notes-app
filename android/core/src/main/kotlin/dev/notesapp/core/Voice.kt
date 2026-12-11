@@ -11,6 +11,7 @@ import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /**
@@ -86,7 +87,7 @@ object Voice {
 
     /** How loud a sound is along its length, in `bars` bars from 0 to 100, the loudest at 100. */
     fun peaks(samples: FloatArray, bars: Int = PEAK_BARS): List<Double> {
-        if (samples.isEmpty()) return emptyList()
+        if (samples.isEmpty() || bars <= 0) return emptyList()
         val each = samples.size.toDouble() / bars
         val levels = (0 until bars).map { i ->
             val from = floor(i * each).toInt()
@@ -96,7 +97,7 @@ object Voice {
             sqrt(sum / (to - from))
         }
         val loudest = levels.max()
-        return levels.map { if (loudest > 0) Math.round(it / loudest * 100).toDouble() else 0.0 }
+        return levels.map { if (loudest > 0) (it / loudest * 100).roundToLong().toDouble() else 0.0 }
     }
 
     /**
@@ -104,21 +105,24 @@ object Voice {
      * quietest moment in the 15 seconds before that, so it falls between words.
      */
     fun cutPoints(samples: FloatArray, rate: Int = RATE, most: Int = PIECE_SECONDS): List<Int> {
+        if (rate <= 0 || most <= 0) return emptyList()
         val cuts = mutableListOf<Int>()
-        val window = (rate * 0.05).roundToInt()
-        val span = rate * 15
+        val window = maxOf(1, (rate * 0.05).roundToInt())
+        val maxChunk = most * rate
+        val span = minOf(rate * 15, maxOf(0, maxChunk - window))
         var start = 0
-        while (samples.size - start > most * rate) {
-            val limit = start + most * rate
+        while (samples.size - start > maxChunk) {
+            val limit = start + maxChunk
             var best = limit
             var quietest = Float.POSITIVE_INFINITY
-            var at = limit - span
+            var at = maxOf(start + 1, limit - span)
             while (at + window <= limit) {
                 var sum = 0f
                 for (j in at until at + window) sum += samples[j] * samples[j]
                 if (sum < quietest) { quietest = sum; best = at + (window / 2.0).roundToInt() }
                 at += window
             }
+            if (best <= start) best = limit
             cuts.add(best)
             start = best
         }
@@ -154,7 +158,7 @@ object Voice {
         for (p in pieces) p.language?.let { heard[it] = (heard[it] ?: 0) + p.text.length }
         val language = heard.maxByOrNull { it.value }?.key
         val text = pieces.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(if (unspaced(language)) "" else " ")
-        val cues = pieces.flatMap { p -> p.cues.map { Doc.Cue(Math.round((it.start + p.offset) * 100) / 100.0, it.text) } }
+        val cues = pieces.flatMap { p -> p.cues.map { Doc.Cue(((it.start + p.offset) * 100).roundToLong() / 100.0, it.text) } }
         return Transcript(text, language, cues)
     }
 

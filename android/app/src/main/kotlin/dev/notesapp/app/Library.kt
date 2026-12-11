@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,11 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Photo
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Star
@@ -41,11 +39,12 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,20 +69,23 @@ import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
+import dev.notesapp.core.PhotoFacts
+import dev.notesapp.core.PhotoMeta
+import dev.notesapp.core.PhotoStacks
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
-import dev.notesapp.core.StreamLabels
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** What entries hold on one day, for the Photos, Links and Files pages: each thing with the entry it's in. */
-data class HeldDay<T>(val day: String, val items: List<Pair<T, Card>>)
+private data class HeldDay<T>(val day: String, val items: List<Pair<T, Card>>)
 
 /**
  * What entries hold, as the web's `entryDays`: the journal's entries the filter leaves, newest first, by the day each was
  * written; each thing in an entry's pages once, and with `once`, a thing in two entries (a template's copy) once, with
  * the newer.
  */
-fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -> String, take: (Card) -> List<T>): List<HeldDay<T>> {
+private fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -> String, take: (Card) -> List<T>): List<HeldDay<T>> {
     val cards = Stream.items(model.index, model.scoped(filter).copy(sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = mutableSetOf<String>()
@@ -106,22 +108,22 @@ fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -
  * Photos and videos grouped and filtered by their date taken (`PhotoInfo.shotAt`), newest first, matching `photos.ts`,
  * with what each one's entry says of it, by ID, so an entry is read once.
  */
-fun photoDays(
+private fun photoDays(
     model: AppModel, filter: StreamFilter, take: (Card, Doc.Media) -> Boolean, favoritesOnly: Boolean,
-): Pair<List<HeldDay<Doc.Media>>, Map<String, dev.notesapp.core.PhotoFacts>> {
+): Pair<List<HeldDay<Doc.Media>>, Map<String, PhotoFacts>> {
     val range = filter.`when`?.let { Stream.whenRange(it, model.today) }
     val cards = Stream.items(model.index, filter.copy(`when` = null, sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = HashSet<String>()
-    val facts = HashMap<String, dev.notesapp.core.PhotoFacts>()
+    val facts = HashMap<String, PhotoFacts>()
     data class Placed(val item: Doc.Media, val card: Card, val day: String, val at: Long, val order: Int)
     val placed = mutableListOf<Placed>()
     for (card in cards) {
         val pages = listOf(card.content) + card.morePages
-        val found = pages.flatMap { Doc.media(it) }.filter { it.id !in seen && take(card, it) }
+        val found = pages.flatMap { Doc.media(it) }.filter { it.look != "sticker" && it.id !in seen && take(card, it) }
         if (found.isEmpty()) continue
-        val mine = HashMap<String, dev.notesapp.core.PhotoFacts>()
-        for (page in pages) for ((k, v) in dev.notesapp.core.PhotoMeta.mediaFacts(page)) mine.putIfAbsent(k, v)
+        val mine = HashMap<String, PhotoFacts>()
+        for (page in pages) for ((k, v) in PhotoMeta.mediaFacts(page)) mine.putIfAbsent(k, v)
         for (media in found) {
             if ((favoritesOnly && mine[media.id]?.favorite != true) || !seen.add(media.id)) continue
             val (day, at) = dev.notesapp.core.PhotoInfo.shotAt(mine[media.id], card)
@@ -140,7 +142,7 @@ fun photoDays(
 }
 
 /** "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries". */
-fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "$entries entries"}"
+private fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "$entries entries"}"
 
 /** The library pages' filter row, delegating to `FilterRow` with its page's mode, optional lead control, and Layout menu in a space. */
 @Composable
@@ -173,7 +175,7 @@ fun LibraryFilterRow(
  * under it, pressed to open the entry, as the web's `HeldList`; a count over it, and its own search.
  */
 @Composable
-fun <T> HeldList(
+private fun <T> HeldList(
     title: String, noun: Pair<String, String>, days: List<HeldDay<T>>, filter: StreamFilter, setFilter: (StreamFilter) -> Unit, filtered: Boolean,
     text: (T) -> String, empty: String, emptyFiltered: String, openDrawer: (() -> Unit)?, id: (T) -> String,
     mode: FilterRowMode = FilterRowMode.Links, leadOn: Boolean = false, onClear: (() -> Unit)? = null,
@@ -187,8 +189,10 @@ fun <T> HeldList(
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
     val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
-    val shown = days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
-    val all = shown.flatMap { it.items }
+    val shown = remember(days, hits, q) {
+        days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
+    }
+    val all = remember(shown) { shown.flatMap { it.items } }
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: title
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -196,12 +200,11 @@ fun <T> HeldList(
             search = if (searching) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
             if (onAdd != null) {
-                androidx.compose.material3.IconButton(onClick = onAdd) { Icon(Icons.Outlined.Add, addLabel, tint = Theme.text) }
+                IconButton(onClick = onAdd) { Icon(Icons.Outlined.Add, addLabel, tint = Theme.text) }
             }
-            androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
+            IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search ${noun.second}", tint = Theme.text) }
             if (inSpace != null) SpaceMenuButton(inSpace)
         }
-        // Back closes the search before it leaves the page.
         BackHandler(searching) { searching = false; query = "" }
         LibraryFilterRow(filter, setFilter, mode = mode, space = filter.vaultId == null || filter.across, compact = openDrawer != null, leadOn = leadOn, onClear = onClear, lead = lead)
         if (all.isEmpty()) {
@@ -215,7 +218,8 @@ fun <T> HeldList(
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             // Each one's key in the list, the thing and its entry (a link can be in two), and its row there.
             val keyOf = { t: T, card: Card -> "held:${id(t)}:${card.id}" }
-            val ids = shown.flatMap { d -> d.items.map { (t, card) -> keyOf(t, card) } }
+            val ids = remember(shown) { shown.flatMap { d -> d.items.map { (t, card) -> keyOf(t, card) } } }
+            val railDays = remember(shown) { shown.flatMap { d -> d.items.map { d.day } } }
             val rowOf = remember(ids, shown.size) {
                 val m = mutableMapOf<String, Int>()
                 var i = 1
@@ -224,28 +228,28 @@ fun <T> HeldList(
             }
             KeepPlace("${model.accountId} $title", list) { rowOf[it as? String] }
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
-            item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${all.size} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
-            for (day in shown) {
-                item(key = "day:${day.day}") {
-                    Text(
-                        DateKey.relativeDay(day.day, model.today),
-                        Modifier.clickable { datesFrom = day.day }.padding(top = 12.dp, bottom = 6.dp),
-                        fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text,
-                    )
-                }
-                for ((t, card) in day.items) item(key = keyOf(t, card)) {
-                    Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row(t, card)
-                        Row(Modifier.clickable { model.openEntry = card.id }.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(card.displayTitle.ifEmpty { "Untitled" }, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
-                            Icon(Icons.Outlined.ChevronRight, "Open the entry", Modifier.size(14.dp), tint = Theme.muted)
+                item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${all.size} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
+                for (day in shown) {
+                    item(key = "day:${day.day}") {
+                        Text(
+                            DateKey.relativeDay(day.day, model.today),
+                            Modifier.clickable { datesFrom = day.day }.padding(top = 12.dp, bottom = 6.dp),
+                            fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text,
+                        )
+                    }
+                    for ((t, card) in day.items) item(key = keyOf(t, card)) {
+                        Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            row(t, card)
+                            Row(Modifier.clickable { model.openEntry = card.id }.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(card.displayTitle.ifEmpty { "Untitled" }, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
+                                Icon(Icons.Outlined.ChevronRight, "Open the entry", Modifier.size(14.dp), tint = Theme.muted)
+                            }
                         }
                     }
                 }
             }
-            }
             // Each one by the day its entry was written, as the web's.
-            LazyRail(list, shown.flatMap { d -> d.items.map { d.day } }, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
+            LazyRail(list, railDays, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
             if (all.size > 15) {
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 ScrollTopBottomButtons(
@@ -264,14 +268,16 @@ fun <T> HeldList(
 fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
-    val days = heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
+    val days = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+        heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
+    }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
     ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true) }
 }
 
 /** What sort of file one is, for the Files page's switch, as the web's `fileKind`. */
-enum class FileKind(val label: String) {
+private enum class FileKind(val label: String) {
     pdf("PDFs"), document("Documents"), spreadsheet("Spreadsheets"), slides("Slides"), audio("Audio"), image("Images"), video("Video"), archive("Archives"), other("Other");
 
     companion object {
@@ -312,7 +318,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     val inSpace = if (!filter.across) filter.vaultId else null
     val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
     val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+        ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         val vid = inSpace ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -322,9 +328,12 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             for (uri in uris) {
                 runCatching {
                     val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    } ?: "File"
+                    val (queriedName, size) = resolver.queryOpenableMeta(uri)
+                    val name = queriedName ?: "File"
+                    val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
+                    if (size != null && size > limit) {
+                        throw Attachments.AddError("$name is ${Attachments.size(size)}. ${if (mime.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(limit.toLong())}.")
+                    }
                     val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         resolver.openInputStream(uri)?.use { it.readBytes() }
                     } ?: return@runCatching
@@ -338,10 +347,14 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             }
         }
     }
-    val every = heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
-    val held = every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet()
-    val kinds = FileKind.entries.filter { it in held || it == kind }
-    val days = kind?.let { k -> every.map { d -> d.copy(items = d.items.filter { FileKind.of(it.first) == k }) }.filter { it.items.isNotEmpty() } } ?: every
+    val every = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+        heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
+    }
+    val held = remember(every) { every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet() }
+    val kinds = remember(held, kind) { FileKind.entries.filter { it in held || it == kind } }
+    val days = remember(every, kind) {
+        kind?.let { k -> every.map { d -> d.copy(items = d.items.filter { FileKind.of(it.first) == k }) }.filter { it.items.isNotEmpty() } } ?: every
+    }
     HeldList("Files", "file" to "files", days, filter, { filter = it }, filter.isNarrowed || kind != null, { it.name },
         "No files yet. Attach one to an entry with the paperclip, or upload directly here.",
         kind?.let { "No ${if (it == FileKind.audio || it == FileKind.video) "${it.label.lowercase()} files" else it.label.lowercase()} here. Pick All above, or take a filter off." } ?: "No files here match. Take a filter off above, or pick another.",
@@ -352,7 +365,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 PickMenuChip("Type", kind?.label ?: "Type", kind != null) {
                     listOf(FilterPickItem("any", "Any type", checked = kind == null) { kind = null }) +
                         kinds.map { k ->
-                            FilterPickItem(k.name, k.label, androidx.compose.material.icons.Icons.Outlined.InsertDriveFile, checked = kind == k) { kind = k }
+                            FilterPickItem(k.name, k.label, Icons.AutoMirrored.Outlined.InsertDriveFile, checked = kind == k) { kind = k }
                         }
                 }
             }
@@ -365,11 +378,17 @@ object PhotoShapes {
     val ratios = mutableStateMapOf<String, Float>()
 
     /** Goes up with each shape learned. */
-    var version by androidx.compose.runtime.mutableIntStateOf(0); private set
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
 
     fun keep(id: String, ratio: Float) {
-        if (kotlin.math.abs((ratios[id] ?: 0f) - ratio) < 0.01f) return
+        if (abs((ratios[id] ?: 0f) - ratio) < 0.01f) return
         ratios[id] = ratio
+        version++
+    }
+
+    fun clear() {
+        ratios.clear()
         version++
     }
 }
@@ -379,57 +398,60 @@ object PhotoShapes {
  * about one height that fill the width; a day that fits in what's left of a row goes on beside the one before, under its
  * own heading.
  */
-object PhotoLayout {
-    data class Box(val x: Float = 0f, val y: Float = 0f, val w: Float = 0f, val h: Float = 0f)
+private object PhotoRows {
+    data class Tile(val x: Float = 0f, val y: Float = 0f, val w: Float = 0f, val h: Float = 0f)
     data class Options(val width: Float, val row: Float, val gap: Float, val dayGap: Float, val head: Float)
 
     fun options(width: Float) = if (width < 600) Options(width, 120f, 3f, 12f, 40f) else Options(width, 200f, 4f, 16f, 44f)
 
-    fun layout(days: List<List<Float>>, o: Options): Triple<List<List<Box>>, List<Box>, Float> {
+    fun layout(days: List<List<Float>>, o: Options): Triple<List<List<Tile>>, List<Tile>, Float> {
         data class Item(val d: Int, val i: Int, val r: Float)
-        val W = maxOf(1f, o.width)
-        val H = o.row
+        val fullWidth = maxOf(1f, o.width)
+        val rowHeight = o.row
         fun gaps(line: List<Item>) = (1 until line.size).sumOf { k -> (if (line[k].d == line[k - 1].d) o.gap else o.dayGap).toDouble() }.toFloat()
         fun sumR(line: List<Item>) = line.sumOf { it.r.toDouble() }.toFloat()
         fun widthAt(line: List<Item>, h: Float) = sumR(line) * h + gaps(line)
-        fun fitted(line: List<Item>) = (W - gaps(line)) / sumR(line)
+        fun fitted(line: List<Item>) = (fullWidth - gaps(line)) / sumR(line)
         val lines = mutableListOf<Pair<List<Item>, Float>>()
         var line = mutableListOf<Item>()
         fun close(h: Float) { if (line.isNotEmpty()) lines.add(line.toList() to h); line = mutableListOf() }
-        fun closeShort() { if (line.isNotEmpty()) close(if (widthAt(line, H) >= W * 0.8f) fitted(line) else H) }
+        fun closeShort() { if (line.isNotEmpty()) close(if (widthAt(line, rowHeight) >= fullWidth * 0.8f) fitted(line) else rowHeight) }
         days.forEachIndexed { d, ratios ->
             val items = ratios.mapIndexed { i, r -> Item(d, i, if (r > 0 && r.isFinite()) r else 1f) }
             if (items.isEmpty()) return@forEachIndexed
             if (line.isNotEmpty()) {
-                if (widthAt(line + items, H) <= W) { line.addAll(items); return@forEachIndexed }
+                if (widthAt(line + items, rowHeight) <= fullWidth) { line.addAll(items); return@forEachIndexed }
                 closeShort()
             }
             for (item in items) {
-                val next = line + item
-                if (line.isNotEmpty() && widthAt(next, H) > W) {
-                    val shrunk = fitted(next)
+                val gapToAdd = if (line.isEmpty()) 0f else if (item.d == line.last().d) o.gap else o.dayGap
+                val nextWidth = widthAt(line, rowHeight) + gapToAdd + item.r * rowHeight
+                if (line.isNotEmpty() && nextWidth > fullWidth) {
                     val grown = fitted(line)
-                    if (kotlin.math.abs(shrunk - H) <= kotlin.math.abs(grown - H)) { line = next.toMutableList(); close(shrunk); continue }
+                    line.add(item)
+                    val shrunk = fitted(line)
+                    if (abs(shrunk - rowHeight) <= abs(grown - rowHeight)) { close(shrunk); continue }
+                    line.removeAt(line.lastIndex)
                     close(grown)
-                    line = mutableListOf(item)
-                } else line = next.toMutableList()
-                if (line.size == 1 && widthAt(line, H) > W) close(fitted(line))
+                    line.add(item)
+                } else line.add(item)
+                if (line.size == 1 && widthAt(line, rowHeight) > fullWidth) close(fitted(line))
             }
         }
-        if (line.isNotEmpty()) close(if (widthAt(line, H) > W) fitted(line) else H)
-        val tiles = days.map { MutableList(it.size) { Box() } }
-        val heads = MutableList(days.size) { Box() }
+        if (line.isNotEmpty()) close(if (widthAt(line, rowHeight) > fullWidth) fitted(line) else rowHeight)
+        val tiles = days.map { MutableList(it.size) { Tile() } }
+        val heads = MutableList(days.size) { Tile() }
         var y = 0f
         lines.forEachIndexed { n, (items, h) ->
             if (n > 0) y += o.gap
             val top = if (items.any { it.i == 0 }) y + o.head else y
             var x = 0f
-            items.forEachIndexed { k, it ->
-                if (k > 0) x += if (it.d == items[k - 1].d) o.gap else o.dayGap
-                val w = it.r * h
-                tiles[it.d][it.i] = Box(x, top, w, h)
-                if (it.i == 0) heads[it.d] = Box(x, y, 0f, o.head)
-                if (items.any { o2 -> o2.d == it.d && o2.i == 0 }) heads[it.d] = heads[it.d].copy(w = x + w - heads[it.d].x)
+            items.forEachIndexed { k, item ->
+                if (k > 0) x += if (item.d == items[k - 1].d) o.gap else o.dayGap
+                val w = item.r * h
+                tiles[item.d][item.i] = Tile(x, top, w, h)
+                if (item.i == 0) heads[item.d] = Tile(x, y, 0f, o.head)
+                if (items.any { o2 -> o2.d == item.d && o2.i == 0 }) heads[item.d] = heads[item.d].copy(w = x + w - heads[item.d].x)
                 x += w
             }
             y = top + h
@@ -440,24 +462,25 @@ object PhotoLayout {
 
 /**
  * Every photo and video in the journal's entries, as the web app's Photos page: whole, in rows that fill the width
- * under the day each entry was written, a day beside the one before when it fits; a count of them over it; opening full
+ * under the day each was taken, a day beside the one before when it fits; a count of them over it; opening full
  * screen to page through them all; picked to share. A switch shows them all, the photos alone or the videos alone.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
+fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true), initialPersonId: String? = null) {
     val model = LocalModel.current
     val context = LocalContext.current
     var kind by remember { mutableStateOf("All") }
     var favoritesOnly by remember { mutableStateOf(false) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
+    var selectedPersonId by remember(initialPersonId) { mutableStateOf(initialPersonId) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(setOf<String>()) }
     var datesFrom by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var semanticHits by remember { mutableStateOf<Set<String>>(emptySet()) }
-    androidx.compose.runtime.LaunchedEffect(model.pendingPhotosQuery) {
+    LaunchedEffect(model.pendingPhotosQuery) {
         val pending = model.pendingPhotosQuery
         if (!pending.isNullOrBlank()) {
             query = pending
@@ -465,7 +488,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             model.pendingPhotosQuery = null
         }
     }
-    androidx.compose.runtime.LaunchedEffect(query) {
+    LaunchedEffect(query, filter.vaultId, filter.across) {
         val trimmed = query.trim()
         if (trimmed.length < 2) {
             semanticHits = emptySet()
@@ -477,7 +500,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     val inSpace = if (!filter.across) filter.vaultId else null
     val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
     val addVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
+        ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
         val vid = inSpace ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -503,11 +526,40 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         remember(known) { known }
     }
     val semantic = if (q.isEmpty()) emptySet() else semanticHits
-    // Worked out again only when something it's made of changes: the page is drawn again for much less.
     val scoped = model.scoped(filter)
-    val (days, facts) = remember(model.index, model.today, model.sharedInto, scoped, kind, favoritesOnly, hits, read, semantic) {
+    val allowedVaults = remember(model.vaults, model.lockedVaults, scoped) {
+        val unlocked = model.unlockedVaultIds()
+        val vaultId = scoped.vaultId
+        val vaultIds = scoped.vaultIds
+        when {
+            vaultId != null -> if (vaultId in unlocked) setOf(vaultId) else emptySet()
+            vaultIds != null -> unlocked.intersect(vaultIds)
+            else -> unlocked
+        }
+    }
+    val peopleData = PhotoPeopleStore.data
+    val visiblePeople = remember(peopleData, allowedVaults, selectedPersonId) {
+        dev.notesapp.core.PhotoPeople.visiblePeople(peopleData, allowedVaults, includeHidden = selectedPersonId != null)
+    }
+    val selectedPersonPhotos = remember(visiblePeople, selectedPersonId) {
+        selectedPersonId?.let { pid -> visiblePeople.firstOrNull { it.id == pid }?.photoIds?.toSet() }
+    }
+    val personQueryPhotos = remember(peopleData, allowedVaults, q) {
+        if (q.isEmpty()) emptySet() else dev.notesapp.core.PhotoPeople.photosMatchingPersonQuery(peopleData, allowedVaults, q)
+    }
+    val scannableInScope = remember(model.index, allowedVaults) {
+        model.scannablePeoplePhotos().filter { it.vaultId in allowedVaults }
+    }
+    val unscannedPeopleCount = remember(scannableInScope, peopleData) {
+        val scanned = peopleData.scanned.toSet()
+        scannableInScope.count { it.photoId !in scanned }
+    }
+    // Worked out again only when something it's made of changes: the page is drawn again for much less.
+    val (days, facts) = remember(model.index, model.today, model.sharedInto, scoped, kind, favoritesOnly, hits, read, semantic, selectedPersonPhotos, personQueryPhotos) {
         photoDays(model, scoped, { card, m ->
-            !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) && (hits == null || card.id in hits || m.id in read || m.id in semantic)
+            !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) &&
+                (selectedPersonPhotos == null || m.id in selectedPersonPhotos) &&
+                (hits == null || card.id in hits || m.id in read || m.id in semantic || m.id in personQueryPhotos)
         }, favoritesOnly)
     }
     val all = remember(days) { days.flatMap { it.items } }
@@ -540,18 +592,18 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     // Photos taken moments apart are looked at to see whether they're one shot retaken: those of the days near the
     // screen, as the web's, since a library holds thousands.
     var nearDays by remember { mutableStateOf<List<Int>>(emptyList()) }
-    androidx.compose.runtime.LaunchedEffect(nearDays, days, stacks) {
+    LaunchedEffect(nearDays, days, stacks) {
         if (!stacks) return@LaunchedEffect
         val wanted = nearDays.mapNotNull { days.getOrNull(it) }.flatMap { d ->
-            dev.notesapp.core.PhotoStacks.burstCandidates(d.items, { (m, _) -> facts[m.id] }, { it.first is Doc.Media.Video })
-        }.associate { (m, card) -> dev.notesapp.core.PhotoMeta.displayPhotoId(m.id, facts[m.id]) to card.vaultId }
+            PhotoStacks.burstCandidates(d.items, { (m, _) -> facts[m.id] }, { it.first is Doc.Media.Video })
+        }.associate { (m, card) -> PhotoMeta.displayPhotoId(m.id, facts[m.id]) to card.vaultId }
         if (wanted.isNotEmpty()) model.looks.look(wanted, model)
     }
     val signatures = model.looks.signatures
     val stackedDays = remember(days, stacks, Settings.unstackedPhotoStacks, Settings.photoStackTopPicks, signatures) {
-        fun shown(m: Doc.Media) = dev.notesapp.core.PhotoMeta.displayPhotoId(m.id, facts[m.id])
+        fun shown(m: Doc.Media) = PhotoMeta.displayPhotoId(m.id, facts[m.id])
         days.map { d ->
-            d.day to dev.notesapp.core.PhotoStacks.groupDay(
+            d.day to PhotoStacks.groupDay(
                 items = d.items,
                 enabled = stacks,
                 idOf = { it.first.id },
@@ -559,7 +611,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 isVideo = { it.first is Doc.Media.Video },
                 unstacked = Settings.unstackedPhotoStacks,
                 topPicks = Settings.photoStackTopPicks,
-                visuallySimilar = { a, b -> dev.notesapp.core.PhotoStacks.looksAlike(shown(a.first), shown(b.first), signatures) },
+                visuallySimilar = { a, b -> PhotoStacks.looksAlike(shown(a.first), shown(b.first), signatures) },
             )
         }
     }
@@ -595,20 +647,19 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 TextButton(onClick = { picked = emptySet() }) { Text("Done") }
             } else {
                 if (canUpload) {
-                    androidx.compose.material3.IconButton(onClick = {
-                        addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    IconButton(onClick = {
+                        addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     }) {
                         Icon(Icons.Outlined.Add, "Add photos or videos", tint = Theme.text)
                     }
                 }
-                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                    Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search photos", tint = Theme.text)
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(Icons.Outlined.Search, "Search photos", tint = Theme.text)
                 }
                 if (inSpace != null) SpaceMenuButton(inSpace)
             }
         }
         BackHandler(searching) { searching = false; query = "" }
-        // Back ends the picking first, as Done does, before it leaves Photos.
         BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         LibraryFilterRow(
             filter, { filter = it },
@@ -622,7 +673,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 listOf(
                     FilterPickItem("any", "Any type", checked = kind == "All") { kind = "All" },
                     FilterPickItem("photos", "Photos", Icons.Outlined.Photo, checked = kind == "Photos") { kind = "Photos" },
-                    FilterPickItem("videos", "Videos", androidx.compose.material.icons.Icons.Outlined.Videocam, checked = kind == "Videos") { kind = "Videos" },
+                    FilterPickItem("videos", "Videos", Icons.Outlined.Videocam, checked = kind == "Videos") { kind = "Videos" },
                 )
             }
             Row(
@@ -643,21 +694,28 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 Text("Favorites", fontSize = 13.sp, color = if (favoritesOnly) Color.White else Theme.text)
             }
         }
+        var importingLibrary by remember { mutableStateOf(false) }
         if (all.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    if (q.isNotEmpty()) "No photos here have “$q” in their entries."
-                    else if (favoritesOnly) "No favorited photos here yet. Star any photo from its viewer or menu."
-                    else if (filter.isNarrowed || kind != "All") "No photos here match. Take a filter off above, or pick another."
-                    else "No photos yet. Add one to an entry with the photo button, or upload directly here.",
+                    when {
+                        q.isNotEmpty() -> "No photos here have “$q” in their entries."
+                        favoritesOnly -> "No favorited photos here yet. Star any photo from its viewer or menu."
+                        filter.isNarrowed || kind != "All" -> "No photos here match. Take a filter off above, or pick another."
+                        else -> "No photos yet. Add one to an entry with the photo button, or upload directly here."
+                    },
                     color = Theme.muted, textAlign = TextAlign.Center,
                 )
                 if (canUpload && q.isEmpty() && !favoritesOnly && !filter.isNarrowed && kind == "All") {
                     androidx.compose.material3.Button(onClick = {
-                        addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        addVisuals.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     }) { Text("Add photos or videos") }
+                    androidx.compose.material3.OutlinedButton(onClick = { importingLibrary = true }) {
+                        Text("Import photo library")
+                    }
                 }
             }
+            if (importingLibrary) PhotoLibraryImportDialog(defaultVaultId = filter.vaultId) { importingLibrary = false }
             return@Column
         }
         PhotoScroll("${model.accountId} photos", stackedDays, Modifier.weight(1f), nearDays = { nearDays = it }, head = { day, modifier ->
@@ -670,7 +728,16 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 }
             }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }, above = {
-            if (memories.isNotEmpty()) {
+            if (visiblePeople.isNotEmpty() || selectedPersonId != null || PhotoPeopleStore.running) {
+                PeopleStripView(
+                    people = visiblePeople,
+                    selectedId = selectedPersonId,
+                    unscannedCount = unscannedPeopleCount,
+                    onSelect = { selectedPersonId = it },
+                    onScan = { PhotoPeopleStore.scanPhotos(model, scannableInScope) },
+                )
+            }
+            if (memories.isNotEmpty() && selectedPersonId == null) {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -750,14 +817,14 @@ fun androidx.compose.foundation.layout.BoxScope.FavoriteMark() =
     Icon(Icons.Outlined.Star, "Favorited", Modifier.align(Alignment.BottomStart).padding(5.dp).size(16.dp), tint = Color(0xFFFFD54F))
 
 /**
- * Days of photos laid out in rows that fill the width (`PhotoLayout`), scrolled as a whole under what's `above` them,
+ * Days of photos laid out in rows that fill the width (`PhotoRows`), scrolled as a whole under what's `above` them,
  * with the rail: the Photos page, and the Map's photos. It opens where `keep` was left.
  */
 @Composable
 fun PhotoScroll(
     keep: String,
     days: List<Pair<String, List<dev.notesapp.core.PhotoStackSlot<Pair<Doc.Media, Card>>>>>,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     head: @Composable (day: String, modifier: Modifier) -> Unit,
     scroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
     /** Told which days (by place in `days`) are near the screen, as they change. */
@@ -771,7 +838,7 @@ fun PhotoScroll(
     // Where the photos' box is in the scrolled content, and each photo there, in pixels, for the rail.
     var content by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
     var boxTop by remember { mutableStateOf(0f) }
-    var laidTiles by remember { mutableStateOf(emptyList<PhotoLayout.Box>()) }
+    var laidTiles by remember { mutableStateOf(emptyList<PhotoRows.Tile>()) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     // The stretch of the scrolled content near what's in view, in pixels: only photos in it are drawn, as on the
     // web, since thousands at once each load and decode their picture. It moves in steps of half a screen.
@@ -788,13 +855,14 @@ fun PhotoScroll(
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = maxWidth.value
                 val laid = remember(days, width, PhotoShapes.version) {
-                    PhotoLayout.layout(days.map { (_, slots) ->
+                    PhotoRows.layout(days.map { (_, slots) ->
                         slots.map { slot ->
                             val m = slot.top.first
+                            val h = (m as? Doc.Media.Video)?.file?.height
                             PhotoShapes.ratios[m.id] ?: (m as? Doc.Media.Photo)?.ratio?.toFloat()
-                                ?: (if (m is Doc.Media.Video && (m.file.height ?: 0.0) > 0) (m.file.width ?: 1.0).toFloat() / m.file.height!!.toFloat() else 1f)
+                                ?: (if (m is Doc.Media.Video && h != null && h > 0) (m.file.width ?: 1.0).toFloat() / h.toFloat() else 1f)
                         }
-                    }, PhotoLayout.options(width))
+                    }, PhotoRows.options(width))
                 }
                 val (tiles, heads, height) = laid
                 laidTiles = remember(laid) { tiles.flatten() }
@@ -808,15 +876,18 @@ fun PhotoScroll(
                         if (d > 0 && head.y >= foot && head.y - top > BAND) { starts.add(d); top = head.y }
                         foot = maxOf(foot, head.y + head.h, tiles[d].maxOfOrNull { it.y + it.h } ?: 0f)
                     }
-                    starts.mapIndexed { k, first -> val next = starts.getOrNull(k + 1); Triple(first, next ?: heads.size, if (k == 0) 0f else heads[first].y) to (next?.let { heads[it].y } ?: height) }
+                    starts.mapIndexed { k, first ->
+                        val next = starts.getOrNull(k + 1)
+                        Triple(first, next ?: heads.size, if (k == 0) 0f else heads[first].y) to (next?.let { heads[it].y } ?: height)
+                    }
                 }
                 Column(Modifier.fillMaxWidth().onGloballyPositioned { box -> content?.let { boxTop = it.localPositionOf(box, androidx.compose.ui.geometry.Offset.Zero).y } }) {
                     val (from, to) = near
                     // Where a stretch of the laid-out photos is in the scrolled content, and whether it's near the screen.
                     fun shown(y: Float, h: Float) = boxTop + (y + h) * density >= from && boxTop + y * density <= to
                     if (nearDays != null) {
-                        val near = days.indices.filter { d -> shown(heads[d].y, (tiles[d].maxOfOrNull { it.y + it.h } ?: (heads[d].y + heads[d].h)) - heads[d].y) }
-                        androidx.compose.runtime.LaunchedEffect(near) { nearDays(near) }
+                        val nearDayIndices = days.indices.filter { d -> shown(heads[d].y, (tiles[d].maxOfOrNull { it.y + it.h } ?: (heads[d].y + heads[d].h)) - heads[d].y) }
+                        LaunchedEffect(nearDayIndices) { nearDays(nearDayIndices) }
                     }
                     for ((span, bottom) in bands) {
                         val (firstDay, endDay, top) = span
@@ -862,21 +933,36 @@ private const val BAND = 20_000f
 
 /** A photo or a video's still filling its tile, cut to its shape; its shape kept once it's seen. */
 @Composable
-fun FillThumb(media: Doc.Media, vaultId: String, modifier: Modifier, facts: dev.notesapp.core.PhotoFacts? = null) {
+fun FillThumb(
+    media: Doc.Media,
+    vaultId: String,
+    modifier: Modifier = Modifier,
+    facts: PhotoFacts? = null,
+    cornerRadius: Dp = 6.dp,
+) {
     val model = LocalModel.current
     val id = when (media) {
-        is Doc.Media.Photo -> dev.notesapp.core.PhotoMeta.displayPhotoId(media.id, facts)
+        is Doc.Media.Photo -> PhotoMeta.displayPhotoId(media.id, facts)
         is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id)
     }
     val image by produceState<android.graphics.Bitmap?>(null, id) {
         value = Attachments.bitmap(id, model, 800)
         value?.let { if (it.height > 0) PhotoShapes.keep(media.id, it.width.toFloat() / it.height) }
     }
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) {
+    val isSticker = media.look == "sticker"
+    val boxMod = if (cornerRadius > 0.dp) modifier.clip(RoundedCornerShape(cornerRadius)) else modifier
+    Box(boxMod.background(if (isSticker) Color.Transparent else Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
-        if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (b != null) androidx.compose.foundation.Image(
+            b.asImageBitmap(), null, Modifier.fillMaxSize(),
+            contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
+        )
         else Icon(Icons.Outlined.Photo, null, tint = Theme.muted)
-        if (media is Doc.Media.Video) VideoMark(media.file.duration, Modifier.align(Alignment.TopEnd))
-        else if (facts?.motion != null) LiveBadge(modifier = Modifier.align(Alignment.TopEnd))
+        if (media is Doc.Media.Video && !isSticker) {
+            if (media.look == "gif") GifBadge(Modifier.align(Alignment.TopEnd))
+            else VideoMark(media.file.duration, Modifier.align(if (media.look == "round") Alignment.BottomCenter else Alignment.TopEnd))
+        } else if (PhotoMeta.liveMotion(facts) != null) {
+            LiveBadge(modifier = Modifier.align(Alignment.TopEnd))
+        }
     }
 }

@@ -1,7 +1,6 @@
 package dev.notesapp.app
 
 import android.Manifest
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -51,9 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +66,7 @@ import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TimeKey
+import dev.notesapp.core.VaultChanges
 import dev.notesapp.core.VaultNotify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -90,7 +88,6 @@ fun SettingsPage(
     onInside: (Boolean) -> Unit = {},
 ) {
     val model = LocalModel.current
-    val context = LocalContext.current
     var route by remember { mutableStateOf<SettingsRoute?>(null) }
     androidx.compose.runtime.SideEffect { onInside(route != null) }
     // The phone's Account tab may be there behind it: only the page itself goes on.
@@ -101,18 +98,12 @@ fun SettingsPage(
         if (Feedback.openPage && !tab) { Feedback.openPage = false; route = SettingsRoute.Feedback }
     }
     var deleting by remember { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val data = pendingExport
-        pendingExport = null
-        if (uri != null && data != null) model.scope.launch {
-            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
-                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
-        }
-    }
+    val exportDoc = rememberDocumentExporter()
     fun exportMarkdown() {
-        pendingExport = Backup.zip(Backup.markdownFiles(model.index))
-        save.launch("notes-markdown-${DateKey.today()}.zip")
+        val index = model.index
+        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+            Backup.zip(Backup.markdownFiles(index))
+        }
     }
 
     route?.let { current ->
@@ -237,28 +228,30 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                 FormButton("Sign out", color = Theme.alert) { model.signOut() }
             }
             FormSection("Google Drive storage") {
+                val status = drive
+                val storage = status?.storage
                 when {
                     offline -> FormText("Connect to the internet to check Google Drive storage.")
-                    drive == null -> FormText("Checking Google Drive storage…")
-                    !drive!!.configured -> FormText("Photo and file storage isn't set up on this server yet.")
-                    !drive!!.connected -> {
+                    status == null -> FormText("Checking Google Drive storage…")
+                    !status.configured -> FormText("Photo and file storage isn't set up on this server yet.")
+                    !status.connected -> {
                         FormText("Google Drive isn't connected yet. Connect it in Your data to sync photos, originals and files.")
                         FormButton("Manage Drive", onClick = openData)
                     }
-                    drive!!.storage != null -> {
-                        val s = drive!!.storage!!
-                        DriveStorageMeter(s, drive!!.appBytes)
-                        FormText("Connected${drive!!.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
+                    storage != null -> {
+                        DriveStorageMeter(storage, status.appBytes)
+                        FormText("Connected${status.email?.let { " to $it" } ?: ""}. Originals and videos count toward your Google storage.")
                         FormButton("Manage Drive", onClick = openData)
-                        val pct = s.limit?.takeIf { it > 0 }?.let { s.used.toDouble() / it.toDouble() } ?: 0.0
+                        val pct = storage.limit?.takeIf { it > 0 }?.let { storage.used.toDouble() / it.toDouble() } ?: 0.0
                         if (pct >= 0.85) {
                             FormButton("Manage Google storage") {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://one.google.com/storage")))
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://one.google.com/storage"))) }
+                                    .onFailure { model.say("No browser available to open that link.") }
                             }
                         }
                     }
                     else -> {
-                        FormText("Connected${drive!!.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
+                        FormText("Connected${status.email?.let { " to $it" } ?: ""}. Couldn't check Google Drive storage right now.")
                         FormButton("Try again") { reload++ }
                     }
                 }
@@ -307,12 +300,15 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     }) { Text("Turn on reminders") }
                 }
                 val leads = listOf(0 to "At the due time", 5 to "5 minutes before", 10 to "10 minutes before", 15 to "15 minutes before", 30 to "30 minutes before", 60 to "1 hour before", 120 to "2 hours before")
-                ChoiceRow("Todos with a time", leads.first { it.first == lead }.second) { close ->
+                ChoiceRow("Todos with a time", leads.firstOrNull { it.first == lead }?.second ?: leads.first().second) { close ->
                     for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index); close() }
                 }
-                FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickableRow {
-                    val p = remindAt.split(":").map { it.toInt() }
-                    TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
+                FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickable {
+                    showTimeKeyPicker(context, remindAt) { hhmm ->
+                        remindAt = hhmm
+                        Reminders.set(context, at = remindAt)
+                        Reminders.reschedule(context, model.index)
+                    }
                 })
             }
             FormSection("Shared spaces", "The default for every shared space. A space can have its own instead, from its settings.") {
@@ -387,6 +383,41 @@ private fun SettingsAppearancePage(back: () -> Unit) {
                     } else if (vp.unavailable) {
                         FormText("Photo scanning isn't enabled on this server.")
                     }
+                }
+                FormDivider()
+                val scannablePeople = remember(model.index, model.vaults, model.lockedVaults) { model.scannablePeoplePhotos() }
+                val peopleData = PhotoPeopleStore.data
+                val scannedPeopleCount = remember(scannablePeople, peopleData) {
+                    val s = peopleData.scanned.toSet()
+                    scannablePeople.count { it.photoId in s }
+                }
+                val remainingPeople = scannablePeople.size - scannedPeopleCount
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("People (on-device)", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+                    Text(
+                        if (PhotoPeopleStore.running) "Scanning ${PhotoPeopleStore.done} of ${PhotoPeopleStore.total} photos…"
+                        else "$scannedPeopleCount of ${scannablePeople.size} photos scanned · ${peopleData.people.size} ${if (peopleData.people.size == 1) "person" else "people"}",
+                        fontSize = 13.sp,
+                        color = Theme.muted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (PhotoPeopleStore.running) {
+                            OutlinedButton(onClick = { PhotoPeopleStore.stopScan() }) { Text("Stop") }
+                        } else {
+                            if (remainingPeople > 0) {
+                                OutlinedButton(onClick = { PhotoPeopleStore.scanPhotos(model, scannablePeople) }) {
+                                    Text("Scan photos for people ($remainingPeople)")
+                                }
+                            }
+                            if (peopleData.people.isNotEmpty() || peopleData.scanned.isNotEmpty()) {
+                                OutlinedButton(onClick = {
+                                    PhotoPeopleStore.clearAll()
+                                    model.say("People data cleared")
+                                }) { Text("Reset people") }
+                            }
+                        }
+                    }
+                    PhotoPeopleStore.error?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
                 }
             }
             FormSection("Map", "How maps look on this device: the Map, and where you pick a place. Auto is Bright while the app is light and Night blue while it’s dark. You can also change it on the Map. Places are named on this device, from GeoNames.") {
@@ -478,7 +509,7 @@ private fun SettingsWritingPage(back: () -> Unit) {
 @Composable
 private fun SettingsPrivacyPage(back: () -> Unit) {
     val model = LocalModel.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
     var defaultAiAccess by remember { mutableStateOf<String?>(null) }
     var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
@@ -537,7 +568,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
             FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
                 FormRow("Connector address")
                 SelectionContainer { Text(model.api.mcpUrl, Modifier.padding(horizontal = 16.dp), fontFamily = Theme.mono, fontSize = 13.sp, color = Theme.text) }
-                FormButton("Copy address") { clipboard.setText(AnnotatedString(model.api.mcpUrl)); model.say("Copied") }
+                FormButton("Copy address") { copyToClipboard(context, model.api.mcpUrl, "Connector address"); model.say("Copied") }
                 val aiLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                 val ownedOpen = model.vaults.filter { it.isOwner && !it.isPrivate }
                 val ownedConfigurable = model.vaults.filter { it.isOwner && !it.isEncrypted && (!it.isPrivate || it.id !in model.lockedVaults) }
@@ -587,15 +618,15 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             MenuCheck("Off (default)", v.ai_access == "off") {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = "default")) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = "default")) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
                             }
-                            for (k in listOf("read", "write")) MenuCheck(aiLabels[k]!!, v.ai_access == k) {
+                            for ((k, l) in aiLabels) if (k != "off") MenuCheck(l, v.ai_access == k) {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = k)) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = k)) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -608,7 +639,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             MenuCheck(defaultLabel, current == "default") {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = "default")) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = "default")) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -616,7 +647,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                             for ((k, l) in aiLabels) MenuCheck(l, current == k) {
                                 close()
                                 model.scope.launch {
-                                    runCatching { VaultEncryption(model).save(v, dev.notesapp.core.VaultChanges(ai_access = k)) }
+                                    runCatching { VaultEncryption(model).save(v, VaultChanges(ai_access = k)) }
                                         .onSuccess { model.say("AI access changed") }
                                         .onFailure { model.say("That change couldn't be saved.") }
                                 }
@@ -631,7 +662,7 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted space is" else "encrypted spaces are"} always off.")
                 val sharedOpen = model.vaults.filter { !it.isOwner && !it.isPrivate && !it.isWithheld && it.ai_access != "off" }
                 if (sharedOpen.isNotEmpty()) FormText("Shared spaces open to AI (read only): " + sharedOpen.joinToString(", ") { it.name } + ".")
-                for (app in apps ?: emptyList()) FormRow(app.name, app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet") {
+                for (app in apps.orEmpty()) FormRow(app.name, app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet") {
                     TextButton(onClick = { model.scope.launch { runCatching { model.api.disconnectAiApp(app.id) }; reload++ } }) { Text("Disconnect") }
                 }
                 if (apps?.isEmpty() == true) FormText("No AI app is connected.")
@@ -654,29 +685,31 @@ private fun SettingsDataPage(back: () -> Unit) {
         offline = false
         try { drive = model.api.driveStorage() } catch (_: Exception) { offline = true }
     }
-    var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val data = pendingExport
-        pendingExport = null
-        if (uri != null && data != null) model.scope.launch {
-            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
-                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
-        }
+    val exportDoc = rememberDocumentExporter()
+    fun readUriBounded(uri: Uri, maxBytes: Int): ByteArray? = context.contentResolver.openInputStream(uri)?.use { stream ->
+        stream.readBounded(maxBytes) ?: throw IllegalArgumentException("That file is too large to import (limit ${maxBytes / (1024 * 1024)} MB).")
     }
     fun exportBackup() {
         val locked = model.lockedVaults
-        pendingExport = Backup.make(model.vaults.filter { it.id !in locked }, model.cards.filter { it.vaultId !in locked && !it.sealed }).toByteArray()
-        save.launch("notes-backup-${DateKey.today()}.json")
+        val vaults = model.vaults.filter { it.id !in locked }
+        val cards = model.cards.filter { it.vaultId !in locked && !it.sealed }
+        exportDoc("notes-backup-${DateKey.today()}.json", "Couldn't prepare the backup.") {
+            Backup.make(vaults, cards).toByteArray()
+        }
     }
     fun exportMarkdown() {
-        pendingExport = Backup.zip(Backup.markdownFiles(model.index))
-        save.launch("notes-markdown-${DateKey.today()}.zip")
+        val index = model.index
+        exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+            Backup.zip(Backup.markdownFiles(index))
+        }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         model.scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
+                val bytes = withContext(Dispatchers.IO) { readUriBounded(uri, 100 * 1024 * 1024) }
+                    ?: throw IllegalArgumentException("Couldn't open that file.")
+                val text = bytes.decodeToString()
                 val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
                 model.say("Restored: $added added, $updated updated, $skipped already newer")
             } catch (e: Exception) {
@@ -687,20 +720,25 @@ private fun SettingsDataPage(back: () -> Unit) {
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         model.scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                uris.flatMap { uri ->
-                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-                    } ?: "Untitled.md"
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@flatMap emptyList()
-                    if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
+            try {
+                val files = withContext(Dispatchers.IO) {
+                    uris.flatMap { uri ->
+                        val name = context.contentResolver.queryOpenableMeta(uri).first ?: "Untitled.md"
+                        val bytes = readUriBounded(uri, 50 * 1024 * 1024) ?: return@flatMap emptyList()
+                        if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
+                    }
                 }
+                val r = model.save(MarkdownImport.entries(files), SaveOptions())
+                if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
+            } catch (e: Exception) {
+                model.say(e.message ?: "Those files couldn't be imported.")
             }
-            val r = model.save(MarkdownImport.entries(files, model.today), SaveOptions())
-            if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
         }
     }
+
+    var importingPhotos by remember { mutableStateOf(false) }
+    var importingTelegram by remember { mutableStateOf(false) }
+    var connectingTelegram by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Your data", null, filters = false, eye = false, back = back)
@@ -710,8 +748,26 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
                 FormButton("Export as Markdown", onClick = ::exportMarkdown)
             }
-            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.") {
+            FormSection("Import", "Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Or import a photo library from Google Takeout, iCloud Photos, or a local folder, or chats from Telegram Desktop.") {
                 FormButton("Import Markdown") { import.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }
+                FormDivider()
+                FormButton("Import photo library…") { importingPhotos = true }
+                FormDivider()
+                FormButton("Import from Telegram…") { importingTelegram = true }
+            }
+            FormSection("Telegram", "Connect your own Telegram account on this device (never through the app’s server) to bring in chats live and keep them up to date.") {
+                val tgUser = TelegramLiveService.currentUser
+                val tgProblem = TelegramLiveService.problem
+                when {
+                    tgUser != null -> {
+                        FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
+                        FormButton("Manage Telegram chats…") { connectingTelegram = true }
+                    }
+                    else -> {
+                        if (tgProblem != null) FormText(tgProblem)
+                        FormButton("Connect Telegram…") { connectingTelegram = true }
+                    }
+                }
             }
             FormSection("Photos and files", "Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.") {
                 if (offline) FormText("Connect to the internet to see whether Google Drive is connected.")
@@ -731,8 +787,13 @@ private fun SettingsDataPage(back: () -> Unit) {
                         }
                         else -> FormButton("Connect Google Drive") {
                             model.scope.launch {
-                                runCatching { model.api.driveConnectUrl(BuildConfig.DEBUG) }.getOrNull()?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-                                    ?: model.say("Couldn't start connecting. Check your connection and try again.")
+                                val url = runCatching { model.api.driveConnectUrl(BuildConfig.DEBUG) }.getOrNull()
+                                if (url == null) {
+                                    model.say("Couldn't start connecting. Check your connection and try again.")
+                                } else {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        .onFailure { model.say("No browser available to open that link.") }
+                                }
                             }
                         }
                     }
@@ -752,9 +813,41 @@ private fun SettingsDataPage(back: () -> Unit) {
             }
         }
     }
+    if (importingPhotos) PhotoLibraryImportDialog { importingPhotos = false }
+    if (importingTelegram) TelegramImportDialog { importingTelegram = false }
+    if (connectingTelegram) TelegramConnectDialog { connectingTelegram = false }
 }
 
-private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
+@Composable
+private fun rememberDocumentExporter(): (filename: String, error: String, build: () -> ByteArray) -> Unit {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<ByteArray?>(null) }
+    var exporting by remember { mutableStateOf(false) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
+        val data = pending
+        pending = null
+        if (uri != null && data != null) model.scope.launch {
+            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
+                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
+        }
+    }
+    return { filename, error, build ->
+        if (!exporting) {
+            exporting = true
+            model.scope.launch {
+                try {
+                    pending = withContext(Dispatchers.Default) { build() }
+                    save.launch(filename)
+                } catch (_: Exception) {
+                    model.say(error)
+                } finally {
+                    exporting = false
+                }
+            }
+        }
+    }
+}
 
 /** The top of Settings and the phone's Account tab: who's signed in, the other accounts to switch to, and Add another account. */
 @Composable
@@ -786,7 +879,7 @@ private fun AccountSwitcher(account: dev.notesapp.core.Account) {
 
 /** Deleting this account, after it says what goes with it and the account's email is typed to confirm. */
 @Composable
-fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
+private fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
     val model = LocalModel.current
     var summary by remember { mutableStateOf<AccountSummary?>(null) }
     var email by remember { mutableStateOf("") }

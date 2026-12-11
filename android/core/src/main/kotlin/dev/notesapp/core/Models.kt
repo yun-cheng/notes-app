@@ -1,6 +1,5 @@
 package dev.notesapp.core
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -16,6 +15,15 @@ data class CardRecord(
     val payload: String,
 )
 
+/** Link from a space to a Telegram chat (imported or live). */
+@Serializable
+data class TelegramSpaceLink(
+    val chat: String,
+    val me: String? = null,
+    val saved: Boolean? = null,
+    val personal: Boolean? = null,
+)
+
 /** Admin-controlled settings for a shared vault / chat room. */
 @Serializable
 data class VaultChatSettings(
@@ -29,6 +37,8 @@ data class VaultChatSettings(
     val archiveDoneDays: Int? = null,
     /** Whether everyone in a shared space sees where photos were taken. */
     val sharePlaces: Boolean? = null,
+    /** Set when this space holds a Telegram chat. */
+    val telegram: TelegramSpaceLink? = null,
 ) {
     /** Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set. */
     val hasRoomSettings: Boolean
@@ -42,8 +52,9 @@ data class VaultChatSettings(
         val slow = slowModeSeconds?.takeIf { it > 0 }
         val archive = archiveDoneDays?.takeIf { it > 0 }
         val places = sharePlaces?.takeIf { it }
-        return if (desc == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null) null
-        else VaultChatSettings(desc, layout, post, pin, slow, archive, places)
+        val tg = telegram?.takeIf { it.chat.isNotBlank() }
+        return if (desc == null && layout == null && post == null && pin == null && slow == null && archive == null && places == null && tg == null) null
+        else VaultChatSettings(desc, layout, post, pin, slow, archive, places, tg)
     }
 
     companion object {
@@ -112,7 +123,7 @@ data class Vault(
     val isEncrypted get() = !encryption.isNull
     val isOwner get() = (role ?: "owner") == "owner"
     val isAdmin get() = (role ?: "owner").let { it == "owner" || it == "admin" }
-    val canPost get() = if (isAdmin) true else if (role == "viewer") false else chat?.onlyAdminsPost != true
+    val canPost get() = isAdmin || (role != "viewer" && chat?.onlyAdminsPost != true)
     val canPin get() = canPost && (chat?.onlyAdminsPin != true || isAdmin)
     val isWithheld get() = withheld == true
     val needsMemberPins get() = members_need_pin == true
@@ -122,6 +133,23 @@ data class Vault(
     fun isDefault(userId: String) = id == "vault-$userId"
     /** Every account's Quick notes, made at sign-in (or by the app, for an account from before it), as the web's. */
     fun isQuickNotes(userId: String) = id == quickNotesId(userId)
+    /** The built-in spaces an account comes with (Personal, Quick notes, Diary, Reports), which can't be deleted. */
+    fun isBuiltIn(userId: String) =
+        id == "vault-$userId" || id == "notes-$userId" || id == "diary-$userId" || id == "reports-$userId"
+
+    /** Whether this space is a Telegram Saved Messages feed (down one side, not two). */
+    val isSavedMessages get() = chat?.telegram?.let { it.saved == true || it.me == "user${it.chat}" } == true
+
+    /** Whether this space renders as a chat (shared with others, or a Telegram chat). */
+    val isChatSpace get() = (members ?: 1) > 1 || chat?.telegram != null
+
+    /** Whether this chat is with one other person, so sender names are omitted. */
+    fun isOneOnOne(others: Int): Boolean {
+        if (!isChatSpace || isSavedMessages) return false
+        val personal = chat?.telegram?.personal
+        if (personal != null) return personal
+        return (members ?: 1) <= 2 && others <= 1
+    }
 
     companion object {
         fun quickNotesId(userId: String) = "notes-$userId"
@@ -147,7 +175,23 @@ data class CommentCount(val card_id: String, val open: Int)
 
 /** A user-defined tab grouping specific vaults / chat rooms. */
 @Serializable
-data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>)
+data class ChatFolder(val id: String, val name: String, val vaultIds: List<String>) {
+    companion object {
+        const val TELEGRAM_ID = "telegram"
+        private const val MAX_FOLDERS = 20
+        private const val MAX_FOLDER_SPACES = 200
+
+        /** Adds `vaultId` to the `"Telegram"` folder (creating it last if absent), or null if already in it or full. */
+        fun withTelegramFolder(folders: List<ChatFolder>, vaultId: String): List<ChatFolder>? {
+            val had = folders.firstOrNull { it.id == TELEGRAM_ID }
+            if (had == null) {
+                return if (folders.size < MAX_FOLDERS) folders + ChatFolder(TELEGRAM_ID, "Telegram", listOf(vaultId)) else null
+            }
+            if (vaultId in had.vaultIds || had.vaultIds.size >= MAX_FOLDER_SPACES) return null
+            return folders.map { if (it.id == TELEGRAM_ID) it.copy(vaultIds = it.vaultIds + vaultId) else it }
+        }
+    }
+}
 
 /**
  * A tab above the list of spaces: All, Shared, Personal, or one of the account's own folders, as the web's

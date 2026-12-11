@@ -1,17 +1,22 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** A photo's original camera file stored beside its display copy, matching the web's `PhotoOriginal`. */
 data class PhotoOriginal(
@@ -64,7 +69,8 @@ data class PhotoFacts(
     val place: PhotoPlace? = null,
 ) {
     val isEmpty: Boolean
-        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null && width == null && height == null && place == null
+        get() = taken == null && camera == null && original == null && !favorite && edited == null && edit == null && motion == null &&
+            width == null && height == null && place == null
 }
 
 object PhotoMeta {
@@ -73,6 +79,8 @@ object PhotoMeta {
     fun originalId(photoId: String) = "$photoId-original"
     fun motionId(photoId: String) = "$photoId-motion"
     fun displayPhotoId(photoId: String, facts: PhotoFacts?) = facts?.edited ?: photoId
+    fun isStickerAnimation(motion: PhotoMotion?): Boolean = motion?.mime == StickerFile.MIME
+    fun liveMotion(facts: PhotoFacts?): PhotoMotion? = facts?.motion?.takeUnless(::isStickerAnimation)
 
     private fun cleanText(v: JsonElement?, max: Int = 120): String? =
         v.str?.trim()?.takeIf { it.isNotEmpty() }?.take(max)
@@ -96,7 +104,7 @@ object PhotoMeta {
     }
 
     /** Parses `PhotoFacts` from a `photo` or `file` node's `attrs` object. */
-    fun photoFacts(attrs: JsonElement?): PhotoFacts {
+    private fun photoFacts(attrs: JsonElement?): PhotoFacts {
         val taken = attrs["taken"].str?.takeIf { TAKEN_RX.matches(it) }
         val camera = parseCamera(attrs["camera"])
         val o = attrs["original"]
@@ -169,21 +177,17 @@ object PhotoInfo {
     private val TAKEN_PARTS = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?([+-]\d{2}:\d{2}|Z)?$""")
     private val ZONE_RX = Regex("""^([+-])(\d{2}):(\d{2})$""")
 
-    fun exposureLabel(seconds: Double): String {
-        if (seconds >= 1.0) {
-            val r = (seconds * 10).roundToInt() / 10.0
-            return if (r % 1.0 == 0.0) "${r.toInt()} s" else "$r s"
-        }
-        return "1/${(1.0 / seconds).roundToInt()} s"
+    private fun round1(v: Double): String {
+        val r = (v * 10).roundToInt() / 10.0
+        return if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"
     }
+
+    private fun exposureLabel(seconds: Double): String =
+        if (seconds >= 1.0) "${round1(seconds)} s" else "1/${(1.0 / seconds).roundToInt()} s"
 
     fun megapixels(width: Int, height: Int): String {
         val mp = (width.toLong() * height.toLong()) / 1_000_000.0
-        if (mp < 100) {
-            val r = (mp * 10).roundToInt() / 10.0
-            return if (r % 1.0 == 0.0) "${r.toInt()} MP" else "$r MP"
-        }
-        return "${mp.roundToInt()} MP"
+        return if (mp < 100) "${round1(mp)} MP" else "${mp.roundToInt()} MP"
     }
 
     fun cameraName(camera: PhotoCamera): String? {
@@ -197,15 +201,11 @@ object PhotoInfo {
 
     fun exposureLine(camera: PhotoCamera): String {
         val parts = mutableListOf<String>()
-        camera.f?.let { f ->
-            val r = (f * 10).roundToInt() / 10.0
-            parts.add("ƒ/${if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"}")
-        }
+        camera.f?.let { parts.add("ƒ/${round1(it)}") }
         camera.exposure?.let { parts.add(exposureLabel(it)) }
         camera.iso?.let { parts.add("ISO $it") }
         camera.focal?.let { focal ->
-            val r = (focal * 10).roundToInt() / 10.0
-            val s = if (r % 1.0 == 0.0) "${r.toInt()}" else "$r"
+            val s = round1(focal)
             if (camera.focal35 != null && camera.focal35 != focal.roundToInt()) parts.add("$s mm (${camera.focal35} mm)")
             else parts.add("$s mm")
         }
@@ -213,8 +213,12 @@ object PhotoInfo {
     }
 
     fun parseTakenMs(taken: String): Long? {
-        runCatching { return OffsetDateTime.parse(taken).toInstant().toEpochMilli() }
-        val m = TAKEN_PARTS.matchEntire(taken) ?: return null
+        val m = TAKEN_PARTS.matchEntire(taken)
+            ?: return runCatching { OffsetDateTime.parse(taken).toInstant().toEpochMilli() }.getOrNull()
+        val hasZone = m.groupValues[7].isNotEmpty()
+        if (hasZone) {
+            runCatching { return OffsetDateTime.parse(taken).toInstant().toEpochMilli() }
+        }
         return runCatching {
             val ldt = LocalDateTime.of(
                 m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(),
@@ -248,7 +252,7 @@ object PhotoInfo {
         return TakenParts(day, time, zone)
     }
 
-    fun localOffset(instant: Instant = Instant.now()): String {
+    private fun localOffset(instant: Instant = Instant.now()): String {
         val mins = ZoneId.systemDefault().rules.getOffset(instant).totalSeconds / 60
         val sign = if (mins >= 0) "+" else "-"
         val a = abs(mins)
@@ -275,7 +279,7 @@ object PhotoInfo {
     fun formatTakenFields(date: String, time: String, zone: String = ""): String? {
         val d = date.trim()
         val tRaw = time.trim()
-        val t = (if (tRaw.isEmpty()) "12:00" else tRaw).take(5)
+        val t = tRaw.ifEmpty { "12:00" }.take(5)
         if (!DateKey.isKey(d) || !TimeKey.isKey(t)) return null
         val z = if (zone == "Z" || ZONE_RX.matches(zone)) zone else ""
         val out = "${d}T$t:00$z"
@@ -301,7 +305,7 @@ object PhotoInfo {
 
 /** Pure media entry helpers, matching `mediaEntry.ts`. */
 object MediaEntry {
-    val VALID_KINDS = setOf("photo", "video", "audio", "file")
+    private val VALID_KINDS = setOf("photo", "video", "audio", "file")
     private const val MAX_CAPTION_CHARS = 280
     private const val MAX_CAPTION_PARAGRAPHS = 2
 
@@ -367,14 +371,14 @@ object MediaEntry {
         if (card.media in VALID_KINDS) return kind
         // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's
         // an attachment alone, without a word: otherwise it shows as an empty bubble over its attachment.
-        val alone = (card.content["content"].arr ?: emptyList()).all { nodeMediaKind(it) != null || paragraphText(it).isEmpty() }
+        val alone = card.content["content"].arr.orEmpty().all { nodeMediaKind(it) != null || paragraphText(it).isEmpty() }
         return if (alone) kind else null
     }
 
     fun isPureMedia(card: Card): Boolean = mediaKind(card) != null
 
     fun mediaCaption(card: Card): String =
-        (card.content["content"].arr ?: emptyList())
+        card.content["content"].arr.orEmpty()
             .filter { Doc.type(it) == "paragraph" }
             .map(::paragraphText)
             .filter { it.isNotEmpty() }
@@ -396,7 +400,7 @@ object MediaEntry {
         if (!isPureMedia(card)) return null
         val trimmed = caption.trim()
         if (trimmed == mediaCaption(card)) return null
-        val mediaBlock = (card.content["content"].arr ?: emptyList()).firstOrNull { nodeMediaKind(it) != null } ?: return null
+        val mediaBlock = card.content["content"].arr.orEmpty().firstOrNull { nodeMediaKind(it) != null } ?: return null
         val para = captionParagraph(trimmed)
         return Doc.of(if (para != null) listOf(mediaBlock, para) else listOf(mediaBlock))
     }
@@ -406,7 +410,7 @@ object MediaEntry {
         if ((t == "photo" || t == "file") && node["attrs"]["id"].str == mediaId) {
             return node["attrs"]["alt"].str?.trim() ?: ""
         }
-        for (child in node["content"].arr ?: emptyList()) {
+        for (child in node["content"].arr.orEmpty()) {
             findMediaAlt(child, mediaId)?.let { return it }
         }
         return null
@@ -421,7 +425,7 @@ object MediaEntry {
     }
 
     fun extractShortCaption(doc: JsonElement): String? {
-        val blocks = doc["content"].arr ?: emptyList()
+        val blocks = doc["content"].arr.orEmpty()
         val lines = mutableListOf<String>()
         var chars = 0
         for (block in blocks) {
@@ -449,25 +453,27 @@ object MediaEntry {
         var i = 0
         while (i < items.size) {
             val item = items[i]
-            val kind = mediaKind(item.card)
             val batch = item.card.batch
-            if (!batch.isNullOrEmpty() && (kind == "photo" || kind == "video")) {
-                val run = mutableListOf(item)
-                var j = i + 1
-                while (j < items.size) {
-                    val next = items[j]
-                    val nk = mediaKind(next.card)
-                    if (next.card.batch == batch && (nk == "photo" || nk == "video") &&
-                        next.card.vaultId == item.card.vaultId && next.card.author?.id == item.card.author?.id
-                    ) {
-                        run.add(next)
-                        j++
-                    } else break
-                }
-                if (run.size > 1) {
-                    units.add(StreamUnit.Batch(batch, run))
-                    i = j
-                    continue
+            if (!batch.isNullOrEmpty()) {
+                val kind = mediaKind(item.card)
+                if (kind == "photo" || kind == "video") {
+                    val run = mutableListOf(item)
+                    var end = i + 1
+                    while (end < items.size) {
+                        val next = items[end]
+                        if (next.card.batch == batch &&
+                            next.card.vaultId == item.card.vaultId && next.card.author?.id == item.card.author?.id &&
+                            mediaKind(next.card).let { it == "photo" || it == "video" }
+                        ) {
+                            run.add(next)
+                            end++
+                        } else break
+                    }
+                    if (run.size > 1) {
+                        units.add(StreamUnit.Batch(batch, run))
+                        i = end
+                        continue
+                    }
                 }
             }
             units.add(StreamUnit.Single(item))
@@ -668,7 +674,7 @@ object PhotoMemories {
             val ago = todayYear - year
             val title = if (ago == 1) "1 year ago" else "$ago years ago"
             val dateStr = runCatching {
-                java.time.LocalDate.parse("$year-$mmdd").format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+                LocalDate.parse("$year-$mmdd").format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
             }.getOrDefault("$year-$mmdd")
             PhotoMemory("on-this-day:$year", title, "$dateStr · ${summary(list, isVideo)}", pickCover(list, isVideo, isFavorite), list)
         }
@@ -681,13 +687,21 @@ object PhotoMemories {
         val videos = items.count(isVideo)
         val photos = items.size - videos
         return listOfNotNull(
-            if (photos == 0) null else if (photos == 1) "1 photo" else "$photos photos",
-            if (videos == 0) null else if (videos == 1) "1 video" else "$videos videos",
+            when (photos) {
+                0 -> null
+                1 -> "1 photo"
+                else -> "$photos photos"
+            },
+            when (videos) {
+                0 -> null
+                1 -> "1 video"
+                else -> "$videos videos"
+            },
         ).joinToString(", ")
     }
 
     /** Home, from the densest half-degree square (about 55 km) of places: at least 6 places, a quarter of them there. */
-    fun estimateHome(points: List<PhotoPlace>): PhotoPlace? {
+    private fun estimateHome(points: List<PhotoPlace>): PhotoPlace? {
         if (points.size < 6) return null
         val best = points.groupBy { (it.lat * 2).roundToInt() to (it.lng * 2).roundToInt() }.values.maxBy { it.size }
         if (best.size < maxOf(3, (points.size + 3) / 4)) return null
@@ -726,10 +740,17 @@ object PhotoMemories {
     }
 
     private fun tripName(places: List<PhotoPlace>, gazetteer: Gazetteer?): String {
-        val top = places.mapNotNull { gazetteer?.city(it) }.groupingBy { it.name to it.country }.eachCount().entries.sortedByDescending { it.value }
+        if (gazetteer == null || places.isEmpty()) return "Trip"
+        val counts = HashMap<Pair<String, String>, Int>()
+        for ((place, n) in places.groupingBy { it }.eachCount()) {
+            val c = gazetteer.city(place) ?: continue
+            val k = c.name to c.country
+            counts[k] = (counts[k] ?: 0) + n
+        }
+        val top = counts.entries.sortedByDescending { it.value }
         val first = top.firstOrNull() ?: return "Trip"
         val second = top.getOrNull(1)
-        if (second != null && second.value >= maxOf(2, kotlin.math.ceil(first.value * 0.4).toInt())) return "${first.key.first} & ${second.key.first}"
+        if (second != null && second.value >= maxOf(2, ceil(first.value * 0.4).toInt())) return "${first.key.first} & ${second.key.first}"
         return "Trip to ${first.key.first}"
     }
 
@@ -752,11 +773,11 @@ data class PhotoStackSlot<T>(
 )
 
 object PhotoStacks {
-    const val DEBOUNCE_MS = 20_000L
+    private const val DEBOUNCE_MS = 20_000L
 
     fun stackKeyOf(ids: List<String>): String = ids.sorted().joinToString("|")
 
-    fun topPickScore(facts: PhotoFacts?): Int {
+    private fun topPickScore(facts: PhotoFacts?): Int {
         var score = 0
         if (facts?.favorite == true) score += 10_000
         if (facts?.edit != null) score += 5_000
@@ -772,14 +793,17 @@ object PhotoStacks {
     fun <T> burstCandidates(items: List<T>, factsOf: (T) -> PhotoFacts?, isVideo: (T) -> Boolean): List<T> {
         fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
         val out = mutableListOf<T>()
-        val run = mutableListOf<T>()
-        fun flush() { if (run.size >= 2) out.addAll(run); run.clear() }
+        val run = mutableListOf<Pair<T, Long>>()
+        fun flush() {
+            if (run.size >= 2) run.mapTo(out) { it.first }
+            run.clear()
+        }
         for (item in items) {
             val t = takenMs(item)
             if (t == null) { flush(); continue }
-            val prev = run.lastOrNull()?.let(::takenMs)
+            val prev = run.lastOrNull()?.second
             if (prev != null && abs(t - prev) > DEBOUNCE_MS) flush()
-            run.add(item)
+            run.add(item to t)
         }
         flush()
         return out
@@ -814,20 +838,21 @@ object PhotoStacks {
         if (!enabled) return items.map { PhotoStackSlot(idOf(it), it, listOf(it), null) }
         fun takenMs(item: T): Long? = if (isVideo(item)) null else factsOf(item)?.taken?.let(PhotoInfo::parseTakenMs)
         val out = mutableListOf<PhotoStackSlot<T>>()
-        val run = mutableListOf<T>()
+        val run = mutableListOf<Pair<T, Long>>()
         fun flush() {
             if (run.isEmpty()) return
             if (run.size == 1) {
-                val it = run[0]
-                out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+                val only = run[0].first
+                out.add(PhotoStackSlot(idOf(only), only, listOf(only), null))
             } else {
-                val key = stackKeyOf(run.map(idOf))
+                val key = stackKeyOf(run.map { idOf(it.first) })
                 if (key in unstacked) {
-                    for (it in run) out.add(PhotoStackSlot(idOf(it), it, listOf(it), null))
+                    for ((item, _) in run) out.add(PhotoStackSlot(idOf(item), item, listOf(item), null))
                 } else {
-                    val ordered = run.sortedBy { takenMs(it) ?: 0L }
+                    val orderedPairs = run.sortedBy { it.second }
+                    val ordered = orderedPairs.map { it.first }
                     val chosen = topPicks[key]?.let { manual -> ordered.firstOrNull { idOf(it) == manual } }
-                        ?: ordered.maxWithOrNull(compareBy<T> { topPickScore(factsOf(it)) }.thenByDescending { takenMs(it) ?: 0L })
+                        ?: orderedPairs.maxWithOrNull(compareBy<Pair<T, Long>> { topPickScore(factsOf(it.first)) }.thenByDescending { it.second })?.first
                         ?: ordered[0]
                     out.add(PhotoStackSlot(idOf(chosen), chosen, ordered, key))
                 }
@@ -842,15 +867,10 @@ object PhotoStacks {
                 continue
             }
             val prev = run.lastOrNull()
-            val tPrev = prev?.let(::takenMs)
-            if (prev != null && tPrev != null && abs(t - tPrev) <= DEBOUNCE_MS && visuallySimilar(prev, item) &&
-                (run.size <= 1 || visuallySimilar(run[0], item))
-            ) {
-                run.add(item)
-            } else {
-                flush()
-                run.add(item)
-            }
+            val joins = prev != null && abs(t - prev.second) <= DEBOUNCE_MS && visuallySimilar(prev.first, item) &&
+                (run.size <= 1 || visuallySimilar(run[0].first, item))
+            if (!joins) flush()
+            run.add(item to t)
         }
         flush()
         return out
@@ -880,9 +900,9 @@ class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
     fun encode(): String = "${h.toString(16)}:${v.toString(16)}:" + c.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     companion object {
-        const val MAX_GRAD_BITS = 30
-        const val MAX_COLOR_DIFF = 38.0
-        const val TIGHT_GRAD_BITS = 14
+        private const val MAX_GRAD_BITS = 30
+        private const val MAX_COLOR_DIFF = 38.0
+        private const val TIGHT_GRAD_BITS = 14
 
         fun decode(raw: String): PhotoSignature? {
             val parts = raw.split(':')
@@ -909,7 +929,7 @@ class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
                 }
                 val n = ((x1 - x0) * (y1 - y0)).toDouble()
                 val p = (cy * 9 + cx) * 4
-                out[p] = Math.round(r / n).toInt(); out[p + 1] = Math.round(g / n).toInt(); out[p + 2] = Math.round(b / n).toInt(); out[p + 3] = 255
+                out[p] = (r / n).roundToInt(); out[p + 1] = (g / n).roundToInt(); out[p + 2] = (b / n).roundToInt(); out[p + 3] = 255
             }
             return fromRgba9x9(out)
         }
@@ -936,7 +956,7 @@ class PhotoSignature(val h: ULong, val v: ULong, val c: ByteArray) {
                     val p = ((cy * 2 + dy) * 9 + (cx * 2 + dx)) * 4
                     r += data[p]; g += data[p + 1]; b += data[p + 2]
                 }
-                for (sum in intArrayOf(r, g, b)) c[out++] = Math.round(sum / 4.0 * scale).toInt().coerceIn(0, 255).toByte()
+                for (sum in intArrayOf(r, g, b)) c[out++] = (sum / 4.0 * scale).roundToInt().coerceIn(0, 255).toByte()
             }
             return PhotoSignature(h, v, c)
         }
@@ -972,7 +992,7 @@ data class PhotoPlace(val lat: Double, val lng: Double) {
     }
 }
 
-@kotlinx.serialization.Serializable
+@Serializable
 data class PhotoPlaceRow(
     val photo_id: String,
     val vault_id: String,
@@ -980,14 +1000,14 @@ data class PhotoPlaceRow(
     val mine: Boolean = false,
 )
 
-@kotlinx.serialization.Serializable
+@Serializable
 /** All of them; no `places` when nothing changed since the version given. */
 data class PhotoPlacesResponse(val places: List<PhotoPlaceRow>? = null, val version: String? = null)
 
 data class KnownPhotoPlace(val vaultId: String, val mine: Boolean, val place: PhotoPlace)
 
 /** Server-recognized scene summary, labels, OCR text, and optional Int8 embedding for a non-encrypted photo (`photo_vision`). */
-@kotlinx.serialization.Serializable
+@Serializable
 data class PhotoVisionRow(
     val photo_id: String,
     val vault_id: String,
@@ -998,11 +1018,11 @@ data class PhotoVisionRow(
     val updated_at: Long = 0L,
 )
 
-@kotlinx.serialization.Serializable
+@Serializable
 /** Those changed since the time given, and how many there are in all; no `items` when nothing changed since the version given. */
 data class PhotoVisionListResponse(val items: List<PhotoVisionRow>? = null, val count: Int? = null, val version: String? = null)
 
-@kotlinx.serialization.Serializable
+@Serializable
 data class PhotoVisionEmbedResponse(val embedding: String? = null)
 
 sealed class VisionAnalyzeResult {
@@ -1016,9 +1036,11 @@ sealed class VisionAnalyzeResult {
 /** What AI read in photos, by word, so a search looks through the words there are, not through every photo. */
 class PhotoWords(vision: Map<String, PhotoVisionRow>) {
     private val photos = HashMap<String, MutableSet<String>>()
+    private val sortedWords: Array<String>
 
     init {
         for ((id, row) in vision) for (word in PhotoVision.tokenize(PhotoVision.searchText(row))) photos.getOrPut(word) { HashSet() }.add(id)
+        sortedWords = photos.keys.toTypedArray().also { it.sort() }
     }
 
     /** The photos with every word of `query`, each by its start, as `PhotoVision.matches`. */
@@ -1026,7 +1048,12 @@ class PhotoWords(vision: Map<String, PhotoVisionRow>) {
         var found: Set<String>? = null
         for (q in PhotoVision.tokenize(query).toSet()) {
             val these = HashSet<String>()
-            for ((word, ids) in photos) if (word.startsWith(q)) these.addAll(ids)
+            var idx = sortedWords.binarySearch(q)
+            if (idx < 0) idx = -idx - 1
+            while (idx < sortedWords.size && sortedWords[idx].startsWith(q)) {
+                photos[sortedWords[idx]]?.let(these::addAll)
+                idx++
+            }
             found = found?.intersect(these) ?: these
             if (found.isEmpty()) return emptySet()
         }
@@ -1095,10 +1122,10 @@ object PhotoVision {
 
     fun decodeEmbedding(b64: String?): ByteArray? {
         if (b64.isNullOrEmpty()) return null
-        return runCatching { java.util.Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        return runCatching { Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
+    private fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
         val n = minOf(a.size, b.size)
         if (n == 0) return 0.0
         var dot = 0.0
@@ -1111,7 +1138,7 @@ object PhotoVision {
             na += x * x
             nb += y * y
         }
-        val denom = kotlin.math.sqrt(na * nb)
+        val denom = sqrt(na * nb)
         return if (denom > 0.0) dot / denom else 0.0
     }
 
@@ -1138,8 +1165,8 @@ object PhotoVision {
 
 /** Live Photo and Android Motion Photo extraction & upload pairing, matching `src/photos/motionPhoto.ts`. */
 object MotionPhoto {
-    const val MAX_LIVE_PAIR_BYTES = 30 * 1024 * 1024
-    const val MIN_MP4_BYTES = 1024
+    private const val MAX_LIVE_PAIR_BYTES = 30 * 1024 * 1024
+    private const val MIN_MP4_BYTES = 1024
     private const val MAX_SOURCE_BYTES = 80 * 1024 * 1024
 
     private val MICRO_ATTR_RX = Regex("""MicroVideoOffset\s*=\s*["'](\d+)["']""")
@@ -1197,10 +1224,7 @@ object MotionPhoto {
             if (segLen < 2 || pos + 2 + segLen > bytes.size) break
             if (marker == 0xE1 && segLen > header.size + 2) {
                 val start = pos + 4
-                var match = true
-                for (i in header.indices) {
-                    if (bytes[start + i] != header[i]) { match = false; break }
-                }
+                val match = header.indices.all { bytes[start + it] == header[it] }
                 if (match) {
                     val bodyStart = start + header.size
                     val bodyLen = (pos + 2 + segLen) - bodyStart
@@ -1213,7 +1237,7 @@ object MotionPhoto {
     }
 
     /** Finds the byte offset of an embedded Motion Photo MP4 inside JPEG/HEIC bytes, or null for regular stills. */
-    fun findMotionVideoOffset(bytes: ByteArray): Int? {
+    private fun findMotionVideoOffset(bytes: ByteArray): Int? {
         if (bytes.size < MIN_MP4_BYTES + 64 || bytes.size > MAX_SOURCE_BYTES) return null
 
         // 1. Google / Android XMP metadata (MicroVideoOffset and Container:Directory MotionPhoto Length).

@@ -55,7 +55,9 @@ object MapPoints {
             if (show != MapShown.Photos) card.location?.let { loc ->
                 val place = PhotoPlace(loc.lat, loc.lng)
                 val day = Stream.entryDay(card)
-                if (real(place) && (range == null || day in range)) points.add(MapPoint(card.id, false, card.id, place, card.createdAt, day, null, card.vaultId, false))
+                if (real(place) && (range == null || day in range)) {
+                    points.add(MapPoint(card.id, isPhoto = false, card.id, place, card.createdAt, day, thumb = null, card.vaultId, isVideo = false))
+                }
             }
             if (show == MapShown.Entries) continue
             for (page in listOf(card.content) + card.morePages) {
@@ -72,7 +74,7 @@ object MapPoints {
                         is Doc.Media.Photo -> PhotoMeta.displayPhotoId(m.id, facts[m.id])
                         is Doc.Media.Video -> m.file.poster
                     }
-                    points.add(MapPoint(m.id, true, card.id, place, at, day, thumb, card.vaultId, m is Doc.Media.Video))
+                    points.add(MapPoint(m.id, isPhoto = true, card.id, place, at, day, thumb, card.vaultId, isVideo = m is Doc.Media.Video))
                 }
             }
         }

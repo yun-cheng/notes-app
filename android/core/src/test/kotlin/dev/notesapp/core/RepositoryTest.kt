@@ -3,6 +3,7 @@ package dev.notesapp.core
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -161,7 +162,8 @@ class RepositoryTest {
         val repo = makeRepo()
         val other = Vault(id = "v2", name = "Team", owner_id = "u2", created_at = 2, role = "editor")
         assertTrue(repo.applyAccess(listOf(personal, other), emptyList()))
-        repo.createNote(title = "Team note", vaultId = "v2")
+        val note = repo.createNote(title = "Team note", vaultId = "v2")
+        repo.markSynced(note.id, note.updatedAt, 1)
         assertFalse(repo.applyAccess(listOf(personal), emptyList()))
         assertTrue(repo.allCards().isEmpty())
     }
@@ -171,6 +173,74 @@ class RepositoryTest {
         val record = CardRecord("diary:v1:2026-11-11", "v1", 5, false, 2, """{"type":"diary","date":"2026-11-11","title":"","tags":[],"content":{"type":"doc"}}""")
         repo.applyRemote(listOf(record))
         assertEquals(CardType.note, repo.card(record.id)?.type)
+    }
+
+    @Test fun cardIndexUpdatesSameMsPayloadAndSortsTodosDescending() {
+        val t1 = Card("t1", "v1", 100L, false, 1L, jobj("type" to j("todo"), "title" to j("Older")))
+        val t2 = Card("t2", "v1", 300L, false, 1L, jobj("type" to j("todo"), "title" to j("Newest")))
+        val t3 = Card("t3", "v1", 200L, false, 1L, jobj("type" to j("todo"), "title" to j("Middle")))
+        val built = CardIndex(listOf(t1, t2, t3))
+        assertEquals(listOf("t2", "t3", "t1"), built.todos.map { it.id })
+
+        // Same-millisecond payload edit must still refresh byId/live/todos in CardIndex.updating.
+        val editedT1 = t1.withTitle("Older edited")
+        val updated = built.updating(listOf(editedT1, t2, t3))
+        assertEquals("Older edited", updated.byId["t1"]?.title)
+        assertEquals("Older edited", updated.todos.first { it.id == "t1" }.title)
+    }
+
+    @Test fun applyAccessAndConflictCopyRespectWritableAndEncryptedVaults() = runBlocking {
+        val home = Vault("vault-u1", "Personal", "u1", created_at = 1)
+        val secondary = Vault("v-other", "Other", "u1", created_at = 2)
+        val shared = Vault("v-shared", "Shared", "u2", created_at = 3, role = "editor")
+        val newlyEnc = Vault("v-enc", "Secret", "u2", created_at = 4, role = "editor")
+
+        // 1. Plain dirty card rescues to home; encrypted/withheld dirty card never leaks to plain space.
+        val repo = Repository(MemoryStore())
+        repo.setMainVault(home.id)
+        repo.applyAccess(listOf(home, shared, newlyEnc), emptyList())
+        repo.createNote(title = "Unsynced shared", vaultId = shared.id)
+        repo.createNote(title = "Unsynced secret", vaultId = newlyEnc.id)
+        val encWithheld = newlyEnc.copy(lock = "pin", encryption = jobj("version" to j(1)), withheld = true)
+        repo.applyAccess(listOf(home, encWithheld), emptyList())
+        assertTrue(repo.allCards().any { it.vaultId == home.id && it.title == "Unsynced shared (rescued copy)" })
+        assertFalse(repo.allCards().any { it.title.contains("Unsynced secret") })
+
+        // 2. When NO writable fallback vault exists, plain dirty card is preserved rather than deleted.
+        val viewerOnly = Vault("v-view", "ReadOnly", "u2", created_at = 1, role = "viewer")
+        val repoNoFallback = Repository(MemoryStore())
+        repoNoFallback.applyAccess(listOf(viewerOnly, shared), emptyList())
+        val dirty = repoNoFallback.createNote(title = "Keep me", vaultId = shared.id)
+        repoNoFallback.applyAccess(listOf(viewerOnly), emptyList())
+        assertNotNull(repoNoFallback.card(dirty.id))
+
+        // 3. When default vault is withheld, rescues into secondary writable vault.
+        val repoSecondary = Repository(MemoryStore())
+        repoSecondary.setMainVault(home.id)
+        repoSecondary.applyAccess(listOf(home.copy(withheld = true), secondary, shared), emptyList())
+        repoSecondary.createNote(title = "Needs rescue", vaultId = shared.id)
+        repoSecondary.applyAccess(listOf(home.copy(withheld = true), secondary), emptyList())
+        assertTrue(repoSecondary.allCards().any { it.vaultId == secondary.id && it.title == "Needs rescue (rescued copy)" })
+
+        // 4. saveConflictCopy: viewer vault with no writable fallback no-ops; with fallback writes there; encrypted never leaks.
+        val loserRec = CardRecord("c1", viewerOnly.id, 10L, false, 1L, jobj("type" to j("note"), "title" to j("Local")).toString())
+        val winnerRec = CardRecord("c1", viewerOnly.id, 20L, false, 2L, jobj("type" to j("note"), "title" to j("Remote")).toString())
+        val repoConflictNone = Repository(MemoryStore())
+        repoConflictNone.applyAccess(listOf(viewerOnly), emptyList())
+        repoConflictNone.saveConflictCopy(loserRec, winnerRec)
+        assertTrue(repoConflictNone.allCards().isEmpty())
+
+        val repoConflictFallback = Repository(MemoryStore())
+        repoConflictFallback.setMainVault(home.id)
+        repoConflictFallback.applyAccess(listOf(home, viewerOnly), emptyList())
+        repoConflictFallback.saveConflictCopy(loserRec, winnerRec)
+        assertTrue(repoConflictFallback.allCards().any { it.vaultId == home.id && it.title == "Local (conflict copy)" })
+
+        val repoConflictEnc = Repository(MemoryStore())
+        repoConflictEnc.setMainVault(home.id)
+        repoConflictEnc.applyAccess(listOf(home, encWithheld), emptyList())
+        repoConflictEnc.saveConflictCopy(loserRec.copy(vault_id = encWithheld.id), winnerRec.copy(vault_id = encWithheld.id))
+        assertTrue(repoConflictEnc.allCards().isEmpty())
     }
 }
 
@@ -332,6 +402,15 @@ class BackupRestoreTest {
         val card = Card("c-from-u3", "vault-u3", 9, false, 0, jobj("type" to j("note"), "title" to j("Mine")))
         repo.importBackup(listOf(card))
         assertEquals("vault-u1", repo.card("c-from-u3")?.vaultId)
+    }
+
+    @Test fun backupValidationRejectsMalformedAndZipBombs() {
+        val badBackup = """{"format":"notes-app-backup","version":1,"vaults":"nope","cards":[]}"""
+        assertFailsWith<Backup.BackupError> { Backup.parse(badBackup) }
+
+        val bigMd = "a".repeat(11 * 1024 * 1024)
+        val bomb = Backup.zip(listOf(Backup.File("notes/big.md", bigMd)))
+        assertFailsWith<Backup.BackupError> { Backup.filesFromZip(bomb) }
     }
 }
 
@@ -622,5 +701,46 @@ class AttachmentSweepTest {
         assertFalse(after.favorite)
         assertEquals("2024-05-04T09:00:00+09:00", after.taken)
         assertEquals("p1-original", after.original?.id)
+    }
+
+    @Test fun deleteSpaceBuiltInsAndSettingsHistory() = runBlocking {
+        for (prefix in listOf("vault-", "notes-", "diary-", "reports-")) {
+            assertTrue(Vault("${prefix}u1", "Built-in", "u1").isBuiltIn("u1"))
+            assertFalse(Vault("${prefix}u2", "Other", "u2").isBuiltIn("u1"))
+        }
+        assertFalse(Vault("custom-1", "Trip", "u1").isBuiltIn("u1"))
+
+        val desc = SettingsChanges.describe(
+            SettingsChange("s1", 100L, "account", null, null, "u1", "u1", "Me", null, "space_deleted", j("Bake club"), null),
+        )
+        assertEquals("Deleted a space", desc.what)
+        assertEquals("Bake club", desc.from)
+        assertNull(desc.to)
+
+        // VaultChatSettings preserves telegram metadata through normalized().
+        val tg = VaultChatSettings(telegram = TelegramSpaceLink(chat = "123", me = "u1", personal = true))
+        assertEquals(tg, tg.normalized())
+
+        // ServerApi.deleteVault calls DELETE /api/vaults/{id} with optional ?files=1.
+        val seen = mutableListOf<Pair<String, String>>()
+        val api = ServerApi("https://example.test", "tok", transport = Transport { req ->
+            seen += req.method to req.url
+            HttpResponse(200, """{"deleted":true,"files":2}""".toByteArray())
+        })
+        val res1 = api.deleteVault("v-99", fromDrive = false)
+        assertTrue(res1.deleted)
+        val res2 = api.deleteVault("v-99", fromDrive = true)
+        assertEquals(2, res2.files)
+        assertEquals(
+            listOf("DELETE" to "https://example.test/api/vaults/v-99", "DELETE" to "https://example.test/api/vaults/v-99?files=1"),
+            seen,
+        )
+
+        // Dropping pending ops clears queued creates/updates for a deleted vault.
+        val repo = makeRepo()
+        val offline = repo.createVaultLocal("u1", VaultChanges(name = "Temp"))
+        assertTrue(repo.pendingVaultOps().any { it.id == offline.id })
+        repo.dropPendingVaultOps(offline.id)
+        assertFalse(repo.pendingVaultOps().any { it.id == offline.id })
     }
 }

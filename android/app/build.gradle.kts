@@ -27,6 +27,10 @@ android {
         buildConfigField("long", "VAULT_IDLE_SECONDS", "${project.findProperty("vaultIdleSeconds") ?: 300}L")
         // Where the app looks for a newer release (Updates.kt): the release build's own, below, or `-Pupdates=` to try it.
         buildConfigField("String", "UPDATES", "\"${project.findProperty("updates") ?: ""}\"")
+        val tgApiId = (project.findProperty("telegramApiId") as String? ?: System.getenv("VITE_TELEGRAM_API_ID") ?: "0").toIntOrNull() ?: 0
+        val tgApiHash = (project.findProperty("telegramApiHash") as String? ?: System.getenv("VITE_TELEGRAM_API_HASH") ?: "").replace("\"", "")
+        buildConfigField("int", "TELEGRAM_API_ID", "$tgApiId")
+        buildConfigField("String", "TELEGRAM_API_HASH", "\"$tgApiHash\"")
         manifestPlaceholders["appName"] = "Notes"
         manifestPlaceholders["appScheme"] = "notesapp"
         buildConfigField("String", "APP_SCHEME", "\"notesapp\"")
@@ -121,4 +125,10 @@ dependencies {
     implementation("com.google.mlkit:language-id:17.0.6")
     // The Map, over the web's own tiles (OpenFreeMap, no key). Drawn with OpenGL ES, as every phone has it.
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.0")
+    // Animated Telegram `.tgs` (gzipped Lottie) stickers, played over their still while on screen.
+    implementation("com.airbnb.android:lottie-compose:6.6.6")
+    // On-device face detection for People clustering (100% local, works offline and in unlocked encrypted spaces).
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    // Crisp QR code generation for on-device Telegram QR sign-in.
+    implementation("com.google.zxing:core:3.5.3")
 }

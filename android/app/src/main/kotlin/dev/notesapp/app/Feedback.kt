@@ -52,9 +52,9 @@ import dev.notesapp.core.ReportKind
 import dev.notesapp.core.Reports
 import dev.notesapp.core.ReportsWaiting
 import dev.notesapp.core.Trail
+import dev.notesapp.core.json
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import kotlin.coroutines.resume
@@ -131,11 +131,14 @@ object Feedback {
     /** Keeps what went wrong as the app goes down, then lets Android close it as it would. */
     fun watchForCrashes(context: Context) {
         val file = crashFile(context)
-        runCatching { crash = file.takeIf { it.exists() }?.let { dev.notesapp.core.json.decodeFromString(Crash.serializer(), it.readText()) } }
+        runCatching { crash = file.takeIf { it.exists() }?.let { json.decodeFromString(Crash.serializer(), it.readText()) } }
         file.delete()
         val before = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { file.writeText(dev.notesapp.core.json.encodeToString(Crash.serializer(), Crash(System.currentTimeMillis(), BuildConfig.VERSION_NAME, Trail.plainError(error, frames = 25).take(6000), Trail.steps()))) }
+            runCatching {
+                val crashed = Crash(System.currentTimeMillis(), BuildConfig.VERSION_NAME, Trail.plainError(error, frames = 25).take(6000), Trail.steps())
+                file.writeText(json.encodeToString(Crash.serializer(), crashed))
+            }
             before?.uncaughtException(thread, error)
         }
     }
@@ -146,23 +149,31 @@ object Feedback {
 // The screen's picture
 
 /** Every window of the app as it is now, one over the other, without the feedback button: a dialog or an open menu is in it too. */
-suspend fun screenPicture(activity: Activity): Shot? = runCatching {
+private suspend fun screenPicture(activity: Activity): Shot? = runCatching {
     val windows = WindowInspector.getGlobalWindowViews().filter { it !is FeedbackButton.Tab && it.isShown && it.width > 0 && it.height > 0 }
     val base = activity.window.decorView
     val all = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(all)
-    val origin = IntArray(2).also { base.getLocationOnScreen(it) }
-    // Asked for all at once, before anything on screen can change.
-    val pictures = kotlinx.coroutines.coroutineScope { windows.map { view -> async { view to windowPicture(view, if (view === base) activity.window else null) } } }
-    for (one in pictures) {
-        val (view, picture) = one.await()
-        val params = view.layoutParams as? WindowManager.LayoutParams
-        if (params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) canvas.drawColor(Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0))
-        if (picture == null) continue
-        val at = IntArray(2).also { view.getLocationOnScreen(it) }
-        canvas.drawBitmap(picture, (at[0] - origin[0]).toFloat(), (at[1] - origin[1]).toFloat(), null)
+    try {
+        val canvas = Canvas(all)
+        val origin = IntArray(2).also { base.getLocationOnScreen(it) }
+        // Asked for all at once, before anything on screen can change.
+        val pictures = kotlinx.coroutines.coroutineScope { windows.map { view -> async { view to windowPicture(view, if (view === base) activity.window else null) } } }
+        for (one in pictures) {
+            val (view, picture) = one.await()
+            val params = view.layoutParams as? WindowManager.LayoutParams
+            if (params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) canvas.drawColor(Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0))
+            if (picture == null) continue
+            try {
+                val at = IntArray(2).also { view.getLocationOnScreen(it) }
+                canvas.drawBitmap(picture, (at[0] - origin[0]).toFloat(), (at[1] - origin[1]).toFloat(), null)
+            } finally {
+                if (!picture.isRecycled) picture.recycle()
+            }
+        }
+        Shot.of(all)
+    } finally {
+        if (!all.isRecycled) all.recycle()
     }
-    Shot.of(all)
 }.getOrNull()
 
 private suspend fun windowPicture(view: View, window: Window?): Bitmap? {
@@ -177,14 +188,19 @@ private suspend fun windowPicture(view: View, window: Window?): Bitmap? {
         else -> false
     }
     // A menu's window can't be asked for before Android 14: drawn again instead.
-    if (!copied && runCatching { view.draw(Canvas(bitmap)) }.isFailure) return null
+    if (!copied && runCatching { view.draw(Canvas(bitmap)) }.isFailure) { bitmap.recycle(); return null }
     // A video is in a surface of its own, seen through a hole in the window.
     val video = view.find { it is SurfaceView && it.isShown && it.width > 0 } as? SurfaceView ?: return bitmap
     val playing = Bitmap.createBitmap(video.width, video.height, Bitmap.Config.ARGB_8888)
-    if (!copied { done -> PixelCopy.request(video, playing, { done(it) }, Handler(Looper.getMainLooper())) }) return bitmap
+    if (!copied { done -> PixelCopy.request(video, playing, { done(it) }, Handler(Looper.getMainLooper())) }) { playing.recycle(); return bitmap }
     val at = Rect().also { video.getDrawingRect(it); (view as ViewGroup).offsetDescendantRectToMyCoords(video, it) }
-    return Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
-        Canvas(it).apply { drawBitmap(playing, at.left.toFloat(), at.top.toFloat(), null); drawBitmap(bitmap, 0f, 0f, null) }
+    return try {
+        Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).apply { drawBitmap(playing, at.left.toFloat(), at.top.toFloat(), null); drawBitmap(bitmap, 0f, 0f, null) }
+        }
+    } finally {
+        if (!playing.isRecycled) playing.recycle()
+        if (!bitmap.isRecycled) bitmap.recycle()
     }
 }
 
@@ -214,6 +230,10 @@ object FeedbackButton {
     fun stop(a: ComponentActivity) {
         if (activity !== a) return
         hide()
+        for ((view, listener) in heard.toMap()) {
+            runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
+        }
+        heard.clear()
         activity = null
     }
 
@@ -272,7 +292,11 @@ object FeedbackButton {
                 setContent {
                     NotesTheme {
                         val left = Settings.feedbackLeft
-                        val shape = if (dragged) CircleShape else if (left) RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp) else RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                        val shape = when {
+                            dragged -> CircleShape
+                            left -> RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
+                            else -> RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                        }
                         Box(Modifier.fillMaxSize().alpha(if (dragged) 1f else 0.75f).clip(shape).background(Theme.raised).border(1.dp, Theme.line, shape), contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.Feedback, null, Modifier.size(18.dp), tint = Theme.accent)
                         }

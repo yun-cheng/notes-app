@@ -1,8 +1,5 @@
 package dev.notesapp.app
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -16,12 +13,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.CardColor
+import java.text.DateFormat
+import java.util.Date
 
 /** The web app's colors (`styles.css` `:root`), in light and dark. */
 data class Palette(
     val bg: Color, val surface: Color, val sunken: Color, val raised: Color, val line: Color, val text: Color, val muted: Color,
     val accent: Color, val accentSoft: Color, val onAccent: Color, val alert: Color, val added: Color, val removed: Color,
     val codeKeyword: Color, val codeString: Color, val codeNumber: Color, val codeComment: Color, val codeTitle: Color, val codeType: Color, val codeMeta: Color,
+    val senderColors: List<Color>,
 )
 
 private fun c(hex: Long) = Color(0xFF000000 or hex)
@@ -29,13 +29,15 @@ private fun c(hex: Long) = Color(0xFF000000 or hex)
 val LightPalette = Palette(
     c(0xF5F2EA), c(0xFFFEFB), c(0xE8E3D8), c(0xFFFFFF), c(0xD6CFC1), c(0x22262A), c(0x5F6563), c(0x1F5C57), c(0xC6E1D7), c(0xFBFAF6), c(0xB23A2E), c(0xD6ECD2), c(0xF5D9D3),
     c(0x8A3F9E), c(0x3D7A35), c(0xA35A12), c(0x7D837F), c(0x2160A8), c(0x1F6F74), c(0xA3434F),
+    listOf(c(0xC03D33), c(0xB45A0C), c(0x7C4DBD), c(0x3A8A2E), c(0x1A7F8E), c(0x2F6FC0), c(0xB8407C)),
 )
-val DarkPalette = Palette(
+private val DarkPalette = Palette(
     c(0x111312), c(0x1A1E1D), c(0x242A28), c(0x333B38), c(0x2D3431), c(0xF0EEE9), c(0xA1ABA7), c(0x5DB5A6), c(0x1C3833), c(0x0A1715), c(0xEF8B7A), c(0x1D3A24), c(0x42221E),
     c(0xD19AE0), c(0xA6D189), c(0xEFB37A), c(0x8B938F), c(0x8CB8F0), c(0x7FD0C8), c(0xF19AA5),
+    listOf(c(0xFF8A80), c(0xFFB36B), c(0xC4A1FF), c(0x8FD17F), c(0x74D0DE), c(0x8AB8FF), c(0xFF97C6)),
 )
 
-val LocalPalette = staticCompositionLocalOf { LightPalette }
+private val LocalPalette = staticCompositionLocalOf { LightPalette }
 
 object Theme {
     val p: Palette @Composable get() = LocalPalette.current
@@ -50,6 +52,10 @@ object Theme {
     val accentSoft @Composable get() = p.accentSoft
     val onAccent @Composable get() = p.onAccent
     val alert @Composable get() = p.alert
+
+    /** Deterministic chat color for a sender ID, matching the web app's 7 Telegram-ordered sender colors. */
+    @Composable
+    fun sender(authorId: String): Color = p.senderColors[dev.notesapp.core.SenderColors.index(authorId)]
 
     /** An entry's tint (`.tint--red` and the rest). */
     fun tint(color: CardColor): Color = when (color) {
@@ -71,11 +77,7 @@ object Theme {
 
 @Composable
 fun NotesTheme(content: @Composable () -> Unit) {
-    val dark = when (Settings.theme) {
-        "dark" -> true
-        "light" -> false
-        else -> isSystemInDarkTheme()
-    }
+    val dark = appDark()
     val p = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) darkColorScheme(
         primary = p.accent, onPrimary = p.onAccent, primaryContainer = p.accentSoft, onPrimaryContainer = p.text, background = p.bg, onBackground = p.text,
@@ -101,8 +103,8 @@ fun PageTitle(text: String, modifier: Modifier = Modifier) {
  * A time as the cards and the server keep it (milliseconds since 1970), written as this device writes dates and
  * times. Leave out `date` or `time` for the other alone.
  */
-fun formatMillis(ms: Long, date: Int? = java.text.DateFormat.MEDIUM, time: Int? = java.text.DateFormat.SHORT): String = when {
-    date != null && time != null -> java.text.DateFormat.getDateTimeInstance(date, time)
-    date != null -> java.text.DateFormat.getDateInstance(date)
-    else -> java.text.DateFormat.getTimeInstance(time ?: java.text.DateFormat.SHORT)
-}.format(java.util.Date(ms))
+fun formatMillis(ms: Long, date: Int? = DateFormat.MEDIUM, time: Int? = DateFormat.SHORT): String = when {
+    date != null && time != null -> DateFormat.getDateTimeInstance(date, time)
+    date != null -> DateFormat.getDateInstance(date)
+    else -> DateFormat.getTimeInstance(time ?: DateFormat.SHORT)
+}.format(Date(ms))

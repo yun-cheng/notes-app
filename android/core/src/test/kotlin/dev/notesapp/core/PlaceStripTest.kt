@@ -61,11 +61,19 @@ class PlaceStripTest {
         val keys = box("keys", bytes(0, 0, 0, 0, 0, 0, 0, 1) + box("mdta", ascii("com.apple.quicktime.location.ISO6709")))
         val value = box("data", bytes(0, 0, 0, 1, 0, 0, 0, 0) + ascii(shot))
         val mov = box("ftyp", ascii("qt  ")) + box("moov", box("meta", box("hdlr", bytes(0, 0, 0, 0)) + keys + box("ilst", be32(8 + value.size) + be32(1) + value)))
-        for (file in listOf(clip, mov)) {
+        // 64-bit extended moov box and 64-bit extended ilst item.
+        fun box64(type: String, body: ByteArray) = be32(1) + ascii(type) + be32(0) + be32(16 + body.size) + body
+        val clip64 = box("ftyp", ascii("mp42")) + box("mdat", bytes(1, 2, 3)) + box64("moov", box("udta", box("©xyz", bytes(0, shot.length, 0, 0) + ascii(shot))))
+        val ilstItem64 = be32(1) + be32(1) + be32(0) + be32(16 + value.size) + value
+        val mov64 = box("ftyp", ascii("qt  ")) + box64("moov", box("meta", box("hdlr", bytes(0, 0, 0, 0)) + keys + box("ilst", ilstItem64)))
+        for (file in listOf(clip, mov, clip64, mov64)) {
             val out = assertNotNull(PlaceStrip.video(file.copyOf()))
             assertFalse(shot in String(out.data, Charsets.ISO_8859_1))
             assertContentEquals(file, PlaceStrip.restore(out.data, out.patch))
         }
+        // Out-of-range / zero ilst key index does not crash and leaves no patch.
+        val badKeyMov = box("ftyp", ascii("qt  ")) + box("moov", box("meta", box("hdlr", bytes(0, 0, 0, 0)) + keys + box("ilst", be32(8 + value.size) + be32(0) + value)))
+        assertEquals(emptyList(), assertNotNull(PlaceStrip.video(badKeyMov.copyOf())).patch)
         assertNull(PlaceStrip.video(box("ftyp", ascii("mp42"))))
     }
 

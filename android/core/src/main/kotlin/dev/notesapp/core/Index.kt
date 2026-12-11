@@ -31,7 +31,7 @@ class TagGroups(cards: List<Card> = emptyList()) {
         for (card in cards.filter { it.isGroup }) {
             val claimed = mutableListOf<String>()
             val members = mutableListOf<Card>()
-            for (id in card.members ?: emptyList()) {
+            for (id in card.members.orEmpty()) {
                 val tag = tags[id] ?: continue
                 if (groupOf.containsKey(id) || id in claimed) continue
                 members.add(tag)
@@ -80,9 +80,9 @@ fun moveMember(members: List<String>, id: String, by: Int): List<String> {
 
 // Tag scope
 
-fun Card.tagVaults(sharedInto: SharedInto): List<String>? = if (keptToVault) listOf(vaultId) + (sharedInto[id] ?: emptyList()).filter { it != vaultId } else null
+fun Card.tagVaults(sharedInto: SharedInto): List<String>? = if (keptToVault) listOf(vaultId) + sharedInto[id].orEmpty().filter { it != vaultId } else null
 fun Card.offeredIn(vault: String?, sharedInto: SharedInto): Boolean =
-    !keptToVault || (vault != null && (vaultId == vault || (sharedInto[id] ?: emptyList()).contains(vault)))
+    !keptToVault || (vault != null && (vaultId == vault || vault in sharedInto[id].orEmpty()))
 
 fun tagsFor(tags: List<Card>, vaultId: String?, sharedInto: SharedInto): List<Card> {
     val offered = tags.filter { it.offeredIn(vaultId, sharedInto) }
@@ -96,8 +96,9 @@ fun tagsForAll(tags: List<Card>, vaultIds: List<String>, sharedInto: SharedInto)
 
 data class Backlink(val from: Card, val kind: Kind) { enum class Kind { link, tag } }
 
-/** Everything derived on the device and never synced. Cards in locked vaults go no further than this. */
 /**
+ * Everything derived on the device and never synced. Cards in locked vaults go no further than this.
+ *
  * `partial`: only some of the cards, as the journal's preview at launch (`AppModel.preview`): a link to one not among
  * them is named as the link was written, not taken for one this account can't see.
  */
@@ -145,7 +146,7 @@ class CardIndex private constructor(
             val old = byId[card.id]
             if (old != null) {
                 seenOpen++
-                if (old.updatedAt != card.updatedAt || old.deleted != card.deleted || old.vaultId != card.vaultId || old.sealed != card.sealed || old.seq != card.seq) {
+                if (old.updatedAt != card.updatedAt || old.deleted != card.deleted || old.vaultId != card.vaultId || old.sealed != card.sealed || old.seq != card.seq || (old.payload !== card.payload && old.payload != card.payload)) {
                     changed.add(old to card)
                     if (changed.size > 32) return CardIndex(nextCards, locked)
                 }
@@ -204,38 +205,25 @@ class CardIndex private constructor(
             if (old?.type == CardType.tag || cur?.type == CardType.tag) tagsChanged = true
             if (old?.isStack == true || cur?.isStack == true) stacksChanged = true
 
-            if (wasLive && nowLive && old!!.updatedAt == cur!!.updatedAt) {
-                val idx = nextLive.indexOfFirst { it.id == id }
-                if (idx >= 0) nextLive[idx] = cur
-            } else {
-                if (wasLive) { val idx = nextLive.indexOfFirst { it.id == id }; if (idx >= 0) nextLive.removeAt(idx) }
-                if (nowLive) insertUpdatedDesc(nextLive, cur!!)
+            fun syncList(list: ArrayList<Card>, was: Boolean, now: Boolean) {
+                if (was && now && old!!.updatedAt == cur!!.updatedAt) {
+                    val idx = list.indexOfFirst { it.id == id }
+                    if (idx >= 0) list[idx] = cur
+                } else {
+                    if (was) { val idx = list.indexOfFirst { it.id == id }; if (idx >= 0) list.removeAt(idx) }
+                    if (now) insertUpdatedDesc(list, cur!!)
+                }
             }
-
-            val wasTodo = old != null && isActiveTodo(old)
-            val nowTodo = cur != null && isActiveTodo(cur)
-            if (wasTodo && nowTodo && old!!.updatedAt == cur!!.updatedAt) {
-                val idx = nextTodos.indexOfFirst { it.id == id }
-                if (idx >= 0) nextTodos[idx] = cur
-            } else {
-                if (wasTodo) { val idx = nextTodos.indexOfFirst { it.id == id }; if (idx >= 0) nextTodos.removeAt(idx) }
-                if (nowTodo) insertUpdatedDesc(nextTodos, cur!!)
-            }
-
-            if (wasTrash && nowTrash && old!!.updatedAt == cur!!.updatedAt) {
-                val idx = nextTrash.indexOfFirst { it.id == id }
-                if (idx >= 0) nextTrash[idx] = cur
-            } else {
-                if (wasTrash) { val idx = nextTrash.indexOfFirst { it.id == id }; if (idx >= 0) nextTrash.removeAt(idx) }
-                if (nowTrash) insertUpdatedDesc(nextTrash, cur!!)
-            }
+            syncList(nextLive, wasLive, nowLive)
+            syncList(nextTodos, old != null && isActiveTodo(old), cur != null && isActiveTodo(cur))
+            syncList(nextTrash, wasTrash, nowTrash)
 
             if (wasLive) {
-                val targets = LinkedHashSet<String>().apply { addAll(old!!.tags); addAll(linkedIds(old)) }
+                val targets = LinkedHashSet<String>().apply { addAll(old.tags); addAll(linkedIds(old)) }
                 for (to in targets) {
                     val map = ensureBacklinks()
                     val existing = map[to] ?: continue
-                    val kept = existing.filterTo(ArrayList(existing.size)) { it.from.id != old!!.id }
+                    val kept = existing.filterTo(ArrayList(existing.size)) { it.from.id != old.id }
                     if (kept.isEmpty()) map.remove(to) else map[to] = kept
                 }
             }
@@ -294,7 +282,7 @@ class CardIndex private constructor(
     fun text(card: Card) = Doc.plainText(card.content, titleOf)
     fun pagesText(card: Card) = card.turnPages.joinToString(" ") { Doc.plainText(it, titleOf) }
 
-    fun stackEntries(stack: Card): List<Card> = (stack.stack ?: emptyList()).mapNotNull { id ->
+    fun stackEntries(stack: Card): List<Card> = stack.stack.orEmpty().mapNotNull { id ->
         byId[id]?.takeIf {
             !it.deleted && !it.archived && !it.template && it.isEntry && !it.isStack &&
                 if (stack.deleted) !stackOf.containsKey(id) else stackOf[id] == stack.id
@@ -351,6 +339,7 @@ class CardIndex private constructor(
                 }
             }
             live.sortByDescending { it.updatedAt }
+            todos.sortByDescending { it.updatedAt }
             trash.sortByDescending { it.updatedAt }
             val backlinks = HashMap<String, MutableList<Backlink>>()
             fun add(to: String, link: Backlink) {
@@ -360,7 +349,7 @@ class CardIndex private constructor(
             for (card in live) {
                 for (t in card.tags) add(t, Backlink(card, Backlink.Kind.tag))
                 val links = linkedIds(card)
-                if (links.isNotEmpty()) for (l in links) add(l, Backlink(card, Backlink.Kind.link))
+                for (l in links) add(l, Backlink(card, Backlink.Kind.link))
             }
             tagCards.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             val tagGroups = TagGroups(tagCards)
@@ -379,10 +368,10 @@ class CardIndex private constructor(
             )
         }
 
-        fun stackIndex(cards: List<Card>): Map<String, String> {
+        private fun stackIndex(cards: List<Card>): Map<String, String> {
             val stacks = cards.filter { it.isStack && !it.deleted }.sortedWith(compareBy({ it.createdAt }, { it.id }))
             val of = mutableMapOf<String, String>()
-            for (s in stacks) for (id in s.stack ?: emptyList()) if (id != s.id && !of.containsKey(id)) of[id] = s.id
+            for (s in stacks) for (id in s.stack.orEmpty()) if (id != s.id && !of.containsKey(id)) of[id] = s.id
             return of
         }
     }
@@ -390,12 +379,22 @@ class CardIndex private constructor(
 
 /** A stack's list with `id` moved to `index` among the entries it shows (`shown`, in order), the rest kept in place. */
 fun moveInStack(list: List<String>, shown: List<String>, id: String, index: Int): List<String> {
-    val others = shown.filter { it != id }
+    val uniqueShown = shown.distinct()
+    if (id !in uniqueShown) return list
+    val others = uniqueShown.filter { it != id }
     val at = index.coerceIn(0, others.size)
     val order = others.take(at) + id + others.drop(at)
-    val visible = shown.toSet()
+    val visible = uniqueShown.toSet()
     var next = 0
-    return list.map { s -> if (s in visible) order[next++] else s }
+    val out = ArrayList<String>(list.size)
+    for (s in list) {
+        if (s in visible) {
+            if (next < order.size) out.add(order[next++])
+        } else {
+            out.add(s)
+        }
+    }
+    return out
 }
 
 fun stackPlan(ids: List<String>, into: Card, stacks: List<Card>): Map<String, List<String>> {
@@ -403,11 +402,11 @@ fun stackPlan(ids: List<String>, into: Card, stacks: List<Card>): Map<String, Li
     val lists = mutableMapOf<String, List<String>>()
     for (s in stacks) {
         if (s.id == into.id) continue
-        val list = s.stack ?: emptyList()
+        val list = s.stack.orEmpty()
         val kept = list.filterNot { it in moving }
         if (kept.size != list.size) lists[s.id] = kept
     }
-    val current = into.stack ?: emptyList()
+    val current = into.stack.orEmpty()
     lists[into.id] = current + moving.filterNot { it in current }
     return lists
 }

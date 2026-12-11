@@ -124,12 +124,13 @@ object Trail {
 
     @Synchronized
     fun note(kind: String, what: String, at: Long = System.currentTimeMillis()) {
+        val text = what.take(900)
         val last = steps.lastOrNull()
         // Said twice in a row (an error caught, then logged) is once.
-        if (what.isEmpty() || (last?.what == what && last.kind == kind)) return
+        if (text.isEmpty() || (last?.what == text && last.kind == kind)) return
         // A request tried again and again keeps only its latest, so it can't push out everything else.
-        if (kind == "request") steps.removeAll { it.kind == kind && it.what == what }
-        steps.add(Step(at, kind, what.take(900)))
+        if (kind == "request") steps.removeAll { it.kind == kind && it.what == text }
+        steps.add(Step(at, kind, text))
         if (steps.size > KEEP) steps.removeAt(0)
     }
 

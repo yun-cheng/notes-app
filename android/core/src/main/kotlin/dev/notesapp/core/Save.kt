@@ -1,5 +1,7 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -95,12 +97,12 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
         val vault = vaultOf(entry)
         val tags = tagIds(entry.tags, vault ?: main)
         val createdAt = entry.createdAt ?: at?.plus(i)
-        val extraFields = mutableListOf<Pair<String, kotlinx.serialization.json.JsonElement>>()
+        val extraFields = mutableListOf<Pair<String, JsonElement>>()
         if (opts.template || entry.template) extraFields.add("template" to j(true))
         opts.location?.let { extraFields.add("location" to it.json) }
         opts.author?.let { extraFields.add("author" to it.json) }
         if (i == 0) opts.replyTo?.let { extraFields.add("replyTo" to it.json) }
-        val extra = if (extraFields.isEmpty()) jobj() else kotlinx.serialization.json.JsonObject(extraFields.toMap())
+        val extra = if (extraFields.isEmpty()) jobj() else JsonObject(extraFields.toMap())
         val card = createEntry(
             entry.kind == Entry.Kind.todo, id = entry.id, title = entry.title, content = entry.content, pages = entry.pages, tags = tags, vaultId = vault,
             due = entry.due ?: opts.due, dueTime = entry.dueTime, start = entry.start, repeat = entry.repeat, done = entry.done, waiting = opts.waiting,
@@ -110,7 +112,7 @@ suspend fun Repository.save(entries: List<Entry>, opts: SaveOptions = SaveOption
     }
     if (opts.stackId != null && ids.isNotEmpty()) {
         update(opts.stackId, group) { c ->
-            if (c.isStack) c.withStack((c.stack ?: emptyList()) + ids) else c
+            if (c.isStack) c.withStack(c.stack.orEmpty() + ids) else c
         }
     }
     return SaveResult.Saved(ids, group)

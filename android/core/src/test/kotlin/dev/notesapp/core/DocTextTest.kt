@@ -108,6 +108,22 @@ class DocTextTest {
             doc(jobj("type" to j("taskList"), "content" to jarr(listOf(item(false, para(text("milk"))), item(true, para(text("eggs")))))), para(text("PIN "), text("4321", "hidden"), text(" ok"))),
             typed("[ ] milk\n[x] eggs\nPIN ||4321|| ok"),
         )
+        // Empty |||| runs terminate and remain literal instead of looping.
+        assertEquals(listOf("||" to false, "||" to false), DocText.hiddenRuns("||||"))
+        assertEquals("a||||b", DocText.hiddenRuns("a||||b").also { runs -> assertTrue(runs.none { it.second }) }.joinToString("") { it.first })
+        assertEquals(listOf("||" to false, "secret" to true), DocText.hiddenRuns("||||secret||"))
+        // Multi-level nested taskList with dedents back to shallower levels.
+        val deepTyped = typed("[ ] p1\n  [ ] c1\n    [x] gc1\n  [ ] c2\n[ ] p2")
+        assertEquals(deepTyped, roundTrip(deepTyped))
+        assertEquals("☐ p1\n  ☐ c1\n    ☑ gc1\n  ☐ c2\n☐ p2", DocText.from(deepTyped).text.text)
+    }
+
+    @Test fun markdownPlainAndHiddenRuns() {
+        // Plain text keeps literal |||| intact (never strips it like markdown's adjacent-spoiler merge).
+        assertEquals("a |||| b", Markdown.plain(doc(para(text("a |||| b")))))
+        // Markdown merges adjacent hidden runs into one spoiler and escapes literal ||.
+        assertEquals("||ab||", Markdown.from(doc(para(text("a", "hidden"), text("b", "hidden")))))
+        assertTrue(Markdown.from(doc(para(text("a || b")))).contains("\\|"))
     }
 
     @Test fun typingKeepsAndCarriesStyles() {

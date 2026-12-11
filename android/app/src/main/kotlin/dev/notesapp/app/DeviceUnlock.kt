@@ -84,12 +84,16 @@ object DeviceUnlock {
 
     /** Asks for the fingerprint and gives what's kept: the vault's key, or the mark. Null if it wasn't given. */
     suspend fun read(activity: FragmentActivity, vault: Vault, userId: String): ByteArray? {
-        val sealed = prefs(activity).getString(name(userId, vault.id), null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return null
+        val raw = prefs(activity).getString(name(userId, vault.id), null) ?: return null
+        val sealed = runCatching { Base64.decode(raw, Base64.NO_WRAP) }.getOrNull()?.takeIf { it.size >= 28 } ?: run {
+            turnOff(activity, userId, vault.id)
+            return null
+        }
         val cipher = try {
             val key = storedKey(userId, vault.id) ?: throw KeyPermanentlyInvalidatedException()
             Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12)) }
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            // A fingerprint was added since: the key is gone, and the PIN has to open the vault.
+        } catch (_: Exception) {
+            // A fingerprint was added since, or Keystore/prefs state broke: clear and fall back to PIN.
             turnOff(activity, userId, vault.id)
             return null
         }

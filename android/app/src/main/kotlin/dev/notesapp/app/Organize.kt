@@ -28,10 +28,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
@@ -39,6 +38,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,7 +55,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.outlined.CheckBox
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import dev.notesapp.core.ApiError
 import dev.notesapp.core.Backlink
 import dev.notesapp.core.Board
+import dev.notesapp.core.BoardColumn
 import dev.notesapp.core.Card
 import dev.notesapp.core.Change
 import dev.notesapp.core.Changes
@@ -82,6 +85,7 @@ import dev.notesapp.core.RecentVersion
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.TagGroup
+import dev.notesapp.core.VaultChanges
 import dev.notesapp.core.j
 import dev.notesapp.core.jstrings
 import dev.notesapp.core.moveMember
@@ -90,18 +94,16 @@ import dev.notesapp.core.tagNamed
 import dev.notesapp.core.tagVaults
 import dev.notesapp.core.SaveOptions
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
 /** The vaults a tag can be kept to: open here, not withheld, and changeable. */
-fun tagHomes(model: AppModel) = model.vaults.filter { it.id !in model.lockedVaults && !it.isWithheld && it.role != "viewer" }
+private fun tagHomes(model: AppModel) = model.vaults.filter { it.id !in model.lockedVaults && !it.isWithheld && it.role != "viewer" }
 
 /**
  * Sets the vaults a tag is offered in (null: every vault): it lives in one of them and is in the others besides, as an
  * entry can be, so their members see it. Being in another vault needs a connection.
  */
-fun setTagVaults(tag: Card, next: List<String>?, model: AppModel) {
-    val shared = model.sharedInto[tag.id] ?: emptyList()
+private fun setTagVaults(tag: Card, next: List<String>?, model: AppModel) {
+    val shared = model.sharedInto[tag.id].orEmpty()
     val home = next?.let { if (tag.vaultId in it) tag.vaultId else it[0] }
     val besides = next?.filter { it != home } ?: emptyList()
     val api = model.api
@@ -185,19 +187,19 @@ fun TagsPage(openDrawer: (() -> Unit)?) {
 
 /** A tag's color, shown on its chips: a dot that opens the colors. */
 @Composable
-fun TagColorDot(tag: Card) {
+private fun TagColorDot(tag: Card) {
     val model = LocalModel.current
     var open by remember { mutableStateOf(false) }
     Box {
         val tint = tag.color?.let { Theme.tint(it) }
         Box(Modifier.size(18.dp).clip(CircleShape).background(tint ?: androidx.compose.ui.graphics.Color.Transparent).border(1.5.dp, tint ?: Theme.muted, CircleShape).clickable { open = true })
-        androidx.compose.material3.DropdownMenu(open, { open = false }) { Swatches(tag.color) { c -> open = false; model.update(tag.id) { it.withColor(c) } } }
+        DropdownMenu(open, { open = false }) { Swatches(tag.color) { c -> open = false; model.update(tag.id) { it.withColor(c) } } }
     }
 }
 
 /** A tag's row: its name, leading to its entries, with a menu to rename, keep to vaults, pin, order and trash it. */
 @Composable
-fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
+private fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
     val model = LocalModel.current
     var menu by remember { mutableStateOf(false) }
     var vaultsMenu by remember { mutableStateOf(false) }
@@ -257,7 +259,7 @@ fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
                 val on = vaults?.contains(v.id) == true
                 MenuCheck(v.name, on) {
                     vaultsMenu = false
-                    val next = (vaults ?: emptyList()).toMutableList()
+                    val next = vaults.orEmpty().toMutableList()
                     if (on) next.remove(v.id)
                     else if (v.isPrivate && next.isNotEmpty()) { model.say("${v.name} keeps its tags to itself: it's locked by a PIN."); return@MenuCheck }
                     else next.add(v.id)
@@ -270,7 +272,7 @@ fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
 
 /** A tag group: its name, its rule (one per entry or any number), whether it's ordered, its tags, and adding one. */
 @Composable
-fun GroupBlock(group: TagGroup) {
+private fun GroupBlock(group: TagGroup) {
     val model = LocalModel.current
     var name by remember(group.id) { mutableStateOf(group.title) }
     var adding by remember { mutableStateOf("") }
@@ -280,7 +282,7 @@ fun GroupBlock(group: TagGroup) {
         val groupCards = model.index.live.filter { it.isGroup }
         model.perform { repo ->
             val action = repo.action()
-            for (other in groupCards) if (other.id != group.id && tagId in (other.members ?: emptyList())) repo.update(other.id, action) { c -> c.with("members", jstrings((other.members ?: emptyList()) - tagId)) }
+            for (other in groupCards) if (other.id != group.id && tagId in other.members.orEmpty()) repo.update(other.id, action) { c -> c.with("members", jstrings(other.members.orEmpty() - tagId)) }
             repo.update(group.id, action) { c -> c.with("members", jstrings(group.members.map { it.id }.filter { it != tagId } + tagId)) }
         }
         adding = ""
@@ -316,13 +318,13 @@ fun GroupBlock(group: TagGroup) {
     }
 }
 
+private data class HistoryRow(val group: String, val changes: List<Change>, val at: Long, val by: String? = null)
+
 /**
  * What was changed, newest first, as the web app's History page: on this device, with Undo and Redo for each, and on
  * other devices, by AI apps and by people sharing, each marked with who or what made it and with an Undo of its own.
  * A filter narrows it as it narrows the journal.
  */
-private data class HistoryRow(val group: String, val changes: List<Change>, val at: Long, val by: String? = null)
-
 @Composable
 fun HistoryPage(
     openDrawer: (() -> Unit)?,
@@ -382,20 +384,22 @@ fun HistoryPage(
         val mine = Changes.grouped(local.filter(shown)).map { HistoryRow(it.group, it.changes, it.at) }.filter { it.at >= reach || next == null }
         val logOf = local.groupBy { it.cardId }
         val theirs = synced.mapNotNull { (v, change) ->
-            if (!shown(change) || Changes.inLog(change, v, logOf[change.cardId] ?: emptyList())) null
+            if (!shown(change) || Changes.inLog(change, v, logOf[change.cardId].orEmpty())) null
             else HistoryRow(change.group, listOf(change.copy(by = v.madeBy)), change.until, v.madeBy)
         }
         (mine + theirs).sortedByDescending { it.at }
     }
     val q = query.trim().lowercase()
-    val shownRows = if (q.isEmpty()) rows else rows.filter { row ->
-        row.changes.any { c ->
-            c.after.displayTitle.lowercase().contains(q) ||
-                Changes.describe(c).lowercase().contains(q) ||
-                dev.notesapp.core.Doc.plainText(c.after.content).lowercase().contains(q)
+    val shownRows = remember(rows, q) {
+        if (q.isEmpty()) rows else rows.filter { row ->
+            row.changes.any { c ->
+                c.after.displayTitle.lowercase().contains(q) ||
+                    Changes.describe(c).lowercase().contains(q) ||
+                    Doc.plainText(c.after.content).lowercase().contains(q)
+            }
         }
     }
-    val days = shownRows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder())
+    val days = remember(shownRows) { shownRows.groupBy { DateKey.of(java.time.Instant.ofEpochMilli(it.at)) }.toSortedMap(reverseOrder()) }
     val baseTitle = if (showSettings) "Settings history" else "History"
     val barTitle = inSpace?.let { id -> model.vault(id)?.let { "${it.name} · $baseTitle" } } ?: baseTitle
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
@@ -405,9 +409,9 @@ fun HistoryPage(
             search = if (searching && !showSettings) TopBarSearch(query, "Search $barTitle", { query = it }) { searching = false; query = "" } else null,
         ) {
             if (!showSettings) {
-                androidx.compose.material3.IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search History", tint = Theme.text) }
-                androidx.compose.material3.IconButton(onClick = { model.undo() }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = Theme.text) }
-                androidx.compose.material3.IconButton(onClick = { model.redo() }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = Theme.text) }
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search History", tint = Theme.text) }
+                IconButton(onClick = { model.undo() }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = Theme.text) }
+                IconButton(onClick = { model.redo() }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = Theme.text) }
             }
             if (inSpace != null) SpaceMenuButton(inSpace, here = SpacePlace.History)
         }
@@ -439,7 +443,7 @@ fun HistoryPage(
                             }
                         }
                         for (change in row.changes) ChangeRow(change, current[change.cardId])
-                        androidx.compose.material3.HorizontalDivider(color = Theme.line)
+                        HorizontalDivider(color = Theme.line)
                     }
                 }
             }
@@ -467,8 +471,14 @@ private fun ChangeRow(change: Change, current: Card?) {
     val passed = !change.sealed && now != null && !(if (undone) Changes.canRedo(change, now) else Changes.canUndo(change, now))
     val compared = !change.sealed && (change.before == null || change.fields.any { it in setOf("title", "content", "pages", "back", "tags") })
     val type = (card ?: change.after).type
+    val icon = when {
+        change.sealed -> Icons.Outlined.Lock
+        type == CardType.tag -> Icons.AutoMirrored.Outlined.Label
+        type == CardType.todo -> Icons.Outlined.CheckBox
+        else -> Icons.Outlined.Description
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).then(if (undone) Modifier.alpha(0.6f) else Modifier), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(if (change.sealed) Icons.Outlined.Lock else if (type == CardType.tag) Icons.Outlined.Label else if (type == CardType.todo) Icons.Outlined.CheckBox else Icons.Outlined.Description, null, Modifier.size(20.dp), tint = Theme.muted)
+        Icon(icon, null, Modifier.size(20.dp), tint = Theme.muted)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(Changes.describe(change), color = Theme.muted)
@@ -483,8 +493,8 @@ private fun ChangeRow(change: Change, current: Card?) {
                 change.by?.let { Text(it, Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 7.dp, vertical = 1.dp), fontSize = 13.sp, color = Theme.muted) }
                 if (undone) Text("Undone", fontSize = 13.sp, color = Theme.muted)
                 if (passed) Text("Changed since", fontSize = 13.sp, color = Theme.muted)
-                if (compared) Text(if (open) "Hide changes" else "Show changes", Modifier.clickable { open = !open }, fontSize = 13.sp, color = Theme.muted, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
-                if (change.by != null && card != null && !change.sealed) Text("Version history", Modifier.clickable { model.panel = EntryPanel.History(card.id) }, fontSize = 13.sp, color = Theme.muted, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+                if (compared) Text(if (open) "Hide changes" else "Show changes", Modifier.clickable { open = !open }, fontSize = 13.sp, color = Theme.muted, textDecoration = TextDecoration.Underline)
+                if (change.by != null && card != null && !change.sealed) Text("Version history", Modifier.clickable { model.panel = EntryPanel.History(card.id) }, fontSize = 13.sp, color = Theme.muted, textDecoration = TextDecoration.Underline)
             }
             if (open && compared) ChangeComparison(change)
         }
@@ -498,7 +508,7 @@ private fun ChangeRow(change: Change, current: Card?) {
 /** What a change did to the words, as the web's comparison: the lines it took out and put in, with a line of what's around each. */
 @Composable
 private fun ChangeComparison(change: Change) {
-    val lines = remember(change.n) { diffLines(changeText(change.before), changeText(change.after)) }
+    val lines = remember(change.group, change.cardId, change.n, change.until) { diffLines(changeText(change.before), changeText(change.after)) }
     val added = Theme.p.added
     val removed = Theme.p.removed
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(10.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -506,7 +516,7 @@ private fun ChangeComparison(change: Change) {
         for ((kind, text) in lines) when (kind) {
             '…' -> Text("…", color = Theme.muted)
             '+' -> Text(text, Modifier.fillMaxWidth().background(added).padding(horizontal = 4.dp), color = Theme.text, fontSize = 14.sp)
-            '-' -> Text(text, Modifier.fillMaxWidth().background(removed).padding(horizontal = 4.dp), color = Theme.text, fontSize = 14.sp, textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)
+            '-' -> Text(text, Modifier.fillMaxWidth().background(removed).padding(horizontal = 4.dp), color = Theme.text, fontSize = 14.sp, textDecoration = TextDecoration.LineThrough)
             else -> Text(text, color = Theme.muted, fontSize = 14.sp)
         }
     }
@@ -518,25 +528,46 @@ private fun changeText(card: Card?): List<String> {
 }
 
 /** The lines that differ, by the longest run they share, with one line of context around each change: ' ', '+', '-' or '…' for a gap. */
-fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
-    val n = a.size
-    val m = b.size
-    val lcs = Array(n + 1) { IntArray(m + 1) }
-    for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) lcs[i][j] = if (a[i] == b[j]) lcs[i + 1][j + 1] + 1 else maxOf(lcs[i + 1][j], lcs[i][j + 1])
+private fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
+    // Trim common prefix and suffix first so edits to large notes stay small.
+    var prefix = 0
+    val minLen = minOf(a.size, b.size)
+    while (prefix < minLen && a[prefix] == b[prefix]) prefix++
+    var suffix = 0
+    while (suffix < minLen - prefix && a[a.size - 1 - suffix] == b[b.size - 1 - suffix]) suffix++
+    val midA = a.subList(prefix, a.size - suffix)
+    val midB = b.subList(prefix, b.size - suffix)
+    val n = midA.size
+    val m = midB.size
     val all = mutableListOf<Pair<Char, String>>()
-    var i = 0
-    var j = 0
-    while (i < n || j < m) {
-        if (i < n && j < m && a[i] == b[j]) { all.add(' ' to a[i]); i++; j++ }
-        else if (j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j])) { all.add('+' to b[j]); j++ }
-        else { all.add('-' to a[i]); i++ }
+    if (prefix > 0) all.add(' ' to a[prefix - 1])
+    if (n.toLong() * m.toLong() <= 250_000L) {
+        val lcs = Array(n + 1) { IntArray(m + 1) }
+        for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) lcs[i][j] = if (midA[i] == midB[j]) lcs[i + 1][j + 1] + 1 else maxOf(lcs[i + 1][j], lcs[i][j + 1])
+        var i = 0
+        var j = 0
+        while (i < n || j < m) {
+            if (i < n && j < m && midA[i] == midB[j]) { all.add(' ' to midA[i]); i++; j++ }
+            else if (j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j])) { all.add('+' to midB[j]); j++ }
+            else { all.add('-' to midA[i]); i++ }
+        }
+    } else {
+        // Fallback for very large diffs: avoid allocating a multi-megabyte LCS matrix on the UI thread.
+        val limit = 200
+        for (line in midA.take(limit)) all.add('-' to line)
+        if (n > limit) all.add('…' to "")
+        for (line in midB.take(limit)) all.add('+' to line)
+        if (m > limit) all.add('…' to "")
     }
+    if (suffix > 0) all.add(' ' to a[a.size - suffix])
     val out = mutableListOf<Pair<Char, String>>()
+    if (prefix > 1) out.add('…' to "")
     all.forEachIndexed { k, line ->
         val near = (maxOf(0, k - 1)..minOf(all.size - 1, k + 1)).any { all[it].first != ' ' }
         if (line.first != ' ' || near) out.add(line) else if (out.isNotEmpty() && out.last().first != '…') out.add('…' to "")
     }
-    if (out.lastOrNull()?.first == '…') out.removeAt(out.size - 1)
+    if (suffix > 1 && out.isNotEmpty() && out.last().first != '…') out.add('…' to "")
+    if (out.lastOrNull()?.first == '…' && suffix <= 1) out.removeAt(out.size - 1)
     return out
 }
 
@@ -548,9 +579,13 @@ fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
 @Composable
 fun BoardView(filter: StreamFilter, board: String) {
     val model = LocalModel.current
-    val items = Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto)
-    val group = model.index.tagGroups.groups.firstOrNull { it.id == board }
-    val columns = if (board == Board.STATE) Board.stateColumns(items) else group?.let { Board.columns(items, it) } ?: emptyList()
+    val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+        Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto)
+    }
+    val group = remember(model.index, board) { model.index.tagGroups.groups.firstOrNull { it.id == board } }
+    val columns = remember(items, board, group) {
+        if (board == Board.STATE) Board.stateColumns(items) else group?.let { Board.columns(items, it) } ?: emptyList()
+    }
     if (columns.isEmpty()) { FormText("The tag group for this board is gone."); return }
     // A card held by its grip, as the web's on a phone: a copy follows the finger, and it's dropped in the column and
     // at the place under it.
@@ -571,8 +606,10 @@ fun BoardView(filter: StreamFilter, board: String) {
             for (column in columns) BoardColumnView(column, columns, group, filter, drag)
         }
         drag.card?.let { held ->
-            val at = drag.point - drag.origin - drag.grab
-            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }.graphicsLayer(alpha = 0.9f, shadowElevation = 12f)) {
+            Box(Modifier.offset {
+                val at = drag.point - drag.origin - drag.grab
+                androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt())
+            }.graphicsLayer(alpha = 0.9f, shadowElevation = 12f)) {
                 BubbleView(held, 280.dp)
             }
         }
@@ -580,17 +617,17 @@ fun BoardView(filter: StreamFilter, board: String) {
 }
 
 /** Where a board's cards and columns are, and the card being dragged, for dropping it where the finger lets go. */
-class BoardDrag {
+private class BoardDrag {
     var card by mutableStateOf<Card?>(null)
-    var point by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
-    var grab = androidx.compose.ui.geometry.Offset.Zero
-    var origin = androidx.compose.ui.geometry.Offset.Zero
+    var point by mutableStateOf(Offset.Zero)
+    var grab = Offset.Zero
+    var origin = Offset.Zero
     val columns = mutableMapOf<String, androidx.compose.ui.geometry.Rect>()
     val cards = mutableMapOf<String, androidx.compose.ui.geometry.Rect>()
-    val grips = mutableMapOf<String, androidx.compose.ui.geometry.Offset>()
+    val grips = mutableMapOf<String, Offset>()
 
     /** The column under the finger, and how many of its cards (other than the one held) are above it. */
-    fun target(all: List<dev.notesapp.core.BoardColumn>): Pair<dev.notesapp.core.BoardColumn, Int>? {
+    fun target(all: List<BoardColumn>): Pair<BoardColumn, Int>? {
         val column = all.firstOrNull { c -> columns[c.key]?.let { point.x in it.left..it.right } == true } ?: return null
         val index = column.items.count { it.card.id != card?.id && (cards[it.card.id]?.center?.y ?: Float.MAX_VALUE) < point.y }
         return column to index
@@ -598,7 +635,7 @@ class BoardDrag {
 }
 
 /** A card dropped at `index` in `to`: its place saved, and moved there from another column, its tag or state changed. */
-fun boardDrop(model: AppModel, card: Card, to: dev.notesapp.core.BoardColumn, index: Int, group: TagGroup?) {
+private fun boardDrop(model: AppModel, card: Card, to: BoardColumn, index: Int, group: TagGroup?) {
     if (!model.canEdit(card)) return
     val others = to.items.map { it.card }.filter { it.id != card.id }
     val places = Board.place(card, index, others)
@@ -622,10 +659,10 @@ fun boardDrop(model: AppModel, card: Card, to: dev.notesapp.core.BoardColumn, in
 }
 
 @Composable
-private fun BoardColumnView(column: dev.notesapp.core.BoardColumn, columns: List<dev.notesapp.core.BoardColumn>, group: TagGroup?, filter: StreamFilter, drag: BoardDrag) {
+private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, group: TagGroup?, filter: StreamFilter, drag: BoardDrag) {
     val model = LocalModel.current
     var adding by remember { mutableStateOf("") }
-    fun drop(card: Card, to: dev.notesapp.core.BoardColumn, index: Int) = boardDrop(model, card, to, index, group)
+    fun drop(card: Card, to: BoardColumn, index: Int) = boardDrop(model, card, to, index, group)
     /** A new card straight into this column: with its tag, or in its state. */
     fun add() {
         val text = adding.trim()
@@ -650,7 +687,7 @@ private fun BoardColumnView(column: dev.notesapp.core.BoardColumn, columns: List
                 val held = drag.card?.id == item.card.id
                 Box(Modifier.onGloballyPositioned { drag.cards[item.card.id] = it.boundsInRoot() }.graphicsLayer(alpha = if (held) 0.35f else 1f)) {
                     // Pressing a card opens it, as the web's; its grip moves it, dragged, or from its menu, tapped.
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(item.card, 280.dp); EntryAttachments(item.card) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(item.card, 280.dp) }
                     if (model.canEdit(item.card) && !model.viewOnly) Icon(
                         Icons.Outlined.DragIndicator, "Drag to move, or tap for a menu",
                         Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(RoundedCornerShape(6.dp)).background(Theme.surface)
@@ -658,7 +695,7 @@ private fun BoardColumnView(column: dev.notesapp.core.BoardColumn, columns: List
                             .pointerInput(item.card.id) {
                                 detectDragGestures(
                                     onDragStart = { o ->
-                                        val inRoot = (drag.grips[item.card.id] ?: androidx.compose.ui.geometry.Offset.Zero) + o
+                                        val inRoot = (drag.grips[item.card.id] ?: Offset.Zero) + o
                                         drag.grab = inRoot - (drag.cards[item.card.id]?.topLeft ?: inRoot)
                                         drag.point = inRoot
                                         drag.card = item.card
@@ -736,21 +773,21 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
                         when (c.field) {
                             "name" -> {
                                 val name = c.before.str ?: error("bad")
-                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(name = name))
+                                model.repo.updateVaultLocal(vid, VaultChanges(name = name))
                             }
                             "ai_access" -> {
                                 val access = c.before.str ?: error("bad")
-                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(ai_access = access))
+                                model.repo.updateVaultLocal(vid, VaultChanges(ai_access = access))
                             }
                             "notify" -> {
                                 val notify = c.before?.takeIf { !it.isNull }?.let {
                                     dev.notesapp.core.json.decodeFromJsonElement(dev.notesapp.core.VaultNotify.serializer(), it).normalized()
                                 }
-                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(notify = notify, clearNotify = notify == null))
+                                model.repo.updateVaultLocal(vid, VaultChanges(notify = notify, clearNotify = notify == null))
                             }
                             "pinned" -> {
                                 val on = c.before.bool == true || (c.before.long ?: 0L) != 0L
-                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(pinned_at = if (on) System.currentTimeMillis() else null, clearPinnedAt = !on))
+                                model.repo.updateVaultLocal(vid, VaultChanges(pinned_at = if (on) System.currentTimeMillis() else null, clearPinnedAt = !on))
                             }
                             "description", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays" -> {
                                 val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
@@ -762,7 +799,7 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
                                     "archiveDoneDays" -> chat.copy(archiveDoneDays = c.before.long?.toInt()?.takeIf { it > 0 })
                                     else -> chat
                                 }.normalized()
-                                model.repo.updateVaultLocal(vid, dev.notesapp.core.VaultChanges(chat = next, clearChat = next == null))
+                                model.repo.updateVaultLocal(vid, VaultChanges(chat = next, clearChat = next == null))
                             }
                             else -> error("unsupported")
                         }
@@ -782,58 +819,63 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
         modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
     ) {
-        if (failed) {
-            item { Text("Settings history needs a connection. Try again once online.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
-        } else if (list == null) {
-            item { Text("Loading settings history…", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
-        } else if (list.isEmpty()) {
-            item { Text("No settings have been changed ${if (vaultId != null) "in this space " else ""}yet.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
-        } else {
-            val days = mutableListOf<Pair<String, MutableList<dev.notesapp.core.SettingsChange>>>()
-            for (c in list) {
-                val day = DateKey.of(java.time.Instant.ofEpochMilli(c.at))
-                if (days.lastOrNull()?.first != day) days.add(day to mutableListOf(c)) else days.last().second.add(c)
+        when {
+            failed -> {
+                item { Text("Settings history needs a connection. Try again once online.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
             }
-            for ((day, dayList) in days) {
-                item(key = "sday:$day") {
-                    Text(DateKey.relativeDay(day, model.today), Modifier.padding(top = 14.dp, bottom = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+            list == null -> {
+                item { Text("Loading settings history…", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
+            }
+            list.isEmpty() -> {
+                item { Text("No settings have been changed ${if (vaultId != null) "in this space " else ""}yet.", Modifier.padding(vertical = 24.dp), color = Theme.muted) }
+            }
+            else -> {
+                val days = mutableListOf<Pair<String, MutableList<dev.notesapp.core.SettingsChange>>>()
+                for (c in list) {
+                    val day = DateKey.of(java.time.Instant.ofEpochMilli(c.at))
+                    if (days.lastOrNull()?.first != day) days.add(day to mutableListOf(c)) else days.last().second.add(c)
                 }
-                for (c in dayList) {
-                    item(key = "sc:${c.id}") {
-                        val desc = dev.notesapp.core.SettingsChanges.describe(c)
-                        val who = if (c.actor_id == model.accountId) "You" else (c.actor_name ?: "Someone")
-                        val meta = buildString {
-                            append(who)
-                            c.via?.let { append(", via $it") }
-                            if (vaultId == null) c.vault_name?.let { append(" · $it") }
-                            append(" · ")
-                            append(formatMillis(c.at, date = null))
-                        }
-                        val summary = androidx.compose.ui.text.buildAnnotatedString {
-                            append(desc.what)
-                            when {
-                                desc.from != null && desc.to != null -> {
-                                    append(": ")
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough))
-                                    append(desc.from)
-                                    pop()
-                                    append(" → ${desc.to}")
-                                }
-                                desc.to != null -> append(": ${desc.to}")
-                                desc.from != null -> append(": ${desc.from}")
+                for ((day, dayList) in days) {
+                    item(key = "sday:$day") {
+                        Text(DateKey.relativeDay(day, model.today), Modifier.padding(top = 14.dp, bottom = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                    }
+                    for (c in dayList) {
+                        item(key = "sc:${c.id}") {
+                            val desc = dev.notesapp.core.SettingsChanges.describe(c)
+                            val who = if (c.actor_id == model.accountId) "You" else (c.actor_name ?: "Someone")
+                            val meta = buildString {
+                                append(who)
+                                c.via?.let { append(", via $it") }
+                                if (vaultId == null) c.vault_name?.let { append(" · $it") }
+                                append(" · ")
+                                append(formatMillis(c.at, date = null))
                             }
-                        }
-                        Column {
-                            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(summary, fontSize = 15.sp, color = Theme.text)
-                                    Text(meta, fontSize = 12.sp, color = Theme.muted)
-                                }
-                                if (c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE) {
-                                    TextButton(onClick = { changeBack(c) }) { Text("Change back") }
+                            val summary = androidx.compose.ui.text.buildAnnotatedString {
+                                append(desc.what)
+                                when {
+                                    desc.from != null && desc.to != null -> {
+                                        append(": ")
+                                        pushStyle(androidx.compose.ui.text.SpanStyle(textDecoration = TextDecoration.LineThrough))
+                                        append(desc.from)
+                                        pop()
+                                        append(" → ${desc.to}")
+                                    }
+                                    desc.to != null -> append(": ${desc.to}")
+                                    desc.from != null -> append(": ${desc.from}")
                                 }
                             }
-                            androidx.compose.material3.HorizontalDivider(color = Theme.line)
+                            Column {
+                                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(summary, fontSize = 15.sp, color = Theme.text)
+                                        Text(meta, fontSize = 12.sp, color = Theme.muted)
+                                    }
+                                    if (c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE) {
+                                        TextButton(onClick = { changeBack(c) }) { Text("Change back") }
+                                    }
+                                }
+                                HorizontalDivider(color = Theme.line)
+                            }
                         }
                     }
                 }

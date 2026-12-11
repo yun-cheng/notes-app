@@ -35,7 +35,10 @@ class BackgroundSync(context: Context, params: WorkerParameters) : CoroutineWork
         /** Asks Android to run it about every half hour with a network, or stops it when reminders are off. */
         fun plan(c: Context) {
             val work = WorkManager.getInstance(c)
-            if (!Reminders.on(c)) return run { work.cancelUniqueWork(NAME) }
+            if (!Reminders.on(c)) {
+                work.cancelUniqueWork(NAME)
+                return
+            }
             val request = PeriodicWorkRequestBuilder<BackgroundSync>(30, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
             work.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, request)

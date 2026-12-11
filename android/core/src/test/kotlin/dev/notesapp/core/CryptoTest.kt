@@ -80,6 +80,15 @@ class CryptoTest {
         val sealed = AttachmentSeal.seal(big, "v1", "v-enc", vaultKey, AttachmentSeal.Facts("video/mp4", big.size, "clip.mp4", duration = 3.0))
         val opened = assertNotNull(AttachmentSeal.open(sealed, "v1", vaultKey))
         assertContentEquals(big, opened.first)
-        assertEquals(1024, AttachmentSeal.padded(1000))
+        // 0-byte AES-GCM & AttachmentSeal round-trips and oversized pieceBytes rejection.
+        val aad = "test".toByteArray(Charsets.UTF_8)
+        assertContentEquals(ByteArray(0), assertNotNull(VaultCrypto.open(vaultKey, VaultCrypto.seal(vaultKey, ByteArray(0), aad), aad)))
+        val zeroSealed = AttachmentSeal.seal(ByteArray(0), "v0", "v-enc", vaultKey, AttachmentSeal.Facts("application/octet-stream", 0))
+        assertContentEquals(ByteArray(0), assertNotNull(AttachmentSeal.open(zeroSealed, "v0", vaultKey)).first)
+        val badHeader = byteArrayOf(0x6E, 0x61, 0x65, 0x31, 0x7F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x01, 0x61, 0x00, 0x00, 0x00, 0x20) + ByteArray(40)
+        assertNull(AttachmentSeal.open(badHeader, "att-1", vaultKey))
+        // PADMÉ length buckets across boundaries.
+        val expectedBuckets = listOf(0 to 0, 1 to 1, 2 to 2, 3 to 3, 4 to 4, 5 to 5, 9 to 10, 257 to 272, 1000 to 1024, 1024 to 1024, 1025 to 1088, AttachmentSeal.PIECE to AttachmentSeal.PIECE)
+        for ((size, bucket) in expectedBuckets) assertEquals(bucket, AttachmentSeal.padded(size), "size=$size")
     }
 }

@@ -3,6 +3,8 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.net.URI
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** Helpers for card bodies, which are TipTap (ProseMirror) JSON documents, as the web app's `content.ts`. */
 object Doc {
@@ -11,10 +13,9 @@ object Doc {
     /** A document of these blocks; with none, one empty paragraph, as ProseMirror keeps an empty document. */
     fun of(blocks: List<JsonElement>): JsonObject = jobj("type" to j("doc"), "content" to jarr(blocks.ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
 
-    /** A photo as an entry holds it. */
-    /** A photo's block, with its size in pixels when known, so its shape is known before it loads (`photoRatios`). */
+    /** A photo's block, with its size in pixels when known, so its shape is known before it loads (`PhotoShapes.ratios`). */
     fun photoNode(id: String, width: Double? = null, height: Double? = null): JsonObject =
-        jobj("type" to j("photo"), "attrs" to if (width != null && height != null && width > 0 && height > 0) jobj("id" to j(id), "width" to j(Math.round(width)), "height" to j(Math.round(height))) else jobj("id" to j(id)))
+        jobj("type" to j("photo"), "attrs" to if (width != null && height != null && width > 0 && height > 0) jobj("id" to j(id), "width" to j(width.roundToLong()), "height" to j(height.roundToLong())) else jobj("id" to j(id)))
 
     /**
      * A file as an entry holds it, with what else is known: a video's still and shape, a sound's length, and any
@@ -53,24 +54,39 @@ object Doc {
 
     /** The body as plain text, a voice message's words among it. */
     fun plainText(node: JsonElement, titleOf: TitleOf? = null): String {
-        val parts = StringBuilder()
+        val out = StringBuilder()
+        var pendingSpace = false
+        fun appendCollapsed(s: String) {
+            for (ch in s) {
+                if (ch.isWhitespace()) {
+                    if (out.isNotEmpty()) pendingSpace = true
+                } else {
+                    if (pendingSpace) { out.append(' '); pendingSpace = false }
+                    out.append(ch)
+                }
+            }
+        }
         fun visit(n: JsonElement) {
             when (type(n)) {
-                "text" -> parts.append(n["text"].str ?: "")
+                "text" -> n["text"].str?.let(::appendCollapsed)
                 "cardLink" -> {
                     val label = n["attrs"]["label"].str ?: ""
-                    parts.append(titleOf?.title(n["attrs"]["id"].str ?: "", label) ?: label)
+                    appendCollapsed(titleOf?.title(n["attrs"]["id"].str ?: "", label) ?: label)
                 }
-                "hardBreak" -> parts.append(' ')
-                "file" -> n["attrs"]["transcript"].str?.let { parts.append(" $it ") }
+                "hardBreak" -> if (out.isNotEmpty()) pendingSpace = true
+                "file" -> n["attrs"]["transcript"].str?.let {
+                    if (out.isNotEmpty()) pendingSpace = true
+                    appendCollapsed(it)
+                    if (out.isNotEmpty()) pendingSpace = true
+                }
             }
             n["content"].arr?.let { children ->
                 children.forEach(::visit)
-                if (type(n) != "doc") parts.append(' ')
+                if (type(n) != "doc" && out.isNotEmpty()) pendingSpace = true
             }
         }
         visit(node)
-        return parts.toString().split(spaces).filter { it.isNotEmpty() }.joinToString(" ")
+        return out.toString()
     }
 
     fun linkedCardIds(node: JsonElement): List<String> {
@@ -107,8 +123,34 @@ object Doc {
         return ids
     }
 
+    /** Visual look of the first photo or video in a document (`"sticker"`, `"round"`, `"gif"`), if set. */
+    fun mediaLook(node: JsonElement): String? {
+        var found: String? = null
+        walk(node) { n ->
+            if (found != null) return@walk
+            val t = type(n)
+            if (t == "photo" || (t == "file" && n["attrs"]["mime"].str?.startsWith("video/") == true)) {
+                found = parseLook(n["attrs"])
+            }
+        }
+        return found
+    }
+
     /** A document with no words, no photos and no files. */
-    fun isBlank(node: JsonElement) = plainText(node).isEmpty() && photoIds(node).isEmpty() && fileIds(node).isEmpty()
+    fun isBlank(node: JsonElement): Boolean {
+        fun hasContent(n: JsonElement): Boolean {
+            when (type(n)) {
+                "text" -> if (n["text"].str?.any { !it.isWhitespace() } == true) return true
+                "cardLink" -> if (n["attrs"]["label"].str?.any { !it.isWhitespace() } == true) return true
+                "photo" -> if (n["attrs"]["id"].str != null) return true
+                "file" -> if (n["attrs"]["id"].str != null || n["attrs"]["transcript"].str?.any { !it.isWhitespace() } == true) return true
+            }
+            val children = n["content"].arr ?: return false
+            for (child in children) if (hasContent(child)) return true
+            return false
+        }
+        return !hasContent(node)
+    }
 
     /** A block's text on one line, with card links as their titles. */
     fun inlineText(node: JsonElement, titleOf: TitleOf? = null, markCode: Boolean = false, hidden: Hidden = Hidden.show): String {
@@ -126,7 +168,7 @@ object Doc {
                 return titleOf?.title(node["attrs"]["id"].str ?: "", label) ?: label
             }
         }
-        val text = (node["content"].arr ?: emptyList()).joinToString("") { inlineText(it, titleOf, markCode, hidden) }
+        val text = node["content"].arr.orEmpty().joinToString("") { inlineText(it, titleOf, markCode, hidden) }
         return when (hidden) {
             Hidden.mark -> text.replace(HIDE_CLOSE + HIDE_OPEN, "")
             Hidden.mask -> text.replace(HIDDEN_MASK + HIDDEN_MASK, HIDDEN_MASK)
@@ -143,23 +185,27 @@ object Doc {
     /** A document as runs of text lines, with list markers, and code blocks between them; trailing empty lines go. */
     fun previewParts(content: JsonElement, titleOf: TitleOf? = null, full: Boolean = false, markCode: Boolean = false, hidden: Hidden = Hidden.show): List<PreviewPart> {
         val parts = mutableListOf<PreviewPart>()
+        var currentLines: MutableList<String>? = null
         fun line(text: String) {
-            val last = parts.lastOrNull()
-            if (last is PreviewPart.Text) parts[parts.size - 1] = PreviewPart.Text(last.lines + text) else parts.add(PreviewPart.Text(listOf(text)))
+            val buf = currentLines ?: mutableListOf<String>().also {
+                currentLines = it
+                parts.add(PreviewPart.Text(it))
+            }
+            buf.add(text)
         }
         fun block(node: JsonElement, prefix: String) {
-            val children = node["content"].arr ?: emptyList()
+            val children = node["content"].arr.orEmpty()
             when (type(node)) {
                 "bulletList", "orderedList" -> {
                     val start = (node["attrs"]["start"].long ?: 1).toInt()
                     children.forEachIndexed { i, item ->
                         val marker = if (type(node) == "bulletList") "• " else "${start + i}. "
-                        (item["content"].arr ?: emptyList()).forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
+                        item["content"].arr.orEmpty().forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
                     }
                 }
                 "taskList" -> children.forEach { item ->
                     val marker = if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
-                    (item["content"].arr ?: emptyList()).forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
+                    item["content"].arr.orEmpty().forEachIndexed { k, child -> block(child, if (k == 0) prefix + marker else "$prefix  ") }
                 }
                 "blockquote" -> children.forEach { block(it, if (full) "$prefix> " else prefix) }
                 "doc" -> children.forEach { block(it, prefix) }
@@ -170,13 +216,18 @@ object Doc {
                 "file" -> if (full) {
                     val mime = node["attrs"]["mime"].str ?: ""
                     val name = node["attrs"]["name"].str ?: ""
-                    val kind = if (mime.startsWith("video/")) "Video" else if (mime.startsWith("audio/")) "Voice" else "File"
+                    val kind = when {
+                        mime.startsWith("video/") -> "Video"
+                        mime.startsWith("audio/") -> "Voice"
+                        else -> "File"
+                    }
                     line("$prefix[$kind: ${name.ifEmpty { "Untitled" }}]")
                     node["attrs"]["transcript"].str?.takeIf { it.isNotEmpty() }?.let { line("$prefix“$it”") }
                 }
                 "horizontalRule" -> if (full) line("$prefix———")
                 "codeBlock" -> {
                     val language = node["attrs"]["language"].str?.takeIf { it.isNotEmpty() }
+                    currentLines = null
                     parts.add(PreviewPart.Code(inlineText(node).trimEnd('\n'), language, prefix))
                 }
                 else -> (prefix + inlineText(node, titleOf, markCode, hidden)).split("\n").forEach(::line)
@@ -212,20 +263,58 @@ object Doc {
 
     private fun shortened(line: String) = if (line.length > 80) line.take(79).trimEnd() + "…" else line
     // Each pattern is made once: making one is slow, and these run for every entry.
-    private val spaces = Regex("\\s+")
     private val marker = Regex("""^(• |\d+\. )""")
     private val picture = Regex("""(?i).*\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|svg)""")
+    private val bulletLineRx = Regex("[-•*] (.*)")
+    private val numberLineRx = Regex("(\\d{1,4})\\. (.*)")
+    private val quoteLineRx = Regex("> ?(.*)")
+    private val headingLineRx = Regex("(#{1,3}) (.+)")
     private fun stripMarker(line: String) = line.replace(marker, "").trim()
 
     /** The first line of text in the body, shortened to fit a title. Hidden words stay hidden. */
     fun firstLine(content: JsonElement): String {
-        val line = previewLines(content, hidden = Hidden.mask).firstOrNull { it.isNotBlank() } ?: return ""
+        fun find(node: JsonElement, prefix: String): String? {
+            val children = node["content"].arr.orEmpty()
+            return when (type(node)) {
+                "bulletList", "orderedList" -> {
+                    val start = (node["attrs"]["start"].long ?: 1).toInt()
+                    children.forEachIndexed { i, item ->
+                        val m = if (type(node) == "bulletList") "• " else "${start + i}. "
+                        item["content"].arr.orEmpty().forEachIndexed { k, child ->
+                            find(child, if (k == 0) prefix + m else "$prefix  ")?.let { return it }
+                        }
+                    }
+                    null
+                }
+                "taskList" -> {
+                    for (item in children) {
+                        val m = if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
+                        item["content"].arr.orEmpty().forEachIndexed { k, child ->
+                            find(child, if (k == 0) prefix + m else "$prefix  ")?.let { return it }
+                        }
+                    }
+                    null
+                }
+                "blockquote", "doc" -> {
+                    for (child in children) find(child, prefix)?.let { return it }
+                    null
+                }
+                "photo", "file", "horizontalRule" -> null
+                "codeBlock" -> {
+                    val text = inlineText(node).trimEnd('\n')
+                    val blank = prefix.map { if (it.isWhitespace()) it else ' ' }.joinToString("")
+                    text.lineSequence().mapIndexed { i, l -> (if (i == 0) prefix else blank) + l }.firstOrNull { it.isNotBlank() }
+                }
+                else -> (prefix + inlineText(node, hidden = Hidden.mask)).lineSequence().firstOrNull { it.isNotBlank() }
+            }
+        }
+        val line = find(content, "") ?: return ""
         return shortened(stripMarker(line))
     }
 
     // Links
 
-    val urlInText = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
+    private val urlInText = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
 
     /** Text cut into plain runs and web addresses. */
     fun splitLinks(text: String): List<Pair<String, String?>> {
@@ -263,17 +352,15 @@ object Doc {
             if (quoted.isNotEmpty()) { blocks.add(jobj("type" to j("blockquote"), "content" to jarr(quoted.toList()))); quoted.clear() }
         }
         for (line in t.split("\n")) {
-            val bullet = Regex("[-•*] (.*)").matchEntire(line)
-            val number = Regex("(\\d{1,4})\\. (.*)").matchEntire(line)
-            val quote = Regex("> ?(.*)").matchEntire(line)
-            val heading = Regex("(#{1,3}) (.+)").matchEntire(line)
-            when {
-                bullet != null -> { if (bullets.isEmpty()) flush(); bullets.add(item(bullet.groupValues[1])) }
-                number != null -> { if (numbers.isEmpty()) { flush(); start = number.groupValues[1].toInt() }; numbers.add(item(number.groupValues[2])) }
-                quote != null -> { if (quoted.isEmpty()) flush(); quoted.add(paragraph(quote.groupValues[1])) }
-                heading != null -> { flush(); blocks.add(jobj("type" to j("heading"), "attrs" to jobj("level" to j(heading.groupValues[1].length)), "content" to jarr(inlineWithLinks(heading.groupValues[2])))) }
-                else -> { flush(); blocks.add(paragraph(line)) }
-            }
+            val bullet = bulletLineRx.matchEntire(line)
+            if (bullet != null) { if (bullets.isEmpty()) flush(); bullets.add(item(bullet.groupValues[1])); continue }
+            val number = numberLineRx.matchEntire(line)
+            if (number != null) { if (numbers.isEmpty()) { flush(); start = number.groupValues[1].toInt() }; numbers.add(item(number.groupValues[2])); continue }
+            val quote = quoteLineRx.matchEntire(line)
+            if (quote != null) { if (quoted.isEmpty()) flush(); quoted.add(paragraph(quote.groupValues[1])); continue }
+            val heading = headingLineRx.matchEntire(line)
+            if (heading != null) { flush(); blocks.add(jobj("type" to j("heading"), "attrs" to jobj("level" to j(heading.groupValues[1].length)), "content" to jarr(inlineWithLinks(heading.groupValues[2])))); continue }
+            flush(); blocks.add(paragraph(line))
         }
         flush()
         return jobj("type" to j("doc"), "content" to jarr(blocks))
@@ -333,7 +420,7 @@ object Doc {
         val comma = url.indexOf(',')
         if (comma < 0 || !url.substring(0, comma).lowercase().contains(";base64")) return null
         val body = url.substring(comma + 1).filterNot { it.isWhitespace() }
-        return runCatching { java.util.Base64.getDecoder().decode(body) }.getOrNull()
+        return unb64(body)
     }
 
     data class PastedPictures(val sources: List<String>, val alone: Boolean)
@@ -353,8 +440,8 @@ object Doc {
     /** The pictures in pasted HTML, by address, and whether they're all there is, matching the web's `picturesInHtml`. */
     fun picturesInHtml(html: String): PastedPictures {
         fun decode(s: String): String = s
-            .replace(htmlHexEntity) { m -> m.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: m.value }
-            .replace(htmlDecEntity) { m -> m.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: m.value }
+            .replace(htmlHexEntity) { m -> m.groupValues[1].toIntOrNull(16)?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: m.value }
+            .replace(htmlDecEntity) { m -> m.groupValues[1].toIntOrNull()?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: m.value }
             .replace(htmlNamedEntity) { m -> htmlEntities[m.groupValues[1].lowercase()] ?: m.value }
         val sources = mutableListOf<String>()
         for (tag in imgTagRx.findAll(html)) {
@@ -437,11 +524,14 @@ object Doc {
         return out
     }
 
-    sealed class Media(open val id: String) {
+    sealed class Media(open val id: String, open val look: String? = null) {
         /** `ratio`, its width over its height, where its block says (one added since 2026-11-26 keeps its size). */
-        data class Photo(override val id: String, val ratio: Double? = null) : Media(id)
-        data class Video(val file: FileInfo) : Media(file.id)
+        data class Photo(override val id: String, val ratio: Double? = null, override val look: String? = null) : Media(id, look)
+        data class Video(val file: FileInfo, override val look: String? = null) : Media(file.id, look)
     }
+
+    private fun parseLook(attrs: JsonElement?): String? =
+        attrs["look"].str?.takeIf { it == "sticker" || it == "round" || it == "gif" }
 
     fun media(content: JsonElement): List<Media> {
         val items = mutableListOf<Media>()
@@ -449,9 +539,9 @@ object Doc {
             if (type(n) == "photo") n["attrs"]["id"].str?.let {
                 val w = positive(n["attrs"]["width"])
                 val h = positive(n["attrs"]["height"])
-                items.add(Media.Photo(it, if (w != null && h != null) w / h else null))
+                items.add(Media.Photo(it, if (w != null && h != null) w / h else null, parseLook(n["attrs"])))
             }
-            if (type(n) == "file") files(n).firstOrNull()?.takeIf { it.isVideo }?.let { items.add(Media.Video(it)) }
+            if (type(n) == "file") files(n).firstOrNull()?.takeIf { it.isVideo }?.let { items.add(Media.Video(it, parseLook(n["attrs"]))) }
         }
         return items
     }
@@ -459,7 +549,7 @@ object Doc {
     fun posterId(videoId: String) = "$videoId-poster"
 
     fun clipLength(seconds: Double): String {
-        val s = maxOf(0, Math.round(seconds).toInt())
+        val s = maxOf(0, seconds.roundToInt())
         val h = s / 3600
         val m = (s % 3600) / 60
         return if (h > 0) "%d:%02d:%02d".format(h, m, s % 60) else "%d:%02d".format(m, s % 60)

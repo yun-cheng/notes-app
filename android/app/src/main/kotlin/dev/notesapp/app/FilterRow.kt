@@ -41,10 +41,10 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LocationOn
@@ -250,7 +250,6 @@ fun FilterRow(
                         Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = if (dateSet) Theme.text else Theme.muted)
                     }
                 }
-                // Tag chip
                 val pickedTag = filter.tagId?.let { model.card(it) }
                 val tagGroup = filter.tagId?.let { model.index.tagGroups.groupOf[it] }
                 val tagLabel = when {
@@ -267,7 +266,6 @@ fun FilterRow(
                     emptyText = "No entries shown here have tags.",
                 ) { buildTagItems(model, filter, mode, inView, set) }
 
-                // Space chip on cross-space views
                 if (space) {
                     val pickedVault = filter.vaultId?.let { model.vault(it) }
                     PickMenuChip(
@@ -342,12 +340,12 @@ private fun buildTagItems(model: AppModel, filter: StreamFilter, mode: FilterRow
         val ranked = if (ordered) tags else tags.sortedWith(compareByDescending<Card> { uses[it.id] ?: 0 }.thenBy { it.displayTitle.lowercase() })
         val top = HashMap<String, Int>()
         ranked.take(limit).forEachIndexed { i, t -> top[t.id] = i }
-        if (filter.tagId != null && filter.tagId !in top && ranked.any { it.id == filter.tagId }) top[filter.tagId!!] = limit
+        filter.tagId?.let { id -> if (id !in top && ranked.any { it.id == id }) top[id] = limit }
         return ranked.map { t ->
             FilterPickItem(
                 id = t.id,
                 label = t.displayTitle,
-                icon = Icons.Outlined.Label,
+                icon = Icons.AutoMirrored.Outlined.Label,
                 tint = t.color?.let { Theme.tint(it) },
                 headingId = id,
                 headingTitle = title,
@@ -542,14 +540,14 @@ private fun PickMenuRow(item: FilterPickItem, dismiss: () -> Unit) {
  * an × to show every space, as the web's "In Personal ×".
  */
 @Composable
-fun FolderChip(filter: StreamFilter) {
+private fun FolderChip(filter: StreamFilter) {
     val scope = LocalModel.current.folderScope
     if (filter.vaultId == null && scope != null) SetChip("In ${scope.first.label}", Icons.Outlined.Layers) { Settings.chatFolderAs(FolderTab.ALL) }
 }
 
 /** A chip with an icon and × to clear (used for `In <folder> ×` which has no menu). */
 @Composable
-fun SetChip(label: String, icon: ImageVector, clear: () -> Unit) {
+private fun SetChip(label: String, icon: ImageVector, clear: () -> Unit) {
     Row(
         Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50)).background(Theme.accentSoft).padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -577,17 +575,21 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
 
     LaunchedEffect(Unit) {
         val w = filter.`when`
-        if (startDay != null) {
-            from = startDay
-            month = DateKey.monthKey(startDay)
-        } else if (w != null && w !in StreamLabels.presets && (DateKey.isKey(w) || Stream.dayRange(w) != null)) {
-            val (a, b) = Stream.whenRange(w, model.today)
-            from = a
-            to = if (b == a) null else b
-            month = DateKey.monthKey(b)
-        } else if (w != null) {
-            val (_, b) = Stream.whenRange(w, model.today)
-            month = DateKey.monthKey(b)
+        when {
+            startDay != null -> {
+                from = startDay
+                month = DateKey.monthKey(startDay)
+            }
+            w != null && w !in StreamLabels.presets && (DateKey.isKey(w) || Stream.dayRange(w) != null) -> {
+                val (a, b) = Stream.whenRange(w, model.today)
+                from = a
+                to = if (b == a) null else b
+                month = DateKey.monthKey(b)
+            }
+            w != null -> {
+                val (_, b) = Stream.whenRange(w, model.today)
+                month = DateKey.monthKey(b)
+            }
         }
     }
 
@@ -595,23 +597,23 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
     val writtenMonths = remember(writtenDays) { writtenDays.map { it.take(7) }.toSet() }
     val writtenYears = remember(writtenDays) { writtenDays.map { it.take(4) }.toSet() }
 
-    val activeSide = spanSide ?: from?.let { Stream.spanSide(it, spanCount, spanUnit, model.today) } ?: DateSpanSide.ending
-    val spanned = if (spanning && from != null) Stream.spanRange(from!!, spanCount, spanUnit, activeSide) else null
+    val start = from
+    val activeSide = spanSide ?: start?.let { Stream.spanSide(it, spanCount, spanUnit, model.today) } ?: DateSpanSide.ending
+    val spanned = if (spanning && start != null) Stream.spanRange(start, spanCount, spanUnit, activeSide) else null
     val highlighted: ClosedRange<String>? = when {
         spanned != null -> minOf(spanned.first, spanned.second)..maxOf(spanned.first, spanned.second)
-        from != null -> { val e = to ?: from!!; minOf(from!!, e)..maxOf(from!!, e) }
-        filter.`when` != null -> { val (a, b) = Stream.whenRange(filter.`when`!!, model.today); minOf(a, b)..maxOf(a, b) }
-        else -> null
+        start != null -> { val e = to ?: start; minOf(start, e)..maxOf(start, e) }
+        else -> filter.`when`?.let { w -> val (a, b) = Stream.whenRange(w, model.today); minOf(a, b)..maxOf(a, b) }
     }
     val chosenWhen = when {
         spanned != null -> Stream.daysWhen(spanned.first, spanned.second)
-        from != null -> Stream.daysWhen(from!!, to ?: from!!)
+        start != null -> Stream.daysWhen(start, to ?: start)
         else -> null
     }
-    val picking = from != null || spanning
+    val picking = start != null || spanning
     val summary = when {
-        chosenWhen != null && (spanned != null || (from != null && to != null)) -> StreamLabels.`when`(chosenWhen, model.today)
-        from != null -> "${DateKey.relativeDay(from!!, model.today)} · pick a last day, or Apply"
+        chosenWhen != null && (spanned != null || (start != null && to != null)) -> StreamLabels.`when`(chosenWhen, model.today)
+        start != null -> "${DateKey.relativeDay(start, model.today)} · pick a last day, or Apply"
         else -> "Pick a day or a range"
     }
 
@@ -637,7 +639,6 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
             }
             HorizontalDivider(color = Theme.line)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                // Quick choices row
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -659,7 +660,6 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
                         }
                     }
                 }
-                // Month/Year header
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(
                         Modifier.then(if (view != DatePickerView.Years) Modifier.clip(RoundedCornerShape(8.dp)).clickable {
@@ -742,8 +742,8 @@ fun DatesDialog(filter: StreamFilter, startDay: String?, set: (StreamFilter) -> 
                                 fontSize = 14.sp,
                                 color = Theme.accent,
                             )
-                        } else if (from != null) {
-                            val anchor = from!!
+                        } else if (start != null) {
+                            val anchor = start
                             val shortAnchor = if (anchor == model.today) "today" else DateKey.parse(anchor)?.format(
                                 DateTimeFormatter.ofPattern(if (anchor.take(4) != model.today.take(4)) "MMM d, yyyy" else "MMM d", Locale.getDefault())
                             ) ?: anchor
@@ -850,7 +850,7 @@ fun MonthGrid(month: String, marked: Set<String>, selected: ClosedRange<String>?
 
 /** Quiet trailing button at the filter row's right: icon + label on wide screens, icon alone on narrow phones. */
 @Composable
-fun FilterRowEndButton(
+private fun FilterRowEndButton(
     title: String,
     label: String,
     icon: ImageVector,
@@ -887,7 +887,7 @@ fun SortOrColumnsMenu(filter: StreamFilter, set: (StreamFilter) -> Unit, compact
             listOf(FilterPickItem("state", "By todo state", Icons.Outlined.CheckCircle, checked = board == "state") {
                 set(filter.copy(board = "state"))
             }) + groups.filter { it.members.isNotEmpty() }.map { g ->
-                FilterPickItem(g.id, "By ${g.title.lowercase()}", Icons.Outlined.Label, checked = board == g.id) {
+                FilterPickItem(g.id, "By ${g.title.lowercase()}", Icons.AutoMirrored.Outlined.Label, checked = board == g.id) {
                     set(filter.copy(board = g.id))
                 }
             }
@@ -905,7 +905,7 @@ fun SortOrColumnsMenu(filter: StreamFilter, set: (StreamFilter) -> Unit, compact
     }
 }
 
-private fun layoutIcon(l: SpaceLayout): ImageVector = when (l) {
+private fun layoutIcon(layout: SpaceLayout): ImageVector = when (layout) {
     SpaceLayout.List -> Icons.AutoMirrored.Outlined.List
     SpaceLayout.Board -> Icons.Outlined.ViewKanban
     SpaceLayout.Calendar -> Icons.Outlined.CalendarMonth
@@ -913,7 +913,7 @@ private fun layoutIcon(l: SpaceLayout): ImageVector = when (l) {
     SpaceLayout.Map -> Icons.Outlined.Map
     SpaceLayout.Photos -> Icons.Outlined.Photo
     SpaceLayout.Links -> Icons.Outlined.Link
-    SpaceLayout.Files -> Icons.Outlined.InsertDriveFile
+    SpaceLayout.Files -> Icons.AutoMirrored.Outlined.InsertDriveFile
 }
 
 /** Layout switcher at the filter row's right: List, Board, Calendar, Timeline, Map, then under What they hold: Photos, Links, Files. */

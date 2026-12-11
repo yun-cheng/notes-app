@@ -1,6 +1,5 @@
 package dev.notesapp.app
 
-import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -95,8 +94,9 @@ fun VaultNotifyControls(vault: Vault) {
 
     if (effectiveMode != "off") {
         FormDivider()
-        if (tempMuted && current.mutedUntil != null) {
-            val zdt = Instant.ofEpochMilli(current.mutedUntil!!).atZone(ZoneId.systemDefault())
+        val mutedUntil = current.mutedUntil
+        if (tempMuted && mutedUntil != null) {
+            val zdt = Instant.ofEpochMilli(mutedUntil).atZone(ZoneId.systemDefault())
             val sameDay = zdt.toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate()
             val fmt = if (sameDay) DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) else DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
             FormRow("Muted until", zdt.format(fmt)) {
@@ -137,18 +137,14 @@ fun VaultNotifyControls(vault: Vault) {
         }
         if (quiet != null) {
             FormRow("From", TimeKey.format(quiet.start), Modifier.clickable {
-                val p = quiet.start.split(":").map { it.toInt() }
-                TimePickerDialog(context, { _, h, m ->
-                    val hhmm = "%02d:%02d".format(h, m)
+                showTimeKeyPicker(context, quiet.start, defaultHour = 22) { hhmm ->
                     save(current.copy(quiet = quiet.copy(start = hhmm), timeZone = ZoneId.systemDefault().id))
-                }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
+                }
             })
             FormRow("To", TimeKey.format(quiet.end), Modifier.clickable {
-                val p = quiet.end.split(":").map { it.toInt() }
-                TimePickerDialog(context, { _, h, m ->
-                    val hhmm = "%02d:%02d".format(h, m)
+                showTimeKeyPicker(context, quiet.end, defaultHour = 8) { hhmm ->
                     save(current.copy(quiet = quiet.copy(end = hhmm), timeZone = ZoneId.systemDefault().id))
-                }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
+                }
             })
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -173,7 +169,7 @@ fun VaultNotifyControls(vault: Vault) {
                             .clip(RoundedCornerShape(999.dp))
                             .background(bg)
                             .clickable {
-                                val nextDays = (quiet.days ?: emptyList()).toMutableSet()
+                                val nextDays = quiet.days.orEmpty().toMutableSet()
                                 if (day in nextDays) nextDays.remove(day) else nextDays.add(day)
                                 val cleaned = nextDays.sorted().takeIf { it.isNotEmpty() && it.size < 7 }
                                 save(current.copy(quiet = quiet.copy(days = cleaned), timeZone = ZoneId.systemDefault().id))

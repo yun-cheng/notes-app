@@ -3,7 +3,6 @@ package dev.notesapp.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import java.util.Base64
 
 /** Bytes changed in a file, by where they were: a run starting at `at`, as it was. */
 class PlaceRun(val at: Int, val was: ByteArray) {
@@ -53,14 +52,19 @@ object PlaceStrip {
         val f = Bytes(data)
         var at = 0
         while (at + 8 <= f.size) {
-            var length = f.u32(at)
+            val raw = f.u32(at)
+            val header = if (raw == 1L) 16 else 8
             val type = f.fourcc(at + 4)
             // Not a movie of this kind (a WebM): nothing this knows of says where.
             if (at == 0 && type !in FIRST_BOXES) return Clean(data, emptyList())
-            if (length == 1L) length = f.u64(at + 8) else if (length == 0L) length = (f.size - at).toLong()
-            if (length < 8 || length > f.size - at) return null
+            val length = when (raw) {
+                1L -> if (at + 16 <= f.size) f.u64(at + 8) else return null
+                0L -> (f.size - at).toLong()
+                else -> raw
+            }
+            if (length < header || length > f.size - at) return null
             if (type == "moov") {
-                for (r in moovRanges(f, at, at + length.toInt())) f.write(r.from, 0x20, r.to - r.from)
+                for (r in moovRanges(f, at + header, at + length.toInt())) f.write(r.from, 0x20, r.to - r.from)
                 return Clean(data, f.patch)
             }
             at += length.toInt()
@@ -368,11 +372,11 @@ object PlaceStrip {
         } else if (f.fourcc(4) == "ftyp" && !isCr3(f)) {
             for (x in boxes(f, 0, f.size).orEmpty()) if (x.type == "mpvd" || x.type == "sefd") ftyps(x.body, x.end)
         }
-        return starts.flatMap { at -> boxes(f, at, f.size, partly = true).orEmpty().filter { it.type == "moov" }.flatMap { moovRanges(f, it.start, it.end) } }
+        return starts.flatMap { at -> boxes(f, at, f.size, partly = true).orEmpty().filter { it.type == "moov" }.flatMap { moovRanges(f, it.body, it.end) } }
     }
 
     /** The bytes of a movie's header box saying where it was shot: an iPhone's metadata keys, Android's `©xyz`, 3GPP's `loci`. */
-    private fun moovRanges(f: Bytes, start: Int, end: Int): List<Span> {
+    private fun moovRanges(f: Bytes, body: Int, end: Int): List<Span> {
         val out = mutableListOf<Span>()
         fun add(from: Int, to: Int) { if (from < to) out += Span(from, to) }
         fun inner(from: Int, to: Int) = boxes(f, from, to, partly = true).orEmpty()
@@ -388,14 +392,14 @@ object PlaceStrip {
                     val ilst = parts.firstOrNull { it.type == "ilst" } ?: continue
                     val names = inner(keys.body + 8, keys.end).map { String(f.b, it.body, it.end - it.body, Charsets.ISO_8859_1) }
                     for (item in inner(ilst.body, ilst.end)) {
-                        val name = names.getOrNull((f.u32(item.body - 4) - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) ?: continue
+                        val name = names.getOrNull((f.u32(item.start + 4) - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) ?: continue
                         if (!name.startsWith("com.apple.quicktime.location.")) continue
                         inner(item.body, item.end).firstOrNull { it.type == "data" }?.let { add(it.body + 8, it.end) }
                     }
                 }
             }
         }
-        visit(inner(start + 8, end))
+        visit(inner(body, end))
         return out
     }
 
@@ -418,22 +422,25 @@ data class PlaceRecord(val place: PhotoPlace?, val patches: Map<String, PlacePat
         val o = linkedMapOf<String, JsonElement>()
         place?.let { o["lat"] = j(it.lat); o["lng"] = j(it.lng) }
         val taken = patches.filterValues { it.isNotEmpty() }
-        if (taken.isNotEmpty()) o["patches"] = JsonObject(taken.mapValues { (_, p) -> JsonArray(p.map { JsonArray(listOf(j(it.at.toLong()), j(Base64.getEncoder().encodeToString(it.was)))) }) })
+        if (taken.isNotEmpty()) o["patches"] = JsonObject(taken.mapValues { (_, p) -> JsonArray(p.map { JsonArray(listOf(j(it.at.toLong()), j(b64(it.was)))) }) })
         return JsonObject(o).toString()
     }
 
     companion object {
         fun parse(text: String): PlaceRecord? {
-            val v = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+            val v = parseJson(text) as? JsonObject ?: return null
             val patches = (v["patches"] as? JsonObject).orEmpty().mapValues { (_, runs) ->
                 (runs as? JsonArray).orEmpty().mapNotNull { run ->
                     val pair = run as? JsonArray ?: return@mapNotNull null
                     val at = pair.getOrNull(0).double?.takeIf { it >= 0 && it <= Int.MAX_VALUE } ?: return@mapNotNull null
-                    val was = pair.getOrNull(1).str?.let { s -> runCatching { Base64.getDecoder().decode(s) }.getOrNull() } ?: return@mapNotNull null
+                    val was = unb64(pair.getOrNull(1).str) ?: return@mapNotNull null
                     PlaceRun(at.toInt(), was)
                 }
             }
-            return PlaceRecord(PhotoPlace.parse(text), patches)
+            val lat = v["lat"].double
+            val lng = v["lng"].double
+            val place = if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 && lat.isFinite() && lng.isFinite()) PhotoPlace(lat, lng) else null
+            return PlaceRecord(place, patches)
         }
     }
 }

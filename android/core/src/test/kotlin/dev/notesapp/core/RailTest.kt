@@ -108,5 +108,13 @@ class RailTest {
         assertEquals(2024, Rail.year(listOf("", "2024-05-01", "", "2026-03-01"), 0))
         assertEquals(2024, Rail.year(listOf("", "2024-05-01", "", "2026-03-01"), 2))
         assertEquals(null, Rail.year(listOf("", ""), 1))
+        // Non-positive counts and heights return safe defaults.
+        assertEquals(0.0, Rail.railAt(0.5, 0))
+        assertEquals(0.0, Rail.railAt(0.5, -3))
+        assertEquals(0 to 0.0, Rail.item(0.5, 0))
+        assertEquals(0 to 0.0, Rail.item(0.5, -1))
+        assertEquals(0.0, Rail.rowRailAt(0, 3, 0.5, 0))
+        assertEquals(0.0, Rail.intoRow(0, 0.5, 0, 0))
+        assertEquals(emptyList(), Rail.marks(listOf("2026-01-01"), 0.0, name))
     }
 }

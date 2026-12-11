@@ -96,7 +96,7 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
     companion object {
         fun from(doc: JsonElement, titleOf: Doc.TitleOf? = null): DocText {
             val b = Builder(titleOf)
-            b.blocks(doc["content"].arr ?: emptyList(), "")
+            b.blocks(doc["content"].arr.orEmpty(), "")
             return DocText(RichText(b.out.toString(), b.styles), b.stash)
         }
 
@@ -175,7 +175,12 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
                 val open = rest.indexOf("||")
                 if (open < 0) break
                 val close = rest.indexOf("||", open + 2)
-                if (close <= open + 2) break
+                if (close < 0) break
+                if (close == open + 2) {
+                    out.add(rest.substring(0, open + 2) to false)
+                    rest = rest.substring(open + 2)
+                    continue
+                }
                 if (open > 0) out.add(rest.substring(0, open) to false)
                 out.add(rest.substring(open + 2, close) to true)
                 rest = rest.substring(close + 2)
@@ -199,7 +204,12 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
             val key = "${if (block) "b" else "i"}${stash.size + 1}"
             stash[key] = node
             val type = node["type"].str ?: "item"
-            add(if (type == "photo") "[Photo${node["attrs"]["alt"].str?.let { ": $it" } ?: ""}]" else if (type == "file") fileLabel(node) else "[$type]", TextStyle(node = key))
+            val label = when (type) {
+                "photo" -> "[Photo${node["attrs"]["alt"].str?.let { ": $it" } ?: ""}]"
+                "file" -> fileLabel(node)
+                else -> "[$type]"
+            }
+            add(label, TextStyle(node = key))
         }
 
         /** How a file shows in the text while it's edited: a voice message, a video or a file, by name, as the web's chip names it. */
@@ -220,17 +230,17 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
 
         fun block(node: JsonElement, prefix: String) {
             when (node["type"].str) {
-                "paragraph" -> { newLine(); add(prefix); paragraph(node["content"].arr ?: emptyList()) }
+                "paragraph" -> { newLine(); add(prefix); paragraph(node["content"].arr.orEmpty()) }
                 "heading" -> {
                     val level = (node["attrs"]["level"].long ?: 1).toInt().coerceIn(1, 3)
-                    newLine(); add(prefix + "#".repeat(level) + " "); inline(node["content"].arr ?: emptyList())
+                    newLine(); add(prefix + "#".repeat(level) + " "); inline(node["content"].arr.orEmpty())
                 }
                 "bulletList", "orderedList" -> list(node, prefix, 0)
                 "taskList" -> tasks(node, prefix, 0)
-                "blockquote" -> blocks(node["content"].arr ?: emptyList(), "$prefix> ")
+                "blockquote" -> blocks(node["content"].arr.orEmpty(), "$prefix> ")
                 "codeBlock" -> {
                     newLine(); add(prefix + "```" + (node["attrs"]["language"].str ?: ""))
-                    val code = (node["content"].arr ?: emptyList()).mapNotNull { it["text"].str }.joinToString("")
+                    val code = node["content"].arr.orEmpty().mapNotNull { it["text"].str }.joinToString("")
                     for (line in code.split("\n")) { newLine(); add(prefix); add(line) }
                     newLine(); add("$prefix```")
                 }
@@ -242,16 +252,16 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
         /** A checklist: each item a line starting with ☐ or ☑, nested ones indented two spaces a level. */
         fun tasks(node: JsonElement, prefix: String, depth: Int) {
             val indent = "  ".repeat(depth)
-            for (item in node["content"].arr ?: emptyList()) {
+            for (item in node["content"].arr.orEmpty()) {
                 val box = if (item["attrs"]["checked"].bool == true) "☑ " else "☐ "
                 var first = true
-                for (child in item["content"].arr ?: emptyList()) {
+                for (child in item["content"].arr.orEmpty()) {
                     when (child["type"].str) {
                         "taskList" -> {
                             if (first) { newLine(); add(prefix + indent + box); first = false }
                             tasks(child, prefix, depth + 1)
                         }
-                        "paragraph" -> { newLine(); add(prefix + indent + if (first) box else "  "); paragraph(child["content"].arr ?: emptyList()); first = false }
+                        "paragraph" -> { newLine(); add(prefix + indent + if (first) box else "  "); paragraph(child["content"].arr.orEmpty()); first = false }
                         else -> { newLine(); add(prefix + indent + if (first) box else "  "); placeholder(child, true); first = false }
                     }
                 }
@@ -263,20 +273,23 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
             val ordered = node["type"].str == "orderedList"
             val start = (node["attrs"]["start"].long ?: 1).toInt()
             val indent = "  ".repeat(depth)
-            (node["content"].arr ?: emptyList()).forEachIndexed { i, item ->
+            node["content"].arr.orEmpty().forEachIndexed { i, item ->
                 val bullet = if (ordered) "${start + i}. " else "• "
                 var first = true
-                val children = item["content"].arr ?: emptyList()
+                val children = item["content"].arr.orEmpty()
                 if (children.isEmpty()) { newLine(); add(prefix + indent + bullet) }
                 for (child in children) {
-                    val type = child["type"].str
-                    if (type == "bulletList" || type == "orderedList") {
-                        if (first) { newLine(); add(prefix + indent + bullet); first = false }
-                        list(child, prefix, depth + 1)
-                    } else if (type == "paragraph") {
-                        newLine(); add(prefix + indent + if (first) bullet else "  "); paragraph(child["content"].arr ?: emptyList()); first = false
-                    } else {
-                        newLine(); add(prefix + indent + if (first) bullet else "  "); placeholder(child, true); first = false
+                    when (child["type"].str) {
+                        "bulletList", "orderedList" -> {
+                            if (first) { newLine(); add(prefix + indent + bullet); first = false }
+                            list(child, prefix, depth + 1)
+                        }
+                        "paragraph" -> {
+                            newLine(); add(prefix + indent + if (first) bullet else "  "); paragraph(child["content"].arr.orEmpty()); first = false
+                        }
+                        else -> {
+                            newLine(); add(prefix + indent + if (first) bullet else "  "); placeholder(child, true); first = false
+                        }
                     }
                 }
             }
@@ -291,7 +304,7 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
 
         fun inline(nodes: List<JsonElement>) {
             for (n in nodes) when (n["type"].str) {
-                "text" -> add(keepingBars(n["text"].str ?: ""), styled(n["marks"].arr ?: emptyList()))
+                "text" -> add(keepingBars(n["text"].str ?: ""), styled(n["marks"].arr.orEmpty()))
                 "hardBreak" -> add(" ")
                 "cardLink" -> {
                     val id = n["attrs"]["id"].str ?: ""
@@ -424,9 +437,25 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
                 if (m != null && m.indent <= indent) break
                 nested.add(lines[i]); i++
             }
-            val first = nested.firstOrNull()?.let { taskMarker(it.text) }
-            if (first != null) content.add(taskList(nested, first.indent))
-            else for (l in nested) content.addAll(blocks(listOf(l.dropping(l.text.takeWhile { it == ' ' }.length))))
+            var next = 0
+            while (next < nested.size) {
+                val first = taskMarker(nested[next].text)
+                if (first != null) {
+                    val run = mutableListOf(nested[next])
+                    next++
+                    while (next < nested.size) {
+                        val m = taskMarker(nested[next].text)
+                        if (m != null && m.indent < first.indent) break
+                        run.add(nested[next])
+                        next++
+                    }
+                    content.add(taskList(run, first.indent))
+                } else {
+                    val l = nested[next]
+                    content.addAll(blocks(listOf(l.dropping(l.text.takeWhile { it == ' ' }.length))))
+                    next++
+                }
+            }
             items.add(jobj("type" to j("taskItem"), "attrs" to jobj("checked" to j(marker.checked)), "content" to jarr(content)))
         }
         return jobj("type" to j("taskList"), "content" to jarr(items))

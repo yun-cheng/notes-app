@@ -2,8 +2,6 @@ package dev.notesapp.app
 
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -18,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +28,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -50,17 +46,16 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.InsertDriveFile
-import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
@@ -69,25 +64,21 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.ViewKanban
-import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.Button
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -96,7 +87,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -110,9 +100,10 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Account
-import dev.notesapp.core.Card
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
+import dev.notesapp.core.Vault
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -120,8 +111,6 @@ import kotlinx.coroutines.withContext
 import java.net.URI
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.material.icons.outlined.Menu
 
 @Composable
 fun Root() {
@@ -173,22 +162,18 @@ private fun SessionBanner() {
 }
 
 /** On a phone, the way back to the list of spaces from any other page, which its top bar shows as an arrow. */
-val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+private val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
- * The phone's frame, as the web app's there: no tabs. It opens on the list of spaces, its only way around (Spaces,
- * Views and Tags), with Search in its top bar and New note (into Quick notes) floating at its foot. Any other page, a
- * space or a view, fills the screen with an arrow back to the list; Tags and spaces is in a sheet on the pages that
- * have it.
+ * The phone's frame: opens on `SpacesHome` (Spaces, More, and Account tabs, with Search in its top bar and New note
+ * floating at its foot) for the bare journal. Any other page — a space or a view — fills the screen with a back arrow
+ * to `SpacesHome`.
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun PhoneFrame() {
+private fun PhoneFrame() {
     val model = LocalModel.current
-    var filtersOpen by remember { mutableStateOf(false) }
-    // As the web's on a phone: no sidebar, but Tags and spaces in the title bar, opening its pages, groups, tags and
-    // spaces in a sheet.
-    val openDrawer: (() -> Unit)? = { filtersOpen = true }
+    // Non-null marker telling pages they're in narrow/phone layout.
+    val openDrawer: (() -> Unit) = {}
     val page = model.page
     val filter = (page as? Page.Journal)?.filter
     // The list of spaces shows for the bare journal: no stream mixes every space.
@@ -196,9 +181,6 @@ fun PhoneFrame() {
     // Back (the arrow or the system's) goes to the page this one was opened from, or the list of spaces.
     val home = { model.back() }
     BackHandler(!onList, home)
-    if (filtersOpen) androidx.compose.material3.ModalBottomSheet({ filtersOpen = false }, containerColor = Theme.bg, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Sidebar(onPick = { filtersOpen = false }, phone = true)
-    }
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         if (onList) SpacesHome()
         else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { PageView(page, openDrawer) }
@@ -214,7 +196,7 @@ fun PhoneFrame() {
  * floating over the tabs, into Quick notes, but for on the Account tab. It's titled by its tab.
  */
 @Composable
-fun SpacesHome() {
+private fun SpacesHome() {
     val model = LocalModel.current
     val tab = shownTab(Settings.sidebarTab, model.shownVaults.size, home = true)
     val onAccount = tab == "account"
@@ -226,7 +208,7 @@ fun SpacesHome() {
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         Column(Modifier.fillMaxSize()) {
             if (!onAccount || !inside) TopBar(tabLabel(tab), null, filters = false, eye = false) {
-                if (!onAccount) androidx.compose.material3.IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
+                if (!onAccount) IconButton(onClick = { model.page = Page.Search }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
             Box(Modifier.weight(1f)) { Sidebar(onPick = {}, phone = true, home = true, onInside = { inside = it }) }
         }
@@ -243,14 +225,14 @@ fun SpacesHome() {
  * The sidebar's tab to show, as the web's `shownTab`: the one picked, or Spaces when there's more than one space and
  * More when not. Account is the phone's list of spaces' only, as a wide screen has the account at the sidebar's foot.
  */
-fun shownTab(picked: String, spaces: Int, home: Boolean): String = when {
+private fun shownTab(picked: String, spaces: Int, home: Boolean): String = when {
     picked == "vaults" || picked == "views" || (picked == "account" && home) -> picked
     spaces > 1 || picked == "account" -> "vaults"
     else -> "views"
 }
 
 /** A tab's name, as the phone's list of spaces is titled by the tab shown. */
-fun tabLabel(tab: String) = when (tab) {
+private fun tabLabel(tab: String) = when (tab) {
     "views" -> "More"
     "account" -> "Account"
     else -> "Spaces"
@@ -258,7 +240,7 @@ fun tabLabel(tab: String) = when (tab) {
 
 /** A wide screen's frame: the sidebar beside the page, hidable on this device. */
 @Composable
-fun WideFrame() {
+private fun WideFrame() {
     val model = LocalModel.current
     Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
         if (!Settings.sidebarHidden) {
@@ -272,7 +254,7 @@ fun WideFrame() {
                     onClick = { Settings.sidebarHiddenAs(false) },
                     modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
                 ) {
-                    Icon(Icons.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
+                    Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
                 }
             }
             ToastView(Modifier.align(Alignment.BottomCenter))
@@ -284,7 +266,7 @@ fun WideFrame() {
 
 /** The page the main column shows. */
 @Composable
-fun PageView(page: Page, openDrawer: (() -> Unit)?) {
+private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
     // Pages that need every card wait while they're read at launch: the journal shows the newest meanwhile.
     if (!model.loaded && page !is Page.Journal && page != Page.Settings && page != Page.Vaults && page !is Page.History && page !is Page.SpaceSettings) {
@@ -306,16 +288,16 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
                 }
             }
             Box(Modifier.fillMaxSize().background(Theme.bg))
-        } else androidx.compose.runtime.key(page.filter) { JournalView(page.filter, openDrawer) }
-        is Page.Trash -> androidx.compose.runtime.key(page.filter) { TrashPage(openDrawer, page.filter) }
-        is Page.History -> androidx.compose.runtime.key(page.filter) { HistoryPage(openDrawer, initialFilter = page.filter) }
-        is Page.Calendar -> androidx.compose.runtime.key(page.filter) { CalendarPage(openDrawer, page.filter) }
-        is Page.Timeline -> androidx.compose.runtime.key(page.filter) { TimelinePage(openDrawer, page.filter) }
-        is Page.Map -> androidx.compose.runtime.key(page.filter) { MapPage(openDrawer, page.filter) }
-        is Page.Photos -> androidx.compose.runtime.key(page.filter) { PhotosPage(openDrawer, page.filter) }
-        is Page.Links -> androidx.compose.runtime.key(page.filter) { LinksPage(openDrawer, page.filter) }
-        is Page.Files -> androidx.compose.runtime.key(page.filter) { FilesPage(openDrawer, page.filter) }
-        is Page.SpaceSettings -> androidx.compose.runtime.key(page.vaultId) {
+        } else key(page.filter) { JournalView(page.filter, openDrawer) }
+        is Page.Trash -> key(page.filter) { TrashPage(openDrawer, page.filter) }
+        is Page.History -> key(page.filter) { HistoryPage(openDrawer, initialFilter = page.filter) }
+        is Page.Calendar -> key(page.filter) { CalendarPage(openDrawer, page.filter) }
+        is Page.Timeline -> key(page.filter) { TimelinePage(openDrawer, page.filter) }
+        is Page.Map -> key(page.filter) { MapPage(openDrawer, page.filter) }
+        is Page.Photos -> key(page.filter, page.personId) { PhotosPage(openDrawer, page.filter, initialPersonId = page.personId) }
+        is Page.Links -> key(page.filter) { LinksPage(openDrawer, page.filter) }
+        is Page.Files -> key(page.filter) { FilesPage(openDrawer, page.filter) }
+        is Page.SpaceSettings -> key(page.vaultId) {
             VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true)
         }
         Page.Tags -> TagsPage(openDrawer)
@@ -326,10 +308,10 @@ fun PageView(page: Page, openDrawer: (() -> Unit)?) {
 }
 
 /** A page to go to by name, with its icon. `listed` ones are in the sidebar's list of pages. */
-class Destination(val key: String, val title: String, val icon: ImageVector, val page: Page, val listed: Boolean = true)
+private class Destination(val key: String, val title: String, val icon: ImageVector, val page: Page, val listed: Boolean = true)
 
 /** Every page with a name, in the sidebar's order: the sidebar and the drawer take them from here. */
-val destinations = listOf(
+private val destinations = listOf(
     // No longer a view of its own (no stream mixes every space): it opens the list of spaces, or a space.
     Destination("journal", "Journal", Icons.AutoMirrored.Outlined.Article, Page.Journal(), listed = false),
     // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
@@ -340,16 +322,16 @@ val destinations = listOf(
     Destination("map", "Map", Icons.Outlined.Map, Page.Map()),
     Destination("photos", "Photos", Icons.Outlined.Photo, Page.Photos()),
     Destination("links", "Links", Icons.Outlined.Link, Page.Links()),
-    Destination("files", "Files", Icons.Outlined.InsertDriveFile, Page.Files()),
+    Destination("files", "Files", Icons.AutoMirrored.Outlined.InsertDriveFile, Page.Files()),
     Destination("archive", "Archive", Icons.Outlined.Archive, Page.Journal(StreamFilter(archived = true, across = true))),
     Destination("trash", "Trash", Icons.Outlined.Delete, Page.Trash()),
-    Destination("tags", "All tags", Icons.Outlined.Label, Page.Tags, listed = false),
+    Destination("tags", "All tags", Icons.AutoMirrored.Outlined.Label, Page.Tags, listed = false),
     Destination("vaults", "Spaces and folders", Icons.Outlined.Layers, Page.Vaults, listed = false),
     Destination("settings", "Settings", Icons.Outlined.Tune, Page.Settings, listed = false),
     Destination("search", "Search", Icons.Outlined.Search, Page.Search, listed = false),
 )
 
-fun destination(key: String) = destinations.first { it.key == key }
+private fun destination(key: String) = destinations.first { it.key == key }
 
 /**
  * The sidebar, as the web app's: New note, the pages, tag groups with their tags, other tags, vaults, and the account
@@ -357,7 +339,7 @@ fun destination(key: String) = destinations.first { it.key == key }
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Sidebar(
+private fun Sidebar(
     onPick: () -> Unit, phone: Boolean = false,
     /** The phone's first page, its list of spaces: the switch between Spaces, Views and Tags as its tabs, a page for each folder, and no Done. */
     home: Boolean = false,
@@ -368,18 +350,21 @@ fun Sidebar(
     val index = model.index
     fun go(p: Page) { model.page = p; onPick() }
     val filter = (model.page as? Page.Journal)?.filter
-    val archived = index.live.count { it.isEntry && it.archived }
+    val archived = remember(index) { index.live.count { it.isEntry && it.archived } }
     val rawVaults = model.shownVaults
     val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
-    val sortedVaults = rawVaults.sortedWith(
-        compareByDescending<dev.notesapp.core.Vault> { (it.pinned_at ?: 0L) > 0L }
-            .thenByDescending { it.pinned_at ?: 0L }
-            .thenByDescending { previews[it.id]?.lastAt ?: 0L }
-    )
+    val sortedVaults = remember(rawVaults, previews) {
+        rawVaults.sortedWith(
+            compareByDescending<Vault> { (it.pinned_at ?: 0L) > 0L }
+                .thenByDescending { it.pinned_at ?: 0L }
+                .thenByDescending { previews[it.id]?.lastAt ?: 0L }
+        )
+    }
     // The folder picked also keeps the views across spaces to its spaces (`AppModel.scoped`).
     val validFolder = model.pickedFolder.id
     val activeTab = shownTab(Settings.sidebarTab, rawVaults.size, home)
-    val totalUnread = rawVaults.sumOf { model.unreadCount(it) }
+    val unreadCounts = model.unreadCounts()
+    val totalUnread = remember(rawVaults, unreadCounts) { rawVaults.sumOf { unreadCounts[it.id] ?: 0 } }
     val tabsRow = @Composable {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -410,11 +395,10 @@ fun Sidebar(
     // the next folder or the one before, following the finger, as the web's `useFolderSwipe` does.
     val paged = home && activeTab == "vaults" && sortedVaults.size > 1 && folderTabs.size > 1
     val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = folderTabs.indexOfFirst { it.id == validFolder }.coerceAtLeast(0)) { folderTabs.size }
-    val pagerScope = androidx.compose.runtime.rememberCoroutineScope()
-    val pickFolder = { id: String ->
+    val pagerScope = rememberCoroutineScope()
+    fun pickFolder(id: String) {
         val i = folderTabs.indexOfFirst { it.id == id }
         if (paged && i >= 0) pagerScope.launch { pager.animateScrollToPage(i) } else Settings.chatFolderAs(id)
-        Unit
     }
     if (paged) {
         // The page settled on is the folder picked, and a folder picked elsewhere (Search every space) turns the page.
@@ -423,40 +407,40 @@ fun Sidebar(
     }
     // The folders as tabs, with more than one space, and Edit, to the page that edits the spaces and the folders.
     val folderTabsRow = @Composable {
-      Row(Modifier.fillMaxWidth().background(Theme.bg), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (rawVaults.size > 1) for ((tid, label) in model.folderTabs.map { it.id to it.label }) {
-                val active = validFolder == tid
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (active) Theme.accent else Theme.surface)
-                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                        .clickable { pickFolder(tid) }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        label,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) Theme.onAccent else Theme.muted,
-                    )
+        Row(Modifier.fillMaxWidth().background(Theme.bg), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (rawVaults.size > 1) for (tab in folderTabs) {
+                    val active = validFolder == tab.id
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (active) Theme.accent else Theme.surface)
+                            .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                            .clickable { pickFolder(tab.id) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            tab.label,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) Theme.onAccent else Theme.muted,
+                        )
+                    }
                 }
             }
+            Text(
+                "Edit",
+                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 14.dp, vertical = 6.dp),
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
+            )
         }
-        Text(
-            "Edit",
-            Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 14.dp, vertical = 6.dp),
-            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
-        )
-      }
     }
     val spaceItems: androidx.compose.foundation.lazy.LazyListScope.(String) -> Unit = { folderId ->
         items(spacesIn(folderId), key = { "v:${it.id}" }) { vault ->
@@ -496,18 +480,17 @@ fun Sidebar(
         } else if (paged) {
             folderTabsRow()
             androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f), key = { folderTabs[it].id }) { page ->
-                LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 96.dp)) {
+                LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
                     spaceItems(folderTabs[page].id)
                 }
             }
-        } else LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
-            // On a phone, as the web's Tags and vaults sheet: only the pages, groups, tags and vaults (New note, the settings
-            // and the account are on the list of spaces, the account and settings as its Account tab).
+        } else LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+            // On a phone, New note is the floating button and the account/settings live in the Account tab.
             if (!phone) item {
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Notes", Modifier.weight(1f), fontFamily = Theme.titleFont, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = Theme.text)
                     IconButton(onClick = { Settings.sidebarHiddenAs(true) }) {
-                        Icon(Icons.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
+                        Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Hide sidebar", tint = Theme.muted)
                     }
                 }
                 Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
@@ -566,7 +549,7 @@ fun Sidebar(
             HorizontalDivider(color = Theme.line)
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).navigationBarsPadding()) {
                 Spacer(Modifier.weight(1f))
-                androidx.compose.material3.OutlinedButton(onClick = onPick) { Text("Done") }
+                OutlinedButton(onClick = onPick) { Text("Done") }
             }
         } else {
             HorizontalDivider(color = Theme.line)
@@ -597,7 +580,7 @@ private fun SidebarTabButton(
     dot: Boolean,
     modifier: Modifier = Modifier,
     /** The account whose photo is the icon, for the Account tab. */
-    avatar: dev.notesapp.core.Account? = null,
+    avatar: Account? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -648,7 +631,7 @@ private fun SidebarTabButton(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatVaultRow(
-    vault: dev.notesapp.core.Vault,
+    vault: Vault,
     preview: AppModel.VaultPreview?,
     selected: Boolean,
     badge: Int,
@@ -664,7 +647,7 @@ private fun ChatVaultRow(
         "map" -> Icons.Outlined.Map
         "photos" -> Icons.Outlined.Photo
         "links" -> Icons.Outlined.Link
-        "files" -> Icons.Outlined.InsertDriveFile
+        "files" -> Icons.AutoMirrored.Outlined.InsertDriveFile
         else -> null
     }
     val icon = when {
@@ -682,7 +665,7 @@ private fun ChatVaultRow(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (selected) Theme.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                .background(if (selected) Theme.accentSoft else Color.Transparent)
                 .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -698,7 +681,7 @@ private fun ChatVaultRow(
                         fontWeight = if (badge > 0 || selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = Theme.text,
                         maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (muted) Icon(Icons.Outlined.NotificationsOff, "Muted", Modifier.size(12.dp), tint = Theme.muted)
                     val t = preview?.timeLabel.orEmpty()
@@ -711,7 +694,7 @@ private fun ChatVaultRow(
                         fontSize = 12.sp,
                         color = Theme.muted,
                         maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (pinned) Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
                     if (badge > 0) {
@@ -739,15 +722,7 @@ private fun ChatVaultRow(
 }
 
 @Composable
-private fun TagRow(tag: Card, selected: Boolean, onClick: () -> Unit) {
-    val model = LocalModel.current
-    // Every entry it's on, archived and templates too, as the web counts.
-    val count = model.index.backlinks[tag.id]?.count { it.kind == dev.notesapp.core.Backlink.Kind.tag } ?: 0
-    SideRow(tag.displayTitle, Icons.Outlined.Label, selected, count, tint = tag.color?.let { Theme.tint(it) }, onClick = onClick)
-}
-
-@Composable
-fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = null, badge: Int? = null, quiet: Boolean = false, tint: Color? = null, onClick: () -> Unit) {
+private fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = null, badge: Int? = null, quiet: Boolean = false, tint: Color? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (selected) Theme.accentSoft else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -769,7 +744,7 @@ fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count: Int? = 
 
 /** The account at the foot of the sidebar: who's signed in, with switching, Settings and signing out behind it. */
 @Composable
-fun AccountBadge(onPick: () -> Unit) {
+private fun AccountBadge(onPick: () -> Unit) {
     val model = LocalModel.current
     val account = model.account ?: return
     var open by remember { mutableStateOf(false) }
@@ -780,7 +755,13 @@ fun AccountBadge(onPick: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Theme.text, maxLines = 1)
                     // The demo account carries the web's DEMO tag.
-                    if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.clip(RoundedCornerShape(50)).background(Theme.alert.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert)
+                    if (account.email.lowercase().endsWith(".test")) {
+                        Text(
+                            "DEMO",
+                            Modifier.clip(RoundedCornerShape(50)).background(Theme.alert.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp),
+                            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert,
+                        )
+                    }
                 }
                 Text(account.email, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
             }
@@ -812,35 +793,67 @@ fun AccountBadge(onPick: () -> Unit) {
 object WebImages {
     /** The longest edge kept, in pixels: a preview is shown at most about 360dp wide. */
     private const val EDGE = 1024
+    private const val MAX_BYTES = 10 * 1024 * 1024
+    private const val MAX_FAILED = 500
+    private val lock = Any()
     private val cache = object : android.util.LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     private val failed = mutableSetOf<String>()
-    private val loading = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<ImageBitmap?>>()
+    private val loading = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
+
+    private fun isAllowedUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        return when (uri.scheme?.lowercase()) {
+            "https" -> !uri.host.isNullOrBlank()
+            "http" -> uri.host?.lowercase() in setOf("localhost", "127.0.0.1", "10.0.2.2")
+            else -> false
+        }
+    }
 
     suspend fun load(url: String): ImageBitmap? {
+        if (!isAllowedUrl(url)) return null
         cache.get(url)?.let { return it }
-        if (url in failed) return null
-        loading[url]?.let { return it.await() }
-        val waiting = kotlinx.coroutines.CompletableDeferred<ImageBitmap?>()
-        loading[url] = waiting
-        val image = withContext(Dispatchers.IO) {
-            runCatching {
-                val c = URI(url).toURL().openConnection()
-                c.connectTimeout = 10_000
-                c.readTimeout = 15_000
-                val bytes = c.getInputStream().use { it.readBytes() }
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= EDGE) sample *= 2
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-            }.getOrNull()
+        val (deferred, isLoader) = synchronized(lock) {
+            if (url in failed) return null
+            val inFlight = loading[url]
+            if (inFlight != null) inFlight to false
+            else CompletableDeferred<ImageBitmap?>().also { loading[url] = it } to true
         }
-        if (image != null) cache.put(url, image) else failed.add(url)
-        loading.remove(url)
-        waiting.complete(image)
-        return image
+        if (!isLoader) return deferred.await()
+        var image: ImageBitmap? = null
+        try {
+            image = withContext(Dispatchers.IO) {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val c = URI(url).toURL().openConnection() as? java.net.HttpURLConnection ?: return@withContext null
+                    conn = c
+                    c.connectTimeout = 10_000
+                    c.readTimeout = 15_000
+                    c.instanceFollowRedirects = true
+                    if (c.responseCode !in 200..299) return@withContext null
+                    if (c.contentLengthLong > MAX_BYTES) return@withContext null
+                    val bytes = c.inputStream.use { it.readBounded(MAX_BYTES) } ?: return@withContext null
+                    Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            if (image != null) {
+                cache.put(url, image)
+            } else {
+                synchronized(lock) {
+                    if (failed.size >= MAX_FAILED) failed.clear()
+                    failed.add(url)
+                }
+            }
+            return image
+        } finally {
+            synchronized(lock) { loading.remove(url) }
+            deferred.complete(image)
+        }
     }
 }
 
@@ -857,7 +870,7 @@ fun Avatar(account: Account, size: Dp) {
 
 /** A short message at the foot of the screen, with Undo when it can be taken back. */
 @Composable
-fun ToastView(modifier: Modifier = Modifier) {
+private fun ToastView(modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val toast = model.toast
     LaunchedEffect(toast?.id) {
@@ -958,8 +971,8 @@ fun TopBar(
     ) {
         // On a phone every page but the list of spaces has its way back to it.
         val phoneBack = LocalPhoneBack.current
-        val goBack = if (search != null) search.onClose else (back ?: phoneBack)
-        if (goBack != null) androidx.compose.material3.IconButton(onClick = goBack) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack, if (search != null) "Close search" else "Back", tint = Theme.text) }
+        val goBack = search?.onClose ?: back ?: phoneBack
+        if (goBack != null) IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (search != null) "Close search" else "Back", tint = Theme.text) }
         else Spacer(Modifier.width(12.dp))
         if (search != null) {
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -975,7 +988,7 @@ fun TopBar(
                     search.query, search.onQuery, Modifier.weight(1f).focusRequester(focus), singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 15.sp),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
-                    decorationBox = { inner -> if (search.query.isEmpty()) Text(search.placeholder, color = Theme.muted, fontSize = 15.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis); inner() },
+                    decorationBox = { inner -> if (search.query.isEmpty()) Text(search.placeholder, color = Theme.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis); inner() },
                 )
                 Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp).clickable(onClick = search.onClose), tint = Theme.muted)
             }
@@ -984,14 +997,20 @@ fun TopBar(
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
             // The name first, the count or members in the room left after it.
             PageTitle(title)
-            if (subtitle != null) Text(subtitle, Modifier.weight(1f, fill = false).padding(start = 10.dp, bottom = 3.dp), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = Theme.muted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    Modifier.weight(1f, fill = false).padding(start = 10.dp, bottom = 3.dp),
+                    fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
             // As the web's on every page: the sync state, and the eye where something can be changed. The journal
             // places its own (`status = false`).
             if (status) {
                 SyncBadge()
-                if (eye) androidx.compose.material3.IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
+                if (eye) IconButton(onClick = { model.viewOnly = !model.viewOnly }) {
                     Icon(Icons.Outlined.Visibility, if (model.viewOnly) "Turn off view only" else "View only", tint = if (model.viewOnly) Theme.accent else Theme.muted)
                 }
             }

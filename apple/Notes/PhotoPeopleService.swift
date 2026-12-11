@@ -45,7 +45,7 @@ final class PhotoPeopleService {
         AppBuild.folder.appending(path: "people-\(Self.safeKey(accountId))-vault-\(Self.safeKey(vaultId)).bin")
     }
 
-    private static func writeProtected(_ bytes: Data, to url: URL) {
+    nonisolated private static func writeProtected(_ bytes: Data, to url: URL) {
         #if os(iOS)
         try? bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         #else
@@ -57,13 +57,13 @@ final class PhotoPeopleService {
         try? target.setResourceValues(values)
     }
 
-    private static func sealVaultData(_ plain: Data, vaultId: String, key: SymmetricKey?) -> Data? {
+    nonisolated private static func sealVaultData(_ plain: Data, vaultId: String, key: SymmetricKey?) -> Data? {
         guard let key else { return plain }
         let aad = Data("people|\(vaultId)".utf8)
         return try? AES.GCM.seal(plain, using: key, authenticating: aad).combined
     }
 
-    private static func openVaultData(_ stored: Data, vaultId: String, key: SymmetricKey?) -> Data? {
+    nonisolated private static func openVaultData(_ stored: Data, vaultId: String, key: SymmetricKey?) -> Data? {
         guard let key else { return stored }
         let aad = Data("people|\(vaultId)".utf8)
         guard let box = try? AES.GCM.SealedBox(combined: stored) else { return nil }
@@ -199,6 +199,7 @@ final class PhotoPeopleService {
             privatePayloads.append((vaultStorageURL(for: accountId, vaultId: vid), vid, vData, key))
         }
 
+        let payloads = privatePayloads
         enqueueStorage { [weak self] in
             guard let self else { return }
             let stillCurrent = await MainActor.run { self.storageGen == gen }
@@ -207,7 +208,7 @@ final class PhotoPeopleService {
             if let encoded = try? encoder.encode(openData) {
                 Self.writeProtected(encoded, to: openURL)
             }
-            for item in privatePayloads {
+            for item in payloads {
                 if let plain = try? encoder.encode(item.data),
                    let out = Self.sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
                     Self.writeProtected(out, to: item.url)

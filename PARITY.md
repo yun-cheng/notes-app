@@ -22,7 +22,7 @@ Local testing: run `npm run dev` and point the native apps at `http://localhost:
 demo's photos, videos and voice messages won't load (the README says how). That was why photos and voice messages
 seemed broken on the Mac and iPhone: the API answers 503 for the demo's files, which only the dev server serves.
 
-_Last checked 2026-12-03._
+_Last checked 2026-12-11._
 
 ## Journal: bubbles
 

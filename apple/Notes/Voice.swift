@@ -358,7 +358,7 @@ struct VoicePlayer: View {
                 RoundedRectangle(cornerRadius: 14).stroke(Theme.line)
             }
         }
-        .modifier(VoiceContextMenu(enabled: !embedded) {
+        .modifier(VoiceContextMenu(enabled: Self.rightClickMenu || !embedded) {
             transcriptMenuItems(showWords: showWords)
         })
     }
@@ -402,6 +402,14 @@ struct VoicePlayer: View {
     }
 
     /// Transcribing is for an entry this account can change, outside an encrypted vault, whose words never reach the server.
+    /// A right-click on a voice message inside a bubble opens its own menu on the Mac, as the web's; on a phone a long
+    /// press there picks the entry, so the menu stays on the `⋯` button.
+    #if os(macOS)
+    private static let rightClickMenu = true
+    #else
+    private static let rightClickMenu = false
+    #endif
+
     private var canTranscribe: Bool {
         guard let card else { return false }
         return model.canEdit(card) && model.vault(vaultId)?.isEncrypted == false

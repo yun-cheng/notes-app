@@ -367,6 +367,7 @@ struct PhotosPage: View {
     @State private var semanticHits: Set<String> = []
     @State private var addingMedia = false
     @State private var addingPicked: [PhotosPickerItem] = []
+    @State private var importingLibrary = false
 
     init(initialFilter: StreamFilter = StreamFilter(across: true)) {
         _filter = State(initialValue: initialFilter)
@@ -434,8 +435,12 @@ struct PhotosPage: View {
                     Text(!q.isEmpty ? "Try other words." : (favoritesOnly ? "Star any photo from its viewer or menu." : (filter.isNarrowed || kind != .all ? "Take a filter off above, or pick another." : "Add one to an entry with the photo button\(canUpload ? ", or here" : "").")))
                 } actions: {
                     if canUpload && q.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
-                        Button("Add photos or videos") { addingMedia = true }
-                            .buttonStyle(.borderedProminent)
+                        HStack(spacing: 10) {
+                            Button("Add photos or videos") { addingMedia = true }
+                                .buttonStyle(.borderedProminent)
+                            Button("Import photo library…") { importingLibrary = true }
+                                .buttonStyle(.bordered)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -541,6 +546,9 @@ struct PhotosPage: View {
             semanticHits = await model.searchSemanticPhotos(trimmed, vaultId: inSpace)
         }
         .photosPicker(isPresented: $addingMedia, selection: $addingPicked, matching: .any(of: [.images, .videos]))
+        .sheet(isPresented: $importingLibrary) {
+            PhotoLibraryImportSheet(initialVaultId: inSpace)
+        }
         .onChange(of: addingPicked) { _, items in
             guard !items.isEmpty, let vid = inSpace else { return }
             addingPicked = []

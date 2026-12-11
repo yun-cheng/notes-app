@@ -623,6 +623,7 @@ private struct SettingsDataPage: View {
     @State private var exporting: ExportFile?
     @State private var restoring = false
     @State private var importing = false
+    @State private var importingPhotos = false
     @State private var drive: DriveStorageStatus?
     @State private var offline = false
 
@@ -656,11 +657,14 @@ private struct SettingsDataPage: View {
                 Text("Your notes sync to your account. A backup is an extra copy you control. Unlock a private space first to include it.")
             }
             Section {
-                Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+                HStack(spacing: 10) {
+                    Button("Import Markdown") { importing = true }.buttonStyle(.bordered)
+                    Button("Import photo library…") { importingPhotos = true }.buttonStyle(.bordered)
+                }
             } header: {
                 Text("Import")
             } footer: {
-                Text("Bring in notes from Markdown or text files, or a zip of them, like a folder from Obsidian or Bear, or this app's Markdown export. Each file becomes an entry, titled by its front matter, its first heading or its name, with the front matter's tags, date and todo fields. Links between the files are kept.")
+                Text("Bring in notes from Markdown or text files (or a zip from Obsidian, Bear or this app), or bulk-import a Google Takeout, iCloud Photos or local photo library.")
             }
             Section {
                 if offline { Text("Connect to the internet to see whether Google Drive is connected.").foregroundStyle(Theme.muted) }
@@ -698,6 +702,9 @@ private struct SettingsDataPage: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, UTType(filenameExtension: "md") ?? .plainText, .zip], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             importMarkdown(urls)
+        }
+        .sheet(isPresented: $importingPhotos) {
+            PhotoLibraryImportSheet()
         }
     }
 

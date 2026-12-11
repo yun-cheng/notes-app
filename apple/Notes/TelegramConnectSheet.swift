@@ -248,15 +248,15 @@ struct TelegramConnectSheet: View {
                     Text("No chats found.").foregroundStyle(Theme.muted)
                 } else {
                     ForEach(shown) { d in
-                        let existing = tg.linkedChat(forChatId: d.chatId)
+                        let existing = tg.linkedChat(peerType: d.peerType, peerId: d.peerId)
                         let isAlreadyLinked = existing != nil && existing?.unlinked == false
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
                                 if d.importable {
                                     Toggle(isOn: Binding(
-                                        get: { selectedChatIds.contains(d.chatId) || isAlreadyLinked },
+                                        get: { selectedChatIds.contains(d.id) || isAlreadyLinked },
                                         set: { on in
-                                            if on { selectedChatIds.insert(d.chatId) } else { selectedChatIds.remove(d.chatId) }
+                                            if on { selectedChatIds.insert(d.id) } else { selectedChatIds.remove(d.id) }
                                         }
                                     )) {
                                         VStack(alignment: .leading, spacing: 2) {
@@ -288,10 +288,10 @@ struct TelegramConnectSheet: View {
                                         .background(Capsule().fill(Theme.sunken))
                                 }
                             }
-                            if selectedChatIds.contains(d.chatId) && !isAlreadyLinked {
+                            if selectedChatIds.contains(d.id) && !isAlreadyLinked {
                                 Picker("History", selection: Binding(
-                                    get: { modeByChat[d.chatId] ?? .scroll },
-                                    set: { modeByChat[d.chatId] = $0 }
+                                    get: { modeByChat[d.id] ?? .scroll },
+                                    set: { modeByChat[d.id] = $0 }
                                 )) {
                                     ForEach(TelegramSyncMode.allCases, id: \.self) { mode in
                                         Text(mode.label).tag(mode)
@@ -374,8 +374,8 @@ struct TelegramConnectSheet: View {
 
     private func linkSelected() {
         let picks: [(chat: TelegramLiveChat, mode: TelegramSyncMode)] = tg.dialogs.compactMap { d in
-            guard selectedChatIds.contains(d.chatId), d.importable else { return nil }
-            return (chat: d, mode: modeByChat[d.chatId] ?? .scroll)
+            guard selectedChatIds.contains(d.id), d.importable else { return nil }
+            return (chat: d, mode: modeByChat[d.id] ?? .scroll)
         }
         guard !picks.isEmpty else { return }
         busy = true

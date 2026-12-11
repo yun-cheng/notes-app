@@ -70,6 +70,18 @@ struct TelegramLinkedChat: Codable, Sendable, Hashable, Identifiable {
     var linkedAt: Int64? = nil
 }
 
+enum TelegramLiveError: LocalizedError, Sendable {
+    case notConfigured
+    case missingVerificationHash
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured: "Telegram API keys are not set in this build."
+        case .missingVerificationHash: "Telegram did not return a verification hash."
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class TelegramLiveService {
@@ -102,6 +114,8 @@ final class TelegramLiveService {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var qrPollTask: Task<Void, Never>?
+    @ObservationIgnored private var updateContinuation: AsyncStream<TlObject>.Continuation?
+    @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private var backfillTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var downloadWorkers: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var comingQueues: [String: [Int64]] = [:]
@@ -287,6 +301,10 @@ final class TelegramLiveService {
         reconnectTask = nil
         qrPollTask?.cancel()
         qrPollTask = nil
+        updateContinuation?.finish()
+        updateContinuation = nil
+        updateTask?.cancel()
+        updateTask = nil
         for t in backfillTasks.values { t.cancel() }
         backfillTasks.removeAll()
         for t in downloadWorkers.values { t.cancel() }
@@ -317,7 +335,7 @@ final class TelegramLiveService {
         if let inFlight = clientSetupTask { return try await inFlight.value }
         if let existing = client { return existing }
         guard let keys = AppBuild.telegramKeys else {
-            throw NSError(domain: "TelegramLive", code: 1, userInfo: [NSLocalizedDescriptionKey: "Telegram API keys are not set in this build."])
+            throw TelegramLiveError.notConfigured
         }
         #if os(macOS)
         let device = "Mac"
@@ -338,35 +356,28 @@ final class TelegramLiveService {
         let setup = Task<TelegramMtProtoClient, Error> {
             await c.restoreSession(currentSession)
             await c.setCallbacks(
-                onSessionChanged: { [weak self] snap in
-                    await MainActor.run {
-                        guard let self, self.accountId == expectedAccount else { return }
-                        self.session.dcId = snap.dcId
-                        self.session.authKeyBase64 = snap.authKeyBase64
-                        self.session.serverSalt = snap.serverSalt
-                        self.session.timeOffset = snap.timeOffset
+                onSessionChanged: { @MainActor [weak self] snap in
+                    guard let self, self.accountId == expectedAccount else { return }
+                    self.session.dcId = snap.dcId
+                    self.session.authKeyBase64 = snap.authKeyBase64
+                    self.session.serverSalt = snap.serverSalt
+                    self.session.timeOffset = snap.timeOffset
+                    self.persist()
+                },
+                onUpdate: { @MainActor [weak self] update in
+                    self?.enqueueIncomingUpdate(update, expectedAccount: expectedAccount)
+                },
+                onDisconnect: { @MainActor [weak self] authInvalidated in
+                    guard let self, self.accountId == expectedAccount else { return }
+                    self.cancelPendingEdits(clearHashes: authInvalidated)
+                    if authInvalidated {
+                        self.session.authKeyBase64 = nil
+                        self.session.userId = nil
                         self.persist()
-                    }
-                },
-                onUpdate: { [weak self] update in
-                    await MainActor.run {
-                        guard let self, self.accountId == expectedAccount else { return }
-                        Task { await self.handleIncomingUpdate(update) }
-                    }
-                },
-                onDisconnect: { [weak self] authInvalidated in
-                    await MainActor.run {
-                        guard let self, self.accountId == expectedAccount else { return }
-                        self.cancelPendingEdits(clearHashes: authInvalidated)
-                        if authInvalidated {
-                            self.session.authKeyBase64 = nil
-                            self.session.userId = nil
-                            self.persist()
-                            self.state = .disconnected
-                            self.boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
-                        } else if self.isConnected {
-                            self.scheduleReconnect(delaySeconds: 5)
-                        }
+                        self.state = .disconnected
+                        self.boundModel?.say("Telegram session ended on another device. Connect Telegram again.")
+                    } else if self.isConnected {
+                        self.scheduleReconnect(delaySeconds: 5)
                     }
                 }
             )
@@ -523,7 +534,7 @@ final class TelegramLiveService {
         try await c.connect()
         let res = try await c.sendCode(phone: phone)
         guard let hash = res.str("phone_code_hash") else {
-            throw NSError(domain: "TelegramLive", code: 2, userInfo: [NSLocalizedDescriptionKey: "Telegram did not return a verification hash."])
+            throw TelegramLiveError.missingVerificationHash
         }
         return hash
     }
@@ -572,6 +583,8 @@ final class TelegramLiveService {
         do {
             let c = try await ensureClient()
             dialogs = try await c.getDialogs(selfId: uid)
+        } catch is CancellationError {
+            return
         } catch {
             boundModel?.say("Couldn't load Telegram chats: \(error.localizedDescription)")
         }
@@ -1109,10 +1122,13 @@ final class TelegramLiveService {
         guard let coming = await loadPendingComing(cardId: cardId, model: model) else {
             return .completed
         }
+        guard let mid = Int32(exactly: msgId) else {
+            return .completed
+        }
         let key = TelegramFileOrder.fileKey(chatId: chatId, msgId: msgId)
 
         do {
-            let fetched = try await fetchComingMediaBytes(key: key, item: item, msgId: Int32(msgId))
+            let fetched = try await fetchComingMediaBytes(key: key, item: item, msgId: mid)
             switch fetched {
             case .noLongerPresent:
                 return .completed
@@ -1122,8 +1138,8 @@ final class TelegramLiveService {
                 let stored = try await storeComingAttachment(
                     bytes: bytes, fileName: fileName, coming: coming, vaultId: item.vaultId, model: model
                 )
+                try await applyDownloadedMedia(cardId: cardId, node: stored.node, mediaKind: stored.mediaKind, model: model)
                 mediaRefsByKey.removeValue(forKey: key)
-                await applyDownloadedMedia(cardId: cardId, node: stored.node, mediaKind: stored.mediaKind, model: model)
                 return .completed
             }
         } catch {
@@ -1217,8 +1233,8 @@ final class TelegramLiveService {
         node: JSONValue,
         mediaKind: String,
         model: AppModel
-    ) async {
-        _ = try? await model.repo.update(cardId, auto: true) { card in
+    ) async throws {
+        _ = try await model.repo.update(cardId, auto: true) { card in
             var blocks = card.content["content"]?.arrayValue ?? []
             blocks.removeAll { block in
                 block["type"]?.stringValue == "paragraph" &&
@@ -1247,6 +1263,21 @@ final class TelegramLiveService {
     }
 
     // MARK: - Live Incoming Updates
+
+    private func enqueueIncomingUpdate(_ update: TlObject, expectedAccount: String) {
+        guard accountId == expectedAccount, client != nil else { return }
+        if updateContinuation == nil {
+            let (stream, continuation) = AsyncStream.makeStream(of: TlObject.self)
+            updateContinuation = continuation
+            updateTask = Task { [weak self] in
+                for await item in stream {
+                    guard !Task.isCancelled, let self, self.accountId == expectedAccount else { break }
+                    await self.handleIncomingUpdate(item)
+                }
+            }
+        }
+        updateContinuation?.yield(update)
+    }
 
     private func handleIncomingUpdate(_ tl: TlObject) async {
         guard let model = boundModel else { return }
@@ -1417,7 +1448,7 @@ final class TelegramLiveService {
         let tgText = TelegramToText.fromCard(card)
         guard !tgText.text.isEmpty else { return }
         let replyMsgId: Int32? = card.replyTo.flatMap { r in
-            model.index.byId[r.id]?.telegram.map { Int32($0.id) }
+            model.index.byId[r.id]?.telegram.flatMap { Int32(exactly: $0.id) }
         }
         let randId = TelegramToText.randomId(card.id)
         let key = "send:\(card.id)"
@@ -1441,6 +1472,7 @@ final class TelegramLiveService {
     func syncLocalEdit(before: Card?, after: Card, model: AppModel) {
         guard isConnected,
               let tg = after.telegram,
+              let msgId = Int32(exactly: tg.id),
               let item = linkedChat(forVault: after.vaultId),
               !item.unlinked,
               after.author?.id == model.accountId else { return }
@@ -1461,7 +1493,6 @@ final class TelegramLiveService {
         }
         pendingEditTasks[cardId]?.cancel()
         let targetAccount = accountId
-        let msgId = Int32(tg.id)
         pendingEditTasks[cardId] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self, self.accountId == targetAccount, self.isConnected,
@@ -1484,6 +1515,7 @@ final class TelegramLiveService {
     func syncLocalReaction(card: Card, model: AppModel) {
         guard isConnected,
               let tg = card.telegram,
+              let msgId = Int32(exactly: tg.id),
               let item = linkedChat(forVault: card.vaultId),
               !item.unlinked else { return }
         let mine = TelegramToText.myReactions(card.reactions, me: model.accountId)
@@ -1492,7 +1524,7 @@ final class TelegramLiveService {
                 let c = try await ensureClient()
                 try await c.sendReaction(
                     peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
-                    msgId: Int32(tg.id), emojis: mine
+                    msgId: msgId, emojis: mine
                 )
             } catch {}
         }
@@ -1501,13 +1533,14 @@ final class TelegramLiveService {
     func deleteForEveryone(card: Card, model: AppModel) async {
         guard isConnected,
               let tg = card.telegram,
+              let msgId = Int32(exactly: tg.id),
               let item = linkedChat(forVault: card.vaultId),
               !item.unlinked else { return }
         do {
             let c = try await ensureClient()
             try await c.deleteMessages(
                 peerType: item.peerType, peerId: item.peerId, accessHash: item.accessHash,
-                ids: [Int32(tg.id)], revoke: true
+                ids: [msgId], revoke: true
             )
             model.trash([card.id])
             model.say("Deleted for everyone on Telegram")

@@ -8,6 +8,7 @@ struct TelegramConnectSheet: View {
 
     private enum AuthTab: String, CaseIterable { case qr = "QR code", phone = "Phone number" }
     private enum PhoneStep { case phone, code, password }
+    private enum SortBy: String, CaseIterable { case telegram = "As in Telegram", name = "Name" }
 
     @State private var authTab: AuthTab = .qr
     @State private var phoneStep: PhoneStep = .phone
@@ -20,6 +21,7 @@ struct TelegramConnectSheet: View {
 
     @State private var activeTab: TelegramImport.ChatTab = .all
     @State private var searchText = ""
+    @State private var sortBy: SortBy = .telegram
     @State private var selectedChatIds: Set<String> = []
     @State private var modeByChat: [String: String] = [:]
     @State private var confirmSignOut = false
@@ -200,10 +202,14 @@ struct TelegramConnectSheet: View {
 
     private var shownDialogs: [TelegramLiveChat] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return tg.dialogs.filter { d in
+        let filtered = tg.dialogs.filter { d in
             guard activeTab.matches(type: d.type) else { return false }
             if q.isEmpty { return true }
             return d.name.lowercased().contains(q)
+        }
+        switch sortBy {
+        case .telegram: return filtered
+        case .name: return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
     }
 
@@ -246,6 +252,11 @@ struct TelegramConnectSheet: View {
                 if tg.dialogs.count >= 6 {
                     TextField("Search chats…", text: $searchText)
                 }
+                Picker("Sort", selection: $sortBy) {
+                    ForEach(SortBy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 240)
                 if tg.loadingDialogs {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)

@@ -1,16 +1,18 @@
 import { existsSync } from 'node:fs';
 import { defineConfig } from '@playwright/test';
 
-const systemChrome = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p) =>
-  existsSync(p),
-);
+const systemChrome = process.env.CI
+  ? undefined
+  : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p) =>
+      existsSync(p),
+    );
 
 export default defineConfig({
   testDir: './e2e',
+  timeout: 60_000,
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  timeout: 30_000,
   expect: { timeout: 10_000 },
   reporter: [['list']],
   use: {

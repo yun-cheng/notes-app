@@ -478,13 +478,28 @@ public struct Card: Identifiable, Sendable, Hashable {
     /// Kept to its vault, rather than for every vault.
     public var keptToVault: Bool { payload["scope"]?.stringValue == "vault" }
 
-    /// The title, or for a card without one, its first line of text; a stack with neither is a Stack.
+    /// The title, or for a card without one, its first line of text; a pure media entry names itself, a stack is Stack.
     public var displayTitle: String {
+        if type == .note && serviceKind == .pinned {
+            return SpaceEvents.pinLine(who: author?.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Someone", quote: replyTo?.preview)
+        }
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty { return t }
         let line = Doc.firstLine(content)
         if !line.isEmpty { return line }
-        return isStack ? "Stack" : "Untitled"
+        if isStack { return "Stack" }
+        if type == .note, let mediaKind = media ?? MediaEntry.mediaKind(of: self) {
+            if mediaKind == "photo" || mediaKind == "video", let first = Doc.media(content).first, let look = Doc.mediaLook(content, id: first.id) {
+                return look.displayName
+            }
+            if mediaKind == "photo" { return "Photo" }
+            if mediaKind == "audio" { return "Voice message" }
+            if let file = Doc.files(content).first, !file.name.isEmpty, file.name != "Untitled" {
+                return file.name
+            }
+            return mediaKind == "video" ? "Video" : "File"
+        }
+        return "Untitled"
     }
 
     /// A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something.

@@ -282,7 +282,7 @@ final class PhotoShelf {
                 facts.merge(Doc.mediaFacts(page)) { a, _ in a }
                 out.told.merge(Doc.photoRatios(page)) { a, _ in a }
             }
-            for m in media where !key.favoritesOnly || facts[m.id]?.favorite == true {
+            for m in media where facts[m.id]?.look != .sticker && (!key.favoritesOnly || facts[m.id]?.favorite == true) {
                 guard seen.insert(m.id).inserted else { continue }
                 let (day, at) = PhotoInfo.shotAt(facts: facts[m.id], card: card)
                 if let range, day < range.0 || day > range.1 { continue }
@@ -855,6 +855,7 @@ struct ShapedFill: View {
     let media: Doc.Media
     var facts: PhotoFacts? = nil
     let vaultId: String
+    var cornerRadius: CGFloat = 6
     @State private var image: PlatformImage?
 
     var body: some View {
@@ -864,9 +865,9 @@ struct ShapedFill: View {
         }
         .overlay(alignment: .topTrailing) {
             if case .video(let f) = media { VideoMark(duration: f.duration) }
-            else if facts?.motion != nil { LiveBadge() }
+            else if facts?.motion != nil && facts?.look != .sticker { LiveBadge() }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: "\(media.id):\(facts?.edited ?? "")") {
             let id: String =
                 switch media {

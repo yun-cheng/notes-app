@@ -374,6 +374,7 @@ extension Doc {
         public var language: String?
         public var cues: [Cue] = []
         public var peaks: [Double] = []
+        public var look: MediaLook? = nil
 
         public var isVideo: Bool { mime?.hasPrefix("video/") ?? false }
         public var isAudio: Bool { mime?.hasPrefix("audio/") ?? false }
@@ -443,6 +444,7 @@ extension Doc {
                 file.width = positive(a["width"])
                 file.height = positive(a["height"])
                 file.duration = positive(a["duration"])
+                file.look = a["look"]?.stringValue.flatMap(MediaLook.init(rawValue:))
             }
             if file.isAudio {
                 file.duration = positive(a["duration"])
@@ -502,6 +504,28 @@ extension Doc {
             out[id] = w / h
         }
         return out
+    }
+
+    /// Look (`round`, `gif`, `sticker`) for each photo/video ID in `content`.
+    public static func mediaLooks(_ content: JSONValue) -> [String: MediaLook] {
+        var out: [String: MediaLook] = [:]
+        walk(content) { n in
+            let t = n["type"]?.stringValue
+            guard (t == "photo" || t == "file"), let a = n["attrs"], let id = a["id"]?.stringValue,
+                  let look = a["look"]?.stringValue.flatMap(MediaLook.init(rawValue:)) else { return }
+            out[id] = look
+        }
+        return out
+    }
+
+    /// Look (`round`, `gif`, `sticker`) of a specific media ID inside `content`.
+    public static func mediaLook(_ content: JSONValue, id: String) -> MediaLook? {
+        mediaLooks(content)[id]
+    }
+
+    /// True if `id` is marked as a sticker in `content` (excluded from Photos page, no LIVE badge).
+    public static func isSticker(_ content: JSONValue, id: String) -> Bool {
+        mediaLook(content, id: id) == .sticker
     }
 
     /// A video's still is kept beside it, as a photo.

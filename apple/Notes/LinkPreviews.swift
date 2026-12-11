@@ -53,6 +53,7 @@ struct BubbleLinks: View {
     @Environment(AppModel.self) private var model
     @AppStorage("linkStyle") private var deviceStyle = LinkStyle.card.rawValue
     let card: Card
+    var embedded = false
 
     static func style(_ card: Card) -> LinkStyle {
         card.payload["preview"]?["links"]?.stringValue.flatMap(LinkStyle.init(rawValue:)) ?? LinkStyle(rawValue: UserDefaults.standard.string(forKey: "linkStyle") ?? "") ?? .card
@@ -71,7 +72,7 @@ struct BubbleLinks: View {
         let urls = Self.urls(card, model: model)
         if style != .off {
             ForEach(urls.prefix(3), id: \.self) { url in
-                LinkCard(url: url, compact: style == .compact, previewing: !encrypted)
+                LinkCard(url: url, compact: style == .compact, previewing: !encrypted, embedded: embedded)
             }
             if urls.count > 3 {
                 Text("and \(urls.count - 3) more links").font(.caption).foregroundStyle(Theme.muted).padding(.leading, 4)
@@ -90,6 +91,8 @@ struct LinkCard: View {
     var compact = false
     var previewing = true
     var address = false
+    /// When rendered inside a bubble: uses a left accent bar and subtle fill instead of an outer bordered card.
+    var embedded = false
     /// What the server said this time; until then, what was kept from before shows at once, however old.
     @State private var fetched: LinkPreview?
     private var preview: LinkPreview? { fetched ?? (previewing ? LinkPreviews.shared.kept(url) : nil) }
@@ -140,11 +143,22 @@ struct LinkCard: View {
                     .multilineTextAlignment(.leading)
                 }
                 .padding(rich ? 8 : 0)
-                .padding(.leading, rich ? 0 : 9).padding(.trailing, rich ? 0 : 12).padding(.vertical, rich ? 0 : 7)
-                .frame(maxWidth: 440, alignment: .leading)
+                .padding(.leading, embedded ? (rich ? 11 : 12) : (rich ? 0 : 9))
+                .padding(.trailing, rich ? 0 : 12)
+                .padding(.vertical, rich ? 0 : 7)
+                .frame(maxWidth: embedded ? .infinity : 440, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+                .background(RoundedRectangle(cornerRadius: embedded ? 8 : 12).fill(embedded ? Theme.sunken.opacity(0.6) : Theme.surface))
+                .overlay(alignment: .leading) {
+                    if embedded {
+                        RoundedRectangle(cornerRadius: 1.5).fill(Theme.accent).frame(width: 3).padding(.vertical, 3)
+                    }
+                }
+                .overlay {
+                    if !embedded {
+                        RoundedRectangle(cornerRadius: 12).stroke(Theme.line)
+                    }
+                }
             }
         }
         .buttonStyle(.plain)

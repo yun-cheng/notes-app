@@ -116,7 +116,6 @@ struct TrashPage: View {
     private func trashedEntry(_ card: Card) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             BubbleView(card: card, picked: picked.contains(card.id), onPick: { toggle(card.id) }, picking: true)
-            EntryAttachments(card: card)
             if card.isStack, model.openStacks.contains(card.id) {
                 StackCardsView(stack: card)
             }

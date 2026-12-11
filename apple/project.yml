@@ -20,6 +20,10 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: 2.10.1
+  # Animated Telegram .tgs (gzipped Lottie) stickers.
+  Lottie:
+    url: https://github.com/airbnb/lottie-spm
+    exactVersion: 4.5.1
 targets:
   Notes:
     type: application
@@ -31,6 +35,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: NotesKit
+      - package: Lottie
       - package: Sparkle
         destinationFilters: [macOS]
     settings:

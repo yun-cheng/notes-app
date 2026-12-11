@@ -490,7 +490,6 @@ struct MapPage: View {
                             MediaBubbleView(card: card)
                         } else {
                             BubbleView(card: card)
-                            EntryAttachments(card: card)
                         }
                         if card.isStack, model.openStacks.contains(card.id) { StackCardsView(stack: card) }
                     }

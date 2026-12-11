@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.iOS(.v26), .macOS(.v26)],
     products: [.library(name: "NotesKit", targets: ["NotesKit"])],
     targets: [
-        .target(name: "NotesKit", linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "NotesKit", linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]),
         .testTarget(name: "NotesKitTests", dependencies: ["NotesKit"]),
     ]
 )

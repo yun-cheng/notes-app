@@ -80,11 +80,13 @@ public struct PhotoFacts: Sendable, Hashable {
     public var baseHeight: Int?
     /// Where it was taken, in a block from before places were kept apart from the entry (2026-12-05).
     public var place: PhotoPlace?
+    /// Visual look (`round`, `gif`, `sticker`), when set on the media block.
+    public var look: MediaLook?
 
     public init(
         taken: String? = nil, camera: PhotoCamera? = nil, original: PhotoOriginal? = nil,
         favorite: Bool = false, edited: String? = nil, edit: PhotoEdit? = nil, motion: PhotoMotion? = nil,
-        width: Int? = nil, height: Int? = nil
+        width: Int? = nil, height: Int? = nil, look: MediaLook? = nil
     ) {
         self.taken = taken
         self.camera = camera
@@ -95,10 +97,11 @@ public struct PhotoFacts: Sendable, Hashable {
         self.motion = motion
         self.width = width
         self.height = height
+        self.look = look
     }
 
     public var isEmpty: Bool {
-        taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil && place == nil
+        taken == nil && camera == nil && original == nil && !favorite && edited == nil && edit == nil && motion == nil && width == nil && height == nil && place == nil && look == nil
     }
 }
 
@@ -177,6 +180,7 @@ extension Doc {
         facts.height = positiveInt(attrs["height"])
         facts.baseWidth = positiveInt(attrs["baseWidth"])
         facts.baseHeight = positiveInt(attrs["baseHeight"])
+        facts.look = attrs["look"]?.stringValue.flatMap(MediaLook.init(rawValue:))
         return facts
     }
 

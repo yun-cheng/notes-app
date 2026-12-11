@@ -293,11 +293,18 @@ final class AppModel {
     }
 
     private func computeVaultPreviews() -> [String: VaultPreview] {
-        // The newest entry in each vault, its own or shared into it.
+        // The newest entry in each vault, its own or shared into it, plus distinct non-self authors per vault.
         var latestByVault: [String: Card] = [:]
+        var othersByVault: [String: Set<String>] = [:]
         for card in index.live where card.isEntry && !card.archived && !card.template {
-            for vid in [card.vaultId] + (sharedInto[card.id] ?? []) where card.createdAt > (latestByVault[vid]?.createdAt ?? .min) {
-                latestByVault[vid] = card
+            let vids = [card.vaultId] + (sharedInto[card.id] ?? [])
+            for vid in vids {
+                if let aid = card.author?.id, !aid.isEmpty, aid != accountId {
+                    othersByVault[vid, default: []].insert(aid)
+                }
+                if card.createdAt > (latestByVault[vid]?.createdAt ?? .min) {
+                    latestByVault[vid] = card
+                }
             }
         }
         let now = Date()
@@ -309,10 +316,16 @@ final class AppModel {
             } else if lockedVaults.contains(v.id) {
                 out[v.id] = VaultPreview(lastAt: 0, preview: "Locked", timeLabel: "")
             } else if let last = latestByVault[v.id] {
-                let text = last.displayTitle
-                let shared = (v.members ?? 1) > 1
+                let text: String
+                if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
+                    text = SpaceEvents.pinLine(who: "You", quote: last.replyTo?.preview)
+                } else {
+                    text = last.displayTitle
+                }
+                let others = othersByVault[v.id]?.count ?? 0
+                let showPrefix = v.isChatSpace && !v.isSavedMessages && !v.isOneOnOne(others: others) && !last.isService
                 let preview: String
-                if shared, let author = last.author {
+                if showPrefix, let author = last.author {
                     let prefix = author.id == accountId ? "You" : author.name
                     preview = "\(prefix): \(text)"
                 } else {
@@ -324,6 +337,22 @@ final class AppModel {
             }
         }
         return out
+    }
+
+    /// Cached space lifecycle events (`GET /api/vaults/:id/events`) keyed by vault ID.
+    private(set) var spaceEventsByVault: [String: [SpaceEvent]] = [:]
+
+    func loadSpaceEvents(_ vaultId: String) async {
+        guard let vault = vault(vaultId), (vault.members ?? 1) > 1, !lockedVaults.contains(vaultId), !vault.isWithheld else { return }
+        if let events = try? await api.spaceEvents(vaultId) {
+            spaceEventsByVault[vaultId] = events
+        }
+    }
+
+    /// Maps `author.id -> author.name` for everyone who has written in `vaultId` (or across visible spaces).
+    func authorNames(in vaultId: String?) -> [String: String] {
+        let subset = vaultId.map { vid in index.live.filter { $0.vaultId == vid || sharedInto[$0.id]?.contains(vid) == true } } ?? index.live
+        return ChatDisplay.authorNamesById(subset)
     }
 
     private static func formatChatTime(_ ms: Int64, now: Date, nowMs: Int64) -> String {

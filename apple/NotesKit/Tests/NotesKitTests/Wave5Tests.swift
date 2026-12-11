@@ -68,6 +68,42 @@ struct Wave5Tests {
         #expect(msgs[3].pins == 1)
     }
 
+    @Test func hugeNumbersInExportAreSkippedInsteadOfCrashing() throws {
+        let chat: JSONValue = .object([
+            "id": .int(200),
+            "name": .string("Alice"),
+            "type": .string("personal_chat"),
+            "messages": .array([
+                .object(["id": .string("1e30"), "type": .string("message"), "date_unixtime": .string("1700000000"), "text": .string("bad id")]),
+                .object(["id": .int(2), "type": .string("message"), "date_unixtime": .string("1e300"), "text": .string("bad date")]),
+                .object(["id": .int(3), "type": .string("message"), "date_unixtime": .string("1700000000"), "edited_unixtime": .double(1e30), "text": .string("ok")]),
+            ]),
+        ])
+        let exp = try #require(TelegramImport.readExport(json: chat))
+        let msgs = TelegramImport.messages(from: exp.chats[0], me: nil, account: CardAuthor(id: "me", name: "Me"))
+        #expect(msgs.map(\.id) == [3])
+        #expect(msgs.first?.editedAt == nil)
+        let summary = TelegramImport.summary(of: exp.chats[0])
+        #expect(summary.messages == 3)
+        #expect(summary.from == 1_700_000_000_000)
+        #expect(summary.to == 1_700_000_000_000)
+
+        // A chat ID too big for Int64 drops the chat.
+        let badChat: JSONValue = .object([
+            "id": .double(1e30),
+            "messages": .array([.object(["id": .int(1), "type": .string("message"), "date_unixtime": .string("1700000000"), "text": .string("hi")])]),
+        ])
+        #expect(TelegramImport.readExport(json: badChat) == nil)
+
+        #expect(TelegramImport.toInt64(9.3e18) == nil)
+        #expect(TelegramImport.toInt64(-9.3e18) == nil)
+        #expect(TelegramImport.toInt64(.infinity) == nil)
+        #expect(TelegramImport.toInt64(42.9) == 42)
+        #expect(TelegramImport.millis(1e300) == nil)
+        #expect(TelegramImport.millis(0) == nil)
+        #expect(TelegramImport.millis(1.5) == 1500)
+    }
+
     @Test func telegramToTextAndFileOrder() {
         var card = Card(id: "abc12345-6789-8000-8000-000000000001", vaultId: "v1", updatedAt: 1000, deleted: false, seq: 1, payload: [
             "type": "note",

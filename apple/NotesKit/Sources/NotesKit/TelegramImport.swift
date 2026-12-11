@@ -186,7 +186,20 @@ public enum TelegramImport {
 
     private static func int64(_ v: JSONValue?) -> Int64? {
         if case .int(let i) = v { return i }
-        return num(v).map { Int64($0) }
+        return num(v).flatMap(toInt64)
+    }
+
+    /// Converts a Double to Int64 (dropping any fraction), or nil when it's out of range.
+    /// The export is untrusted, so a huge number must not crash the import.
+    static func toInt64(_ d: Double) -> Int64? {
+        guard d.isFinite, d >= -0x1p63, d < 0x1p63 else { return nil }
+        return Int64(d)
+    }
+
+    /// Unix seconds to milliseconds, or nil unless the time is positive and before year ~318000.
+    static func millis(_ seconds: Double) -> Int64? {
+        guard seconds > 0, seconds < 1e13 else { return nil }
+        return Int64(seconds * 1000)
     }
 
     private static func extOf(_ path: String) -> String {
@@ -220,7 +233,9 @@ public enum TelegramImport {
             switch rawId {
             case .string(let s): idStr = s
             case .int(let i): idStr = String(i)
-            case .double(let d): idStr = String(Int64(d))
+            case .double(let d):
+                guard let i = toInt64(d) else { return nil }
+                idStr = String(i)
             default: return nil
             }
             let type = str(o["type"]) ?? "personal_chat"
@@ -592,7 +607,7 @@ public enum TelegramImport {
         for m in sorted {
             guard let id = int64(m["id"]) else { continue }
             let sent: Int64? = {
-                if let u = num(m["date_unixtime"]), u > 0 { return Int64(u * 1000) }
+                if let u = num(m["date_unixtime"]), let ms = millis(u) { return ms }
                 if let ds = str(m["date"]), let d = PhotoImport.parseISO(ds) { return Int64(d.timeIntervalSince1970 * 1000) }
                 return nil
             }()
@@ -645,7 +660,7 @@ public enum TelegramImport {
 
             let replyTo = str(m["reply_to_peer_id"]) == nil ? int64(m["reply_to_message_id"]) : nil
             let forwarded = str(m["forwarded_from"]) ?? str(m["saved_from"])
-            let editedAt = num(m["edited_unixtime"]).flatMap { $0 > 0 ? Int64($0 * 1000) : nil }
+            let editedAt = num(m["edited_unixtime"]).flatMap(millis)
 
             out.append(Message(
                 id: id, at: at, author: author, content: content,
@@ -696,8 +711,7 @@ public enum TelegramImport {
         for m in chat.messages where str(m["type"]) == "message" {
             messages += 1
             if mediaOf(m).media != nil { media += 1 }
-            if let u = num(m["date_unixtime"]), u > 0 {
-                let at = Int64(u * 1000)
+            if let u = num(m["date_unixtime"]), let at = millis(u) {
                 from = from.map { min($0, at) } ?? at
                 to = to.map { max($0, at) } ?? at
             }

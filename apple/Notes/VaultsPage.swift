@@ -994,25 +994,31 @@ struct DeleteSpaceSection: View {
     }
 
     private func remove(_ counts: (entries: Int, files: Int)) {
-        let deleteDrive = counts.files > 0 && fromDrive
+        let wantsDrive = counts.files > 0 && fromDrive
         busy = true
         Task {
-            do {
-                _ = try await model.api.deleteVault(vault.id, fromDrive: deleteDrive)
-            } catch APIError.offline {
-                busy = false
-                model.say("Connect to the internet to delete a space.")
-                return
-            } catch {
-                busy = false
-                model.say("The space couldn’t be deleted. Try again in a moment.")
-                return
+            // A space whose create is still queued was never on the server, so it only goes from this device.
+            let ops = (try? await model.repo.pendingVaultOps()) ?? []
+            let onServer = !ops.contains { $0.op == .create && $0.id == vault.id }
+            let deleteDrive = onServer && wantsDrive
+            if onServer {
+                do {
+                    _ = try await model.api.deleteVault(vault.id, fromDrive: deleteDrive)
+                } catch APIError.offline {
+                    busy = false
+                    model.say("Connect to the internet to delete a space.")
+                    return
+                } catch {
+                    busy = false
+                    model.say("The space couldn’t be deleted. Try again in a moment.")
+                    return
+                }
             }
             try? await model.repo.deleteVaultLocal(vault.id)
             Attachments.shared.forget(vault: vault.id, account: model.accountId, model: model)
             DeviceUnlock.turnOff(model.accountId, vault.id)
             model.repo.keyring.forget(vault.id)
-            model.people.onVaultLocked(vault.id)
+            model.people.forgetVault(vault.id)
             let prunedFolders = model.chatFolders.map { f in
                 ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
             }.filter { !$0.vaultIds.isEmpty }

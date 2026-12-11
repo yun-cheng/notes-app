@@ -83,6 +83,10 @@ struct PhotoLibraryImportSheet: View {
                 targetVaultId = first.id
             }
         }
+        .onChange(of: writableVaults.map(\.id)) { _, ids in
+            // Keep the picked space one that can still take the import, e.g. after it was locked.
+            if !ids.contains(targetVaultId) { targetVaultId = ids.first ?? "" }
+        }
         .onDisappear {
             cancelled = true
             scanTask?.cancel()
@@ -178,6 +182,9 @@ struct PhotoLibraryImportSheet: View {
                 Toggle("Tag entries by album folder name", isOn: $tagAlbums)
             }
             Section {
+                if let scanError {
+                    Text(scanError).font(.callout).foregroundStyle(Theme.alert)
+                }
                 HStack {
                     Button("Choose different files") {
                         stage = .source
@@ -251,8 +258,11 @@ struct PhotoLibraryImportSheet: View {
 
     // MARK: - Scanning & Importing
 
+    /// The existing space the import goes into, or nil when it's a new space or the picked one can't take it.
     private var resolvedExistingVaultId: String? {
-        createNewSpace ? nil : (targetVaultId.isEmpty ? writableVaults.first?.id : targetVaultId)
+        guard !createNewSpace else { return nil }
+        let id = targetVaultId.isEmpty ? writableVaults.first?.id : targetVaultId
+        return id.flatMap { picked in writableVaults.contains(where: { $0.id == picked }) ? picked : nil }
     }
 
     private func existingLiveKeys(in vaultId: String) -> Set<String> {
@@ -400,10 +410,12 @@ struct PhotoLibraryImportSheet: View {
         currentIndex = 0
         totalToImport = items.count
         cancelled = false
+        scanError = nil
 
         let makeNew = createNewSpace
         let spaceTitle = newSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let chosenVault = targetVaultId
+        // The same space the Start button and the skip count were based on.
+        let chosenVault = resolvedExistingVaultId ?? ""
         let addAlbumTags = tagAlbums
 
         importTask = Task {

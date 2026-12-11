@@ -575,7 +575,7 @@ public actor Repository {
         try store.setMeta(VaultOps.pendingKey, next)
     }
 
-    /// Removes a deleted vault, its local cards, and its pending ops immediately on this device.
+    /// Removes a deleted vault, its local cards, their logged changes, and its pending ops immediately on this device.
     public func deleteVaultLocal(_ vaultId: String) throws {
         try dropPendingVaultOps(for: vaultId)
         let gone = try store.listCards().filter { $0.vault_id == vaultId }.map(\.id)
@@ -584,6 +584,11 @@ public actor Repository {
             mirrorRemove(gone)
             for id in gone { parsed.removeValue(forKey: id) }
         }
+        // The log goes with the space: nothing readable from it stays behind.
+        let lost = Set(gone)
+        try store.deleteChanges(
+            try store.listChanges().filter { lost.contains($0.cardId) || $0.after.vault_id == vaultId || $0.beforeVault == vaultId }
+                .compactMap(\.n))
         let remaining = try store.listVaults().filter { $0.id != vaultId }
         try store.replaceVaults(remaining)
         keyring.setVaults(remaining)

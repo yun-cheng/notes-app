@@ -359,24 +359,41 @@ struct TelegramImportSheet: View {
                     p.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 }
 
+                // Each picked folder or ZIP gets its own root in the keys, so two exports' `photos/1.jpg` don't collide.
+                var roots = Set<String>()
+                func rootName(_ url: URL) -> String {
+                    let raw = normalize(url.lastPathComponent).replacingOccurrences(of: "/", with: "_")
+                    let stem = raw.isEmpty ? "export" : raw
+                    var name = stem
+                    var n = 2
+                    while roots.contains(name) {
+                        name = "\(stem) \(n)"
+                        n += 1
+                    }
+                    roots.insert(name)
+                    return name
+                }
+
                 for url in urls {
                     if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], nil) }
                     let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     if isDir {
+                        let root = rootName(url)
                         let base = url.standardizedFileURL.resolvingSymlinksInPath().path
                         let en = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
                         while let fileURL = en?.nextObject() as? URL {
                             if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], nil) }
                             guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
                             let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
-                            let rel = resolved.hasPrefix(base)
+                            let inner = resolved.hasPrefix(base)
                                 ? normalize(String(resolved.dropFirst(base.count)))
                                 : normalize(fileURL.lastPathComponent)
+                            let rel = "\(root)/\(inner)"
                             files[rel] = .disk(fileURL)
                             if fileURL.lastPathComponent.lowercased() == "result.json",
                                let data = try? Data(contentsOf: fileURL),
                                let json = try? decoder.decode(JSONValue.self, from: data) {
-                                let folder = rel.contains("/") ? rel.split(separator: "/").dropLast().joined(separator: "/") : ""
+                                let folder = rel.split(separator: "/").dropLast().joined(separator: "/")
                                 if let parsed = TelegramImport.readExport(json: json, folder: folder) {
                                     exports.append(parsed)
                                 }
@@ -386,13 +403,14 @@ struct TelegramImportSheet: View {
                         guard let reader = try? ZipReader(url: url) else {
                             return (TelegramImport.Export(chats: []), [:], [:], [:], "Couldn't read ZIP archive \(url.lastPathComponent).")
                         }
+                        let root = rootName(url)
                         for entry in reader.entries {
-                            let rel = normalize(entry.path)
+                            let rel = "\(root)/\(normalize(entry.path))"
                             files[rel] = .zip(reader, entry)
-                            if rel.lowercased().hasSuffix("/result.json") || rel.lowercased() == "result.json",
+                            if rel.lowercased().hasSuffix("/result.json"),
                                let data = try? reader.read(entry, maxBytes: 128 * 1024 * 1024),
                                let json = try? decoder.decode(JSONValue.self, from: data) {
-                                let folder = rel.contains("/") ? rel.split(separator: "/").dropLast().joined(separator: "/") : ""
+                                let folder = rel.split(separator: "/").dropLast().joined(separator: "/")
                                 if let parsed = TelegramImport.readExport(json: json, folder: folder) {
                                     exports.append(parsed)
                                 }
@@ -445,7 +463,8 @@ struct TelegramImportSheet: View {
         }
     }
 
-    private func loadBytes(_ relPath: String) async -> Data? {
+    /// Reads a file of the export, up to `maxBytes`. `unreadable` is true when the export has it but it couldn't be read.
+    private func loadBytes(_ relPath: String, maxBytes: Int) async -> (data: Data?, unreadable: Bool) {
         let clean = relPath.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let src: FileSource? = {
             if let exact = filesByRelPath[clean] { return exact }
@@ -453,13 +472,14 @@ struct TelegramImportSheet: View {
             let matches = filesByRelPath.filter { $0.key.hasSuffix(suffix) }
             return matches.count == 1 ? matches.first?.value : nil
         }()
-        guard let src else { return nil }
-        return await Task.detached {
+        guard let src else { return (nil, false) }
+        let data: Data? = await Task.detached {
             switch src {
             case .disk(let u): return try? Data(contentsOf: u)
-            case .zip(let reader, let entry): return try? reader.read(entry, maxBytes: 100 * 1024 * 1024)
+            case .zip(let reader, let entry): return try? reader.read(entry, maxBytes: maxBytes)
             }
         }.value
+        return (data, data == nil)
     }
 
     private func startImport() {
@@ -472,6 +492,10 @@ struct TelegramImportSheet: View {
         skippedExisting = 0
         failedCount = 0
         totalMessages = chosen.reduce(0) { $0 + $1.messages.count }
+        // Each pin also logs a change to the pinned card, so it counts toward the undo log too.
+        let pinEvents = chosen.reduce(0) { sum, chat in
+            sum + chat.messages.filter { $0["action"]?.stringValue == "pin_message" }.count
+        }
 
         let accountAuthor = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
             ?? CardAuthor(id: model.accountId, name: "You")
@@ -482,7 +506,7 @@ struct TelegramImportSheet: View {
                 if cancelled { releaseSecurityURLs() }
             }
             var createdOrUpdatedVaultIds: [String] = []
-            let shouldLog = totalMessages <= 500
+            let shouldLog = totalMessages + pinEvents <= 500
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
 
             for chat in chosen {
@@ -553,16 +577,26 @@ struct TelegramImportSheet: View {
                     var mediaKindStr: String? = nil
 
                     if let med = msg.media {
+                        // Set when the export has a file of this message but it couldn't be read.
+                        var unreadable = false
                         do {
                             var node: JSONValue? = nil
                             switch med.kind {
                             case .photo:
                                 var motionTuple: (data: Data, mime: String)? = nil
-                                if let animPath = med.animation, let animBytes = await loadBytes(animPath),
-                                   StickerFile.readLottieJSON(animBytes) != nil {
-                                    motionTuple = (animBytes, StickerFile.animationMime)
+                                if let animPath = med.animation {
+                                    let anim = await loadBytes(animPath, maxBytes: Attachments.maxFileBytes)
+                                    unreadable = unreadable || anim.unreadable
+                                    if let animBytes = anim.data, StickerFile.readLottieJSON(animBytes) != nil {
+                                        motionTuple = (animBytes, StickerFile.animationMime)
+                                    }
                                 }
-                                if !med.path.isEmpty, let imgBytes = await loadBytes(med.path) {
+                                var img: (data: Data?, unreadable: Bool) = (nil, false)
+                                if !med.path.isEmpty {
+                                    img = await loadBytes(med.path, maxBytes: Attachments.maxOriginalBytes)
+                                }
+                                unreadable = unreadable || img.unreadable
+                                if let imgBytes = img.data {
                                     node = try await Attachments.shared.addPhoto(
                                         imgBytes, vaultId: vaultId, model: model,
                                         fileName: med.name, keepOriginal: false, motionVideo: motionTuple
@@ -576,7 +610,9 @@ struct TelegramImportSheet: View {
                                     mediaKindStr = "file"
                                 }
                             case .video:
-                                if let bytes = await loadBytes(med.path) {
+                                let loaded = await loadBytes(med.path, maxBytes: Attachments.maxVideoBytes)
+                                unreadable = loaded.unreadable
+                                if let bytes = loaded.data {
                                     node = try await Attachments.shared.addVideo(
                                         bytes, name: med.name, mime: med.mime ?? "video/mp4",
                                         vaultId: vaultId, model: model
@@ -584,19 +620,25 @@ struct TelegramImportSheet: View {
                                     mediaKindStr = "video"
                                 }
                             case .voice, .audio:
-                                if let bytes = await loadBytes(med.path) {
+                                let mime = med.mime ?? "audio/ogg"
+                                let loaded = await loadBytes(med.path, maxBytes: mime.hasPrefix("video/") ? Attachments.maxVideoBytes : Attachments.maxFileBytes)
+                                unreadable = loaded.unreadable
+                                if let bytes = loaded.data {
                                     var extra: [String: JSONValue] = [:]
                                     if med.kind == .voice { extra["voice"] = .bool(true) }
                                     node = try await Attachments.shared.addFile(
-                                        bytes, name: med.name, mime: med.mime ?? "audio/ogg",
+                                        bytes, name: med.name, mime: mime,
                                         vaultId: vaultId, model: model, duration: med.duration, extra: extra
                                     )
                                     mediaKindStr = "audio"
                                 }
                             case .file:
-                                if let bytes = await loadBytes(med.path) {
+                                let mime = med.mime ?? "application/octet-stream"
+                                let loaded = await loadBytes(med.path, maxBytes: mime.hasPrefix("video/") ? Attachments.maxVideoBytes : Attachments.maxFileBytes)
+                                unreadable = loaded.unreadable
+                                if let bytes = loaded.data {
                                     node = try await Attachments.shared.addFile(
-                                        bytes, name: med.name, mime: med.mime ?? "application/octet-stream",
+                                        bytes, name: med.name, mime: mime,
                                         vaultId: vaultId, model: model
                                     )
                                     mediaKindStr = "file"
@@ -609,6 +651,10 @@ struct TelegramImportSheet: View {
                                     n["attrs"] = .object(attrs)
                                 }
                                 blocks.append(n)
+                            } else if unreadable {
+                                // The file is there but couldn't be read: leave the message out so a re-import tries again.
+                                failedCount += 1
+                                continue
                             } else {
                                 let fallbackText = (med.look == .sticker) ? (med.emoji ?? "Sticker") : "📎 \(med.name) (not in the export)"
                                 blocks.append([
@@ -617,11 +663,10 @@ struct TelegramImportSheet: View {
                                 ])
                             }
                         } catch {
-                            let fallbackText = (med.look == .sticker) ? (med.emoji ?? "Sticker") : "📎 \(med.name) (not in the export)"
-                            blocks.append([
-                                "type": "paragraph",
-                                "content": [["type": "text", "text": .string(fallbackText)]],
-                            ])
+                            // It couldn't be added (too big, not a picture, a locked space, a full disk): leave the message
+                            // out rather than save a card that says the file is missing, so a re-import tries again.
+                            failedCount += 1
+                            continue
                         }
                     } else if let missing = msg.missing {
                         blocks.append([

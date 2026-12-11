@@ -34,7 +34,7 @@ import Testing
         let map: [String: String] = [
             "album/img_1.jpg.supplemental-metadata.json": "S1",
             "album/img_2.jpg(1).json": "S2",
-            "album/a_very_long_filename_that_gets_truncated_at_46_c.json": "S3",
+            "album/a_very_long_filename_that_gets_truncated_at_46.json": "S3",
         ]
         #expect(PhotoImport.matchTakeoutSidecar(mediaPath: "Album/IMG_1.jpg", jsonByLowerPath: map) == "S1")
         #expect(PhotoImport.matchTakeoutSidecar(mediaPath: "Album/IMG_2(1).jpg", jsonByLowerPath: map) == "S2")

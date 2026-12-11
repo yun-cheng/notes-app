@@ -51,7 +51,6 @@ public enum PhotoImport {
 
     public struct PlannedItem: Sendable, Hashable, Identifiable {
         public var id: String { fingerprint }
-        public var path: String
         public var kind: MediaKind
         public var primary: SourceRef
         public var motionVideo: SourceRef?
@@ -60,10 +59,9 @@ public enum PhotoImport {
         public var nameFingerprint: String
 
         public init(
-            path: String, kind: MediaKind, primary: SourceRef, motionVideo: SourceRef? = nil,
+            kind: MediaKind, primary: SourceRef, motionVideo: SourceRef? = nil,
             meta: TakeoutMeta? = nil, fingerprint: String, nameFingerprint: String? = nil
         ) {
-            self.path = path
             self.kind = kind
             self.primary = primary
             self.motionVideo = motionVideo
@@ -103,12 +101,6 @@ public enum PhotoImport {
         "json": "application/json",
     ]
 
-    private static let pictureExts: Set<String> = [
-        "jpg", "jpeg", "jfif", "png", "webp", "gif", "avif", "bmp", "tif", "tiff", "heic", "heif",
-        "dng", "cr2", "cr3", "nef", "arw", "raf", "orf",
-    ]
-    private static let videoExts: Set<String> = ["mp4", "m4v", "mov", "webm", "mkv", "3gp", "avi"]
-
     public static func extOf(_ name: String) -> String {
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
         return String(name[name.index(after: dot)...]).lowercased()
@@ -141,8 +133,13 @@ public enum PhotoImport {
         mimeByExt[ext.lowercased()] ?? "application/octet-stream"
     }
 
-    public static func isPictureExt(_ ext: String) -> Bool { pictureExts.contains(ext.lowercased()) }
-    public static func isVideoExt(_ ext: String) -> Bool { videoExts.contains(ext.lowercased()) }
+    public static func isPictureExt(_ ext: String) -> Bool {
+        mimeByExt[ext.lowercased()]?.hasPrefix("image/") == true
+    }
+
+    public static func isVideoExt(_ ext: String) -> Bool {
+        mimeByExt[ext.lowercased()]?.hasPrefix("video/") == true
+    }
 
     /// Skips macOS / Windows archive clutter.
     public static func isJunkPath(_ path: String) -> Bool {
@@ -267,19 +264,11 @@ public enum PhotoImport {
         return folder
     }
 
-    /// Matches a photo/video path to its Google Takeout sidecar JSON text across Takeout's naming quirks.
-    public static func matchTakeoutSidecar(
+    /// Matches a photo/video path to its Google Takeout sidecar entry across Takeout's naming quirks.
+    public static func matchTakeoutSidecar<T>(
         mediaPath: String,
-        jsonByLowerPath: [String: String],
-        jsonByDirTitle: [String: String] = [:]
-    ) -> String? {
-        matchTakeoutSidecarValue(mediaPath: mediaPath, byLowerPath: jsonByLowerPath, byDirTitle: jsonByDirTitle)
-    }
-
-    private static func matchTakeoutSidecarValue<T>(
-        mediaPath: String,
-        byLowerPath: [String: T],
-        byDirTitle: [String: T] = [:]
+        jsonByLowerPath: [String: T],
+        jsonByDirTitle: [String: T] = [:]
     ) -> T? {
         let norm = normPath(mediaPath)
         let dir = dirName(norm).lowercased()
@@ -294,7 +283,7 @@ public enum PhotoImport {
             "\(dir)\(String(lowerName.prefix(46))).json",
         ]
         for key in directCandidates {
-            if let hit = byLowerPath[key] { return hit }
+            if let hit = jsonByLowerPath[key] { return hit }
         }
 
         if let m = lowerName.wholeMatch(of: /^(.+)\((\d+)\)(\.[^.]+)$/) {
@@ -307,11 +296,11 @@ public enum PhotoImport {
                 "\(dir)\(base).suppl(\(num)).json",
             ]
             for key in dupCandidates {
-                if let hit = byLowerPath[key] { return hit }
+                if let hit = jsonByLowerPath[key] { return hit }
             }
         }
 
-        if let byTitle = byDirTitle["\(dir)\(lowerName)"] { return byTitle }
+        if let byTitle = jsonByDirTitle["\(dir)\(lowerName)"] { return byTitle }
         return nil
     }
 
@@ -394,7 +383,7 @@ public enum PhotoImport {
                 let ext = extOf(f.name)
                 let kind: MediaKind = isPictureExt(ext) ? .photo : .video
                 let motion = kind == .photo ? clipByStem.removeValue(forKey: stemOf(f.name)) : nil
-                let parsed = matchTakeoutSidecarValue(mediaPath: f.path, byLowerPath: sidecarByLowerPath, byDirTitle: sidecarByDirTitle)?.meta
+                let parsed = matchTakeoutSidecar(mediaPath: f.path, jsonByLowerPath: sidecarByLowerPath, jsonByDirTitle: sidecarByDirTitle)?.meta
                 let album = albumFromPath(f.path)
                 var meta = parsed
                 if let album {
@@ -411,7 +400,6 @@ public enum PhotoImport {
                 let fp = resumeFingerprint(path: f.path, size: f.size)
                 let nameFp = f.path.lowercased() == normPath(f.name).lowercased() ? fp : resumeFingerprint(path: f.name, size: f.size)
                 items.append(PlannedItem(
-                    path: f.path,
                     kind: kind,
                     primary: f,
                     motionVideo: motion,

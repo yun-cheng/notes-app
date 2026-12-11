@@ -138,6 +138,32 @@ public enum TelegramImport {
             self.pins = pins
             self.album = album
         }
+
+        /// Builds the `Card` `extra` payload dictionary shared by export and live Telegram importers.
+        public func cardExtra(
+            chatId: String,
+            coming: TelegramComing? = nil,
+            mediaKind: String? = nil,
+            replyTo: CardReply? = nil,
+            pinnedAt: Int64? = nil
+        ) -> [String: JSONValue] {
+            var extra: [String: JSONValue] = [
+                "author": author.json,
+                "telegram": TelegramSource(chat: chatId, id: id, coming: coming).json,
+            ]
+            if let mediaKind { extra["media"] = .string(mediaKind) }
+            if let album { extra["batch"] = .string("tg-\(chatId)-\(album)") }
+            if service { extra["service"] = pins != nil ? .string("pinned") : .bool(true) }
+            if let replyTo { extra["replyTo"] = replyTo.json }
+            if let forwardedFrom { extra["forwardedFrom"] = .string(forwardedFrom) }
+            if let editedAt { extra["editedAt"] = .int(editedAt) }
+            if let location { extra["location"] = location.json }
+            if let reactions, !reactions.isEmpty {
+                extra["reactions"] = .object(reactions.mapValues { .array($0.map(JSONValue.string)) })
+            }
+            if let pinnedAt { extra["pinnedAt"] = .int(pinnedAt) }
+            return extra
+        }
     }
 
     public struct ChatSummary: Sendable, Equatable {

@@ -102,4 +102,55 @@ import Testing
         let liveCount = plan.items.filter { $0.motionVideo != nil }.count
         #expect(liveCount == 1)
     }
+
+    @Test func extensionClassificationDerivedFromMimeTable() {
+        #expect(PhotoImport.isPictureExt("JPG"))
+        #expect(PhotoImport.isPictureExt("heic"))
+        #expect(PhotoImport.isPictureExt("dng"))
+        #expect(!PhotoImport.isPictureExt("mp4"))
+        #expect(!PhotoImport.isPictureExt("json"))
+        #expect(PhotoImport.isVideoExt("MOV"))
+        #expect(PhotoImport.isVideoExt("mkv"))
+        #expect(!PhotoImport.isVideoExt("jpg"))
+        #expect(!PhotoImport.isVideoExt("json"))
+    }
+
+    @Test func telegramMessageCardExtraPayload() {
+        let author = CardAuthor(id: "u1", name: "Alice")
+        let msg = TelegramImport.Message(
+            id: 10,
+            at: 1000,
+            author: author,
+            content: [],
+            forwardedFrom: "Charlie",
+            editedAt: 2000,
+            location: CardLocation(lat: 35.0, lng: 135.7, label: "Kyoto"),
+            reactions: ["👍": ["u1"]],
+            album: 7
+        )
+        let extra = msg.cardExtra(
+            chatId: "42",
+            coming: TelegramComing(kind: "photo", width: 800, height: 600),
+            mediaKind: "photo",
+            replyTo: CardReply(id: "card-1", authorName: "Bob", preview: "Hi"),
+            pinnedAt: 3000
+        )
+        #expect(extra["media"] == .string("photo"))
+        #expect(extra["batch"] == .string("tg-42-7"))
+        #expect(extra["forwardedFrom"] == .string("Charlie"))
+        #expect(extra["editedAt"] == .int(2000))
+        #expect(extra["pinnedAt"] == .int(3000))
+        #expect(extra["replyTo"]?["id"] == .string("card-1"))
+        #expect(extra["telegram"]?["chat"] == .string("42"))
+        #expect(extra["telegram"]?["id"] == .int(10))
+        #expect(extra["telegram"]?["coming"]?["kind"] == .string("photo"))
+        #expect(extra["reactions"]?["👍"] == .array([.string("u1")]))
+        #expect(extra["location"]?["label"] == .string("Kyoto"))
+        #expect(extra["service"] == nil)
+
+        let pinService = TelegramImport.Message(id: 11, at: 1500, author: author, content: [], service: true, pins: 10)
+        #expect(pinService.cardExtra(chatId: "42")["service"] == .string("pinned"))
+        let plainService = TelegramImport.Message(id: 12, at: 1600, author: author, content: [], service: true)
+        #expect(plainService.cardExtra(chatId: "42")["service"] == .bool(true))
+    }
 }

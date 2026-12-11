@@ -2,6 +2,145 @@ import NotesKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Shared disk/ZIP backing file source and directory/archive walker used by photo and Telegram importers.
+enum ImportFileSource: Sendable {
+    case disk(URL)
+    case zip(ZipReader, ZipReader.Entry)
+
+    struct WalkedFile: Sendable {
+        let path: String
+        let name: String
+        let size: Int64
+        let source: ImportFileSource
+        let isStandalone: Bool
+    }
+
+    func read(maxBytes: Int = 256 * 1024 * 1024) -> Data? {
+        switch self {
+        case .disk(let url):
+            return try? Data(contentsOf: url)
+        case .zip(let reader, let entry):
+            return try? reader.read(entry, maxBytes: maxBytes)
+        }
+    }
+
+    func readUTF8(maxBytes: Int = 4 * 1024 * 1024) -> String? {
+        read(maxBytes: maxBytes).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func normalizePath(_ path: String) -> String {
+        path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    /// Walks picked folders, ZIP archives, and standalone files while honoring `Task.isCancelled`.
+    /// When `uniqueRoots` is true, each picked folder or ZIP receives a unique root prefix so colliding
+    /// relative paths across multiple exports remain distinct. Returns an error string if a ZIP cannot be read.
+    static func walk(
+        urls: [URL],
+        uniqueRoots: Bool = false,
+        includeSizes: Bool = true,
+        visit: (WalkedFile) -> Void
+    ) -> String? {
+        let fm = FileManager.default
+        var usedRoots = Set<String>()
+
+        func nextUniqueRoot(for url: URL) -> String {
+            let raw = normalizePath(url.lastPathComponent).replacingOccurrences(of: "/", with: "_")
+            let stem = raw.isEmpty ? "export" : raw
+            var name = stem
+            var n = 2
+            while usedRoots.contains(name) {
+                name = "\(stem) \(n)"
+                n += 1
+            }
+            usedRoots.insert(name)
+            return name
+        }
+
+        let dirKeys: [URLResourceKey] = includeSizes ? [.isRegularFileKey, .fileSizeKey] : [.isRegularFileKey]
+
+        for url in urls {
+            if Task.isCancelled { return nil }
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                let root = uniqueRoots ? nextUniqueRoot(for: url) : url.lastPathComponent
+                let basePath = url.standardizedFileURL.resolvingSymlinksInPath().path
+                let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: dirKeys, options: [.skipsHiddenFiles])
+                while let fileURL = enumerator?.nextObject() as? URL {
+                    if Task.isCancelled { return nil }
+                    guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                    let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
+                    let inner: String
+                    if resolved.hasPrefix(basePath) {
+                        inner = normalizePath(String(resolved.dropFirst(basePath.count)))
+                    } else {
+                        inner = normalizePath(fileURL.lastPathComponent)
+                    }
+                    let relPath: String
+                    if uniqueRoots {
+                        relPath = "\(root)/\(inner)"
+                    } else {
+                        relPath = inner.isEmpty ? fileURL.lastPathComponent : "\(root)/\(inner)"
+                    }
+                    let size: Int64 = includeSizes ? Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) : 0
+                    visit(WalkedFile(
+                        path: relPath,
+                        name: fileURL.lastPathComponent,
+                        size: size,
+                        source: .disk(fileURL),
+                        isStandalone: false
+                    ))
+                }
+            } else if url.pathExtension.lowercased() == "zip" {
+                guard let reader = try? ZipReader(url: url) else {
+                    return "Could not read ZIP archive \(url.lastPathComponent)."
+                }
+                let root = uniqueRoots ? nextUniqueRoot(for: url) : nil
+                for entry in reader.entries {
+                    if Task.isCancelled { return nil }
+                    let entryPath = normalizePath(entry.path)
+                    let relPath = root.map { "\($0)/\(entryPath)" } ?? entry.path
+                    let name = PhotoImport.baseName(entry.path)
+                    visit(WalkedFile(
+                        path: relPath,
+                        name: name,
+                        size: Int64(entry.uncompressedSize),
+                        source: .zip(reader, entry),
+                        isStandalone: false
+                    ))
+                }
+            } else {
+                let size: Int64 = includeSizes ? Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) : 0
+                visit(WalkedFile(
+                    path: url.lastPathComponent,
+                    name: url.lastPathComponent,
+                    size: size,
+                    source: .disk(url),
+                    isStandalone: true
+                ))
+            }
+        }
+        return nil
+    }
+}
+
+/// Manages active security-scoped resource tokens for picked import URLs.
+struct SecurityScopedURLs: Sendable {
+    private var active: [URL] = []
+
+    mutating func acquire(_ urls: [URL]) {
+        release()
+        for url in urls where url.startAccessingSecurityScopedResource() {
+            active.append(url)
+        }
+    }
+
+    mutating func release() {
+        for url in active { url.stopAccessingSecurityScopedResource() }
+        active.removeAll()
+    }
+}
+
 /// Guided 4-stage bulk photo & video library importer matching the web app:
 /// supports Google Takeout ZIPs/folders (`.json` sidecars for dates taken, GPS places, captions & favorites),
 /// iCloud Photos exports (Live Photo `.MOV` pairing), and local folders, resumable across runs and undoable up to 500 items.
@@ -13,11 +152,6 @@ struct PhotoLibraryImportSheet: View {
     var initialVaultId: String? = nil
 
     enum Stage { case source, review, importing, done }
-
-    private enum BackingSource {
-        case disk(URL)
-        case zip(ZipReader, ZipReader.Entry)
-    }
 
     private struct ExistingCheckKey: Equatable {
         let vaultId: String?
@@ -31,8 +165,8 @@ struct PhotoLibraryImportSheet: View {
     @State private var scanError: String?
     @State private var plan = PhotoImport.Plan()
     @State private var planVersion = 0
-    @State private var sourcesById: [String: BackingSource] = [:]
-    @State private var securityURLs: [URL] = []
+    @State private var sourcesById: [String: ImportFileSource] = [:]
+    @State private var securityScope = SecurityScopedURLs()
 
     @State private var existingKeys: Set<String> = []
     @State private var existingKeysVaultId: String?
@@ -339,8 +473,7 @@ struct PhotoLibraryImportSheet: View {
     }
 
     private func releaseSecurityURLs() {
-        for u in securityURLs { u.stopAccessingSecurityScopedResource() }
-        securityURLs = []
+        securityScope.release()
         sourcesById = [:]
     }
 
@@ -349,68 +482,25 @@ struct PhotoLibraryImportSheet: View {
         scanning = true
         scanError = nil
         releaseSecurityURLs()
-        for u in urls {
-            if u.startAccessingSecurityScopedResource() { securityURLs.append(u) }
-        }
+        securityScope.acquire(urls)
         scanTask = Task {
             defer { scanTask = nil }
-            let built: (plan: PhotoImport.Plan, map: [String: BackingSource], error: String?) = await Task.detached {
+            let built: (plan: PhotoImport.Plan, map: [String: ImportFileSource], error: String?) = await Task.detached {
                 var refs: [PhotoImport.SourceRef] = []
-                var map: [String: BackingSource] = [:]
+                var map: [String: ImportFileSource] = [:]
                 var counter = 0
-                let fm = FileManager.default
 
-                func nextId() -> String { counter += 1; return "src-\(counter)" }
-
-                for url in urls {
-                    if Task.isCancelled { return (PhotoImport.Plan(), [:], nil) }
-                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                    if isDir {
-                        let basePath = url.standardizedFileURL.resolvingSymlinksInPath().path
-                        let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles])
-                        while let fileURL = enumerator?.nextObject() as? URL {
-                            if Task.isCancelled { return (PhotoImport.Plan(), [:], nil) }
-                            guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                            let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
-                            let rel: String
-                            if resolved.hasPrefix(basePath) {
-                                rel = String(resolved.dropFirst(basePath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                            } else {
-                                rel = fileURL.lastPathComponent
-                            }
-                            let relPath = rel.isEmpty ? fileURL.lastPathComponent : "\(url.lastPathComponent)/\(rel)"
-                            let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                            let id = nextId()
-                            refs.append(PhotoImport.SourceRef(id: id, path: relPath, name: fileURL.lastPathComponent, size: size))
-                            map[id] = .disk(fileURL)
-                        }
-                    } else if url.pathExtension.lowercased() == "zip" {
-                        guard let reader = try? ZipReader(url: url) else {
-                            return (PhotoImport.Plan(), [:], "Could not read ZIP archive \(url.lastPathComponent).")
-                        }
-                        for entry in reader.entries {
-                            let name = PhotoImport.baseName(entry.path)
-                            let id = nextId()
-                            refs.append(PhotoImport.SourceRef(id: id, path: entry.path, name: name, size: Int64(entry.uncompressedSize)))
-                            map[id] = .zip(reader, entry)
-                        }
-                    } else {
-                        let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                        let id = nextId()
-                        refs.append(PhotoImport.SourceRef(id: id, path: url.lastPathComponent, name: url.lastPathComponent, size: size))
-                        map[id] = .disk(url)
-                    }
+                let walkError = ImportFileSource.walk(urls: urls) { file in
+                    counter += 1
+                    let id = "src-\(counter)"
+                    refs.append(PhotoImport.SourceRef(id: id, path: file.path, name: file.name, size: file.size))
+                    map[id] = file.source
                 }
+                if let walkError { return (PhotoImport.Plan(), [:], walkError) }
+                if Task.isCancelled { return (PhotoImport.Plan(), [:], nil) }
 
                 let plan = PhotoImport.buildPlan(files: refs) { ref in
-                    guard let src = map[ref.id] else { return nil }
-                    switch src {
-                    case .disk(let u):
-                        return try? String(contentsOf: u, encoding: .utf8)
-                    case .zip(let reader, let entry):
-                        guard let data = try? reader.read(entry, maxBytes: 4 * 1024 * 1024) else { return nil }
-                        return String(data: data, encoding: .utf8)
-                    }
+                    map[ref.id]?.readUTF8(maxBytes: 4 * 1024 * 1024)
                 }
                 return (plan, map, nil)
             }.value
@@ -439,14 +529,7 @@ struct PhotoLibraryImportSheet: View {
 
     private func loadBytes(_ ref: PhotoImport.SourceRef) async -> Data? {
         guard let src = sourcesById[ref.id] else { return nil }
-        return await Task.detached {
-            switch src {
-            case .disk(let u):
-                return try? Data(contentsOf: u)
-            case .zip(let reader, let entry):
-                return try? reader.read(entry, maxBytes: 256 * 1024 * 1024)
-            }
-        }.value
+        return await Task.detached { src.read() }.value
     }
 
     private func startImport() {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import NotesKit
@@ -24,61 +25,228 @@ final class PhotoPeopleService {
     private(set) var scanTotal = 0
 
     @ObservationIgnored private var accountId: String = ""
+    @ObservationIgnored private weak var boundModel: AppModel?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var activeScanId: UUID?
+    @ObservationIgnored private var storageTask: Task<Void, Never>?
+    @ObservationIgnored private var storageGen: UInt64 = 0
+    @ObservationIgnored private var loadedPrivateVaults: Set<String> = []
+    @ObservationIgnored private var scannedByVault: [String: Set<String>] = [:]
 
-    private func storageURL(for accountId: String) -> URL {
-        let safe = accountId.replacingOccurrences(of: "/", with: "_")
-        return AppBuild.folder.appending(path: "people-\(safe).json")
+    private static func safeKey(_ s: String) -> String {
+        s.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
+    }
+
+    private func openStorageURL(for accountId: String) -> URL {
+        AppBuild.folder.appending(path: "people-\(Self.safeKey(accountId)).json")
+    }
+
+    private func vaultStorageURL(for accountId: String, vaultId: String) -> URL {
+        AppBuild.folder.appending(path: "people-\(Self.safeKey(accountId))-vault-\(Self.safeKey(vaultId)).bin")
+    }
+
+    private static func writeProtected(_ bytes: Data, to url: URL) {
+        #if os(iOS)
+        try? bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try? bytes.write(to: url, options: .atomic)
+        #endif
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
+    }
+
+    private static func sealVaultData(_ plain: Data, vaultId: String, key: SymmetricKey?) -> Data? {
+        guard let key else { return plain }
+        let aad = Data("people|\(vaultId)".utf8)
+        return try? AES.GCM.seal(plain, using: key, authenticating: aad).combined
+    }
+
+    private static func openVaultData(_ stored: Data, vaultId: String, key: SymmetricKey?) -> Data? {
+        guard let key else { return stored }
+        let aad = Data("people|\(vaultId)".utf8)
+        guard let box = try? AES.GCM.SealedBox(combined: stored) else { return nil }
+        return try? AES.GCM.open(box, using: key, authenticating: aad)
     }
 
     func load(accountId: String) {
         stopScan()
+        AvatarCache.clear()
+        storageGen &+= 1
+        let gen = storageGen
         self.accountId = accountId
-        guard !accountId.isEmpty else {
-            data = .empty
-            version += 1
-            return
+        self.loadedPrivateVaults = []
+        self.scannedByVault = [:]
+        data = .empty
+        version += 1
+        guard !accountId.isEmpty else { return }
+
+        let url = openStorageURL(for: accountId)
+        let targetAccount = accountId
+        Task {
+            let decoded: PeopleData? = await Task.detached(priority: .utility) {
+                guard let raw = try? Data(contentsOf: url) else { return nil }
+                return try? JSONDecoder().decode(PeopleData.self, from: raw)
+            }.value
+            guard self.accountId == targetAccount, self.storageGen == gen else { return }
+            if let decoded {
+                // Keep only open-space faces in base memory; private vaults load on unlock.
+                let privateIds = Set((boundModel?.vaults.filter(\.isPrivate) ?? []).map(\.id))
+                self.data = privateIds.isEmpty ? decoded : PhotoPeople.excluding(decoded, vaults: privateIds)
+                self.version += 1
+            }
         }
-        let url = storageURL(for: accountId)
-        if let raw = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(PeopleData.self, from: raw) {
-            data = decoded
-        } else {
-            data = .empty
+    }
+
+    func onVaultUnlocked(_ vaultId: String, model: AppModel) {
+        self.boundModel = model
+        guard !accountId.isEmpty, let vault = model.vault(vaultId), vault.isPrivate, !loadedPrivateVaults.contains(vaultId) else { return }
+        loadedPrivateVaults.insert(vaultId)
+        let url = vaultStorageURL(for: accountId, vaultId: vaultId)
+        let key = vault.isEncrypted ? model.repo.keyring.key(vaultId) : nil
+        let targetAccount = accountId
+        let gen = storageGen
+        Task {
+            let loaded: PeopleData? = await Task.detached(priority: .utility) {
+                guard let raw = try? Data(contentsOf: url),
+                      let plain = Self.openVaultData(raw, vaultId: vaultId, key: key) else { return nil }
+                return try? JSONDecoder().decode(PeopleData.self, from: plain)
+            }.value
+            guard self.accountId == targetAccount, self.storageGen == gen, self.loadedPrivateVaults.contains(vaultId) else { return }
+            if let loaded {
+                self.scannedByVault[vaultId] = Set(loaded.scanned)
+                self.data = PhotoPeople.merging(self.data, with: loaded)
+                self.version += 1
+            }
         }
+    }
+
+    func onVaultLocked(_ vaultId: String) {
+        loadedPrivateVaults.remove(vaultId)
+        let droppedPhotos = scannedByVault.removeValue(forKey: vaultId) ?? []
+        data = PhotoPeople.excluding(data, vaults: [vaultId], photoIdsToDrop: droppedPhotos)
+        AvatarCache.clear()
+        version += 1
+    }
+
+    func onLockAll() {
+        stopScan()
+        let toDrop = loadedPrivateVaults.union(Set((boundModel?.vaults.filter(\.isPrivate) ?? []).map(\.id)))
+        var droppedPhotos = Set<String>()
+        for vid in toDrop { droppedPhotos.formUnion(scannedByVault.removeValue(forKey: vid) ?? []) }
+        loadedPrivateVaults.removeAll()
+        if !toDrop.isEmpty {
+            data = PhotoPeople.excluding(data, vaults: toDrop, photoIdsToDrop: droppedPhotos)
+        }
+        AvatarCache.clear()
         version += 1
     }
 
     func unload() {
         stopScan()
+        storageGen &+= 1
         accountId = ""
+        loadedPrivateVaults = []
+        scannedByVault = [:]
         data = .empty
+        AvatarCache.clear()
         version += 1
     }
 
     func forget(accountId: String) {
         if self.accountId == accountId { unload() }
-        try? FileManager.default.removeItem(at: storageURL(for: accountId))
+        let openURL = openStorageURL(for: accountId)
+        let prefix = "people-\(Self.safeKey(accountId))-vault-"
+        let folder = AppBuild.folder
+        enqueueStorage {
+            let fm = FileManager.default
+            try? fm.removeItem(at: openURL)
+            if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                for f in files where f.lastPathComponent.hasPrefix(prefix) {
+                    try? fm.removeItem(at: f)
+                }
+            }
+        }
     }
 
-    private func persist() {
+    private func enqueueStorage(_ work: @escaping @Sendable () async -> Void) {
+        let prev = storageTask
+        storageTask = Task.detached(priority: .utility) {
+            await prev?.value
+            await work()
+        }
+    }
+
+    private func persist(model: AppModel? = nil) {
         version += 1
         guard !accountId.isEmpty else { return }
+        let m = model ?? boundModel
+        let gen = storageGen
         let snapshot = data
-        let url = storageURL(for: accountId)
-        Task.detached {
-            if let encoded = try? JSONEncoder().encode(snapshot) {
-                try? encoded.write(to: url, options: .atomic)
+        let openURL = openStorageURL(for: accountId)
+
+        let privateVaults = Set((m?.vaults.filter(\.isPrivate) ?? []).map(\.id)).union(loadedPrivateVaults)
+        let privateScanned = scannedByVault.filter { privateVaults.contains($0.key) }.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let openData = privateVaults.isEmpty ? snapshot : PhotoPeople.excluding(snapshot, vaults: privateVaults, photoIdsToDrop: privateScanned)
+
+        var privatePayloads: [(url: URL, vaultId: String, data: PeopleData, key: SymmetricKey?)] = []
+        for vid in loadedPrivateVaults {
+            let vData = PhotoPeople.subset(snapshot, vaults: [vid], scannedInVaults: scannedByVault[vid])
+            let isEnc = m?.vault(vid)?.isEncrypted == true
+            let key = isEnc ? m?.repo.keyring.key(vid) : nil
+            if isEnc && key == nil { continue }
+            privatePayloads.append((vaultStorageURL(for: accountId, vaultId: vid), vid, vData, key))
+        }
+
+        enqueueStorage { [weak self] in
+            guard let self else { return }
+            let stillCurrent = await MainActor.run { self.storageGen == gen }
+            guard stillCurrent else { return }
+            let encoder = JSONEncoder()
+            if let encoded = try? encoder.encode(openData) {
+                Self.writeProtected(encoded, to: openURL)
+            }
+            for item in privatePayloads {
+                if let plain = try? encoder.encode(item.data),
+                   let out = Self.sealVaultData(plain, vaultId: item.vaultId, key: item.key) {
+                    Self.writeProtected(out, to: item.url)
+                }
             }
         }
     }
 
     func reset() {
         stopScan()
+        storageGen &+= 1
         data = .empty
-        if !accountId.isEmpty {
-            try? FileManager.default.removeItem(at: storageURL(for: accountId))
+        scannedByVault = [:]
+        AvatarCache.clear()
+        let acct = accountId
+        if !acct.isEmpty {
+            let openURL = openStorageURL(for: acct)
+            let unlockedPrivateURLs = loadedPrivateVaults.map { vaultStorageURL(for: acct, vaultId: $0) }
+            enqueueStorage {
+                let fm = FileManager.default
+                try? fm.removeItem(at: openURL)
+                for u in unlockedPrivateURLs { try? fm.removeItem(at: u) }
+            }
         }
         version += 1
+    }
+
+    func scannedCount(in allowedVaults: Set<String>, model: AppModel) -> Int {
+        let scannedSet = Set(data.scanned)
+        guard !scannedSet.isEmpty else { return 0 }
+        var seen = Set<String>()
+        for card in model.index.live where card.isEntry && !card.deleted && allowedVaults.contains(card.vaultId) {
+            for page in [card.content] + card.morePages {
+                for pid in Doc.photoIds(page) where scannedSet.contains(pid) {
+                    seen.insert(pid)
+                }
+            }
+        }
+        return seen.count
     }
 
     func rename(personId: String, name: String) {
@@ -102,6 +270,7 @@ final class PhotoPeopleService {
     }
 
     func stopScan() {
+        activeScanId = nil
         scanTask?.cancel()
         scanTask = nil
         scanning = false
@@ -109,12 +278,13 @@ final class PhotoPeopleService {
 
     /// Scans all readable photos across unlocked spaces (including unlocked encrypted spaces) on-device using Apple Vision.
     func scanPhotos(model: AppModel) {
+        self.boundModel = model
         guard !scanning else { return }
         let scannedSet = Set(data.scanned)
         var targets: [(photoId: String, displayId: String, vaultId: String)] = []
         var seen = Set<String>()
         for card in model.index.live where card.isEntry && !card.deleted {
-            guard !model.lockedVaults.contains(card.vaultId) else { continue }
+            guard !model.lockedVaults.contains(card.vaultId), model.vault(card.vaultId)?.isWithheld != true else { continue }
             for page in [card.content] + card.morePages {
                 let facts = Doc.mediaFacts(page)
                 for m in Doc.media(page) {
@@ -130,33 +300,63 @@ final class PhotoPeopleService {
             return
         }
 
+        let runId = UUID()
+        activeScanId = runId
         scanning = true
         scanDone = 0
         scanTotal = targets.count
         let targetAccount = model.accountId
 
         scanTask = Task {
+            var lastSave = Date()
+            var dirty = false
             defer {
-                scanning = false
-                scanTask = nil
+                if dirty && self.accountId == targetAccount {
+                    self.persist(model: model)
+                }
+                if self.activeScanId == runId {
+                    self.scanning = false
+                    self.scanTask = nil
+                    self.activeScanId = nil
+                }
             }
             for item in targets {
-                if Task.isCancelled || self.accountId != targetAccount { break }
+                if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
+                if model.lockedVaults.contains(item.vaultId) || model.vault(item.vaultId)?.isWithheld == true {
+                    self.scanDone += 1
+                    continue
+                }
                 if let raw = await Attachments.shared.data(item.displayId, model: model) {
                     let faces = await Task.detached(priority: .utility) {
-                        Self.detectFaces(in: raw, photoId: item.photoId, vaultId: item.vaultId)
+                        autoreleasepool {
+                            Self.detectFaces(in: raw, photoId: item.photoId, vaultId: item.vaultId)
+                        }
                     }.value
-                    if Task.isCancelled || self.accountId != targetAccount { break }
+                    if Task.isCancelled || self.activeScanId != runId || self.accountId != targetAccount { break }
+                    if model.lockedVaults.contains(item.vaultId) || model.vault(item.vaultId)?.isWithheld == true {
+                        self.scanDone += 1
+                        continue
+                    }
+                    if model.vault(item.vaultId)?.isPrivate == true {
+                        self.loadedPrivateVaults.insert(item.vaultId)
+                        self.scannedByVault[item.vaultId, default: []].insert(item.photoId)
+                    }
                     self.data = PhotoPeople.assignFacesToPeople(
                         existing: self.data,
                         newFaces: faces,
                         scannedPhotoIds: [item.photoId]
                     )
-                    self.persist()
+                    self.version += 1
+                    dirty = true
+                    if Date().timeIntervalSince(lastSave) >= 5 {
+                        self.persist(model: model)
+                        lastSave = Date()
+                        dirty = false
+                    }
                 }
                 self.scanDone += 1
             }
-            if !Task.isCancelled && self.accountId == targetAccount {
+            if !Task.isCancelled && self.activeScanId == runId && self.accountId == targetAccount {
                 model.say("Finished scanning photos for people.")
             }
         }
@@ -189,18 +389,15 @@ final class PhotoPeopleService {
             let normW = Double(bb.size.width)
             let normH = Double(bb.size.height)
 
-            // Crop square avatar with 25% padding for clean circular presentation.
+            // Crop square avatar with 25% padding, clamped within image bounds so edge faces stay square.
             let padX = bb.size.width * 0.25
             let padY = bb.size.height * 0.25
             let cx = (bb.origin.x + bb.size.width / 2) * imgW
             let cy = (1.0 - (bb.origin.y + bb.size.height / 2)) * imgH
-            let side = max((bb.size.width + padX * 2) * imgW, (bb.size.height + padY * 2) * imgH)
-            let cropRect = CGRect(
-                x: max(0, cx - side / 2),
-                y: max(0, cy - side / 2),
-                width: min(imgW - max(0, cx - side / 2), side),
-                height: min(imgH - max(0, cy - side / 2), side)
-            ).integral
+            let side = min(min(imgW, imgH), max((bb.size.width + padX * 2) * imgW, (bb.size.height + padY * 2) * imgH))
+            let cropX = min(max(0, cx - side / 2), max(0, imgW - side))
+            let cropY = min(max(0, cy - side / 2), max(0, imgH - side))
+            let cropRect = CGRect(x: cropX, y: cropY, width: side, height: side).integral
             guard cropRect.width >= 16, cropRect.height >= 16, let faceCrop = cg.cropping(to: cropRect) else { continue }
 
             let avatar = makeAvatarDataURL(faceCrop) ?? ""
@@ -385,6 +582,10 @@ private enum AvatarCache {
         cache.setObject(img, forKey: key)
         return img
     }
+
+    static func clear() {
+        cache.removeAllObjects()
+    }
 }
 
 struct FaceAvatarView: View {
@@ -412,12 +613,15 @@ struct FaceAvatarView: View {
 struct PeopleStripView: View {
     @Environment(AppModel.self) private var model
     let people: [PersonSummary]
+    var hiddenPeople: [PersonSummary] = []
     @Binding var selectedPersonId: String?
     @State private var renaming: PersonSummary?
     @State private var renameText = ""
     @State private var merging: PersonSummary?
+    @State private var showHidden = false
 
     var body: some View {
+        let shown = showHidden ? (people + hiddenPeople) : people
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("People").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
@@ -428,16 +632,25 @@ struct PeopleStripView: View {
                         .foregroundStyle(Theme.accent)
                 }
                 Spacer()
+                if !hiddenPeople.isEmpty {
+                    Button(showHidden ? "Hide hidden" : "Hidden (\(hiddenPeople.count))") {
+                        showHidden.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(people) { person in
+                    ForEach(shown) { person in
                         let selected = selectedPersonId == person.id
                         Button {
                             selectedPersonId = selected ? nil : person.id
                         } label: {
                             VStack(spacing: 4) {
                                 FaceAvatarView(dataURL: person.avatar, size: 54)
+                                    .opacity(person.hidden ? 0.5 : 1)
                                     .overlay(Circle().stroke(selected ? Theme.accent : Theme.line, lineWidth: selected ? 3 : 1))
                                 Text(person.name.isEmpty ? "Add name" : person.name)
                                     .font(.caption2.weight(selected ? .semibold : .regular))
@@ -452,13 +665,19 @@ struct PeopleStripView: View {
                                 renameText = person.name
                                 renaming = person
                             } label: { Label("Rename…", systemImage: "pencil") }
-                            if people.count > 1 {
+                            if shown.count > 1 {
                                 Button { merging = person } label: { Label("Merge with…", systemImage: "person.2") }
                             }
-                            Button(role: .destructive) {
-                                if selectedPersonId == person.id { selectedPersonId = nil }
-                                model.people.toggleHide(personId: person.id)
-                            } label: { Label("Hide", systemImage: "eye.slash") }
+                            if person.hidden {
+                                Button {
+                                    model.people.toggleHide(personId: person.id)
+                                } label: { Label("Unhide", systemImage: "eye") }
+                            } else {
+                                Button(role: .destructive) {
+                                    if selectedPersonId == person.id { selectedPersonId = nil }
+                                    model.people.toggleHide(personId: person.id)
+                                } label: { Label("Hide", systemImage: "eye.slash") }
+                            }
                         }
                     }
                 }

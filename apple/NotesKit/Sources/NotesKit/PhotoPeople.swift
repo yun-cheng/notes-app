@@ -125,9 +125,12 @@ public enum PhotoPeople {
         data.withUnsafeBytes { raw in
             for i in 0..<count {
                 let bits = raw.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
-                out.append(Float(bitPattern: UInt32(littleEndian: bits)))
+                let f = Float(bitPattern: UInt32(littleEndian: bits))
+                if !f.isFinite { return }
+                out.append(f)
             }
         }
+        guard out.count == count else { return nil }
         return out
     }
 
@@ -172,7 +175,7 @@ public enum PhotoPeople {
         let rescanning = Set(scannedPhotoIds)
         let keptFaces = existing.faces.filter { !rescanning.contains($0.photoId) }
         var people = existing.people
-        var peopleById = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0) })
+        var peopleById = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         var personVecs: [String: [[Float]]] = [:]
         var photoPeople: [String: Set<String>] = [:]
@@ -352,7 +355,7 @@ public enum PhotoPeople {
 
     /// People detected in one specific photo (within allowed spaces).
     public static func peopleInPhoto(_ data: PeopleData, photoId: String, allowedVaults: Set<String>) -> [(face: DetectedFace, person: PersonRecord)] {
-        let byId = Dictionary(uniqueKeysWithValues: data.people.map { ($0.id, $0) })
+        let byId = Dictionary(data.people.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var out: [(DetectedFace, PersonRecord)] = []
         for f in data.faces where f.photoId == photoId && allowedVaults.contains(f.vaultId) {
             if let p = byId[f.personId] { out.append((f, p)) }
@@ -389,5 +392,48 @@ public enum PhotoPeople {
             let pTokens = tokenize(person.name)
             return qTokens.allSatisfy { q in pTokens.contains { $0.hasPrefix(q) } }
         }
+    }
+
+    /// Returns a subset of `data` containing only faces (and referenced people/scanned IDs) belonging to `vaults`.
+    public static func subset(_ data: PeopleData, vaults: Set<String>, scannedInVaults: Set<String>? = nil) -> PeopleData {
+        let faces = data.faces.filter { vaults.contains($0.vaultId) }
+        let personIds = Set(faces.map(\.personId))
+        let people = data.people.filter { personIds.contains($0.id) }
+        let facePhotos = Set(faces.map(\.photoId))
+        let scanned = data.scanned.filter { pid in
+            if let s = scannedInVaults { return s.contains(pid) || facePhotos.contains(pid) }
+            return facePhotos.contains(pid)
+        }
+        return PeopleData(version: data.version, scanned: scanned, faces: faces, people: people)
+    }
+
+    /// Returns a copy of `data` with all faces (and orphaned people/scanned photo IDs) from `vaults` evicted.
+    public static func excluding(_ data: PeopleData, vaults: Set<String>, photoIdsToDrop: Set<String> = []) -> PeopleData {
+        let droppedPhotos = Set(data.faces.filter { vaults.contains($0.vaultId) }.map(\.photoId)).union(photoIdsToDrop)
+        let faces = data.faces.filter { !vaults.contains($0.vaultId) }
+        let keptPersonIds = Set(faces.map(\.personId))
+        let people = data.people.filter { keptPersonIds.contains($0.id) }
+        let scanned = data.scanned.filter { !droppedPhotos.contains($0) }
+        return PeopleData(version: data.version, scanned: scanned, faces: faces, people: people)
+    }
+
+    /// Merges a decrypted/unlocked vault partition into `base`, deduplicating faces, people, and scanned IDs.
+    public static func merging(_ base: PeopleData, with addition: PeopleData) -> PeopleData {
+        var scanned = base.scanned
+        var scannedSet = Set(scanned)
+        for s in addition.scanned where scannedSet.insert(s).inserted { scanned.append(s) }
+
+        var faceById = Dictionary(base.faces.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for f in addition.faces { faceById[f.id] = f }
+
+        var personById = Dictionary(base.people.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for p in addition.people where personById[p.id] == nil { personById[p.id] = p }
+
+        return PeopleData(
+            version: max(base.version, addition.version),
+            scanned: scanned,
+            faces: Array(faceById.values),
+            people: Array(personById.values)
+        )
     }
 }

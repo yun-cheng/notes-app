@@ -323,8 +323,9 @@ private struct SettingsAppearancePage: View {
                     }
                 }
                 let _ = model.people.version
-                let peopleCount = model.people.data.people.count
-                let scannedPeoplePhotos = model.people.data.scanned.count
+                let unlockedVaults = Set(model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld }.map(\.id))
+                let peopleCount = PhotoPeople.visiblePeople(model.people.data, allowedVaults: unlockedVaults, includeHidden: true).count
+                let scannedPeoplePhotos = model.people.scannedCount(in: unlockedVaults, model: model)
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("People (on-device)")

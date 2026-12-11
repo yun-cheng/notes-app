@@ -130,14 +130,34 @@ final class Attachments {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
+    private static let tempMediaDir = URL.temporaryDirectory.appending(path: "notes-media-tmp", directoryHint: .isDirectory)
+
     /// The bytes in a file of their own, with the name given, for a player or for opening in another app.
     func fileURL(_ id: String, name: String, model: AppModel) async -> URL? {
         guard let data = await data(id, model: model) else { return nil }
-        let dir = URL.temporaryDirectory.appending(path: id, directoryHint: .isDirectory)
+        let safeId = URL(fileURLWithPath: id).lastPathComponent
+        let cleanName = URL(fileURLWithPath: name).lastPathComponent
+        let fileName = (cleanName.isEmpty || cleanName == "." || cleanName == "..") ? "file" : cleanName
+        let dir = Self.tempMediaDir.appending(path: safeId.isEmpty ? "media" : safeId, directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appending(path: name.isEmpty ? "file" : name)
-        try? data.write(to: url)
+        let url = dir.appending(path: fileName)
+        try? data.write(to: url, options: .atomic)
         return url
+    }
+
+    /// Removes all decrypted temporary media files (called on vault lock, account switch, and sign-out).
+    func forgetTempFiles() {
+        try? FileManager.default.removeItem(at: Self.tempMediaDir)
+    }
+
+    /// Removes queued pending uploads and cached local files belonging to a deleted vault.
+    func forget(vault vaultId: String, account accountId: String, model: AppModel) {
+        let removed = pending.filter { $0.vaultId == vaultId && $0.account == accountId }
+        pending.removeAll { $0.vaultId == vaultId && $0.account == accountId }
+        for item in removed {
+            try? FileManager.default.removeItem(at: file(item.id))
+        }
+        model.uploads.waiting = waiting(model)
     }
 
     // MARK: Adding
@@ -351,6 +371,7 @@ final class Attachments {
         fileName: String? = nil,
         keepOriginal: Bool = true,
         motionVideo: (data: Data, mime: String)? = nil,
+        placeOverride: PhotoPlace? = nil,
         onPatch: ((PlacePatch) -> Void)? = nil
     ) async throws -> JSONValue {
         let needMotionExtract = given == nil && motionVideo == nil
@@ -435,7 +456,7 @@ final class Attachments {
                 patches[mId] = clip.patch
             }
         }
-        if given == nil { model.putPhotoPlace(photoId: id, vaultId: vaultId, place: meta.place, patches: patches) }
+        if given == nil { model.putPhotoPlace(photoId: id, vaultId: vaultId, place: placeOverride ?? meta.place, patches: patches) }
         return ["type": "photo", "attrs": .object(attrs)]
     }
 
@@ -494,7 +515,7 @@ final class Attachments {
     }
 
     /// Keeps a video with its still beside it, as a photo under the video's ID plus `-poster`.
-    func addVideo(_ data: Data, name: String, mime: String, vaultId: String, model: AppModel) async throws -> JSONValue {
+    func addVideo(_ data: Data, name: String, mime: String, vaultId: String, model: AppModel, placeOverride: PhotoPlace? = nil) async throws -> JSONValue {
         let facts = await Self.videoFacts(data, name: name)
         let id = UUID().uuidString.lowercased()
         var extra: [String: JSONValue] = [:]
@@ -506,7 +527,7 @@ final class Attachments {
         if let taken = facts.taken { extra["taken"] = .string(taken) }
         if let cam = facts.camera { extra["camera"] = Self.cameraJSON(cam) }
         let video: (data: Data, patch: PlacePatch) = hidesPlaces(vaultId, model: model) ? await Task.detached { PlaceStrip.video(data) }.value ?? (data, []) : (data, [])
-        model.putPhotoPlace(photoId: id, vaultId: vaultId, place: facts.place, patches: [id: video.patch])
+        model.putPhotoPlace(photoId: id, vaultId: vaultId, place: placeOverride ?? facts.place, patches: [id: video.patch])
         if let poster = facts.poster {
             model.enqueuePhotoVision(photoId: id, vaultId: vaultId, data: poster)
         }
@@ -1161,7 +1182,7 @@ struct MediaViewer: View {
                                 .padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.black.opacity(0.55)))
                                 .help("Fit the photo to the screen (0)")
                         }
-                        if currentFacts?.motion != nil, case .photo = currentMedia {
+                        if let motion = currentFacts?.motion, currentFacts?.look != .sticker, motion.mime != StickerFile.animationMime, case .photo = currentMedia {
                             Button {
                                 scale = 1
                                 liveReplayToken += 1
@@ -1322,7 +1343,7 @@ struct MediaViewer: View {
                         editingPhoto = true
                     }
                 case "l", "L":
-                    if currentFacts?.motion != nil {
+                    if let motion = currentFacts?.motion, currentFacts?.look != .sticker, motion.mime != StickerFile.animationMime {
                         scale = 1
                         liveReplayToken += 1
                     }
@@ -1354,6 +1375,10 @@ struct MediaViewer: View {
                     close()
                     model.pendingPhotosQuery = label
                     model.page = .photos()
+                }, selectPerson: { personId in
+                    close()
+                    model.pendingPhotosPersonId = personId
+                    model.page = .photos()
                 }, dismiss: {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         infoOpen = false
@@ -1382,6 +1407,11 @@ struct MediaViewer: View {
                         infoOpen = false
                         close()
                         model.pendingPhotosQuery = label
+                        model.page = .photos()
+                    }, selectPerson: { personId in
+                        infoOpen = false
+                        close()
+                        model.pendingPhotosPersonId = personId
                         model.page = .photos()
                     }, dismiss: { infoOpen = false })
                     .navigationTitle("Details")
@@ -1467,6 +1497,7 @@ struct PhotoInfoPanel: View {
     let openEntry: () -> Void
     let showInSpace: () -> Void
     let searchLabel: (String) -> Void
+    let selectPerson: (String) -> Void
     let dismiss: () -> Void
 
     @State private var captionDraft = ""
@@ -1754,10 +1785,7 @@ struct PhotoInfoPanel: View {
                             ForEach(detectedPeople, id: \.face.id) { entry in
                                 HStack(spacing: 6) {
                                     Button {
-                                        dismiss()
-                                        model.viewer = nil
-                                        model.pendingPhotosPersonId = entry.person.id
-                                        model.page = .photos()
+                                        selectPerson(entry.person.id)
                                     } label: {
                                         HStack(spacing: 6) {
                                             FaceAvatarView(dataURL: entry.face.avatar, size: 22)
@@ -1882,12 +1910,21 @@ struct MediaPage: View {
     @State private var loadedOriginal = false
     @State private var player: AVPlayer?
     @State private var motionPlayer: AVPlayer?
+    @State private var motionEndObserver: NSObjectProtocol?
+
+    private var isLivePhotoMotion: Bool {
+        guard let motion = facts?.motion else { return false }
+        return facts?.look != .sticker && motion.mime != StickerFile.animationMime
+    }
 
     var body: some View {
         Group {
             switch media {
-            case .photo:
-                if livePlaying, let motionPlayer, scale <= 1 {
+            case .photo(let pid):
+                if facts?.look == .sticker {
+                    StickerMediaView(photoId: pid, facts: facts, vaultId: vaultId)
+                        .scaleEffect(scale)
+                } else if livePlaying, let motionPlayer, scale <= 1 {
                     VideoPlayer(player: motionPlayer)
                         .onTapGesture { stopMotion() }
                 } else if let image {
@@ -1910,7 +1947,7 @@ struct MediaPage: View {
             case .photo(let id):
                 let displayId = Doc.displayPhotoId(id, facts: facts)
                 if let data = await Attachments.shared.data(displayId, model: model) { image = PlatformImage(data: data) }
-                if let motion = facts?.motion, facts?.edited == nil, scale <= 1 {
+                if isLivePhotoMotion, let motion = facts?.motion, facts?.edited == nil, scale <= 1 {
                     await startMotion(motion)
                 }
             case .video(let file):
@@ -1922,7 +1959,7 @@ struct MediaPage: View {
             }
         }
         .onChange(of: liveReplayToken) { _, _ in
-            guard case .photo = media, let motion = facts?.motion else { return }
+            guard case .photo = media, isLivePhotoMotion, let motion = facts?.motion else { return }
             if livePlaying { stopMotion() }
             else { Task { await startMotion(motion) } }
         }
@@ -1944,12 +1981,13 @@ struct MediaPage: View {
     }
 
     private func startMotion(_ motion: PhotoMotion) async {
+        stopMotion()
         guard let url = await Attachments.shared.fileURL(motion.id, name: "live.mp4", model: model) else { return }
         let p = AVPlayer(url: url)
         motionPlayer = p
         livePlaying = true
         p.play()
-        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in
+        motionEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in
             Task { @MainActor in
                 if motionPlayer === p { stopMotion() }
             }
@@ -1957,6 +1995,10 @@ struct MediaPage: View {
     }
 
     private func stopMotion() {
+        if let obs = motionEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            motionEndObserver = nil
+        }
         motionPlayer?.pause()
         motionPlayer = nil
         livePlaying = false

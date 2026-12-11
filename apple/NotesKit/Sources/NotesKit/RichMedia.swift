@@ -54,11 +54,12 @@ public enum BigEmoji {
         if isKeycap(ch) { return true }
         let scalars = Array(ch.unicodeScalars)
         guard !scalars.isEmpty else { return false }
-        // Must have a drawn-as-emoji signal: Emoji_Presentation, FE0F, Emoji_Modifier, or 2+ regional indicators.
+        // Must have a drawn-as-emoji signal AND at least one emoji base scalar (reject lone FE0F / ZWJ).
         let regionalCount = scalars.filter(isRegionalIndicator).count
-        let drawn = regionalCount >= 2 || scalars.contains { s in
+        let hasBase = scalars.contains { $0.properties.isEmoji || isRegionalIndicator($0) }
+        let drawn = hasBase && (regionalCount >= 2 || scalars.contains { s in
             s.properties.isEmojiPresentation || s.value == 0xFE0F || s.properties.isEmojiModifier
-        }
+        })
         guard drawn else { return false }
         // Reject ASCII/digit/letter/punctuation scalars outside keycaps.
         for s in scalars {
@@ -121,7 +122,7 @@ public enum StickerFile {
 
     /// Streams gzip decompression via zlib, aborting immediately if output exceeds `maxBytes`.
     public static func gunzip(_ data: Data, maxBytes: Int = mostStickerBytes) -> Data? {
-        guard !data.isEmpty else { return nil }
+        guard !data.isEmpty, data.count <= Int(UInt32.max), maxBytes > 0 else { return nil }
         var stream = z_stream()
         let initStatus = inflateInit2_(&stream, 15 + 32, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         guard initStatus == Z_OK else { return nil }
@@ -157,6 +158,7 @@ public enum StickerFile {
 
     /// Compresses bytes with gzip (useful for tests and `.tgs` fixtures).
     public static func gzip(_ data: Data) -> Data? {
+        guard data.count <= Int(UInt32.max) else { return nil }
         var stream = z_stream()
         let initStatus = deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         guard initStatus == Z_OK else { return nil }
@@ -203,7 +205,7 @@ public enum StickerFile {
         }
         guard let w = finiteNum("w"), w > 0,
               let h = finiteNum("h"), h > 0,
-              finiteNum("fr") != nil,
+              let fr = finiteNum("fr"), fr > 0,
               let ip = finiteNum("ip"),
               let op = finiteNum("op"), op > ip,
               obj["layers"] is [Any] else {

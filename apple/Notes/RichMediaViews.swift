@@ -36,17 +36,16 @@ struct LoopingMutedVideoView: View {
         }
         .clipped()
         .task(id: "\(file.id)|\(reduceMotion)") {
+            stopPlayer()
             let pid = file.poster ?? Doc.posterId(file.id)
             poster = await Attachments.shared.thumbnail(pid, pixels: 600, model: model)
-            guard !reduceMotion else {
-                stopPlayer()
-                return
-            }
+            guard !reduceMotion else { return }
             guard let url = await Attachments.shared.fileURL(file.id, name: file.name.isEmpty ? "video.mp4" : file.name, model: model) else { return }
             guard !Task.isCancelled else { return }
             let item = AVPlayerItem(url: url)
             let q = AVQueuePlayer()
             q.isMuted = true
+            q.preventsDisplaySleepDuringVideoPlayback = false
             q.actionAtItemEnd = .none
             let l = AVPlayerLooper(player: q, templateItem: item)
             player = q
@@ -57,12 +56,14 @@ struct LoopingMutedVideoView: View {
             if !reduceMotion { player?.play() }
         }
         .onDisappear {
-            player?.pause()
+            stopPlayer()
         }
     }
 
     private func stopPlayer() {
+        looper?.disableLooping()
         player?.pause()
+        player?.removeAllItems()
         looper = nil
         player = nil
     }
@@ -76,11 +77,12 @@ private struct PlayerLayerSurface: NSViewRepresentable {
         let playerLayer = AVPlayerLayer()
         override init(frame: NSRect) {
             super.init(frame: frame)
-            wantsLayer = true
             playerLayer.videoGravity = .resizeAspectFill
-            layer?.addSublayer(playerLayer)
+            self.layer = playerLayer
+            self.wantsLayer = true
         }
         required init?(coder: NSCoder) { nil }
+        override func makeBackingLayer() -> CALayer { playerLayer }
         override func layout() {
             super.layout()
             playerLayer.frame = bounds
@@ -98,6 +100,10 @@ private struct PlayerLayerSurface: NSViewRepresentable {
             nsView.playerLayer.player = player
         }
         nsView.playerLayer.frame = nsView.bounds
+    }
+
+    static func dismantleNSView(_ nsView: HostView, coordinator: ()) {
+        nsView.playerLayer.player = nil
     }
 }
 #else
@@ -125,11 +131,14 @@ private struct PlayerLayerSurface: UIViewRepresentable {
             uiView.playerLayer.player = player
         }
     }
+
+    static func dismantleUIView(_ uiView: HostView, coordinator: ()) {
+        uiView.playerLayer.player = nil
+    }
 }
 #endif
 
-/// Frameless sticker renderer: draws the still image immediately and overlays the looping `.tgs` Lottie
-/// animation when present and Reduce Motion is off.
+/// Frameless sticker renderer: draws the still image while loading or with Reduce Motion, and swaps in the looping `.tgs` Lottie animation once ready.
 struct StickerMediaView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -138,41 +147,44 @@ struct StickerMediaView: View {
     let vaultId: String
     @State private var still: PlatformImage?
     @State private var animation: LottieAnimation?
+    @State private var loaded = false
 
     var body: some View {
         let displayId = Doc.displayPhotoId(photoId, facts: facts)
-        ZStack {
-            if let still {
-                Image(platform: still)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                ProgressView().controlSize(.small)
-            }
+        Group {
             if let animation, !reduceMotion {
                 LottieView(animation: animation)
                     .playing(loopMode: .loop)
                     .resizable()
                     .scaledToFit()
+            } else if let still {
+                Image(platform: still)
+                    .resizable()
+                    .scaledToFit()
+            } else if loaded {
+                Image(systemName: "face.smiling")
+                    .font(.largeTitle)
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ProgressView().controlSize(.small)
             }
         }
         .frame(maxWidth: 180, maxHeight: 180)
         .task(id: "\(displayId)|\(facts?.motion?.id ?? "")|\(reduceMotion)") {
+            animation = nil
+            loaded = false
             still = await Attachments.shared.thumbnail(displayId, pixels: 400, model: model)
-            guard !reduceMotion, let motion = facts?.motion else {
-                animation = nil
-                return
+            if !reduceMotion, let motion = facts?.motion,
+               let bytes = await Attachments.shared.data(motion.id, model: model),
+               !Task.isCancelled {
+                let anim: LottieAnimation? = await Task.detached {
+                    guard let json = StickerFile.readLottieJSON(bytes),
+                          let jsonData = json.data(using: .utf8) else { return nil }
+                    return try? LottieAnimation.from(data: jsonData)
+                }.value
+                if !Task.isCancelled { animation = anim }
             }
-            guard let bytes = await Attachments.shared.data(motion.id, model: model) else { return }
-            guard !Task.isCancelled else { return }
-            let anim: LottieAnimation? = await Task.detached {
-                guard let json = StickerFile.readLottieJSON(bytes),
-                      let jsonData = json.data(using: .utf8) else { return nil }
-                return try? LottieAnimation.from(data: jsonData)
-            }.value
-            if !Task.isCancelled {
-                animation = anim
-            }
+            if !Task.isCancelled { loaded = true }
         }
     }
 }
@@ -214,26 +226,22 @@ struct StreamAlbumGrid: View {
 
         VStack(alignment: .leading, spacing: gap) {
             ForEach(Array(layout.rows.enumerated()), id: \.offset) { rowIdx, row in
-                let rowRatio = max(0.2, CGFloat(layout.ratios[rowIdx]))
-                let totalGap = gap * CGFloat(max(0, row.count - 1))
-                let availWidth = max(40, targetWidth - totalGap)
-                let rowHeight = max(72, min(320, availWidth / rowRatio))
-                HStack(spacing: gap) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { colIdx, itemIdx in
+                let rowShapes = row.map { clampedShapes[$0] }
+                AlbumRowLayout(shapes: rowShapes, targetWidth: targetWidth, gap: gap) {
+                    ForEach(Array(row.enumerated()), id: \.element) { colIdx, itemIdx in
                         let tile = tiles[itemIdx]
                         let isLastTile = rowIdx == layout.rows.count - 1 && colIdx == row.count - 1
-                        let tileWidth = max(32, availWidth * (clampedShapes[itemIdx] / rowRatio))
-                        tileView(tile, width: tileWidth, height: rowHeight, more: isLastTile ? extraCount : 0)
+                        tileView(tile, more: isLastTile ? extraCount : 0)
+                            .id(tile.id)
                     }
                 }
             }
         }
-        .frame(width: targetWidth, alignment: .leading)
+        .frame(maxWidth: targetWidth, alignment: .leading)
     }
 
-    private func tileView(_ tile: Tile, width: CGFloat, height: CGFloat, more: Int) -> some View {
+    private func tileView(_ tile: Tile, more: Int) -> some View {
         ShapedFill(media: tile.media, facts: tile.facts, vaultId: tile.vaultId, cornerRadius: 0)
-            .frame(width: width, height: height)
             .clipped()
             .overlay {
                 if more > 0 {
@@ -247,7 +255,12 @@ struct StreamAlbumGrid: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { onTap(tile) }
+            .onTapGesture {
+                #if os(macOS)
+                if PickKeys.adding { onPick(tile); return }
+                #endif
+                onTap(tile)
+            }
             .modifier(PickOnCommandClick { onPick(tile) })
             .contextMenu {
                 EntryMenu(card: tile.card, revealHidden: {})
@@ -255,6 +268,42 @@ struct StreamAlbumGrid: View {
                 PhotoMenu(id: tile.media.id, card: tile.card, places: false)
                 PublicLinkMenu(id: tile.media.id, vaultId: tile.vaultId)
             }
+    }
+}
+
+private struct AlbumRowLayout: Layout {
+    let shapes: [CGFloat]
+    let targetWidth: CGFloat
+    let gap: CGFloat
+
+    private func rowMetrics(proposal: ProposedViewSize) -> (width: CGFloat, height: CGFloat, widths: [CGFloat]) {
+        let w = min(targetWidth, proposal.width ?? targetWidth)
+        let totalGap = gap * CGFloat(max(0, shapes.count - 1))
+        let avail = max(40, w - totalGap)
+        let ratioSum = max(0.2, shapes.reduce(0, +))
+        let h = max(72, min(320, avail / ratioSum))
+        var widths = shapes.map { max(24, avail * ($0 / ratioSum)) }
+        let sumW = widths.reduce(0, +)
+        if sumW > avail, sumW > 0 {
+            let scale = avail / sumW
+            widths = widths.map { $0 * scale }
+        }
+        return (w, h, widths)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let m = rowMetrics(proposal: proposal)
+        return CGSize(width: m.width, height: m.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let m = rowMetrics(proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+        var x = bounds.minX
+        for (i, sub) in subviews.enumerated() {
+            let tw = i < m.widths.count ? m.widths[i] : 0
+            sub.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: tw, height: m.height))
+            x += tw + gap
+        }
     }
 }
 
@@ -292,21 +341,27 @@ struct ServiceLineView: View {
 
     var body: some View {
         let isEvent = SpaceEvents.isEventLine(card.id)
-        let targetId = card.serviceKind == .pinned ? card.replyTo?.id : nil
+        let targetId: String? = {
+            guard card.serviceKind == .pinned, let id = card.replyTo?.id,
+                  let target = model.card(id), !target.deleted else { return nil }
+            return id
+        }()
         let label = HStack(spacing: 5) {
             Image(systemName: iconName)
-                .font(.system(size: 11))
+                .font(.caption2)
+                .accessibilityHidden(true)
             Text(text)
-                .font(.system(size: 12))
+                .font(.caption)
                 .multilineTextAlignment(.center)
             Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
-                .font(.system(size: 10))
+                .font(.caption2)
                 .opacity(0.75)
         }
         .foregroundStyle(Theme.muted)
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, alignment: .center)
+        .accessibilityElement(children: .combine)
 
         Group {
             if let targetId {

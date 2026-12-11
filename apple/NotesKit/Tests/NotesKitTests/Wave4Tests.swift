@@ -17,6 +17,40 @@ import Testing
         let decoded = PhotoPeople.decodeDescriptor(b64)
         #expect(decoded == v)
         #expect(PhotoPeople.faceDistance(v, v) == 0)
+
+        var withNaN = v
+        withNaN[5] = .nan
+        #expect(PhotoPeople.decodeDescriptor(PhotoPeople.encodeDescriptor(withNaN)) == nil)
+        var withInf = v
+        withInf[7] = .infinity
+        #expect(PhotoPeople.decodeDescriptor(PhotoPeople.encodeDescriptor(withInf)) == nil)
+    }
+
+    @Test func vaultPartitioningSubsetExcludingMerging() {
+        var nextId = 0
+        let gen: () -> String = { nextId += 1; return "p\(nextId)" }
+        let box = FaceBox(x: 0.1, y: 0.1, w: 0.3, h: 0.3)
+        let data = PhotoPeople.assignFacesToPeople(
+            existing: .empty,
+            newFaces: [
+                UnassignedFace(id: "f1", photoId: "ph1", vaultId: "v1", box: box, descriptor: vec(1, 0), avatar: "a1"),
+                UnassignedFace(id: "f2", photoId: "ph2", vaultId: "v2", box: box, descriptor: vec(0, 1), avatar: "a2"),
+            ],
+            scannedPhotoIds: ["ph1", "ph2"],
+            now: 100,
+            newPersonId: gen
+        )
+        let v2Only = PhotoPeople.subset(data, vaults: ["v2"], scannedInVaults: ["ph2"])
+        #expect(v2Only.faces.map(\.id) == ["f2"])
+        #expect(v2Only.scanned == ["ph2"])
+
+        let withoutV2 = PhotoPeople.excluding(data, vaults: ["v2"], photoIdsToDrop: ["ph2"])
+        #expect(withoutV2.faces.map(\.id) == ["f1"])
+        #expect(withoutV2.scanned == ["ph1"])
+
+        let remerged = PhotoPeople.merging(withoutV2, with: v2Only)
+        #expect(Set(remerged.faces.map(\.id)) == Set(["f1", "f2"]))
+        #expect(Set(remerged.scanned) == Set(["ph1", "ph2"]))
     }
 
     @Test func clusteringSamePhotoExclusionAndOperations() {

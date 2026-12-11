@@ -1,0 +1,70 @@
+# Runs typecheck, unit + randomized interaction tests, production build, and Playwright compound E2E workflows
+# against local Wrangler D1 and Vite dev servers on pull requests and pushes to main/agent branches.
+name: Web CI & E2E
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, unit & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run check
+
+  e2e:
+    name: Playwright E2E workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Build web assets for Wrangler static directory
+        run: npm run build
+      - name: Apply local D1 migrations
+        run: npm run db:migrate:local
+      - name: Seed demo DB and run Playwright E2E suite
+        run: |
+          npm run dev:api -- --local > /tmp/wrangler-e2e.log 2>&1 &
+          API_PID=$!
+          trap 'kill $API_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8788/api/config >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://localhost:8788/api/config >/dev/null || { cat /tmp/wrangler-e2e.log; exit 1; }
+          npm run demo
+          npm run e2e
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: test-results/
+          retention-days: 7

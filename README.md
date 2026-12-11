@@ -93,6 +93,8 @@ The Android app is in `android/`, a native Kotlin and Jetpack Compose app with t
 | Command (in `android/`) | What it does |
 | --- | --- |
 | `./gradlew :core:test` | Tests the core: the journal box, repeats, storage, sync, the change log, saving entries, backups, the rich text conversion and the crypto, checked against values the web app made |
+| `./gradlew :app:testDebugUnitTest` | Runs the Android Robolectric + Compose UI + SQLite integration suite (`app/src/test`) against an in-process loopback server |
+| `./gradlew :app:connectedDebugAndroidTest` | Runs instrumented Compose E2E tests (`app/src/androidTest`) on a connected Android emulator or device (`./gradlew :app:assembleDebugAndroidTest` builds the test APK) |
 | `adb reverse tcp:5191 tcp:5191` then `./gradlew :app:installDebug -Pserver=http://localhost:5191` | Builds the app against the local server through `npm run dev` (so the demo's photos, videos and voice messages load) and installs it on the running emulator or phone |
 | `./gradlew :app:assembleRelease` | Builds a shrunk app, signed with the debug key until there's a release key; it starts much faster than a debug build |
 
@@ -100,7 +102,7 @@ Run Gradle with `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Conten
 
 ### Android releases
 
-Each push to `main` that changes `android/` builds the app on GitHub (`.github/workflows/android-release.yml`), runs the core tests, and publishes the APK as a release named by the day of the commit (`Android 2026.11.24`, tagged `android-v2026.11.24`; a second that day is `2026.11.24.2`). Its version code is the commit count, which only grows, so every release installs over the one before. Its notes list the Android commits since the last release. On a phone, open the release on GitHub and tap the `.apk`. It talks to the deployed server.
+Each push to `main` that changes `android/` builds the app on GitHub (`.github/workflows/android-release.yml`), runs the core and Robolectric UI tests, and publishes the APK as a release named by the day of the commit (`Android 2026.11.24`, tagged `android-v2026.11.24`; a second that day is `2026.11.24.2`). Pull requests and pushes to `main` touching `android/` also run `.github/workflows/android-ci.yml` (`:core:test`, `:app:testDebugUnitTest`, and `:app:compileDebugAndroidTestKotlin`). Its version code is the commit count, which only grows, so every release installs over the one before. Its notes list the Android commits since the last release. On a phone, open the release on GitHub and tap the `.apk`. It talks to the deployed server.
 
 The first install is by hand; after that the app updates itself (`Updates.kt`). About once a day, on coming to it, it reads `android.json` in the `app-updates` release, which the workflow rewrites with each release (its version, size, checksum and address), and a bar offers Update or Later (a day); Settings, App version has Check for updates. The first time, Android wants Notes allowed to install apps. It takes an update only if it's signed with the same key, then closes the app; a notification opens it again. Play Protect may ask to scan a version it hasn't seen. Dev and bench builds don't look, unless built with `-Pupdates=http://localhost:8000/android.json`.
 

@@ -74,8 +74,8 @@ import Testing
 
     @Test func zipReaderReadsBackupZip() throws {
         let zipData = Backup.zip([
-            (name: "folder/hello.txt", text: "Hello Notes!"),
-            (name: "folder/meta.json", text: #"{"ok":true}"#),
+            Backup.File(path: "folder/hello.txt", text: "Hello Notes!"),
+            Backup.File(path: "folder/meta.json", text: #"{"ok":true}"#),
         ])
         let reader = try ZipReader(data: zipData)
         #expect(reader.entries.count == 2)

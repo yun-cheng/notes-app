@@ -133,7 +133,7 @@ struct PhotoLibraryImportSheet: View {
 
     private var reviewView: some View {
         let alreadyDone = alreadyImportedCount(for: resolvedExistingVaultId)
-        Form {
+        return Form {
             Section("Found") {
                 LabeledContent("Photos", value: "\(plan.photos)")
                 LabeledContent("Videos", value: "\(plan.videos)")

@@ -1,0 +1,191 @@
+import Foundation
+import Testing
+@testable import NotesKit
+
+@Suite("Wave 5: Telegram Import, TL Schema & MTProto Crypto")
+struct Wave5Tests {
+    @Test func telegramCardIdIsDeterministicUUIDv8() {
+        let a = TelegramImport.cardId(vaultId: "vault-1", chatId: "12345", messageId: 99)
+        let b = TelegramImport.cardId(vaultId: "vault-1", chatId: "12345", messageId: 99)
+        let c = TelegramImport.cardId(vaultId: "vault-1", chatId: "12345", messageId: 100)
+        #expect(a == b)
+        #expect(a != c)
+        #expect(a.count == 36)
+        // UUIDv8 nibble check: position 14 == '8', variant at position 19 in 8/9/a/b
+        let chars = Array(a)
+        #expect(chars[14] == "8")
+        #expect(["8", "9", "a", "b"].contains(chars[19]))
+    }
+
+    @Test func exportParsingSendersAlbumsAndPins() throws {
+        let jsonStr = #"""
+        {
+          "personal_information": { "user_id": 100 },
+          "chats": {
+            "list": [
+              {
+                "id": 200,
+                "name": "Alice",
+                "type": "personal_chat",
+                "messages": [
+                  { "id": 1, "type": "message", "date_unixtime": "1700000000", "from": "Me", "from_id": "user100", "text": ["Hello ", {"type": "bold", "text": "world"}] },
+                  { "id": 2, "type": "message", "date_unixtime": "1700000000", "from": "Alice", "from_id": "user200", "photo": "photos/a.jpg", "width": 800, "height": 600 },
+                  { "id": 3, "type": "message", "date_unixtime": "1700000000", "from": "Alice", "from_id": "user200", "photo": "photos/b.jpg", "width": 800, "height": 600 },
+                  { "id": 4, "type": "service", "date_unixtime": "1700000005", "actor": "Alice", "actor_id": "user200", "action": "pin_message", "message_id": 1 }
+                ]
+              },
+              {
+                "id": 300,
+                "name": "News",
+                "type": "public_channel",
+                "messages": [
+                  { "id": 1, "type": "message", "date_unixtime": "1700000001", "text": "Broadcast" }
+                ]
+              }
+            ]
+          }
+        }
+        """#
+        let val = try JSONDecoder().decode(JSONValue.self, from: Data(jsonStr.utf8))
+        let exp = try #require(TelegramImport.readExport(json: val))
+        #expect(exp.me == "user100")
+        #expect(exp.chats.count == 2)
+        #expect(exp.chats[0].canBringIn == true)
+        #expect(exp.chats[1].canBringIn == false)
+
+        let aliceChat = exp.chats[0]
+        #expect(TelegramImport.guessMe(aliceChat, known: exp.me) == "user100")
+        let msgs = TelegramImport.messages(from: aliceChat, me: "user100", account: CardAuthor(id: "me", name: "My Name"))
+        #expect(msgs.count == 4)
+        #expect(msgs[0].author.id == "me")
+        #expect(msgs[1].at == msgs[0].at + 1)
+        #expect(msgs[2].at == msgs[0].at + 2)
+        // Messages 2 and 3 are consecutive photos in same second from Alice -> grouped into album 2
+        #expect(msgs[1].album == 2)
+        #expect(msgs[2].album == 2)
+        // Pin service line
+        #expect(msgs[3].service == true)
+        #expect(msgs[3].pins == 1)
+    }
+
+    @Test func telegramToTextAndFileOrder() {
+        var card = Card(id: "abc12345-6789-8000-8000-000000000001", vaultId: "v1", title: "Test", content: [
+            "type": "doc",
+            "content": [
+                [
+                    "type": "paragraph",
+                    "content": [
+                        ["type": "text", "text": "Hi "],
+                        ["type": "text", "text": "bold", "marks": [["type": "bold"]]],
+                    ],
+                ],
+                [
+                    "type": "paragraph",
+                    "content": [
+                        ["type": "text", "text": "📎 photo.jpg (in Telegram)"],
+                    ],
+                ],
+            ],
+        ])
+        card.reactions = ["👍": ["me", "other"], "🔥": ["other"]]
+        let tgText = TelegramToText.fromCard(card)
+        #expect(tgText.text == "Hi bold")
+        #expect(tgText.entities.count == 1)
+        #expect(tgText.entities[0].type == "messageEntityBold")
+        #expect(tgText.entities[0].offset == 3)
+        #expect(tgText.entities[0].length == 4)
+        #expect(TelegramToText.myReactions(card.reactions ?? [:], me: "me") == ["👍"])
+        #expect(TelegramToText.hash("hello").count == 16)
+
+        let coming: [String: ComingChatQueue] = [
+            "c1": ComingChatQueue(chatId: "c1", peerType: "user", peerId: 1, accessHash: 0, name: "A", vaultId: "v1", ids: [1, 2, 3]),
+            "c2": ComingChatQueue(chatId: "c2", peerType: "user", peerId: 2, accessHash: 0, name: "B", vaultId: "v2", ids: [10, 20]),
+        ]
+        let onScreen = TelegramFileOrder.nextFiles(
+            coming: coming,
+            want: TelegramFileOrder.Want(chatId: "c1", ids: [2, 1], at: 1000),
+            now: 2000,
+            busy: [TelegramFileOrder.fileKey(chatId: "c1", msgId: 2)]
+        )
+        #expect(onScreen?.chatId == "c1")
+        #expect(onScreen?.ids == [1])
+        #expect(onScreen?.onScreen == true)
+
+        let fallback = TelegramFileOrder.nextFiles(coming: coming, want: nil, now: 2000)
+        #expect(fallback?.chatId == "c2")
+        #expect(fallback?.ids == [20, 10])
+        #expect(fallback?.onScreen == false)
+    }
+
+    @Test func tlSchemaLoadsFromBundleAndRoundTrips() throws {
+        let schema = TlSchema.shared
+        #expect(schema.layer == 236)
+        #expect(schema.byId.count > 1000)
+        #expect(schema.byName["messages.sendMessage"] != nil)
+        #expect(schema.byName["inputPeerUser"] != nil)
+
+        let req = TlObject("messages.sendMessage", [
+            "peer": .object(TlObject("inputPeerUser", ["user_id": .long(42), "access_hash": .long(999999)])),
+            "message": .string("Hello from Swift"),
+            "random_id": .long(123456789),
+            "entities": .vector([
+                .object(TlObject("messageEntityBold", ["offset": .int(0), "length": .int(5)])),
+            ]),
+        ])
+        let encoded = try schema.encode(req)
+        let decoded = try schema.decode(encoded)
+        let obj = try #require(decoded.objectValue)
+        #expect(obj.name == "messages.sendMessage")
+        #expect(obj.str("message") == "Hello from Swift")
+        #expect(obj.long("random_id") == 123456789)
+        #expect(obj.obj("peer")?.long("user_id") == 42)
+        #expect(obj.objects("entities").count == 1)
+    }
+
+    @Test func strippedPhotoProducesValidJPEG() throws {
+        let stripped = Data([1, 40, 30, 0xAB, 0xCD])
+        let jpg = try #require(StrippedPhoto.toJPEG(stripped))
+        #expect(jpg[0] == 0xFF && jpg[1] == 0xD8)
+        #expect(jpg[164] == 40 && jpg[166] == 30)
+        #expect(jpg[jpg.count - 2] == 0xFF && jpg[jpg.count - 1] == 0xD9)
+    }
+
+    @Test func bigNatAndMtProtoCryptoPrimitives() throws {
+        // BigNat modPow: 5^117 mod 19 == 1
+        let a = BigNat(5)
+        let e = BigNat(117)
+        let m = BigNat(19)
+        #expect(a.modPow(exponent: e, modulus: m) == BigNat(1))
+
+        // Factorize 64-bit semiprime: 1000003 * 1000033 = 1000036000099
+        let pqVal: UInt64 = 1_000_003 * 1_000_033
+        let pqData = BigNat(pqVal).toBigEndianData()
+        let (pData, qData) = MtProtoCrypto.factorizePq(pqData)
+        #expect(BigNat(bigEndianData: pData) == BigNat(1_000_003))
+        #expect(BigNat(bigEndianData: qData) == BigNat(1_000_033))
+
+        // AES-256-IGE round-trip
+        let key = MtProtoCrypto.randomBytes(32)
+        let iv = MtProtoCrypto.randomBytes(32)
+        let plain = Data((0..<48).map { UInt8($0) })
+        let enc = try AesIge.encrypt(plain, key: key, iv: iv)
+        #expect(enc != plain)
+        let dec = try AesIge.decrypt(enc, key: key, iv: iv)
+        #expect(dec == plain)
+
+        // PBKDF2-HMAC-SHA512 sanity
+        let dk = try MtProtoCrypto.pbkdf2HmacSha512(password: Data("secret".utf8), salt: Data("salt".utf8), iterations: 100, dkLen: 64)
+        #expect(dk.count == 64)
+        let dk2 = try MtProtoCrypto.pbkdf2HmacSha512(password: Data("secret".utf8), salt: Data("salt".utf8), iterations: 100, dkLen: 64)
+        #expect(dk == dk2)
+
+        // DH & MTProto2 key/IV sizes
+        let (dhKey, dhIv) = MtProtoCrypto.dhKeyIv(serverNonce: Data(count: 16), newNonce: Data(count: 32))
+        #expect(dhKey.count == 32 && dhIv.count == 32)
+        let authKey = MtProtoCrypto.randomBytes(256)
+        let msgKey = MtProtoCrypto.mtp2MsgKey(authKey: authKey, paddedPlain: Data(count: 64), fromClient: true)
+        #expect(msgKey.count == 16)
+        let (mk, mi) = MtProtoCrypto.mtp2KeyIv(authKey: authKey, msgKey: msgKey, fromClient: true)
+        #expect(mk.count == 32 && mi.count == 32)
+    }
+}

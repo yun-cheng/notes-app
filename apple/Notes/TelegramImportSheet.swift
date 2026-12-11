@@ -15,6 +15,16 @@ struct TelegramImportSheet: View {
         case zip(ZipReader, ZipReader.Entry)
     }
 
+    private enum SuffixMatch: Sendable {
+        case unique(FileSource)
+        case ambiguous
+    }
+
+    private struct ReplyPreview: Sendable {
+        let author: String
+        let preview: String
+    }
+
     @State private var stage: Stage = .pick
     @State private var showImporter = false
     @State private var scanning = false
@@ -24,6 +34,7 @@ struct TelegramImportSheet: View {
     @State private var summariesByChat: [String: TelegramImport.ChatSummary] = [:]
     @State private var sendersByChat: [String: [TelegramImport.Sender]] = [:]
     @State private var filesByRelPath: [String: FileSource] = [:]
+    @State private var filesBySuffix: [String: SuffixMatch] = [:]
     @State private var securityURLs: [URL] = []
 
     @State private var selectedChatIds: Set<String> = []
@@ -331,6 +342,7 @@ struct TelegramImportSheet: View {
         for u in securityURLs { u.stopAccessingSecurityScopedResource() }
         securityURLs = []
         filesByRelPath = [:]
+        filesBySuffix = [:]
     }
 
     private func scan(_ urls: [URL]) {
@@ -348,6 +360,7 @@ struct TelegramImportSheet: View {
                 summaries: [String: TelegramImport.ChatSummary],
                 senders: [String: [TelegramImport.Sender]],
                 files: [String: FileSource],
+                suffixes: [String: SuffixMatch],
                 error: String?
             ) = await Task.detached {
                 var exports: [TelegramImport.Export] = []
@@ -375,14 +388,14 @@ struct TelegramImportSheet: View {
                 }
 
                 for url in urls {
-                    if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], nil) }
+                    if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], [:], nil) }
                     let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     if isDir {
                         let root = rootName(url)
                         let base = url.standardizedFileURL.resolvingSymlinksInPath().path
                         let en = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
                         while let fileURL = en?.nextObject() as? URL {
-                            if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], nil) }
+                            if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], [:], nil) }
                             guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
                             let resolved = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
                             let inner = resolved.hasPrefix(base)
@@ -401,7 +414,7 @@ struct TelegramImportSheet: View {
                         }
                     } else if url.pathExtension.lowercased() == "zip" {
                         guard let reader = try? ZipReader(url: url) else {
-                            return (TelegramImport.Export(chats: []), [:], [:], [:], "Couldn't read ZIP archive \(url.lastPathComponent).")
+                            return (TelegramImport.Export(chats: []), [:], [:], [:], [:], "Couldn't read ZIP archive \(url.lastPathComponent).")
                         }
                         let root = rootName(url)
                         for entry in reader.entries {
@@ -427,7 +440,7 @@ struct TelegramImportSheet: View {
 
                 let joined = TelegramImport.joinExports(exports)
                 if joined.chats.isEmpty {
-                    return (joined, [:], [:], files, "No Telegram result.json chats were found in what you chose.")
+                    return (joined, [:], [:], files, [:], "No Telegram result.json chats were found in what you chose.")
                 }
                 var summaries: [String: TelegramImport.ChatSummary] = [:]
                 var senders: [String: [TelegramImport.Sender]] = [:]
@@ -435,7 +448,25 @@ struct TelegramImportSheet: View {
                     summaries[c.id] = TelegramImport.summary(of: c)
                     senders[c.id] = TelegramImport.sendersOf(c)
                 }
-                return (joined, summaries, senders, files, nil)
+                var suffixes: [String: SuffixMatch] = [:]
+                suffixes.reserveCapacity(files.count * 2)
+                for (rel, src) in files {
+                    if Task.isCancelled { return (TelegramImport.Export(chats: []), [:], [:], [:], [:], nil) }
+                    var idx = rel.startIndex
+                    while let slash = rel[idx...].firstIndex(of: "/") {
+                        let next = rel.index(after: slash)
+                        if next < rel.endIndex && rel[next] != "/" {
+                            let key = String(rel[next...])
+                            if suffixes[key] == nil {
+                                suffixes[key] = .unique(src)
+                            } else {
+                                suffixes[key] = .ambiguous
+                            }
+                        }
+                        idx = next
+                    }
+                }
+                return (joined, summaries, senders, files, suffixes, nil)
             }.value
 
             scanning = false
@@ -450,6 +481,7 @@ struct TelegramImportSheet: View {
                 summariesByChat = result.summaries
                 sendersByChat = result.senders
                 filesByRelPath = result.files
+                filesBySuffix = result.suffixes
                 var guessed: [String: String] = [:]
                 for c in result.export.chats {
                     if let g = TelegramImport.guessMe(c, known: result.export.me) {
@@ -468,9 +500,8 @@ struct TelegramImportSheet: View {
         let clean = relPath.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let src: FileSource? = {
             if let exact = filesByRelPath[clean] { return exact }
-            let suffix = "/\(clean)"
-            let matches = filesByRelPath.filter { $0.key.hasSuffix(suffix) }
-            return matches.count == 1 ? matches.first?.value : nil
+            if let hit = filesBySuffix[clean], case .unique(let match) = hit { return match }
+            return nil
         }()
         guard let src else { return (nil, false) }
         let data: Data? = await Task.detached {
@@ -543,17 +574,29 @@ struct TelegramImportSheet: View {
                 createdOrUpdatedVaultIds.append(vaultId)
                 if firstVaultId == nil { firstVaultId = vaultId }
 
-                let parsed = TelegramImport.messages(from: chat, me: me, account: accountAuthor)
-                // Build preview map for reply quotes & pin timestamps.
-                var previewByMsgId: [Int64: (author: String, preview: String)] = [:]
-                var pinnedAtByMsgId: [Int64: Int64] = [:]
-                for m in parsed {
-                    if let pinTarget = m.pins { pinnedAtByMsgId[pinTarget] = m.at }
-                    let doc: JSONValue = ["type": "doc", "content": .array(m.content)]
-                    let plain = Doc.plainText(doc).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let prev = plain.isEmpty ? (m.media?.name ?? "Media") : String(plain.prefix(120))
-                    previewByMsgId[m.id] = (m.author.name, prev)
-                }
+                let prepared: (
+                    parsed: [TelegramImport.Message],
+                    previewByMsgId: [Int64: ReplyPreview],
+                    pinnedAtByMsgId: [Int64: Int64]
+                ) = await Task.detached(priority: .userInitiated) {
+                    let parsed = TelegramImport.messages(from: chat, me: me, account: accountAuthor)
+                    // Build preview map for reply quotes & pin timestamps.
+                    var previewByMsgId: [Int64: ReplyPreview] = [:]
+                    previewByMsgId.reserveCapacity(parsed.count)
+                    var pinnedAtByMsgId: [Int64: Int64] = [:]
+                    for m in parsed {
+                        if let pinTarget = m.pins { pinnedAtByMsgId[pinTarget] = m.at }
+                        let doc: JSONValue = ["type": "doc", "content": .array(m.content)]
+                        let plain = Doc.plainText(doc).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let prev = plain.isEmpty ? (m.media?.name ?? "Media") : String(plain.prefix(120))
+                        previewByMsgId[m.id] = ReplyPreview(author: m.author.name, preview: prev)
+                    }
+                    return (parsed, previewByMsgId, pinnedAtByMsgId)
+                }.value
+                if cancelled || Task.isCancelled { break }
+                let parsed = prepared.parsed
+                let previewByMsgId = prepared.previewByMsgId
+                let pinnedAtByMsgId = prepared.pinnedAtByMsgId
                 var newlyPinnedTargets: [(cardId: String, pinAt: Int64)] = []
 
                 for msg in parsed {
@@ -709,7 +752,8 @@ struct TelegramImportSheet: View {
                             createdAt: msg.at,
                             extra: extra,
                             group: undoGroup,
-                            log: shouldLog
+                            log: shouldLog,
+                            notify: false
                         )
                         importedCount += 1
                     } catch {
@@ -719,7 +763,7 @@ struct TelegramImportSheet: View {
 
                 // Update previously imported cards pinned by newly imported pin_message events.
                 for pin in newlyPinnedTargets {
-                    _ = try? await model.repo.update(pin.cardId, group: undoGroup, auto: !shouldLog) { c in
+                    _ = try? await model.repo.update(pin.cardId, group: undoGroup, auto: !shouldLog, notify: false) { c in
                         if c.pinnedAt == nil || pin.pinAt > (c.pinnedAt ?? 0) {
                             c.pinnedAt = pin.pinAt
                         }

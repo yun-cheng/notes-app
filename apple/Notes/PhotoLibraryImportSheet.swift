@@ -19,13 +19,25 @@ struct PhotoLibraryImportSheet: View {
         case zip(ZipReader, ZipReader.Entry)
     }
 
+    private struct ExistingCheckKey: Equatable {
+        let vaultId: String?
+        let indexVersion: Int
+        let planVersion: Int
+    }
+
     @State private var stage: Stage = .source
     @State private var pickingFiles = false
     @State private var scanning = false
     @State private var scanError: String?
     @State private var plan = PhotoImport.Plan()
+    @State private var planVersion = 0
     @State private var sourcesById: [String: BackingSource] = [:]
     @State private var securityURLs: [URL] = []
+
+    @State private var existingKeys: Set<String> = []
+    @State private var existingKeysVaultId: String?
+    @State private var existingKeysIndexVersion = -1
+    @State private var alreadyDone = 0
 
     @State private var createNewSpace = true
     @State private var newSpaceName = "Photos"
@@ -142,8 +154,7 @@ struct PhotoLibraryImportSheet: View {
     // MARK: - Stage 2: Review
 
     private var reviewView: some View {
-        let alreadyDone = alreadyImportedCount(for: resolvedExistingVaultId)
-        return Form {
+        Form {
             Section("Found") {
                 LabeledContent("Photos", value: "\(plan.photos)")
                 LabeledContent("Videos", value: "\(plan.videos)")
@@ -201,6 +212,31 @@ struct PhotoLibraryImportSheet: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: existingCheckKey) {
+            let key = existingCheckKey
+            guard let vaultId = key.vaultId else {
+                existingKeys = []
+                existingKeysVaultId = nil
+                existingKeysIndexVersion = -1
+                alreadyDone = 0
+                return
+            }
+            if existingKeysVaultId != vaultId {
+                alreadyDone = 0
+            }
+            let liveCards = model.index.live
+            let items = plan.items
+            let computed = await Task.detached(priority: .userInitiated) {
+                let keys = Self.collectLiveKeys(in: vaultId, from: liveCards)
+                let count = Self.countAlreadyImported(items: items, keys: keys)
+                return (keys: keys, count: count)
+            }.value
+            guard !Task.isCancelled else { return }
+            existingKeys = computed.keys
+            existingKeysVaultId = vaultId
+            existingKeysIndexVersion = key.indexVersion
+            alreadyDone = computed.count
+        }
     }
 
     // MARK: - Stage 3: Importing
@@ -265,9 +301,18 @@ struct PhotoLibraryImportSheet: View {
         return id.flatMap { picked in writableVaults.contains(where: { $0.id == picked }) ? picked : nil }
     }
 
-    private func existingLiveKeys(in vaultId: String) -> Set<String> {
+    private var existingCheckKey: ExistingCheckKey {
+        _ = model.index
+        return ExistingCheckKey(
+            vaultId: resolvedExistingVaultId,
+            indexVersion: model.indexVersion,
+            planVersion: planVersion
+        )
+    }
+
+    private nonisolated static func collectLiveKeys(in vaultId: String, from liveCards: [Card]) -> Set<String> {
         var keys = Set<String>()
-        for card in model.index.live where card.vaultId == vaultId && card.isEntry && !card.deleted {
+        for card in liveCards where card.vaultId == vaultId && card.isEntry && !card.deleted {
             if let fp = card.payload["importFingerprint"]?.stringValue, !fp.isEmpty {
                 keys.insert(fp)
             }
@@ -288,10 +333,9 @@ struct PhotoLibraryImportSheet: View {
         return keys
     }
 
-    private func alreadyImportedCount(for vaultId: String?) -> Int {
-        guard let vaultId else { return 0 }
-        let done = existingLiveKeys(in: vaultId)
-        return plan.items.filter { done.contains($0.fingerprint) || done.contains(PhotoImport.resumeFingerprint(path: $0.primary.name, size: $0.primary.size)) }.count
+    private nonisolated static func countAlreadyImported(items: [PhotoImport.PlannedItem], keys: Set<String>) -> Int {
+        guard !keys.isEmpty else { return 0 }
+        return items.filter { keys.contains($0.fingerprint) || keys.contains($0.nameFingerprint) }.count
     }
 
     private func releaseSecurityURLs() {
@@ -382,6 +426,11 @@ struct PhotoLibraryImportSheet: View {
                 scanError = "No photos or videos were found there."
             } else {
                 plan = built.plan
+                planVersion += 1
+                existingKeys = []
+                existingKeysVaultId = nil
+                existingKeysIndexVersion = -1
+                alreadyDone = 0
                 sourcesById = built.map
                 stage = .review
             }
@@ -447,7 +496,17 @@ struct PhotoLibraryImportSheet: View {
             }
             finishedVaultId = vaultId
 
-            var seenKeys = existingLiveKeys(in: vaultId)
+            var seenKeys: Set<String>
+            if makeNew {
+                seenKeys = []
+            } else if existingKeysVaultId == vaultId && existingKeysIndexVersion == model.indexVersion {
+                seenKeys = existingKeys
+            } else {
+                let liveCards = model.index.live
+                seenKeys = await Task.detached(priority: .userInitiated) {
+                    Self.collectLiveKeys(in: vaultId, from: liveCards)
+                }.value
+            }
             let scopedTags = tagsFor(model.index.tags, vaultId: vaultId, model.sharedInto)
             var tagIdByLowerName: [String: String] = Dictionary(
                 scopedTags.map { ($0.title.lowercased(), $0.id) },
@@ -471,7 +530,7 @@ struct PhotoLibraryImportSheet: View {
                     failed += 1
                     continue
                 }
-                let nameKey = PhotoImport.resumeFingerprint(path: item.primary.name, size: item.primary.size)
+                let nameKey = item.nameFingerprint
                 if seenKeys.contains(item.fingerprint) || seenKeys.contains(nameKey) {
                     skippedExisting += 1
                     continue
@@ -534,7 +593,7 @@ struct PhotoLibraryImportSheet: View {
                         let key = album.lowercased()
                         if let tid = tagIdByLowerName[key] {
                             tagIds = [tid]
-                        } else if let createdTag = try? await model.repo.createTag(title: album, vaultId: vaultId, group: undoGroup, log: shouldLog) {
+                        } else if let createdTag = try? await model.repo.createTag(title: album, vaultId: vaultId, group: undoGroup, log: shouldLog, notify: false) {
                             tagIdByLowerName[key] = createdTag.id
                             tagIds = [createdTag.id]
                         }
@@ -555,7 +614,8 @@ struct PhotoLibraryImportSheet: View {
                         createdAt: createdAtMs,
                         extra: extra,
                         group: undoGroup,
-                        log: shouldLog
+                        log: shouldLog,
+                        notify: false
                     )
                     seenKeys.insert(item.fingerprint)
                     seenKeys.insert(nameKey)

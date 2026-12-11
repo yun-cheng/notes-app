@@ -57,14 +57,19 @@ public enum PhotoImport {
         public var motionVideo: SourceRef?
         public var meta: TakeoutMeta?
         public var fingerprint: String
+        public var nameFingerprint: String
 
-        public init(path: String, kind: MediaKind, primary: SourceRef, motionVideo: SourceRef? = nil, meta: TakeoutMeta? = nil, fingerprint: String) {
+        public init(
+            path: String, kind: MediaKind, primary: SourceRef, motionVideo: SourceRef? = nil,
+            meta: TakeoutMeta? = nil, fingerprint: String, nameFingerprint: String? = nil
+        ) {
             self.path = path
             self.kind = kind
             self.primary = primary
             self.motionVideo = motionVideo
             self.meta = meta
             self.fingerprint = fingerprint
+            self.nameFingerprint = nameFingerprint ?? PhotoImport.resumeFingerprint(path: primary.name, size: primary.size)
         }
     }
 
@@ -149,13 +154,68 @@ public enum PhotoImport {
         return base.hasPrefix("._") || base == ".DS_Store" || base.lowercased() == "thumbs.db"
     }
 
-    /// Parses a Google Takeout sidecar `.json` file into `TakeoutMeta`, or `nil` if not a Takeout media record.
-    public static func parseTakeoutJson(_ text: String) -> TakeoutMeta? {
+    private final class ISOFormatters: @unchecked Sendable {
+        static let shared = ISOFormatters()
+        private let lock = NSLock()
+        private let utc: ISO8601DateFormatter
+        private let fractional: ISO8601DateFormatter
+        private let basic: ISO8601DateFormatter
+        private let localFallback: DateFormatter
+
+        private init() {
+            let utc = ISO8601DateFormatter()
+            utc.formatOptions = [.withInternetDateTime]
+            utc.timeZone = TimeZone(secondsFromGMT: 0)
+            self.utc = utc
+
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.fractional = fractional
+
+            let basic = ISO8601DateFormatter()
+            basic.formatOptions = [.withInternetDateTime]
+            self.basic = basic
+
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+            self.localFallback = df
+        }
+
+        func formatUTC(_ date: Date) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return utc.string(from: date)
+        }
+
+        func parse(_ s: String, defaultTimeZone: TimeZone) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            if let d = fractional.date(from: s) { return d }
+            if let d = basic.date(from: s) { return d }
+            if localFallback.timeZone != defaultTimeZone {
+                localFallback.timeZone = defaultTimeZone
+            }
+            return localFallback.date(from: s)
+        }
+    }
+
+    private struct ParsedSidecar {
+        var meta: TakeoutMeta?
+        var title: String?
+    }
+
+    private static func parseTakeoutSidecar(_ text: String) -> ParsedSidecar? {
         guard let data = text.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let rawTitle = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
+
         let keys = Set(obj.keys)
         let hasShape = keys.contains("photoTakenTime") || keys.contains("creationTime") || keys.contains("geoData") || keys.contains("geoDataExif") || keys.contains("favorited") || (keys.contains("title") && keys.contains("description"))
-        guard hasShape else { return nil }
+        guard hasShape else {
+            return ParsedSidecar(meta: nil, title: title)
+        }
 
         var meta = TakeoutMeta()
 
@@ -163,10 +223,7 @@ public enum PhotoImport {
             if let rec = obj[field] as? [String: Any], let rawTs = rec["timestamp"] {
                 let sec: Double? = (rawTs as? NSNumber)?.doubleValue ?? (rawTs as? String).flatMap(Double.init)
                 if let sec, sec.isFinite, sec > 0 {
-                    let f = ISO8601DateFormatter()
-                    f.formatOptions = [.withInternetDateTime]
-                    f.timeZone = TimeZone(secondsFromGMT: 0)
-                    meta.taken = f.string(from: Date(timeIntervalSince1970: sec))
+                    meta.taken = ISOFormatters.shared.formatUTC(Date(timeIntervalSince1970: sec))
                     break
                 }
             }
@@ -190,7 +247,12 @@ public enum PhotoImport {
         if let fav = obj["favorited"] as? Bool, fav {
             meta.favorite = true
         }
-        return meta.isEmpty ? nil : meta
+        return ParsedSidecar(meta: meta.isEmpty ? nil : meta, title: title)
+    }
+
+    /// Parses a Google Takeout sidecar `.json` file into `TakeoutMeta`, or `nil` if not a Takeout media record.
+    public static func parseTakeoutJson(_ text: String) -> TakeoutMeta? {
+        parseTakeoutSidecar(text)?.meta
     }
 
     /// Extracts an album name from a photo's parent folder, ignoring generic Takeout wrapper folders.
@@ -211,6 +273,14 @@ public enum PhotoImport {
         jsonByLowerPath: [String: String],
         jsonByDirTitle: [String: String] = [:]
     ) -> String? {
+        matchTakeoutSidecarValue(mediaPath: mediaPath, byLowerPath: jsonByLowerPath, byDirTitle: jsonByDirTitle)
+    }
+
+    private static func matchTakeoutSidecarValue<T>(
+        mediaPath: String,
+        byLowerPath: [String: T],
+        byDirTitle: [String: T] = [:]
+    ) -> T? {
         let norm = normPath(mediaPath)
         let dir = dirName(norm).lowercased()
         let lowerName = baseName(norm).lowercased()
@@ -224,7 +294,7 @@ public enum PhotoImport {
             "\(dir)\(String(lowerName.prefix(46))).json",
         ]
         for key in directCandidates {
-            if let hit = jsonByLowerPath[key] { return hit }
+            if let hit = byLowerPath[key] { return hit }
         }
 
         if let m = lowerName.wholeMatch(of: /^(.+)\((\d+)\)(\.[^.]+)$/) {
@@ -237,11 +307,11 @@ public enum PhotoImport {
                 "\(dir)\(base).suppl(\(num)).json",
             ]
             for key in dupCandidates {
-                if let hit = jsonByLowerPath[key] { return hit }
+                if let hit = byLowerPath[key] { return hit }
             }
         }
 
-        if let byTitle = jsonByDirTitle["\(dir)\(lowerName)"] { return byTitle }
+        if let byTitle = byDirTitle["\(dir)\(lowerName)"] { return byTitle }
         return nil
     }
 
@@ -257,8 +327,8 @@ public enum PhotoImport {
         files: [SourceRef],
         readJson: (SourceRef) -> String?
     ) -> Plan {
-        var jsonByLowerPath: [String: String] = [:]
-        var jsonByDirTitle: [String: String] = [:]
+        var sidecarByLowerPath: [String: ParsedSidecar] = [:]
+        var sidecarByDirTitle: [String: ParsedSidecar] = [:]
         var mediaRefs: [SourceRef] = []
         var skipped = 0
 
@@ -268,13 +338,11 @@ public enum PhotoImport {
             if ext == "json" {
                 if let text = readJson(f) {
                     let lower = f.path.lowercased()
-                    jsonByLowerPath[lower] = text
-                    if let data = text.data(using: .utf8),
-                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                       let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !title.isEmpty {
+                    let parsed = parseTakeoutSidecar(text) ?? ParsedSidecar(meta: nil, title: nil)
+                    sidecarByLowerPath[lower] = parsed
+                    if let title = parsed.title {
                         let key = "\(dirName(f.path).lowercased())\(title.lowercased())"
-                        if jsonByDirTitle[key] == nil { jsonByDirTitle[key] = text }
+                        if sidecarByDirTitle[key] == nil { sidecarByDirTitle[key] = parsed }
                     }
                 }
                 continue
@@ -326,8 +394,7 @@ public enum PhotoImport {
                 let ext = extOf(f.name)
                 let kind: MediaKind = isPictureExt(ext) ? .photo : .video
                 let motion = kind == .photo ? clipByStem.removeValue(forKey: stemOf(f.name)) : nil
-                let jsonText = matchTakeoutSidecar(mediaPath: f.path, jsonByLowerPath: jsonByLowerPath, jsonByDirTitle: jsonByDirTitle)
-                let parsed = jsonText.flatMap(parseTakeoutJson)
+                let parsed = matchTakeoutSidecarValue(mediaPath: f.path, byLowerPath: sidecarByLowerPath, byDirTitle: sidecarByDirTitle)?.meta
                 let album = albumFromPath(f.path)
                 var meta = parsed
                 if let album {
@@ -341,13 +408,16 @@ public enum PhotoImport {
                 } else {
                     videos += 1
                 }
+                let fp = resumeFingerprint(path: f.path, size: f.size)
+                let nameFp = f.path.lowercased() == normPath(f.name).lowercased() ? fp : resumeFingerprint(path: f.name, size: f.size)
                 items.append(PlannedItem(
                     path: f.path,
                     kind: kind,
                     primary: f,
                     motionVideo: motion,
                     meta: meta,
-                    fingerprint: resumeFingerprint(path: f.path, size: f.size)
+                    fingerprint: fp,
+                    nameFingerprint: nameFp
                 ))
             }
         }
@@ -378,24 +448,11 @@ public enum PhotoImport {
         let hh = absSec / 3600
         let mm = (absSec % 3600) / 60
         let shifted = recordDate.addingTimeInterval(TimeInterval(sec))
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        let base = String(f.string(from: shifted).prefix(19))
+        let base = String(ISOFormatters.shared.formatUTC(shifted).prefix(19))
         return String(format: "%@%@%02d:%02d", base, sign, hh, mm)
     }
 
     public static func parseISO(_ s: String, defaultTimeZone: TimeZone = .current) -> Date? {
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: s) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        if let d = f2.date(from: s) { return d }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = defaultTimeZone
-        df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return df.date(from: s)
+        ISOFormatters.shared.parse(s, defaultTimeZone: defaultTimeZone)
     }
 }

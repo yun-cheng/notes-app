@@ -62,7 +62,7 @@ public final class ZipReader: Sendable {
         case 0:
             return raw
         case 8:
-            guard let inflated = Self.inflateRaw(raw, maxBytes: maxBytes) else {
+            guard let inflated = Self.inflateRaw(raw, maxBytes: maxBytes, expectedSize: entry.uncompressedSize) else {
                 throw NSError(domain: "ZipReader", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not decompress ZIP entry."])
             }
             return inflated
@@ -193,13 +193,17 @@ public final class ZipReader: Sendable {
     }
 
     /// Raw DEFLATE decompression (`windowBits = -15`) with strict output cap.
-    public static func inflateRaw(_ data: Data, maxBytes: Int) -> Data? {
+    public static func inflateRaw(_ data: Data, maxBytes: Int, expectedSize: UInt64 = 0) -> Data? {
         if data.isEmpty { return Data() }
+        guard maxBytes >= 0 else { return nil }
         var stream = z_stream()
         guard inflateInit2_(&stream, -15, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
         defer { inflateEnd(&stream) }
 
         var output = Data()
+        if expectedSize > 0 {
+            output.reserveCapacity(Int(min(expectedSize, UInt64(maxBytes))))
+        }
         let chunkSize = 32 * 1024
         var buffer = [UInt8](repeating: 0, count: chunkSize)
 

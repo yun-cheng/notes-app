@@ -144,14 +144,14 @@ public actor Repository {
 
     /// Saves a card. With a `group`, the change from `before` goes in the change log; `typed` lets typing join it.
     @discardableResult
-    private func write(_ card: Card, group: String? = nil, typed: Bool = false, auto: Bool = false, before: Card? = nil) throws -> Card {
+    private func write(_ card: Card, group: String? = nil, typed: Bool = false, auto: Bool = false, before: Card? = nil, notify: Bool = true) throws -> Card {
         let record = try encode(card)
         let prior: CardRecord? = group == nil ? nil : try (recordMirror?[card.id] ?? store.getCard(card.id))
         try store.putCards([record])
         mirrorPut([record])
         if !card.sealed && !VaultCrypto.isEncrypted(record.payload) { parsed[card.id] = (record.payload, card.payload) }
         if let group { try? log(group: group, typed: typed, auto: auto, prior: prior, before: before ?? prior.map(decode), card: card, record: record) }
-        changeHandler?()
+        if notify { changeHandler?() }
         return card
     }
 
@@ -214,13 +214,13 @@ public actor Repository {
     @discardableResult
     public func createNote(
         id: String? = nil, title: String = "", content: JSONValue = Doc.empty, pages: [JSONValue] = [], stack: [String]? = nil, tags: [String] = [],
-        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, log: Bool = true
+        vaultId: String? = nil, createdAt: Int64? = nil, extra: [String: JSONValue] = [:], group: String? = nil, log: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "note", "title": .string(title), "content": content, "tags": .array(tags.map(JSONValue.string))]
         if !pages.isEmpty { fields["pages"] = .array(pages) }
         if let stack { fields["stack"] = .array(stack.map(JSONValue.string)) }
         fields.merge(extra) { _, new in new }
-        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: log ? (group ?? action()) : nil)
+        return try write(newCard(id: id, vaultId: vaultId, createdAt: createdAt, fields), group: log ? (group ?? action()) : nil, notify: notify)
     }
 
     @discardableResult
@@ -264,7 +264,7 @@ public actor Repository {
     /// in the account's own vault.
     @discardableResult
     public func createTag(
-        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil, log: Bool = true
+        id: String? = nil, title: String, vaultId: String? = nil, members: [String]? = nil, choosesOne: Bool = false, ordered: Bool = false, group: String? = nil, log: Bool = true, notify: Bool = true
     ) throws -> Card {
         var fields: [String: JSONValue] = ["type": "tag", "title": .string(title), "pinned": false]
         if let members {
@@ -274,19 +274,19 @@ public actor Repository {
         } else if vaultId != nil {
             fields["scope"] = "vault"
         }
-        return try write(newCard(id: id, vaultId: vaultId, fields), group: log ? (group ?? action()) : nil)
+        return try write(newCard(id: id, vaultId: vaultId, fields), group: log ? (group ?? action()) : nil, notify: notify)
     }
 
     /// Applies `change` to the card and saves it, unless nothing changed. `typed` marks an edit of its words, which
     /// joins the one before it in the change log while typing goes on.
     @discardableResult
-    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
+    public func update(_ id: String, group: String? = nil, typed: Bool = false, auto: Bool = false, notify: Bool = true, _ change: @Sendable (inout Card) -> Void) throws -> Card? {
         guard var card = try card(id), !card.sealed else { return nil }
         let before = card
         change(&card)
         guard card != before else { return card }
         card.updatedAt = now()
-        return try write(card, group: group ?? action(), typed: typed && group == nil, auto: auto, before: before)
+        return try write(card, group: group ?? action(), typed: typed && group == nil, auto: auto, before: before, notify: notify)
     }
 
     /// Ticks a todo, or opens it again. A repeating one moves on to its next due date instead. Returns that date.
@@ -457,8 +457,10 @@ public actor Repository {
 
     /// True if a card with `id` currently exists locally and is not in the Trash.
     public func isKept(_ id: String) throws -> Bool {
-        guard let c = try card(id) else { return false }
-        return !c.deleted
+        if let mirror = recordMirror {
+            return mirror[id].map { !$0.deleted } ?? false
+        }
+        return try store.getCard(id).map { !$0.deleted } ?? false
     }
 
     /// Creates a vault locally right away and queues it for sync.

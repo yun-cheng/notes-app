@@ -15,6 +15,7 @@ import { ShotsField, useAddShots } from './Shots';
 import { isSidebarHidden } from './sidebarState';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 
 /** What's written and not sent, kept while the tab is open, so a look back at the page doesn't lose it. */
 let draft: { body: string; shots: Shot[] } = { body: '', shots: [] };
@@ -159,6 +160,9 @@ function ReportDialog({ asked }: { asked: Asked }) {
     }
   };
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
+
   useReportKeys(close, (e) => {
     if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
@@ -167,7 +171,7 @@ function ReportDialog({ asked }: { asked: Asked }) {
 
   return (
     <div className="dialog-backdrop report no-snapshot" {...backdrop}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label="Send feedback" {...handlers}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog" role="dialog" aria-modal="true" aria-label="Send feedback" {...handlers}>
         <div className="dialog__head">
           <h2>Send feedback</h2>
           <button type="button" className="btn btn--quiet" onClick={close}>

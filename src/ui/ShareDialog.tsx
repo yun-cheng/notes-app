@@ -6,6 +6,8 @@ import type { Card } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { SyncOffline } from '../sync/engine';
 import { createPublicLink, deletePublicLink, fetchCardShares, shareCard, unshareCard, type CardShares, type ShareRole } from '../sync/http';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 import { useToast } from './Toast';
 
 const ROLE_LABEL: Record<ShareRole, string> = { view: 'Can view', comment: 'Can comment', edit: 'Can edit' };
@@ -56,11 +58,18 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
     );
   }, [card.id]);
 
+  const backdrop = useBackdropClose(onClose);
+  useDialogFocus(dialog);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    dialog.current?.focus();
-    return () => window.removeEventListener('keydown', onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   const run = async (work: () => Promise<CardShares>, done?: string) => {
@@ -99,7 +108,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
   const title = displayTitle(card);
 
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="dialog-backdrop" {...backdrop}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label={`Share ${title}`} tabIndex={-1} ref={dialog}>
         <div className="dialog__head">
           <h2>Share “{title}”</h2>

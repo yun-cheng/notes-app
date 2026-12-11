@@ -27,6 +27,7 @@ import { AddToStack } from './bubbles';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
 
@@ -46,7 +47,9 @@ export function EntrySheet() {
   };
   const closeRef = useRef(close);
   closeRef.current = close;
+  const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(close);
+  useDialogFocus(dialogRef);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -70,7 +73,7 @@ export function EntrySheet() {
 
   return (
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog note-sheet" role="dialog" aria-label={entry?.type === 'todo' ? 'Todo' : 'Note'}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog note-sheet" role="dialog" aria-modal="true" aria-label={entry?.type === 'todo' ? 'Todo' : 'Note'}>
         {body}
         {!entry && (
           <div className="note-sheet__bar">

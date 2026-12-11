@@ -27,6 +27,7 @@ import { useUndo } from './useUndo';
 import { useStartFromTemplate } from './useTemplates';
 import { isTemplate } from '../domain/templates';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 import { composing } from './composing';
 
 interface Command {
@@ -54,8 +55,20 @@ function matches(command: Command, words: string[]): boolean {
  * offers to save the text to the journal (markers like `[]` and `#tag` work), and finds notes by their text.
  */
 export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; onShortcuts: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose);
+  useDialogFocus(dialogRef);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
   const { index, vaults, locked, locks } = useCards();
   const vision = usePhotoVision();
   const today = useToday();
@@ -228,7 +241,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
   let lastGroup = '';
   return (
     <div className="dialog-backdrop palette-backdrop" {...backdrop}>
-      <div className="palette" role="dialog" aria-label="Commands">
+      <div ref={dialogRef} tabIndex={-1} className="palette" role="dialog" aria-modal="true" aria-label="Commands">
         <input
           className="palette__input"
           autoFocus

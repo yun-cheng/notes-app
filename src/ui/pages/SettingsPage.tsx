@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router';
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
@@ -23,13 +23,14 @@ import { useReportsSummary } from '../../state/reports';
 import { useToast } from '../Toast';
 import { useSaveEntries } from '../useSaveEntry';
 import { useUndo } from '../useUndo';
-import { AiAppsSection } from './ai';
+const AiAppsSection = lazy(() => import('./ai').then((m) => ({ default: m.AiAppsSection })));
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
-import { PhotoLibraryImport } from '../PhotoLibraryImport';
 import { useTelegramStatus } from '../../telegram/status';
-import { TelegramConnect } from '../TelegramConnect';
-import { TelegramImport } from '../TelegramImport';
+
+const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
+const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
+const TelegramImport = lazy(() => import('../TelegramImport').then((m) => ({ default: m.TelegramImport })));
 
 /**
  * Settings, grouped: who's signed in and the others to switch to, then a row for each group, each to a page of its own.
@@ -246,7 +247,9 @@ function PrivacySettings() {
           </Link>
         </div>
       </Section>
-      <AiAppsSection />
+      <Suspense fallback={null}>
+        <AiAppsSection />
+      </Suspense>
       <Section title="Settings history">
         <p className="prose-note">What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.</p>
         <div className="button-row">
@@ -307,7 +310,11 @@ function TelegramSection() {
           {status.kind === 'on' || status.kind === 'starting' ? 'Choose chats' : 'Connect Telegram'}
         </button>
       </div>
-      {open && <TelegramConnect onClose={() => setOpen(false)} />}
+      {open && (
+        <Suspense fallback={null}>
+          <TelegramConnect onClose={() => setOpen(false)} />
+        </Suspense>
+      )}
     </Section>
   );
 }
@@ -412,8 +419,16 @@ function DataSettings() {
           </button>
           <input ref={importInput} type="file" multiple accept=".md,.markdown,.mdown,.txt,.zip,text/markdown,text/plain,application/zip" hidden onChange={(e) => void importFiles(e)} />
         </div>
-        {importingPhotos && <PhotoLibraryImport onClose={() => setImportingPhotos(false)} />}
-        {importingTelegram && <TelegramImport onClose={() => setImportingTelegram(false)} />}
+        {importingPhotos && (
+          <Suspense fallback={null}>
+            <PhotoLibraryImport onClose={() => setImportingPhotos(false)} />
+          </Suspense>
+        )}
+        {importingTelegram && (
+          <Suspense fallback={null}>
+            <TelegramImport onClose={() => setImportingTelegram(false)} />
+          </Suspense>
+        )}
       </Section>
       <PhotosSection />
     </>

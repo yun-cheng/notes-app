@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
@@ -17,7 +17,6 @@ import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { AccountIcon } from '../AccountBadge';
-import { AccountTab } from './SettingsPage';
 import { useBackToClose } from '../backStack';
 import { PinnedBanner } from '../PinnedBanner';
 import { VaultNotifyButton } from '../VaultNotifyPanel';
@@ -25,7 +24,6 @@ import { Icon } from '../Icon';
 import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
 import { LockedVault } from '../LockedVault';
-import { SetOwnPin } from './vaults';
 import { cardPath, entryPath, journalPath, lastSpaceKey, rememberSpace, sheetState, spacePath } from '../paths';
 import { JournalBox } from '../JournalBox';
 import { BatchBar } from '../BatchBar';
@@ -33,6 +31,9 @@ import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelecti
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
+
+const AccountTab = lazy(() => import('./SettingsPage').then((m) => ({ default: m.AccountTab })));
+const SetOwnPin = lazy(() => import('./vaults').then((m) => ({ default: m.SetOwnPin })));
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
@@ -119,7 +120,7 @@ function SpacesHome() {
         )
       }
     >
-      <FilterPanel account={{ icon: <AccountIcon />, panel: <AccountTab /> }} />
+      <FilterPanel account={{ icon: <AccountIcon />, panel: <Suspense fallback={null}><AccountTab /></Suspense> }} />
       {!onAccount && (
         <button type="button" className="fab" aria-label="New note" title="New note" onClick={() => void newNote()}>
           <Icon name="edit" size={22} />
@@ -365,7 +366,9 @@ function JournalStream() {
           <LockedVault key={vault.id} vault={vault} />
         ) : vault?.withheld ? (
           <div className="stream">
-            <SetOwnPin vault={vault} />
+            <Suspense fallback={null}>
+              <SetOwnPin vault={vault} />
+            </Suspense>
           </div>
         ) : filter.board ? (
           <>

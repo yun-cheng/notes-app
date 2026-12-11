@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { useLeave } from './folders';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { useLeave } from '../useLeave';
+import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
@@ -9,10 +10,10 @@ import { isBuiltInVault, isDefaultVault } from '../../domain/locks';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
 import { useTelegramStatus } from '../../telegram/status';
-import { TelegramConnect } from '../TelegramConnect';
+const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
 import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
-import type { AiAccess, AiAccessSetting, Vault } from '../../domain/types';
+import type { Vault } from '../../domain/types';
 import { useCards, useServices } from '../../state/CardsContext';
 import { SyncOffline } from '../../sync/engine';
 import { deleteVault, type VaultChanges } from '../../sync/http';
@@ -33,22 +34,6 @@ import { askForPlace, setPlaceChoice, usePlaceChoices } from '../location';
 import { useDisplayPrefs } from '../displayPrefs';
 
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
-
-function useVaultSaver() {
-  const { repo, engine } = useCards();
-  const toast = useToast();
-  return async (vaultId: string, changes: VaultChanges, done?: string): Promise<boolean> => {
-    try {
-      await repo.updateVaultLocal(vaultId, changes);
-      void engine.sync();
-      if (done) toast(done);
-      return true;
-    } catch {
-      toast("That change couldn't be saved.");
-      return false;
-    }
-  };
-}
 
 const ENCRYPTED_NOTE =
   "Only devices where the PIN is entered can read it, its photos and files too, and you'll get a recovery key in case you forget the PIN. As the server can't read it, its voice messages aren't transcribed, its links get no previews and its entries can't be shared one by one, though the whole space can be. Its todos still remind you, once it's been open on one of your devices.";
@@ -251,81 +236,6 @@ export function HiddenSpacePage() {
       <p className="prose-note">A hidden space stays out of the app until its PIN is entered here.</p>
       <UnlockHiddenForm />
     </Page>
-  );
-}
-
-export const AI_ACCESS_LABEL: Record<AiAccess, string> = { off: 'Off', read: 'Read', write: 'Read and write' };
-
-const AI_HINT: Record<AiAccess, string> = {
-  off: 'AI apps see nothing in this space.',
-  read: 'Connected AI apps can search and read this space.',
-  write: 'Connected AI apps can also add and edit cards here. Every change is kept in history and can be undone.',
-};
-
-/** What connected AI apps may do in a non-encrypted vault. Private vaults default to off; encrypted vaults are always off. */
-export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault; defaultAccess?: AiAccess; compact?: boolean }) {
-  const save = useVaultSaver();
-  const isPrivate = vault.lock === 'pin';
-  const value: AiAccessSetting = isPrivate ? vault.ai_access : (vault.ai_access_override ?? 'default');
-  const defaultLabel = defaultAccess ? `Default (${AI_ACCESS_LABEL[defaultAccess]})` : value === 'default' ? `Default (${AI_ACCESS_LABEL[vault.ai_access]})` : 'Default';
-  const set = (next: AiAccessSetting) => void save(vault.id, { ai_access: isPrivate && next === 'off' ? 'default' : next });
-  if (compact) {
-    const sub = isPrivate ? (vault.ai_access !== 'off' ? 'Private · Custom' : 'Private') : value !== 'default' ? 'Custom' : null;
-    return (
-      <div className="row ai-vault-row">
-        <span className="row__body">
-          <span className="row__title">{vault.name}</span>
-          {sub && <span className="row__preview">{sub}</span>}
-        </span>
-        <select value={value} aria-label={`AI access for ${vault.name}`} onChange={(e) => set(e.target.value as AiAccessSetting)}>
-          {isPrivate ? (
-            <>
-              <option value="off">Off (default)</option>
-              <option value="read">Read</option>
-              <option value="write">Read and write</option>
-            </>
-          ) : (
-            <>
-              <option value="default">{defaultLabel}</option>
-              <option value="off">Off</option>
-              <option value="read">Read</option>
-              <option value="write">Read and write</option>
-            </>
-          )}
-        </select>
-      </div>
-    );
-  }
-  return (
-    <div className="ai-field">
-      <label className="field-row">
-        AI access
-        <select value={value} aria-label={`AI access for ${vault.name}`} onChange={(e) => set(e.target.value as AiAccessSetting)}>
-          {isPrivate ? (
-            <>
-              <option value="off">Off (default)</option>
-              <option value="read">Read</option>
-              <option value="write">Read and write</option>
-            </>
-          ) : (
-            <>
-              <option value="default">{defaultLabel}</option>
-              <option value="off">Off</option>
-              <option value="read">Read</option>
-              <option value="write">Read and write</option>
-            </>
-          )}
-        </select>
-      </label>
-      <p className="prose-note">
-        {isPrivate
-          ? `Private spaces default to off and don't follow your account default. ${AI_HINT[vault.ai_access]}`
-          : value === 'default'
-            ? `As your default for open spaces. ${AI_HINT[vault.ai_access]}`
-            : `This space's own, whatever the default. ${AI_HINT[vault.ai_access]}`}{' '}
-        {!isPrivate && <Link to="/settings/privacy">Change the default</Link>}
-      </p>
-    </div>
   );
 }
 
@@ -984,7 +894,11 @@ function TelegramLinkSection({ vault }: { vault: Vault }) {
           </button>
         )}
       </div>
-      {connecting && <TelegramConnect onClose={() => setConnecting(false)} />}
+      {connecting && (
+        <Suspense fallback={null}>
+          <TelegramConnect onClose={() => setConnecting(false)} />
+        </Suspense>
+      )}
     </Section>
   );
 }

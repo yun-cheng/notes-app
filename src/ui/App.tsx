@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
 import { registerSW } from 'virtual:pwa-register';
 import { AuthGate, useAccount } from '../auth/AuthContext';
-import { PairPage } from '../auth/PairPage';
 import { missingFromFilter } from '../domain/stream';
 import { useCardsSelect, useSyncStatus } from '../state/CardsContext';
 import { useQuickNotes } from './quickNotes';
@@ -13,25 +12,8 @@ import { useTelegramLive } from './useTelegramLive';
 import { useTabTitle } from './tabTitle';
 import { Page, useNewNote } from './components';
 import { Icon } from './Icon';
-import { ConnectPage } from './pages/ai';
-import { PublicPage } from './pages/public';
-import { CardPage, DayPage } from './pages/cards';
-import { ChangesPage } from './pages/changes';
-import { HistoryPage } from './pages/history';
-import { SettingsGroupPage, SettingsPage } from './pages/SettingsPage';
-import { HiddenSpacePage, NewSpacePage, SpacesListPage, VaultPage, VaultsPage } from './pages/vaults';
-import { FolderPage, FoldersPage } from './pages/folders';
 import { EntrySheet } from './EntrySheet';
 import { JournalPage, OldNoteRedirect } from './pages/journal';
-import { TagsPage } from './pages/tags';
-import { TrashPage } from './pages/trash';
-import { SearchPage } from './pages/views';
-import { CalendarPage } from './pages/calendar';
-import { TimelinePage } from './pages/timeline';
-import { FilesPage, LinksPage } from './pages/library';
-import { PhotosPage } from './pages/photos';
-import { MapPage } from './pages/map';
-import { CommandPalette } from './CommandPalette';
 import { FilterPanel, useFilterPath, useJournalFilter } from './FilterPanel';
 import { NotHere } from './NotHere';
 import { SidebarAccount } from './AccountBadge';
@@ -40,12 +22,40 @@ import { BackStack } from './backStack';
 import { isMac, MOD, ShortcutsDialog } from './Shortcuts';
 import { setSidebarHidden, toggleSidebar, useSidebarHidden } from './sidebarState';
 import { CrashScreen } from './CrashScreen';
-import { FeedbackPage, ReportPage } from './pages/feedback';
 import { ReportHost } from './ReportDialog';
 import { reportHere } from './reportHere';
 import { note, plainPage } from '../state/trail';
 import { ToastProvider, useToast } from './Toast';
 import { useUndo } from './useUndo';
+
+const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const PairPage = lazy(() => import('../auth/PairPage').then((m) => ({ default: m.PairPage })));
+const ConnectPage = lazy(() => import('./pages/ai').then((m) => ({ default: m.ConnectPage })));
+const PublicPage = lazy(() => import('./pages/public').then((m) => ({ default: m.PublicPage })));
+const CardPage = lazy(() => import('./pages/cards').then((m) => ({ default: m.CardPage })));
+const DayPage = lazy(() => import('./pages/cards').then((m) => ({ default: m.DayPage })));
+const ChangesPage = lazy(() => import('./pages/changes').then((m) => ({ default: m.ChangesPage })));
+const HistoryPage = lazy(() => import('./pages/history').then((m) => ({ default: m.HistoryPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const SettingsGroupPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsGroupPage })));
+const VaultsPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.VaultsPage })));
+const VaultPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.VaultPage })));
+const NewSpacePage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.NewSpacePage })));
+const HiddenSpacePage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.HiddenSpacePage })));
+const SpacesListPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.SpacesListPage })));
+const FoldersPage = lazy(() => import('./pages/folders').then((m) => ({ default: m.FoldersPage })));
+const FolderPage = lazy(() => import('./pages/folders').then((m) => ({ default: m.FolderPage })));
+const TagsPage = lazy(() => import('./pages/tags').then((m) => ({ default: m.TagsPage })));
+const TrashPage = lazy(() => import('./pages/trash').then((m) => ({ default: m.TrashPage })));
+const SearchPage = lazy(() => import('./pages/views').then((m) => ({ default: m.SearchPage })));
+const CalendarPage = lazy(() => import('./pages/calendar').then((m) => ({ default: m.CalendarPage })));
+const TimelinePage = lazy(() => import('./pages/timeline').then((m) => ({ default: m.TimelinePage })));
+const FilesPage = lazy(() => import('./pages/library').then((m) => ({ default: m.FilesPage })));
+const LinksPage = lazy(() => import('./pages/library').then((m) => ({ default: m.LinksPage })));
+const PhotosPage = lazy(() => import('./pages/photos').then((m) => ({ default: m.PhotosPage })));
+const MapPage = lazy(() => import('./pages/map').then((m) => ({ default: m.MapPage })));
+const FeedbackPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.FeedbackPage })));
+const ReportPage = lazy(() => import('./pages/feedback').then((m) => ({ default: m.ReportPage })));
 
 /** How often an open app looks for a new version of itself. */
 const UPDATE_EVERY_MS = 30 * 60 * 1000;
@@ -197,9 +207,15 @@ function Layout() {
       )}
       <main className="main">
         <SessionBanner />
-        <PageOrNotHere />
+        <Suspense fallback={null}>
+          <PageOrNotHere />
+        </Suspense>
       </main>
-      {commands && <CommandPalette onClose={() => setCommands(false)} onShortcuts={() => setShortcuts(true)} />}
+      {commands && (
+        <Suspense fallback={null}>
+          <CommandPalette onClose={() => setCommands(false)} onShortcuts={() => setShortcuts(true)} />
+        </Suspense>
+      )}
       {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
       <ReportHost />
     </div>
@@ -242,11 +258,13 @@ export function App() {
     <ToastProvider>
       <PageTrail />
       <CrashScreen>
-        <Routes>
-          {/* A public link needs no account, so it sits outside sign-in. */}
-          <Route path="s/:token" element={<PublicPage />} />
-          <Route path="*" element={<SignedInApp />} />
-        </Routes>
+        <Suspense fallback={null}>
+          <Routes>
+            {/* A public link needs no account, so it sits outside sign-in. */}
+            <Route path="s/:token" element={<PublicPage />} />
+            <Route path="*" element={<SignedInApp />} />
+          </Routes>
+        </Suspense>
       </CrashScreen>
       {/* After the routes, so what a page opens registers before it looks. */}
       <BackStack />

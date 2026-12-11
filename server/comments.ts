@@ -48,8 +48,8 @@ export async function openCommentCounts(db: Database, userId: string): Promise<C
     .prepare(
       `SELECT k.card_id, COUNT(*) AS open FROM comments k
        WHERE k.resolved_at IS NULL AND (
-         k.card_id IN (SELECT c.id FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE m.user_id = ? AND c.deleted = 0)
-         OR k.card_id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})
+         EXISTS (SELECT 1 FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE c.id = k.card_id AND m.user_id = ? AND c.deleted = 0)
+         OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = k.card_id AND ${SHARED_WITH})
        )
        GROUP BY k.card_id ORDER BY k.card_id`,
     )

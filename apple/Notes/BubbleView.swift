@@ -671,6 +671,8 @@ struct MediaBatchBubbleView: View {
     var highlightedId: String? = nil
     var picked: Set<String> = []
     var onPick: (String) -> Void = { _ in }
+    /// Picks the whole album, as its row does, for a click on the bubble itself; Shift for a range.
+    var onPickBatch: ((_ shift: Bool) -> Void)? = nil
     var picking = false
     var selection: [String] = []
     var stopPicking: () -> Void = {}
@@ -759,9 +761,9 @@ struct MediaBatchBubbleView: View {
             .modifier(BubbleLook(color: lead.color, mine: mine, picked: allPicked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped, groupedAfter: groupedAfter))
             .streamPlace(lead.id, part: "bubble")
             #if os(macOS)
-            .onTapGesture { if picking { onPick(lead.id) } }
-            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick(lead.id) })
-            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { onPick(lead.id) })
+            .onTapGesture { if picking { pickBatch(shift: false, lead: lead.id) } }
+            .highPriorityGesture(TapGesture().modifiers(.command).onEnded { pickBatch(shift: false, lead: lead.id) })
+            .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { pickBatch(shift: true, lead: lead.id) })
             .onHover { hovering = $0 }
             #endif
             .contextMenu {
@@ -781,6 +783,11 @@ struct MediaBatchBubbleView: View {
 
     private func openViewer(allMedia: [Doc.Media], start: String, vaultId: String, entryMap: [String: (card: String, day: String)]) {
         model.viewer = ViewerRequest(media: allMedia, start: start, vaultId: vaultId, entries: entryMap)
+    }
+
+    /// A click on the bubble picks the whole album, or only its first entry when no one said how.
+    private func pickBatch(shift: Bool, lead: String) {
+        if let onPickBatch { onPickBatch(shift) } else { onPick(lead) }
     }
 }
 

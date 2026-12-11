@@ -1052,6 +1052,12 @@ final class AppModel {
         return shared.first { $0.card_id == card.id }?.role == .edit
     }
 
+    /// Whether this account may bring it back from Trash, as the web's `useCanRestore`: a service line by who may
+    /// trash it, since no one may write one.
+    func canRestore(_ card: Card) -> Bool {
+        card.isService ? canManage(card) : canWrite(card)
+    }
+
     /// Whether this account may pin or unpin the entry inside its vault.
     func canPin(_ card: Card) -> Bool {
         guard !viewOnly, !card.viewOnly, !card.isService, let vault = vault(card.vaultId) else { return false }
@@ -1275,7 +1281,14 @@ final class AppModel {
         do {
             let result = try await repo.save(entries, stamped, in: context)
             if case .saved(let ids, _) = result, !ids.isEmpty {
-                await refresh()
+                // Wait for the refresh the save's change note starts: one of our own could be overtaken by it and
+                // return before the index has the new cards, and Telegram reads them from the index.
+                await caughtUp()
+                // The note may not have started a refresh yet: read again if any is still missing.
+                if ids.contains(where: { index.byId[$0] == nil }) {
+                    await refresh()
+                    await caughtUp()
+                }
                 for id in ids { telegram.syncLocalSend(cardId: id, model: self) }
             }
             return result

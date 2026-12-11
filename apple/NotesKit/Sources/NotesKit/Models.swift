@@ -262,19 +262,30 @@ public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
         self.vaultIds = vaultIds
     }
 
-    /// Adds `vaultIds` to an existing `"Telegram"` folder (case-insensitive) or creates one at the end if missing.
+    /// The id of the folder Telegram's chats go into, as the web's `TELEGRAM_FOLDER`.
+    public static let telegramId = "telegram"
+    /// As many folders as are kept, and spaces in one, as the web's `MAX_FOLDERS` and `MAX_FOLDER_SPACES`.
+    public static let maxFolders = 20
+    public static let maxFolderSpaces = 200
+
+    /// Adds `vaultIds` to the Telegram folder (found by its id, so a renamed one still counts), made last of the
+    /// tabs, named "Telegram", if there's none, as the web's `withTelegramFolder`. Spaces past the limit are left out,
+    /// and the folders come back unchanged when there's no room for a new one.
     public static func withTelegramFolder(_ folders: [ChatFolder], adding vaultIds: [String]) -> [ChatFolder] {
         guard !vaultIds.isEmpty else { return folders }
         var out = folders
-        if let idx = out.firstIndex(where: { $0.name.caseInsensitiveCompare("Telegram") == .orderedSame }) {
-            var ids = out[idx].vaultIds
-            for id in vaultIds where !ids.contains(id) { ids.append(id) }
-            out[idx].vaultIds = ids
-            return out
+        let idx: Int
+        if let had = out.firstIndex(where: { $0.id == telegramId }) {
+            idx = had
+        } else {
+            guard out.count < maxFolders else { return folders }
+            out.append(ChatFolder(id: telegramId, name: "Telegram", vaultIds: []))
+            idx = out.count - 1
         }
-        var unique: [String] = []
-        for id in vaultIds where !unique.contains(id) { unique.append(id) }
-        out.append(ChatFolder(id: "f-telegram", name: "Telegram", vaultIds: unique))
+        var ids = out[idx].vaultIds
+        for id in vaultIds where !ids.contains(id) && ids.count < maxFolderSpaces { ids.append(id) }
+        guard !ids.isEmpty else { return folders }
+        out[idx].vaultIds = ids
         return out
     }
 }

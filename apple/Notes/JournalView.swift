@@ -387,7 +387,8 @@ struct JournalView: View {
                                         case .batch(_, let batchItems):
                                             let batchIds = batchItems.map(\.card.id)
                                             let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
-                                            PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: { shift in
+                                            // Picks or unpicks the whole album, from its row or a click on the bubble.
+                                            let pickBatch: (_ shift: Bool) -> Void = { shift in
                                                 if shift {
                                                     clickPick(lead.card.id, range: pickableVisibleIds)
                                                 } else if allBatchPicked {
@@ -395,11 +396,13 @@ struct JournalView: View {
                                                 } else {
                                                     picked.formUnion(batchIds)
                                                 }
-                                            }) {
+                                            }
+                                            PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: pickBatch) {
                                                 MediaBatchBubbleView(
                                                     items: batchItems, mine: mine, grouped: grouped, groupedAfter: groupedAfter, hideSender: hideSender, chatRoom: chatRoom,
                                                     highlightedId: highlightedEntry, picked: picked,
                                                     onPick: { cid in clickPick(cid, range: nil) },
+                                                    onPickBatch: pickBatch,
                                                     picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
                                                 )
                                             }

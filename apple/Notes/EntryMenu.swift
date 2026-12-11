@@ -41,7 +41,7 @@ struct EntryMenu: View {
     /// In the Trash, an entry is only restored or copied.
     @ViewBuilder
     private var trashed: some View {
-        if model.canWrite(card) {
+        if model.canRestore(card) {
             Button {
                 let id = card.id
                 model.perform { try await $0.setDeleted(id, false) }

@@ -118,12 +118,26 @@ import Testing
     @Test func telegramFolderHelper() {
         let created = ChatFolder.withTelegramFolder([], adding: ["v1", "v2", "v1"])
         #expect(created.count == 1)
+        #expect(created[0].id == "telegram")
         #expect(created[0].name == "Telegram")
         #expect(created[0].vaultIds == ["v1", "v2"])
 
         let updated = ChatFolder.withTelegramFolder(created, adding: ["v2", "v3"])
         #expect(updated.count == 1)
         #expect(updated[0].vaultIds == ["v1", "v2", "v3"])
+
+        // Found by id, so a renamed one is still the Telegram folder; one only named so isn't.
+        let renamed = [ChatFolder(id: "f1", name: "Telegram", vaultIds: []), ChatFolder(id: "telegram", name: "TG", vaultIds: ["v1"])]
+        let intoRenamed = ChatFolder.withTelegramFolder(renamed, adding: ["v2"])
+        #expect(intoRenamed.count == 2)
+        #expect(intoRenamed[0].vaultIds.isEmpty)
+        #expect(intoRenamed[1].vaultIds == ["v1", "v2"])
+
+        // No new folder past 20, and no more spaces in one past 200.
+        let full = (0..<20).map { ChatFolder(id: "f\($0)", name: "F\($0)", vaultIds: []) }
+        #expect(ChatFolder.withTelegramFolder(full, adding: ["v1"]) == full)
+        let packed = [ChatFolder(id: "telegram", name: "Telegram", vaultIds: (0..<200).map { "s\($0)" })]
+        #expect(ChatFolder.withTelegramFolder(packed, adding: ["v1"]) == packed)
     }
 
     @Test func dropPendingVaultOpsRemovesDeletedSpace() async throws {

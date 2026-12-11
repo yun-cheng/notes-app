@@ -288,8 +288,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
                 if (model.canPin(currentPin)) {
                     IconButton(onClick = {
-                        model.update(currentPin.id) { it.withPinnedAt(null) }
-                        model.say("Unpinned")
+                        model.togglePin(currentPin, false)
                     }, Modifier.size(36.dp)) {
                         Icon(Icons.Outlined.Close, "Unpin", Modifier.size(16.dp), tint = Theme.muted)
                     }
@@ -344,11 +343,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     if (at >= 0) {
                         val need = if (chat) all.size - at else at + 1
                         if (need > shown) shown = minOf(all.size, need + 20)
-                        val row = androidx.compose.runtime.snapshotFlow { latestRowOf[targetId] }.first { it != null }!!
-                        list.scrollToItem(row)
-                        highlightedEntry = targetId
-                        kotlinx.coroutines.delay(2000)
-                        if (highlightedEntry == targetId) highlightedEntry = null
+                        val row = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                            androidx.compose.runtime.snapshotFlow { latestRowOf[targetId] }.first { it != null }
+                        }
+                        if (row != null) {
+                            list.scrollToItem(row)
+                            highlightedEntry = targetId
+                            kotlinx.coroutines.delay(2000)
+                            if (highlightedEntry == targetId) highlightedEntry = null
+                        }
                     } else if (model.card(targetId) != null) {
                         model.openEntry = targetId
                     }
@@ -365,8 +368,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     if (kept != null && at >= 0) {
                         val need = if (chat) all.size - at else at + 1
                         if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
-                        val row = androidx.compose.runtime.snapshotFlow { latestRowOf[kept.key] }.first { it != null }!!
-                        KeptPlaces.goTo(list, row, kept)
+                        val row = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                            androidx.compose.runtime.snapshotFlow { latestRowOf[kept.key] }.first { it != null }
+                        }
+                        if (row != null) KeptPlaces.goTo(list, row, kept)
                     } else if (chat) { list.scrollToItem(rows - 1); list.scrollBy(100_000f) }
                     KeptPlaces.follow(placeKey, list, chat) { it is String && latestRowOf.containsKey(it) }
                 }
@@ -385,7 +390,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             shown += PAGE_SIZE
                             if (chat && keep != null) {
                                 // Once the longer list is laid out, with the rows it has now.
-                                androidx.compose.runtime.snapshotFlow { list.layoutInfo.totalItemsCount }.first { it != before }
+                                kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                                    androidx.compose.runtime.snapshotFlow { list.layoutInfo.totalItemsCount }.first { it != before }
+                                }
                                 latestRowOf[keep.key as String]?.let { row -> list.scrollToItem(row); list.scrollBy(-keep.offset.toFloat()) }
                             }
                         } finally {
@@ -647,7 +654,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                entry.author?.name?.let { "$it: ${entry.displayTitle}" } ?: entry.displayTitle,
+                                if (!oneOnOne && entry.author?.name != null) "${entry.author?.name}: ${entry.displayTitle}" else entry.displayTitle,
                                 Modifier
                                     .weight(1f)
                                     .clickable {
@@ -661,8 +668,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             )
                             if (model.canPin(entry)) {
                                 TextButton(onClick = {
-                                    model.update(entry.id) { it.withPinnedAt(null) }
-                                    model.say("Unpinned")
+                                    model.togglePin(entry, false)
                                     if (pinnedEntries.size <= 1) showAllPinned = false
                                 }) { Text("Unpin") }
                             }

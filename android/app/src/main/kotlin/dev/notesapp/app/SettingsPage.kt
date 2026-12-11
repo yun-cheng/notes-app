@@ -110,9 +110,21 @@ fun SettingsPage(
                 .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
         }
     }
+    var exporting by remember { mutableStateOf(false) }
     fun exportMarkdown() {
-        pendingExport = Backup.zip(Backup.markdownFiles(model.index))
-        save.launch("notes-markdown-${DateKey.today()}.zip")
+        if (exporting) return
+        exporting = true
+        val index = model.index
+        model.scope.launch {
+            try {
+                pendingExport = withContext(Dispatchers.Default) { Backup.zip(Backup.markdownFiles(index)) }
+                save.launch("notes-markdown-${DateKey.today()}.zip")
+            } catch (_: Exception) {
+                model.say("Couldn't prepare the export.")
+            } finally {
+                exporting = false
+            }
+        }
     }
 
     route?.let { current ->
@@ -253,7 +265,8 @@ private fun SettingsAccountPage(back: () -> Unit, openData: () -> Unit) {
                         val pct = s.limit?.takeIf { it > 0 }?.let { s.used.toDouble() / it.toDouble() } ?: 0.0
                         if (pct >= 0.85) {
                             FormButton("Manage Google storage") {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://one.google.com/storage")))
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://one.google.com/storage"))) }
+                                    .onFailure { model.say("No browser available to open that link.") }
                             }
                         }
                     }
@@ -307,12 +320,14 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     }) { Text("Turn on reminders") }
                 }
                 val leads = listOf(0 to "At the due time", 5 to "5 minutes before", 10 to "10 minutes before", 15 to "15 minutes before", 30 to "30 minutes before", 60 to "1 hour before", 120 to "2 hours before")
-                ChoiceRow("Todos with a time", leads.first { it.first == lead }.second) { close ->
+                ChoiceRow("Todos with a time", leads.firstOrNull { it.first == lead }?.second ?: leads.first().second) { close ->
                     for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index); close() }
                 }
                 FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickableRow {
-                    val p = remindAt.split(":").map { it.toInt() }
-                    TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
+                    val parts = remindAt.split(":")
+                    val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
+                    val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                    TimePickerDialog(context, { _, h, m -> remindAt = "%02d:%02d".format(h, m); Reminders.set(context, at = remindAt); Reminders.reschedule(context, model.index) }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
                 })
             }
             FormSection("Shared spaces", "The default for every shared space. A space can have its own instead, from its settings.") {
@@ -698,20 +713,59 @@ private fun SettingsDataPage(back: () -> Unit) {
                 .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
         }
     }
+    var exporting by remember { mutableStateOf(false) }
+    fun readBounded(uri: Uri, maxBytes: Int): ByteArray? = context.contentResolver.openInputStream(uri)?.use { stream ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw IllegalArgumentException("That file is too large to import (limit ${maxBytes / (1024 * 1024)} MB).")
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    }
     fun exportBackup() {
+        if (exporting) return
+        exporting = true
         val locked = model.lockedVaults
-        pendingExport = Backup.make(model.vaults.filter { it.id !in locked }, model.cards.filter { it.vaultId !in locked && !it.sealed }).toByteArray()
-        save.launch("notes-backup-${DateKey.today()}.json")
+        val vaults = model.vaults.filter { it.id !in locked }
+        val cards = model.cards.filter { it.vaultId !in locked && !it.sealed }
+        model.scope.launch {
+            try {
+                pendingExport = withContext(Dispatchers.Default) { Backup.make(vaults, cards).toByteArray() }
+                save.launch("notes-backup-${DateKey.today()}.json")
+            } catch (_: Exception) {
+                model.say("Couldn't prepare the backup.")
+            } finally {
+                exporting = false
+            }
+        }
     }
     fun exportMarkdown() {
-        pendingExport = Backup.zip(Backup.markdownFiles(model.index))
-        save.launch("notes-markdown-${DateKey.today()}.zip")
+        if (exporting) return
+        exporting = true
+        val index = model.index
+        model.scope.launch {
+            try {
+                pendingExport = withContext(Dispatchers.Default) { Backup.zip(Backup.markdownFiles(index)) }
+                save.launch("notes-markdown-${DateKey.today()}.zip")
+            } catch (_: Exception) {
+                model.say("Couldn't prepare the export.")
+            } finally {
+                exporting = false
+            }
+        }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         model.scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
+                val bytes = withContext(Dispatchers.IO) { readBounded(uri, 100 * 1024 * 1024) }
+                    ?: throw IllegalArgumentException("Couldn't open that file.")
+                val text = bytes.decodeToString()
                 val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text))
                 model.say("Restored: $added added, $updated updated, $skipped already newer")
             } catch (e: Exception) {
@@ -722,18 +776,22 @@ private fun SettingsDataPage(back: () -> Unit) {
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         model.scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                uris.flatMap { uri ->
-                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-                    } ?: "Untitled.md"
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@flatMap emptyList()
-                    if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
+            try {
+                val files = withContext(Dispatchers.IO) {
+                    uris.flatMap { uri ->
+                        val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+                        } ?: "Untitled.md"
+                        val bytes = readBounded(uri, 50 * 1024 * 1024) ?: return@flatMap emptyList()
+                        if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
+                    }
                 }
+                val r = model.save(MarkdownImport.entries(files, model.today), SaveOptions())
+                if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
+            } catch (e: Exception) {
+                model.say(e.message ?: "Those files couldn't be imported.")
             }
-            val r = model.save(MarkdownImport.entries(files, model.today), SaveOptions())
-            if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
         }
     }
 
@@ -788,8 +846,13 @@ private fun SettingsDataPage(back: () -> Unit) {
                         }
                         else -> FormButton("Connect Google Drive") {
                             model.scope.launch {
-                                runCatching { model.api.driveConnectUrl(BuildConfig.DEBUG) }.getOrNull()?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-                                    ?: model.say("Couldn't start connecting. Check your connection and try again.")
+                                val url = runCatching { model.api.driveConnectUrl(BuildConfig.DEBUG) }.getOrNull()
+                                if (url == null) {
+                                    model.say("Couldn't start connecting. Check your connection and try again.")
+                                } else {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        .onFailure { model.say("No browser available to open that link.") }
+                                }
                             }
                         }
                     }

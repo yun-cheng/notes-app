@@ -383,7 +383,8 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     }
     datesFrom?.let { d -> DatesDialog(filter, d, { filter = it }) { datesFrom = null } }
     viewing?.let { (items, start) ->
-        MediaViewer(items.map { it.first }, start, items.first { it.first.id == start }.second.vaultId, items.associate { it.first.id to it.second }) { viewing = null }
+        val vaultId = items.firstOrNull { it.first.id == start }?.second?.vaultId ?: items.firstOrNull()?.second?.vaultId ?: return@let
+        MediaViewer(items.map { it.first }, start, vaultId, items.associate { it.first.id to it.second }) { viewing = null }
     }
 }
 
@@ -392,15 +393,16 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
 private fun offline(): Boolean {
     val context = LocalContext.current
     val manager = remember { context.getSystemService(ConnectivityManager::class.java) }
-    var off by remember { mutableStateOf(manager.activeNetwork == null) }
+    var off by remember { mutableStateOf(runCatching { manager?.activeNetwork == null }.getOrDefault(false)) }
     val scope = rememberCoroutineScope()
     DisposableEffect(manager) {
+        val m = manager ?: return@DisposableEffect onDispose {}
         val watch = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { scope.launch { off = false } }
             override fun onLost(network: Network) { scope.launch { off = true } }
         }
-        manager.registerDefaultNetworkCallback(watch)
-        onDispose { manager.unregisterNetworkCallback(watch) }
+        val registered = runCatching { m.registerDefaultNetworkCallback(watch) }.isSuccess
+        onDispose { if (registered) runCatching { m.unregisterNetworkCallback(watch) } }
     }
     return off
 }

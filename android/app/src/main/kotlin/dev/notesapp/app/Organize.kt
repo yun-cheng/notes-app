@@ -498,7 +498,7 @@ private fun ChangeRow(change: Change, current: Card?) {
 /** What a change did to the words, as the web's comparison: the lines it took out and put in, with a line of what's around each. */
 @Composable
 private fun ChangeComparison(change: Change) {
-    val lines = remember(change.n) { diffLines(changeText(change.before), changeText(change.after)) }
+    val lines = remember(change.group, change.cardId, change.n, change.until) { diffLines(changeText(change.before), changeText(change.after)) }
     val added = Theme.p.added
     val removed = Theme.p.removed
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(10.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -519,24 +519,45 @@ private fun changeText(card: Card?): List<String> {
 
 /** The lines that differ, by the longest run they share, with one line of context around each change: ' ', '+', '-' or '…' for a gap. */
 fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>> {
-    val n = a.size
-    val m = b.size
-    val lcs = Array(n + 1) { IntArray(m + 1) }
-    for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) lcs[i][j] = if (a[i] == b[j]) lcs[i + 1][j + 1] + 1 else maxOf(lcs[i + 1][j], lcs[i][j + 1])
+    // Trim common prefix and suffix first so edits to large notes stay small.
+    var prefix = 0
+    val minLen = minOf(a.size, b.size)
+    while (prefix < minLen && a[prefix] == b[prefix]) prefix++
+    var suffix = 0
+    while (suffix < minLen - prefix && a[a.size - 1 - suffix] == b[b.size - 1 - suffix]) suffix++
+    val midA = a.subList(prefix, a.size - suffix)
+    val midB = b.subList(prefix, b.size - suffix)
+    val n = midA.size
+    val m = midB.size
     val all = mutableListOf<Pair<Char, String>>()
-    var i = 0
-    var j = 0
-    while (i < n || j < m) {
-        if (i < n && j < m && a[i] == b[j]) { all.add(' ' to a[i]); i++; j++ }
-        else if (j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j])) { all.add('+' to b[j]); j++ }
-        else { all.add('-' to a[i]); i++ }
+    if (prefix > 0) all.add(' ' to a[prefix - 1])
+    if (n.toLong() * m.toLong() <= 250_000L) {
+        val lcs = Array(n + 1) { IntArray(m + 1) }
+        for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) lcs[i][j] = if (midA[i] == midB[j]) lcs[i + 1][j + 1] + 1 else maxOf(lcs[i + 1][j], lcs[i][j + 1])
+        var i = 0
+        var j = 0
+        while (i < n || j < m) {
+            if (i < n && j < m && midA[i] == midB[j]) { all.add(' ' to midA[i]); i++; j++ }
+            else if (j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j])) { all.add('+' to midB[j]); j++ }
+            else { all.add('-' to midA[i]); i++ }
+        }
+    } else {
+        // Fallback for very large diffs: avoid allocating a multi-megabyte LCS matrix on the UI thread.
+        val limit = 200
+        for (line in midA.take(limit)) all.add('-' to line)
+        if (n > limit) all.add('…' to "")
+        for (line in midB.take(limit)) all.add('+' to line)
+        if (m > limit) all.add('…' to "")
     }
+    if (suffix > 0) all.add(' ' to a[a.size - suffix])
     val out = mutableListOf<Pair<Char, String>>()
+    if (prefix > 1) out.add('…' to "")
     all.forEachIndexed { k, line ->
         val near = (maxOf(0, k - 1)..minOf(all.size - 1, k + 1)).any { all[it].first != ' ' }
         if (line.first != ' ' || near) out.add(line) else if (out.isNotEmpty() && out.last().first != '…') out.add('…' to "")
     }
-    if (out.lastOrNull()?.first == '…') out.removeAt(out.size - 1)
+    if (suffix > 1 && out.isNotEmpty() && out.last().first != '…') out.add('…' to "")
+    if (out.lastOrNull()?.first == '…' && suffix <= 1) out.removeAt(out.size - 1)
     return out
 }
 

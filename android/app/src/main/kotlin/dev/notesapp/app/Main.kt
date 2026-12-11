@@ -812,35 +812,95 @@ fun AccountBadge(onPick: () -> Unit) {
 object WebImages {
     /** The longest edge kept, in pixels: a preview is shown at most about 360dp wide. */
     private const val EDGE = 1024
+    private const val MAX_BYTES = 10 * 1024 * 1024
+    private const val MAX_FAILED = 500
+    private val lock = Any()
     private val cache = object : android.util.LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     private val failed = mutableSetOf<String>()
     private val loading = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<ImageBitmap?>>()
 
-    suspend fun load(url: String): ImageBitmap? {
-        cache.get(url)?.let { return it }
-        if (url in failed) return null
-        loading[url]?.let { return it.await() }
-        val waiting = kotlinx.coroutines.CompletableDeferred<ImageBitmap?>()
-        loading[url] = waiting
-        val image = withContext(Dispatchers.IO) {
-            runCatching {
-                val c = URI(url).toURL().openConnection()
-                c.connectTimeout = 10_000
-                c.readTimeout = 15_000
-                val bytes = c.getInputStream().use { it.readBytes() }
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= EDGE) sample *= 2
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-            }.getOrNull()
+    private fun isAllowedUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme == "https") return !uri.host.isNullOrBlank()
+        if (scheme == "http") {
+            val host = uri.host?.lowercase() ?: return false
+            return host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
         }
-        if (image != null) cache.put(url, image) else failed.add(url)
-        loading.remove(url)
-        waiting.complete(image)
-        return image
+        return false
+    }
+
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    suspend fun load(url: String): ImageBitmap? {
+        if (!isAllowedUrl(url)) return null
+        cache.get(url)?.let { return it }
+        val existing: kotlinx.coroutines.CompletableDeferred<ImageBitmap?>?
+        val waiting: kotlinx.coroutines.CompletableDeferred<ImageBitmap?>?
+        synchronized(lock) {
+            if (url in failed) return null
+            val inFlight = loading[url]
+            if (inFlight != null) {
+                existing = inFlight
+                waiting = null
+            } else {
+                existing = null
+                waiting = kotlinx.coroutines.CompletableDeferred<ImageBitmap?>().also { loading[url] = it }
+            }
+        }
+        if (existing != null) return existing.await()
+        var image: ImageBitmap? = null
+        try {
+            image = withContext(Dispatchers.IO) {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val c = URI(url).toURL().openConnection() as? java.net.HttpURLConnection ?: return@withContext null
+                    conn = c
+                    c.connectTimeout = 10_000
+                    c.readTimeout = 15_000
+                    c.instanceFollowRedirects = true
+                    if (c.responseCode !in 200..299) return@withContext null
+                    if (c.contentLengthLong > MAX_BYTES) return@withContext null
+                    val bytes = c.inputStream.use { readBounded(it, MAX_BYTES) } ?: return@withContext null
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= EDGE) sample *= 2
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            if (image != null) {
+                cache.put(url, image)
+            } else {
+                synchronized(lock) {
+                    if (failed.size >= MAX_FAILED) failed.clear()
+                    failed.add(url)
+                }
+            }
+            return image
+        } finally {
+            synchronized(lock) { loading.remove(url) }
+            waiting!!.complete(image)
+        }
     }
 }
 

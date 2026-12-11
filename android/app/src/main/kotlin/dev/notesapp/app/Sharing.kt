@@ -169,6 +169,7 @@ fun CommentsSection(card: Card) {
     val model = LocalModel.current
     var comments by remember(card.id) { mutableStateOf<List<CardComment>>(emptyList()) }
     var draft by remember(card.id) { mutableStateOf(Drafts.get("comment", card.id)?.str ?: "") }
+    var sending by remember(card.id) { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var showResolved by remember { mutableStateOf(false) }
     val encrypted = model.vault(card.vaultId)?.isEncrypted == true
@@ -186,12 +187,28 @@ fun CommentsSection(card: Card) {
         return VaultKeys.decryptComment(key, c.body, card.id, card.vaultId) ?: "A comment this key can't open"
     }
     fun send() {
-        val body = draft.trim()
+        if (sending) return
+        val raw = draft
+        val body = raw.trim()
         if (body.isEmpty()) return
         val sealed = if (encrypted) { key ?: return; VaultKeys.encryptComment(key, body, card.id, card.vaultId) } else body
-        draft = ""
-        Drafts.set("comment", card.id, null)
-        run { it.addComment(card.id, sealed) }
+        sending = true
+        val api = model.api
+        model.scope.launch {
+            try {
+                comments = api.addComment(card.id, sealed)
+                failed = false
+                if (draft == raw) {
+                    draft = ""
+                    Drafts.set("comment", card.id, null)
+                }
+                model.sync?.schedule(model.scope, 500)
+            } catch (_: Exception) {
+                failed = true
+            } finally {
+                sending = false
+            }
+        }
     }
     val open = comments.filter { it.resolved_at == null }
     val resolved = comments.filter { it.resolved_at != null }
@@ -220,7 +237,7 @@ fun CommentsSection(card: Card) {
                 textStyle = TextStyle(color = Theme.text, fontSize = 15.sp), cursorBrush = SolidColor(Theme.accent),
                 decorationBox = { inner -> Box { if (draft.isEmpty()) Text("Write a comment", color = Theme.muted, fontSize = 15.sp); inner() } },
             )
-            Button(onClick = ::send, enabled = draft.isNotBlank()) { Text("Send") }
+            Button(onClick = ::send, enabled = !sending && draft.isNotBlank()) { Text("Send") }
         }
         if (failed) Text("Comments need a connection.", fontSize = 12.sp, color = Theme.alert)
     }

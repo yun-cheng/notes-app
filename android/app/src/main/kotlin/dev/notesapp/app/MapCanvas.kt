@@ -179,6 +179,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
     private val pictured = HashMap<String, String>()
     /** Pictures no pin uses any more, let go once the pins are placed again. */
     private val stale = ArrayList<String>()
+    private var markPicture: String? = null
     private var made = 0
     private var placing = false
     private val pulse = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -210,9 +211,11 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         }
     }
 
+    private fun keepKey() = "${model.accountId}:$keep"
+
     private fun open() {
         val m = map ?: return
-        val was = left[keep]
+        val was = left[keepKey()]
         when {
             start != null -> m.cameraPosition = CameraPosition.Builder().target(start.first.latLng()).zoom(start.second).build()
             was != null -> m.cameraPosition = was
@@ -251,7 +254,10 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
     }
 
     fun close() {
+        view.removeOnDidFailLoadingMapListener(failed)
+        view.removeOnDidFinishLoadingMapListener(loaded)
         pulse.cancel()
+        markPicture = null
         style = null
         map = null
         opened = false
@@ -301,7 +307,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
     private fun report() {
         val m = map ?: return
         if (!opened) return
-        left[keep] = m.cameraPosition
+        left[keepKey()] = m.cameraPosition
         drawPins()
         onView(shownBounds(m))
     }
@@ -315,6 +321,7 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
             style = s
             pictured.clear()
             stale.clear()
+            markPicture = null
             drawn = emptyMap()
             covered = null
             // The heat map's points grouped 8 apart, as the web's, each group counting for the root of how many it has.
@@ -455,14 +462,21 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         if (at == null) {
             pulse.cancel()
             source(MARKS)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
+            markPicture?.let { s.removeImage(it); markPicture = null }
             return
         }
         s.getLayer(PULSE)?.setProperties(PropertyFactory.circleColor(faces.palette.accent.toArgb()))
-        fun place(photo: Bitmap?) = source(MARKS)?.setGeoJson(Feature.fromGeometry(at.place.point()).apply {
-            addStringProperty("icon", picture(s, faces.mark(at.thumb != null, photo)))
-            addStringProperty("anchor", if (at.thumb == null) "bottom" else "center")
-            addNumberProperty("n", 0)
-        })
+        fun place(photo: Bitmap?) {
+            val prev = markPicture
+            val icon = picture(s, faces.mark(at.thumb != null, photo))
+            markPicture = icon
+            source(MARKS)?.setGeoJson(Feature.fromGeometry(at.place.point()).apply {
+                addStringProperty("icon", icon)
+                addStringProperty("anchor", if (at.thumb == null) "bottom" else "center")
+                addNumberProperty("n", 0)
+            })
+            if (prev != null) s.removeImage(prev)
+        }
         place(null)
         if (at.thumb != null) scope.launch {
             val photo = Attachments.bitmap(at.thumb, model, 200) ?: return@launch
@@ -561,10 +575,16 @@ class PinFaces(context: Context) {
         if (photo != null) {
             // A picture on the graphics chip can't be drawn onto one in memory.
             val soft = if (photo.config == Bitmap.Config.HARDWARE) photo.copy(Bitmap.Config.ARGB_8888, false) else photo
-            val scale = maxOf(inner.width() / soft.width, inner.height() / soft.height)
-            val shader = BitmapShader(soft, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            shader.setLocalMatrix(Matrix().apply { setScale(scale, scale); postTranslate(inner.centerX() - soft.width * scale / 2, inner.centerY() - soft.height * scale / 2) })
-            drawRoundRect(inner, 7 * d, 7 * d, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader })
+            try {
+                if (soft != null && soft.width > 0 && soft.height > 0) {
+                    val scale = maxOf(inner.width() / soft.width, inner.height() / soft.height)
+                    val shader = BitmapShader(soft, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    shader.setLocalMatrix(Matrix().apply { setScale(scale, scale); postTranslate(inner.centerX() - soft.width * scale / 2, inner.centerY() - soft.height * scale / 2) })
+                    drawRoundRect(inner, 7 * d, 7 * d, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader })
+                }
+            } finally {
+                if (soft != null && soft !== photo) soft.recycle()
+            }
         }
         if (count != null) {
             val wide = paint(0).apply { textSize = 12 * d; typeface = Typeface.DEFAULT_BOLD }.measureText(count) / d
@@ -606,6 +626,7 @@ fun PickerMap(at: PhotoPlace?, set: (PhotoPlace) -> Unit, go: MapGo?, look: MapL
                 this.look = look
                 style = null
                 m.setStyle(Style.Builder().fromUri(look.url)) { s ->
+                    if (map == null) return@setStyle
                     style = s
                     s.addImage("app-pin", faces.entry(ringed = true))
                     s.addSource(GeoJsonSource("app-pin"))

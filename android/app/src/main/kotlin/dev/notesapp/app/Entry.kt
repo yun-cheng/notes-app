@@ -633,12 +633,12 @@ fun copyEntries(context: android.content.Context, model: AppModel, cards: List<C
 
 /** Markdown as simple HTML, for apps that paste formatted text: bold, italics, links and lines. */
 fun markdownHtml(md: String): String {
-    fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
     return md.lines().joinToString("<br>") { line ->
         esc(line)
             .replace(Regex("\\*\\*(.+?)\\*\\*"), "<b>$1</b>")
             .replace(Regex("(?<![*\\w])\\*(?!\\s)(.+?)\\*"), "<i>$1</i>")
-            .replace(Regex("\\[([^\\]]+)]\\((https?://[^)]+)\\)"), "<a href=\"$2\">$1</a>")
+            .replace(Regex("\\[([^\\]]+)]\\((https?://[^\\s)\"]+)\\)"), "<a href=\"$2\">$1</a>")
     }
 }
 
@@ -796,8 +796,10 @@ fun DuePicker(id: String) {
             SwitchRow("At a time", card.dueTime != null) { on -> set { it.withDueTime(if (on) "09:00" else null) } }
             card.dueTime?.let { time ->
                 Row(Modifier.fillMaxWidth().clickable {
-                    val p = time.split(":").map { it.toInt() }
-                    TimePickerDialog(context, { _, h, m -> set { c -> c.withDueTime("%02d:%02d".format(h, m)) } }, p[0], p[1], android.text.format.DateFormat.is24HourFormat(context)).show()
+                    val parts = time.split(":")
+                    val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
+                    val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                    TimePickerDialog(context, { _, h, m -> set { c -> c.withDueTime("%02d:%02d".format(h, m)) } }, hour, minute, android.text.format.DateFormat.is24HourFormat(context)).show()
                 }.padding(horizontal = 20.dp, vertical = 13.dp)) {
                     Text("Time", Modifier.weight(1f), color = Theme.text)
                     Text(TimeKey.format(time), color = Theme.accent, fontWeight = FontWeight.SemiBold)

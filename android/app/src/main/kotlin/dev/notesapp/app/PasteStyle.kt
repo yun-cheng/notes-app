@@ -145,7 +145,10 @@ class PastedClip(rawText: String, val rich: RichText?) {
                     is UnderlineSpan -> apply(s, e) { it.copy(underline = true) }
                     is StrikethroughSpan -> apply(s, e) { it.copy(strike = true) }
                     is TypefaceSpan -> if (span.family == "monospace") apply(s, e) { it.copy(code = true) }
-                    is URLSpan -> span.url?.takeIf { it.isNotBlank() }?.let { url -> apply(s, e) { it.copy(link = url) } }
+                    is URLSpan -> span.url?.trim()?.takeIf { u ->
+                        val lower = u.lowercase()
+                        lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")
+                    }?.let { url -> apply(s, e) { it.copy(link = url) } }
                 }
             }
             // Convert BulletSpans into `• ` prefixes as our editor represents bulleted lists.

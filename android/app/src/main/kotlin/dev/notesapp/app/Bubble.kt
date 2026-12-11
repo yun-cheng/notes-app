@@ -1413,7 +1413,7 @@ fun Reactions(card: Card, large: Boolean = false) {
     var picking by remember { mutableStateOf(false) }
     var inspectEmoji by remember { mutableStateOf<String?>(null) }
     val canReact = !card.deleted && model.canWrite(card)
-    val names = remember(model.shown) { dev.notesapp.core.ReactionAttribution.authorNames(model.shown) }
+    val names = model.reactionAuthors
     fun toggle(emoji: String) {
         val me = model.accountId
         model.update(card.id) { c -> c.toggleReaction(emoji, me) }

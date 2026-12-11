@@ -146,10 +146,11 @@ fun JournalBox(filter: StreamFilter) {
     var pastedBox by remember(draftKey) { mutableStateOf<BoxPaste?>(null) }
     var unlock by remember { mutableStateOf<Vault?>(null) }
     var focused by remember { mutableStateOf(false) }
-    val attached = remember { mutableStateListOf<JsonElement>() }
+    val attached = remember(targetVault, draftKey) { mutableStateListOf<JsonElement>() }
     val focus = remember { FocusRequester() }
     val context = androidx.compose.ui.platform.LocalContext.current
-    var stagedMedia by remember { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
+    var stagedMedia by remember(targetVault, draftKey) { mutableStateOf<List<StagedMediaDraft>>(emptyList()) }
+    var sending by remember(targetVault, draftKey) { mutableStateOf(false) }
     var sendingStaged by remember { mutableStateOf(false) }
     var sendProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var recordNow by remember { mutableStateOf(0) }
@@ -242,7 +243,15 @@ fun JournalBox(filter: StreamFilter) {
     fun addImageUrl(url: String, fallback: String? = null) {
         model.scope.launch {
             try {
-                val data = Doc.decodeDataImage(url) ?: withContext(Dispatchers.IO) { model.api.fetchPicture(url) }
+                val inline = Doc.decodeDataImage(url)
+                if (inline == null && encrypted) {
+                    if (fallback != null) {
+                        ignoringImageUrl = url
+                        setText(fallback)
+                    }
+                    return@launch
+                }
+                val data = inline ?: withContext(Dispatchers.IO) { model.api.fetchPicture(url) }
                 val node = Attachments.addPhoto(data, targetVault, model)
                 attached.add(node)
                 Attachments.tellKept(listOf(node), targetVault, model)
@@ -262,7 +271,7 @@ fun JournalBox(filter: StreamFilter) {
         model.sharedText?.let { shared ->
             model.sharedText = null
             val url = Doc.standaloneImageUrl(shared)
-            if (url != null) {
+            if (url != null && (!encrypted || url.startsWith("data:", ignoreCase = true))) {
                 addImageUrl(url, fallback = if (TodoLines.isBlank(text)) text + shared else "$text\n$shared")
             } else {
                 setText(if (TodoLines.isBlank(text)) text + shared else "$text\n$shared")
@@ -276,7 +285,7 @@ fun JournalBox(filter: StreamFilter) {
     LaunchedEffect(text) {
         if (text != previousText) {
             val found = Doc.extractInsertedImageUrl(previousText, text)
-            if (found != null) {
+            if (found != null && (!encrypted || found.first.startsWith("data:", ignoreCase = true))) {
                 if (ignoringImageUrl == found.first) {
                     ignoringImageUrl = null
                 } else {
@@ -301,6 +310,7 @@ fun JournalBox(filter: StreamFilter) {
     }
 
     fun send() {
+        if (sending) return
         val typed = text
         val pasteChoice = pastedBox?.takeIf { it.textSnapshot == typed }
         val added = Transcriber.fill(attached.toList())
@@ -316,21 +326,26 @@ fun JournalBox(filter: StreamFilter) {
             if (kind != null && cap != null) {
                 val target = model.replyingTo
                 val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
+                sending = true
                 model.scope.launch {
-                    val ids = model.savePureMedia(
-                        items = listOf(Triple(kind, added[0], cap)),
-                        vaultId = filter.vaultId,
-                        tags = listOfNotNull(filter.tagId),
-                        replyTo = reply,
-                        location = loc,
-                        toastPrefix = "Sent",
-                    )
-                    if (ids.isNotEmpty()) {
-                        if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
-                        if (location == loc) location = null
-                        if (model.replyingTo?.id == target?.id) model.replyingTo = null
-                        val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
-                        attached.removeAll { it["attrs"]["id"].str in sent }
+                    try {
+                        val ids = model.savePureMedia(
+                            items = listOf(Triple(kind, added[0], cap)),
+                            vaultId = filter.vaultId,
+                            tags = listOfNotNull(filter.tagId),
+                            replyTo = reply,
+                            location = loc,
+                            toastPrefix = "Sent",
+                        )
+                        if (ids.isNotEmpty()) {
+                            if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
+                            if (location == loc) location = null
+                            if (model.replyingTo?.id == target?.id) model.replyingTo = null
+                            val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
+                            attached.removeAll { it["attrs"]["id"].str in sent }
+                        }
+                    } finally {
+                        sending = false
                     }
                 }
                 return
@@ -365,19 +380,24 @@ fun JournalBox(filter: StreamFilter) {
         val target = model.replyingTo
         val reply = target?.let { CardReply(it.id, it.author?.name, it.displayTitle.take(120)) }
         val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
+        sending = true
         model.scope.launch {
-            when (val r = model.save(entries, opts)) {
-                is SaveResult.Saved -> {
-                    if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
-                    if (location == loc) location = null
-                    if (model.replyingTo?.id == target?.id) model.replyingTo = null
-                    val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
-                    attached.removeAll { it["attrs"]["id"].str in sent }
-                    model.caughtUp()
-                    model.lastSaved = r.ids.lastOrNull()
+            try {
+                when (val r = model.save(entries, opts)) {
+                    is SaveResult.Saved -> {
+                        if (textState.text.toString() == typed) { previousText = start; pastedBox = null; setText(start); Drafts.set("journal", draftKey, null) }
+                        if (location == loc) location = null
+                        if (model.replyingTo?.id == target?.id) model.replyingTo = null
+                        val sent = added.mapNotNull { it["attrs"]["id"].str }.toSet()
+                        attached.removeAll { it["attrs"]["id"].str in sent }
+                        model.caughtUp()
+                        model.lastSaved = r.ids.lastOrNull()
+                    }
+                    is SaveResult.Unlock -> unlock = model.vault(r.vaultId)
+                    SaveResult.Nothing -> {}
                 }
-                is SaveResult.Unlock -> unlock = model.vault(r.vaultId)
-                SaveResult.Nothing -> {}
+            } finally {
+                sending = false
             }
         }
     }
@@ -415,7 +435,7 @@ fun JournalBox(filter: StreamFilter) {
         }
         if (attached.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                attached.forEachIndexed { i, node -> AttachedThumb(node, targetVault) { attached.removeAt(i) } }
+                attached.toList().forEach { node -> AttachedThumb(node, targetVault) { attached.remove(node) } }
             }
         }
         if (recording.isRecording) VoiceRecordingBar(recording)

@@ -527,6 +527,18 @@ class AppModel(private val context: Context, val site: String) {
     var preview by mutableStateOf<CardIndex?>(null); private set
     /** What the journal and its bubbles draw from: every card once read, the preview until then. */
     val shown: CardIndex get() = if (loaded) index else preview ?: index
+    private var reactionAuthorsIndex: CardIndex? = null
+    private var reactionAuthorsCache: Map<String, String> = emptyMap()
+    /** Cached author-id -> display name map for reaction attribution, computed once per `shown` index. */
+    val reactionAuthors: Map<String, String>
+        get() {
+            val s = shown
+            if (s !== reactionAuthorsIndex) {
+                reactionAuthorsCache = dev.notesapp.core.ReactionAttribution.authorNames(s)
+                reactionAuthorsIndex = s
+            }
+            return reactionAuthorsCache
+        }
     /** The vaults each card is shared into besides its own. */
     var sharedInto by mutableStateOf<SharedInto>(emptyMap()); private set
     var commentCounts by mutableStateOf<Map<String, Int>>(emptyMap()); private set

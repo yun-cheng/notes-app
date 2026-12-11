@@ -5,7 +5,7 @@ name: Web CI & E2E
 on:
   pull_request:
   push:
-    branches: [main, 'online-agent*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -43,6 +43,8 @@ jobs:
       - run: npm ci
       - name: Install Chromium for Playwright
         run: npx playwright install --with-deps chromium
+      - name: Build web assets for Wrangler static directory
+        run: npm run build
       - name: Apply local D1 migrations
         run: npm run db:migrate:local
       - name: Seed demo DB and run Playwright E2E suite

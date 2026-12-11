@@ -3,10 +3,12 @@ package dev.notesapp.app
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.Account
 import dev.notesapp.core.Doc
@@ -60,6 +62,8 @@ class MultiAccountAndSessionUiTest {
             model.sync?.sync()
         }
 
+        val demoAccount = server.account
+        val demoVaults = server.vaults.toList()
         val sam = Account(id = "u-sam", email = "sam@example.com", name = "Sam")
         val samVaults = listOf(
             Vault(id = "notes-u-sam", name = "Quick notes", owner_id = "u-sam", created_at = 2_000L),
@@ -70,7 +74,9 @@ class MultiAccountAndSessionUiTest {
         NotesUiTestEnv.awaitMainIdle {
             model.signedIn(SessionInfo(user = sam, vaults = samVaults), token = "sam-token")
         }
-        NotesUiTestEnv.waitUntil { model.account?.id == "u-sam" && model.loaded }
+        NotesUiTestEnv.waitUntil {
+            model.account?.id == "u-sam" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing
+        }
         NotesUiTestEnv.awaitMainIdle {
             model.save(listOf(Entry(Entry.Kind.note, title = "Sam secret roadmap", content = Doc.fromText("sam body"), tags = emptyList())), SaveOptions(vaultId = "vault-u-sam"))
             model.refresh()
@@ -86,10 +92,13 @@ class MultiAccountAndSessionUiTest {
             }
         }
 
+        // Restore server state for demo before switching back so sync does not treat demo's vault as revoked.
+        server.account = demoAccount
+        server.vaults = demoVaults.toMutableList()
         composeRule.onNodeWithText("Sam").assertIsDisplayed()
-        composeRule.onNodeWithText("Demo User").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Demo User").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            model.account?.id == "u-demo" && model.loaded && model.cards.any { it.title == "Demo private thought" }
+            model.account?.id == "u-demo" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing
         }
 
         assertTrue(model.cards.any { it.title == "Demo private thought" })
@@ -103,10 +112,14 @@ class MultiAccountAndSessionUiTest {
         composeRule.waitForIdle()
         assertFalse(model.addingAccount)
 
+        server.account = sam
+        server.vaults = samVaults.toMutableList()
         composeRule.onNodeWithText("Account and sync").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Sign out").performClick()
-        NotesUiTestEnv.waitUntilUi(composeRule) { model.account?.id == "u-sam" && model.loaded }
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            model.account?.id == "u-sam" && model.loaded && model.syncStatus.state != SyncEngine.State.syncing
+        }
 
         NotesUiTestEnv.awaitMainIdle {
             model.signOut()

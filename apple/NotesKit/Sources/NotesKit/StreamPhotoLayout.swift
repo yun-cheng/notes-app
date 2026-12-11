@@ -12,6 +12,9 @@ public enum StreamPhotoLayout {
     private static let rowTall: Double = 200
     private static let albumTall: Double = 560
     private static let mostInRow: Int = 3
+    private static let overflowScale: Double = 100.0
+    private static let singleRowPenalty: Double = 0.05
+    private static let leastAlbumWide: Double = leastWide + 40
 
     public struct AloneShape: Sendable, Equatable {
         public var width: Double
@@ -51,55 +54,57 @@ public enum StreamPhotoLayout {
 
     /// Splits an album's items into balanced aspect-ratio rows of 1–3 items, matching `albumLayout` on the web.
     public static func albumLayout(_ ratios: [Double?]) -> AlbumLayout {
-        let shapes = ratios.map { r -> Double in
-            guard let r, r.isFinite, r > 0 else { return 1.0 }
-            return shownRatio(r)
+        let shapes = ratios.map { ratio -> Double in
+            guard let ratio, ratio.isFinite, ratio > 0 else { return 1.0 }
+            return shownRatio(ratio)
         }
-        let n = shapes.count
-        guard n > 0 else { return AlbumLayout(rows: [], ratios: [], width: mostWide) }
+        let itemCount = shapes.count
+        guard itemCount > 0 else { return AlbumLayout(rows: [], ratios: [], width: mostWide) }
 
         var bestRows: [[Int]] = []
         var bestCost = Double.infinity
 
-        func split(from: Int, rows: [[Int]]) {
-            if from == n {
-                var heights: [Double] = []
-                heights.reserveCapacity(rows.count)
-                var total = 0.0
-                var cost = 0.0
-                for row in rows {
-                    let sumR = row.reduce(0.0) { $0 + shapes[$1] }
-                    let h = mostWide / sumR
-                    heights.append(h)
-                    total += h
-                    let d = log(h / rowTall)
-                    cost += d * d
-                }
-                if total > albumTall {
-                    let over = (total - albumTall) / 100.0
-                    cost += over * over
-                }
-                if n > 1 {
-                    let singles = rows.filter { $0.count == 1 }.count
-                    cost += Double(singles) * 0.05
-                }
+        func split(from index: Int, rows: [[Int]]) {
+            if index == itemCount {
+                let cost = layoutCost(rows: rows, shapes: shapes)
                 if cost < bestCost {
                     bestCost = cost
                     bestRows = rows
                 }
                 return
             }
-            let maxSize = min(mostInRow, n - from)
+            let maxSize = min(mostInRow, itemCount - index)
             for size in 1...maxSize {
-                let row = Array(from..<(from + size))
-                split(from: from + size, rows: rows + [row])
+                let row = Array(index..<(index + size))
+                split(from: index + size, rows: rows + [row])
             }
         }
 
         split(from: 0, rows: [])
         let rowRatios = bestRows.map { row in row.reduce(0.0) { $0 + shapes[$1] } }
-        let tall = rowRatios.reduce(0.0) { $0 + mostWide / $1 }
-        let width = max(leastWide + 40, min(mostWide, (mostWide * albumTall) / tall)).rounded()
+        let totalHeight = rowRatios.reduce(0.0) { $0 + mostWide / $1 }
+        let width = max(leastAlbumWide, min(mostWide, (mostWide * albumTall) / totalHeight)).rounded()
         return AlbumLayout(rows: bestRows, ratios: rowRatios, width: width)
+    }
+
+    private static func layoutCost(rows: [[Int]], shapes: [Double]) -> Double {
+        var totalHeight = 0.0
+        var cost = 0.0
+        for row in rows {
+            let rowRatio = row.reduce(0.0) { $0 + shapes[$1] }
+            let rowHeight = mostWide / rowRatio
+            totalHeight += rowHeight
+            let delta = log(rowHeight / rowTall)
+            cost += delta * delta
+        }
+        if totalHeight > albumTall {
+            let overflow = (totalHeight - albumTall) / overflowScale
+            cost += overflow * overflow
+        }
+        if shapes.count > 1 {
+            let singleItemRows = rows.filter { $0.count == 1 }.count
+            cost += Double(singleItemRows) * singleRowPenalty
+        }
+        return cost
     }
 }

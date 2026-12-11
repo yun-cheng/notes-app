@@ -53,6 +53,8 @@ struct JournalView: View {
     @State private var highlightedEntry: String?
 
     static let pageSize = 150
+    private static let bottomPinTolerance: CGFloat = 44
+    private static let minAutoPinGrowth: CGFloat = 4
 
     /**
      * Draws the entries before those drawn, keeping in place the one at the top: the list would otherwise stay put
@@ -138,7 +140,7 @@ struct JournalView: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             if atEnd, abs(height - from) > 120, let end = visible.last {
-                let target = batchLead[end.card.id] ?? end.card.id
+                let target = scrollTarget(for: end.card.id, batchLead: batchLead)
                 for wait in [0, 200] {
                     try? await Task.sleep(for: .milliseconds(wait))
                     guard !Task.isCancelled else { return }
@@ -298,106 +300,18 @@ struct JournalView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8, pinnedViews: .sectionHeaders) {
-                            if chat && all.count > visible.count {
-                                Button("Show earlier entries") { showEarlier(proxy, keep: visible.first?.card.id) }.buttonStyle(.borderless).frame(maxWidth: .infinity)
-                                    // Drawn as it nears the screen, as the web's: scrolling up goes on into older entries.
-                                    .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
-                            } else if let vid = filter.vaultId,
-                                      let link = model.telegram.linkedChat(forVault: vid),
-                                      !link.unlinked, !link.complete, model.telegram.isConnected {
-                                HStack(spacing: 6) {
-                                    if model.telegram.loadingEarlierVaultIds.contains(vid) {
-                                        ProgressView().controlSize(.small)
-                                        Text("Loading earlier from Telegram…").font(.caption).foregroundStyle(Theme.muted)
-                                    } else {
-                                        Button("Load earlier from Telegram") { model.telegram.loadEarlierIfNeeded(vaultId: vid) }
-                                            .buttonStyle(.borderless)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                                .onAppear { if settled { model.telegram.loadEarlierIfNeeded(vaultId: vid) } }
-                            }
+                            earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
                             ForEach(visibleGroups, id: \.day) { group in
                                 let units = group.units
                                 Section {
                                     ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
-                                        let lead: StreamItem = {
-                                            switch unit {
-                                            case .single(let it): it
-                                            case .batch(_, let its): its[0]
-                                            }
-                                        }()
-                                        let prev: StreamItem? = idx > 0 ? {
-                                            switch units[idx - 1] {
-                                            case .single(let it): it
-                                            case .batch(_, let its): its.last
-                                            }
-                                        }() : nil
-                                        let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
-                                        let grouped = isGrouped(lead, after: prev)
-                                        switch unit {
-                                        case .single(let item):
-                                            if item.card.isService {
-                                                if SpaceEvents.isEventLine(item.card.id) {
-                                                    ServiceLineView(card: item.card)
-                                                        .id(item.card.id)
-                                                } else {
-                                                    PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? pickableVisibleIds : nil) }) {
-                                                        ServiceLineView(card: item.card)
-                                                    }
-                                                    .streamPlace(item.card.id)
-                                                    .id(item.card.id)
-                                                }
-                                            } else {
-                                                PickRow(picked: picked.contains(item.card.id), picking: !picked.isEmpty, pick: { shift in clickPick(item.card.id, range: shift ? pickableVisibleIds : nil) }) {
-                                                    VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-                                                        if MediaEntry.isPureMedia(item.card) {
-                                                            MediaBubbleView(card: item.card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
-                                                        } else if let big = BigEmoji.of(item.card), TranslatedText.shown(item.card) == nil {
-                                                            BigEmojiBubbleView(card: item.card, match: big, mine: mine, grouped: grouped, hideSender: hideSender, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
-                                                        } else {
-                                                            BubbleView(card: item.card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom, highlighted: highlightedEntry == item.card.id, picked: picked.contains(item.card.id), onPick: { clickPick(item.card.id, range: nil) }, onPickRange: { clickPick(item.card.id, range: pickableVisibleIds) }, picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] })
-                                                        }
-                                                        if item.card.isStack, model.openStacks.contains(item.card.id) {
-                                                            StackCardsView(stack: item.card).streamPlace(item.card.id, part: "stack")
-                                                        }
-                                                    }
-                                                }
-                                                    .padding(.top, grouped ? -5 : 0)
-                                                    .streamPlace(item.card.id)
-                                                    .overlay(alignment: .leading) {
-                                                        if focusedEntry == item.card.id {
-                                                            RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3).offset(x: -8)
-                                                        }
-                                                    }
-                                                    .id(item.card.id)
-                                            }
-                                        case .batch(_, let batchItems):
-                                            let batchIds = batchItems.map(\.card.id)
-                                            let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
-                                            // Picks or unpicks the whole album, from its row or a click on the bubble.
-                                            let pickBatch: (_ shift: Bool) -> Void = { shift in
-                                                if shift {
-                                                    clickPick(lead.card.id, range: pickableVisibleIds)
-                                                } else if allBatchPicked {
-                                                    picked.subtract(batchIds)
-                                                } else {
-                                                    picked.formUnion(batchIds)
-                                                }
-                                            }
-                                            PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: pickBatch) {
-                                                MediaBatchBubbleView(
-                                                    items: batchItems, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
-                                                    highlightedId: highlightedEntry, picked: picked,
-                                                    onPick: { cid in clickPick(cid, range: nil) },
-                                                    onPickBatch: pickBatch,
-                                                    picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
-                                                )
-                                            }
-                                                .padding(.top, grouped ? -5 : 0)
-                                                .streamPlace(lead.card.id)
-                                                .id(lead.card.id)
-                                        }
+                                        let prev = idx > 0 ? trailingItem(of: units[idx - 1]) : nil
+                                        streamUnitRow(
+                                            unit,
+                                            after: prev,
+                                            hideSender: hideSender,
+                                            pickableVisibleIds: pickableVisibleIds
+                                        )
                                     }
                                 } header: {
                                     DayBadge(day: group.day, sort: filter.sort) { day in
@@ -503,24 +417,12 @@ struct JournalView: View {
                     .onScrollGeometryChange(for: Bool.self) { g in
                         (chat ? g.contentSize.height - g.visibleRect.maxY : g.visibleRect.minY) > 400
                     } action: { _, away in awayFromEnd = away }
-                    .onScrollGeometryChange(for: CGSize.self) { g in
-                        CGSize(width: max(0, g.contentSize.height - g.visibleRect.maxY), height: g.contentSize.height)
-                    } action: { _, state in
-                        let distFromBottom = state.width
-                        let contentH = state.height
-                        let grew = max(0, contentH - lastContentHeight)
-                        if chat && settled && !isScrolling && pinnedToBottom && grew > 4 && distFromBottom <= 44 + grew,
-                           let endId = visible.last.map({ batchLead[$0.card.id] ?? $0.card.id }) {
-                            DispatchQueue.main.async {
-                                withAnimation(nil) { proxy.scrollTo(endId, anchor: .bottom) }
-                            }
-                        }
-                        lastContentHeight = contentH
-                        pinnedToBottom = distFromBottom <= 44
+                    .onScrollGeometryChange(for: BottomPinMetrics.self) { BottomPinMetrics($0) } action: { _, metrics in
+                        updateBottomPin(metrics, visible: visible, batchLead: batchLead, proxy: proxy)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if awayFromEnd, let end = chat ? visible.last : visible.first {
-                            let target = batchLead[end.card.id] ?? end.card.id
+                            let target = scrollTarget(for: end.card.id, batchLead: batchLead)
                             ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(target, anchor: chat ? .bottom : .top) } }
                                 // On a Mac, beside the rail rather than over it, as the web's sits in the page's column.
                                 #if os(macOS)
@@ -545,7 +447,7 @@ struct JournalView: View {
                                 try? await Task.sleep(for: .milliseconds(wait))
                                 withAnimation(nil) { proxy.scrollTo(kept.id, anchor: KeptPlaces.anchor(kept, height: railPlace.height)) }
                             }
-                        } else if chat, let last = visible.last.map({ batchLead[$0.card.id] ?? $0.card.id }) {
+                        } else if chat, let last = visible.last.map({ scrollTarget(for: $0.card.id, batchLead: batchLead) }) {
                             try? await Task.sleep(for: .milliseconds(60))
                             withAnimation(nil) { proxy.scrollTo(last, anchor: .bottom) }
                         }
@@ -555,7 +457,7 @@ struct JournalView: View {
                     }
                     .onChange(of: all.first?.card.id) { prev, next in
                         if chat, settled, !pinnedToBottom, let anchor = prev, let next, anchor != next {
-                            let target = batchLead[anchor] ?? anchor
+                            let target = scrollTarget(for: anchor, batchLead: batchLead)
                             DispatchQueue.main.async {
                                 withAnimation(nil) { proxy.scrollTo(target, anchor: .top) }
                             }
@@ -563,7 +465,7 @@ struct JournalView: View {
                     }
                     .onChange(of: model.lastSaved) { _, id in
                         if let id {
-                            let target = batchLead[id] ?? id
+                            let target = scrollTarget(for: id, batchLead: batchLead)
                             withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
                         }
                     }
@@ -572,7 +474,7 @@ struct JournalView: View {
                         if let at = all.firstIndex(where: { $0.card.id == id }) {
                             let need = chat ? all.count - at : at + 1
                             if need > shown { shown = min(all.count, need + 20) }
-                            let target = batchLead[id] ?? id
+                            let target = scrollTarget(for: id, batchLead: batchLead)
                             DispatchQueue.main.async {
                                 withAnimation(nil) { proxy.scrollTo(target, anchor: .center) }
                             }
@@ -687,6 +589,230 @@ struct JournalView: View {
             if latestAt > 0 { model.markVaultSeen(vault.id, at: latestAt) }
         }
         .navigationSubtitle(subtitleText(count: pickableAllIds.count))
+    }
+
+    @ViewBuilder
+    private func earlierEntriesHeader(all: [StreamItem], visible: [StreamItem], proxy: ScrollViewProxy) -> some View {
+        if chat && all.count > visible.count {
+            Button("Show earlier entries") { showEarlier(proxy, keep: visible.first?.card.id) }
+                .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity)
+                // Drawn as it nears the screen, as the web's: scrolling up goes on into older entries.
+                .onAppear { if settled { showEarlier(proxy, keep: visible.first?.card.id) } }
+        } else if let vaultId = filter.vaultId,
+                  let link = model.telegram.linkedChat(forVault: vaultId),
+                  !link.unlinked, !link.complete, model.telegram.isConnected {
+            telegramEarlierHeader(vaultId: vaultId)
+        }
+    }
+
+    private func telegramEarlierHeader(vaultId: String) -> some View {
+        HStack(spacing: 6) {
+            if model.telegram.loadingEarlierVaultIds.contains(vaultId) {
+                ProgressView().controlSize(.small)
+                Text("Loading earlier from Telegram…").font(.caption).foregroundStyle(Theme.muted)
+            } else {
+                Button("Load earlier from Telegram") { model.telegram.loadEarlierIfNeeded(vaultId: vaultId) }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear { if settled { model.telegram.loadEarlierIfNeeded(vaultId: vaultId) } }
+    }
+
+    private func leadItem(of unit: MediaEntry.StreamUnit) -> StreamItem {
+        switch unit {
+        case .single(let item): item
+        case .batch(_, let items): items[0]
+        }
+    }
+
+    private func trailingItem(of unit: MediaEntry.StreamUnit) -> StreamItem? {
+        switch unit {
+        case .single(let item): item
+        case .batch(_, let items): items.last
+        }
+    }
+
+    @ViewBuilder
+    private func streamUnitRow(
+        _ unit: MediaEntry.StreamUnit,
+        after prev: StreamItem?,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let lead = leadItem(of: unit)
+        let mine = chatRoom && (lead.card.author == nil || lead.card.author?.id == model.accountId)
+        let grouped = isGrouped(lead, after: prev)
+        switch unit {
+        case .single(let item):
+            singleUnitRow(
+                item,
+                mine: mine,
+                grouped: grouped,
+                hideSender: hideSender,
+                pickableVisibleIds: pickableVisibleIds
+            )
+        case .batch(_, let batchItems):
+            batchUnitRow(
+                batchItems,
+                lead: lead,
+                mine: mine,
+                grouped: grouped,
+                hideSender: hideSender,
+                pickableVisibleIds: pickableVisibleIds
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func singleUnitRow(
+        _ item: StreamItem,
+        mine: Bool,
+        grouped: Bool,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let card = item.card
+        let isPicked = picked.contains(card.id)
+        if card.isService {
+            if SpaceEvents.isEventLine(card.id) {
+                ServiceLineView(card: card)
+                    .id(card.id)
+            } else {
+                PickRow(
+                    picked: isPicked,
+                    picking: !picked.isEmpty,
+                    pick: { shift in clickPick(card.id, range: shift ? pickableVisibleIds : nil) }
+                ) {
+                    ServiceLineView(card: card)
+                }
+                .streamPlace(card.id)
+                .id(card.id)
+            }
+        } else {
+            PickRow(
+                picked: isPicked,
+                picking: !picked.isEmpty,
+                pick: { shift in clickPick(card.id, range: shift ? pickableVisibleIds : nil) }
+            ) {
+                VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                    entryBubble(
+                        card: card,
+                        mine: mine,
+                        grouped: grouped,
+                        hideSender: hideSender,
+                        pickableVisibleIds: pickableVisibleIds
+                    )
+                    if card.isStack, model.openStacks.contains(card.id) {
+                        StackCardsView(stack: card).streamPlace(card.id, part: "stack")
+                    }
+                }
+            }
+            .padding(.top, grouped ? -5 : 0)
+            .streamPlace(card.id)
+            .overlay(alignment: .leading) {
+                if focusedEntry == card.id {
+                    RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 3).offset(x: -8)
+                }
+            }
+            .id(card.id)
+        }
+    }
+
+    @ViewBuilder
+    private func entryBubble(
+        card: Card,
+        mine: Bool,
+        grouped: Bool,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let highlighted = highlightedEntry == card.id
+        let isPicked = picked.contains(card.id)
+        let isPicking = !picked.isEmpty
+        let selection = Array(picked)
+        let onPick: () -> Void = { clickPick(card.id, range: nil) }
+        let onPickRange: () -> Void = { clickPick(card.id, range: pickableVisibleIds) }
+        let stopPicking: () -> Void = { picked = [] }
+
+        if MediaEntry.isPureMedia(card) {
+            MediaBubbleView(
+                card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
+                highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
+                picking: isPicking, selection: selection, stopPicking: stopPicking
+            )
+        } else if let big = BigEmoji.of(card), TranslatedText.shown(card) == nil {
+            BigEmojiBubbleView(
+                card: card, match: big, mine: mine, grouped: grouped, hideSender: hideSender,
+                highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
+                picking: isPicking, selection: selection, stopPicking: stopPicking
+            )
+        } else {
+            BubbleView(
+                card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
+                highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
+                picking: isPicking, selection: selection, stopPicking: stopPicking
+            )
+        }
+    }
+
+    private func batchUnitRow(
+        _ batchItems: [StreamItem],
+        lead: StreamItem,
+        mine: Bool,
+        grouped: Bool,
+        hideSender: Bool,
+        pickableVisibleIds: [String]
+    ) -> some View {
+        let batchIds = batchItems.map(\.card.id)
+        let allBatchPicked = batchIds.allSatisfy { picked.contains($0) }
+        // Picks or unpicks the whole album, from its row or a click on the bubble.
+        let pickBatch: (_ shift: Bool) -> Void = { shift in
+            if shift {
+                clickPick(lead.card.id, range: pickableVisibleIds)
+            } else if allBatchPicked {
+                picked.subtract(batchIds)
+            } else {
+                picked.formUnion(batchIds)
+            }
+        }
+        return PickRow(picked: allBatchPicked, picking: !picked.isEmpty, pick: pickBatch) {
+            MediaBatchBubbleView(
+                items: batchItems, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
+                highlightedId: highlightedEntry, picked: picked,
+                onPick: { cid in clickPick(cid, range: nil) },
+                onPickBatch: pickBatch,
+                picking: !picked.isEmpty, selection: Array(picked), stopPicking: { picked = [] }
+            )
+        }
+        .padding(.top, grouped ? -5 : 0)
+        .streamPlace(lead.card.id)
+        .id(lead.card.id)
+    }
+
+    private func scrollTarget(for cardId: String, batchLead: [String: String]) -> String {
+        batchLead[cardId] ?? cardId
+    }
+
+    private func updateBottomPin(
+        _ metrics: BottomPinMetrics,
+        visible: [StreamItem],
+        batchLead: [String: String],
+        proxy: ScrollViewProxy
+    ) {
+        let grew = max(0, metrics.contentHeight - lastContentHeight)
+        if chat && settled && !isScrolling && pinnedToBottom
+            && grew > Self.minAutoPinGrowth
+            && metrics.distanceFromBottom <= Self.bottomPinTolerance + grew,
+           let end = visible.last {
+            let endId = scrollTarget(for: end.card.id, batchLead: batchLead)
+            DispatchQueue.main.async {
+                withAnimation(nil) { proxy.scrollTo(endId, anchor: .bottom) }
+            }
+        }
+        lastContentHeight = metrics.contentHeight
+        pinnedToBottom = metrics.distanceFromBottom <= Self.bottomPinTolerance
     }
 
     /// The vault the journal is narrowed to, while it's locked on this device.
@@ -1101,4 +1227,15 @@ private struct BeforeResize {
     var height: CGFloat = 0
     var atEnd = false
     var settle: Task<Void, Never>?
+}
+
+/// Vertical distance to the bottom edge and current content height, used to keep a chat pinned to the newest entry.
+private struct BottomPinMetrics: Equatable, Sendable {
+    let distanceFromBottom: CGFloat
+    let contentHeight: CGFloat
+
+    init(_ geometry: ScrollGeometry) {
+        distanceFromBottom = max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
+        contentHeight = geometry.contentSize.height
+    }
 }

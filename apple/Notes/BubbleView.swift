@@ -1,6 +1,27 @@
 import NotesKit
 import SwiftUI
 
+/// How photos render inside text/todo bubbles, matching the persisted `photoStyle` preference and per-card override.
+private enum PhotoPreviewStyle: String, Sendable {
+    case large
+    case thumbs
+    case off
+
+    init(raw: String) {
+        self = PhotoPreviewStyle(rawValue: raw) ?? .large
+    }
+}
+
+/// Shared sizing constants for stream photo/video bubbles and downloading placeholders.
+private enum StreamMediaSizing {
+    static let minAspectRatio: Double = 0.3
+    static let defaultAspectRatio: Double = 1.2
+
+    static func displayAspectRatio(for alone: StreamPhotoLayout.AloneShape?) -> CGFloat {
+        CGFloat(max(minAspectRatio, alone?.ratio ?? defaultAspectRatio))
+    }
+}
+
 /// One entry in the journal, as the web app's bubble: a note's title and text or a todo's checkbox and title, its tags
 /// with a todo's dates on their right, and a bottom row of its reactions on the left and its badges, page, More or
 /// Less, vault and time on the right. Its pages turn with the arrows along its sides. A double-click (a tap on a phone)
@@ -8,7 +29,7 @@ import SwiftUI
 /// (`EntryAttachments`). On a phone a long press picks it, as the web's.
 struct BubbleView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("photoStyle") private var devicePhotoStyle = "large"
+    @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.large.rawValue
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -41,11 +62,11 @@ struct BubbleView: View {
         let allFiles = BubbleMemo.value(model, card, "files\(shown)") { Doc.files(doc).filter { !$0.isVideo } }
         let voices = allFiles.filter(\.isAudio)
         let files = allFiles.filter { !$0.isAudio }
-        let photoStyle = card.payload["preview"]?["photos"]?.stringValue ?? devicePhotoStyle
-        let facts: [String: PhotoFacts] = (!media.isEmpty && photoStyle != "off")
+        let photoStyle = PhotoPreviewStyle(raw: card.payload["preview"]?["photos"]?.stringValue ?? devicePhotoStyle)
+        let facts: [String: PhotoFacts] = (!media.isEmpty && photoStyle != .off)
             ? BubbleMemo.value(model, card, "facts\(shown)") { Doc.mediaFacts(doc) }
             : [:]
-        let hasTopPhotos = card.type != .todo && !media.isEmpty && photoStyle != "off"
+        let hasTopPhotos = card.type != .todo && !media.isEmpty && photoStyle != .off
         #if os(iOS)
         let widthFraction: CGFloat = sizeClass == .compact ? (chatRoom ? 0.86 : 1) : 0.85
         #else
@@ -54,117 +75,58 @@ struct BubbleView: View {
         let shape = BubbleLook.shape(mine: mine, groupedBefore: grouped)
 
         MaxWidth(fraction: widthFraction) {
-        BubbleColumn(spacing: 0) {
-            if hasTopPhotos {
-                BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
-                BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: true, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
+            BubbleColumn(spacing: 0) {
+                if hasTopPhotos {
+                    BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
+                    BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: true, thumbs: photoStyle == .thumbs, picking: picking, onPick: onPick)
+                }
+                BubbleColumn(spacing: 2, fillProposal: hasTopPhotos) {
+                    if !hasTopPhotos {
+                        BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender)
+                    }
+                    if let tg = card.telegram, let coming = tg.coming {
+                        ComingMediaPreview(tg: tg, coming: coming)
+                            .padding(.bottom, 4)
+                    }
+                    textBody(doc: doc, shown: shown)
+                    inlineMedia(media: media, facts: facts, style: photoStyle)
+                    attachments(voices: voices, files: files)
+                    BubbleTags(card: card)
+                    BubbleMeta(card: card, page: page, pages: pages.count, fold: fold)
+                }
+                .font(Theme.bodyFont)
+                .padding(.leading, pages.count > 1 ? (card.type == .todo ? 22 : 24) : 12)
+                .padding(.trailing, pages.count > 1 ? 24 : 12)
+                .padding(.top, hasTopPhotos ? 6 : 7)
+                .padding(.bottom, 5)
             }
-            BubbleColumn(spacing: 2, fillProposal: hasTopPhotos) {
-                if !hasTopPhotos {
-                    BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender)
+            .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: hasTopPhotos, groupedBefore: grouped))
+            .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
+            .overlay(alignment: mine ? .topLeading : .topTrailing) {
+                #if os(macOS)
+                if hovering {
+                    CopyCorner(card: card)
+                        .offset(x: mine ? -30 : 30)
                 }
-                if let tg = card.telegram, let coming = tg.coming {
-                    ComingMediaPreview(tg: tg, coming: coming)
-                        .padding(.bottom, 4)
-                }
-                if page == 0 { BubbleTranslation(card: card) }
-                if page == 0, let kept = TranslatedText.shown(card) {
-                    HStack(alignment: .top, spacing: 6) {
-                        if card.type == .todo { TodoCheck(card: card) }
-                        TranslatedText(kept: kept)
-                    }
-                } else if card.type == .todo {
-                    HStack(alignment: .top, spacing: 6) {
-                        TodoCheck(card: card)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(card.title)
-                                .foregroundStyle(card.isDone ? Theme.muted : Theme.text)
-                                .strikethrough(card.isDone, color: Theme.muted)
-                            if !BubbleMemo.value(model, card, "blank\(shown)", { Doc.isBlank(doc) }) || page > 0 {
-                                BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
-                            }
-                        }
-                    }
-                } else {
-                    if card.isStack, page == 0 {
-                        let heading = card.title.trimmingCharacters(in: .whitespaces)
-                        let blank = BubbleMemo.value(model, card, "blank\(shown)") { Doc.isBlank(doc) }
-                        if !heading.isEmpty || blank {
-                            HStack(spacing: 6) {
-                                Image(systemName: "square.stack").foregroundStyle(Theme.accent).font(.system(size: 13))
-                                Text(heading.isEmpty ? "Stack" : heading).fontWeight(.semibold)
-                            }
-                        }
-                    } else if !card.title.trimmingCharacters(in: .whitespaces).isEmpty, page == 0 {
-                        Text(card.title).fontWeight(.semibold)
-                    }
-                    if !BubbleMemo.value(model, card, "textEmpty\(shown)", { Doc.previewParts(doc).isEmpty }) {
-                        BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
-                    }
-                    if card.isStack && !model.openStacks.contains(card.id) {
-                        StackPreview(stack: card)
-                    }
-                }
-                if card.type == .todo && !media.isEmpty && photoStyle != "off" {
-                    BubbleEmbeddedMedia(card: card, media: media, facts: facts, edgeToEdge: false, thumbs: photoStyle == "thumbs", picking: picking, onPick: onPick)
-                        .padding(.top, 4)
-                }
-                if !media.isEmpty && photoStyle == "off" {
-                    Button {
-                        model.viewer = ViewerRequest(media: media, start: media[0].id, vaultId: card.vaultId)
-                    } label: {
-                        Label(EntryAttachments.mediaCount(media), systemImage: media.allSatisfy { if case .video = $0 { true } else { false } } ? "video" : "photo")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(Capsule().fill(Theme.sunken))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
-                }
-                if !voices.isEmpty || !files.isEmpty || (page == 0 && BubbleLinks.has(card, model: model)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(voices) { file in VoicePlayer(file: file, vaultId: card.vaultId, card: card, embedded: true) }
-                        ForEach(files) { file in FileChip(file: file, vaultId: card.vaultId) }
-                        if page == 0 { BubbleLinks(card: card, embedded: true) }
-                    }
-                    .padding(.top, 4)
-                }
-                BubbleTags(card: card)
-                BubbleMeta(card: card, page: page, pages: pages.count, fold: fold)
+                #endif
             }
-            .font(Theme.bodyFont)
-            .padding(.leading, pages.count > 1 ? (card.type == .todo ? 22 : 24) : 12)
-            .padding(.trailing, pages.count > 1 ? 24 : 12)
-            .padding(.top, hasTopPhotos ? 6 : 7)
-            .padding(.bottom, 5)
-        }
-        .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: hasTopPhotos, groupedBefore: grouped))
-        .overlay { if pages.count > 1 { PageEdges(page: $page, count: pages.count, shown: hovering) } }
-        .overlay(alignment: mine ? .topLeading : .topTrailing) {
+            .contentShape(shape)
             #if os(macOS)
-            if hovering {
-                CopyCorner(card: card)
-                    .offset(x: mine ? -30 : 30)
-            }
+            // Its words take the mouse to be selectable (`BubbleWords`), and leave it to these clicks while picking.
+            .environment(\.bubbleClicks, BubbleClicks(card: card, picking: picking))
             #endif
-        }
-        .contentShape(shape)
-        #if os(macOS)
-        // Its words take the mouse to be selectable (`BubbleWords`), and leave it to these clicks while picking.
-        .environment(\.bubbleClicks, BubbleClicks(card: card, picking: picking))
-        #endif
-        .modifier(BubbleInteraction(
-            card: card,
-            picked: picked,
-            picking: picking,
-            selection: selection,
-            onPick: onPick,
-            onPickRange: onPickRange,
-            stopPicking: stopPicking,
-            opensEntry: true,
-            revealHidden: { revealed.toggle() },
-            onHover: { hovering = $0 }
-        ))
+            .modifier(BubbleInteraction(
+                card: card,
+                picked: picked,
+                picking: picking,
+                selection: selection,
+                onPick: onPick,
+                onPickRange: onPickRange,
+                stopPicking: stopPicking,
+                opensEntry: true,
+                revealHidden: { revealed.toggle() },
+                onHover: { hovering = $0 }
+            ))
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .onChange(of: model.turnPage?.n) {
@@ -175,6 +137,93 @@ struct BubbleView: View {
         // Opening is what pressing it does, as on the web; ticking a todo is one of its named actions.
         .accessibilityAction { model.openEntry = card.id }
         .accessibilityAction(named: card.isDone ? "Mark not done" : "Mark done") { if card.type == .todo, model.canEdit(card) { model.setDone(card, !card.isDone) } }
+    }
+
+    @ViewBuilder
+    private func textBody(doc: JSONValue, shown: Int) -> some View {
+        if page == 0 { BubbleTranslation(card: card) }
+        if page == 0, let kept = TranslatedText.shown(card) {
+            HStack(alignment: .top, spacing: 6) {
+                if card.type == .todo { TodoCheck(card: card) }
+                TranslatedText(kept: kept)
+            }
+        } else if card.type == .todo {
+            todoBody(doc: doc, shown: shown)
+        } else {
+            noteBody(doc: doc, shown: shown)
+        }
+    }
+
+    private func todoBody(doc: JSONValue, shown: Int) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            TodoCheck(card: card)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.title)
+                    .foregroundStyle(card.isDone ? Theme.muted : Theme.text)
+                    .strikethrough(card.isDone, color: Theme.muted)
+                if !BubbleMemo.value(model, card, "blank\(shown)", { Doc.isBlank(doc) }) || page > 0 {
+                    BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func noteBody(doc: JSONValue, shown: Int) -> some View {
+        if card.isStack, page == 0 {
+            let heading = card.title.trimmingCharacters(in: .whitespaces)
+            let blank = BubbleMemo.value(model, card, "blank\(shown)") { Doc.isBlank(doc) }
+            if !heading.isEmpty || blank {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.stack").foregroundStyle(Theme.accent).font(.system(size: 13))
+                    Text(heading.isEmpty ? "Stack" : heading).fontWeight(.semibold)
+                }
+            }
+        } else if !card.title.trimmingCharacters(in: .whitespaces).isEmpty, page == 0 {
+            Text(card.title).fontWeight(.semibold)
+        }
+        if !BubbleMemo.value(model, card, "textEmpty\(shown)", { Doc.previewParts(doc).isEmpty }) {
+            BubbleText(doc: doc, folded: !unfolded, revealed: revealed, memo: (card, shown))
+        }
+        if card.isStack && !model.openStacks.contains(card.id) {
+            StackPreview(stack: card)
+        }
+    }
+
+    @ViewBuilder
+    private func inlineMedia(media: [Doc.Media], facts: [String: PhotoFacts], style: PhotoPreviewStyle) -> some View {
+        if card.type == .todo && !media.isEmpty && style != .off {
+            BubbleEmbeddedMedia(
+                card: card, media: media, facts: facts, edgeToEdge: false,
+                thumbs: style == .thumbs, picking: picking, onPick: onPick
+            )
+            .padding(.top, 4)
+        }
+        if !media.isEmpty && style == .off {
+            Button {
+                model.viewer = ViewerRequest(media: media, start: media[0].id, vaultId: card.vaultId)
+            } label: {
+                let allVideos = media.allSatisfy { if case .video = $0 { true } else { false } }
+                Label(EntryAttachments.mediaCount(media), systemImage: allVideos ? "video" : "photo")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.sunken))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func attachments(voices: [Doc.FileInfo], files: [Doc.FileInfo]) -> some View {
+        if !voices.isEmpty || !files.isEmpty || (page == 0 && BubbleLinks.has(card, model: model)) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(voices) { file in VoicePlayer(file: file, vaultId: card.vaultId, card: card, embedded: true) }
+                ForEach(files) { file in FileChip(file: file, vaultId: card.vaultId) }
+                if page == 0 { BubbleLinks(card: card, embedded: true) }
+            }
+            .padding(.top, 4)
+        }
     }
 }
 
@@ -198,7 +247,7 @@ private struct BubbleEmbeddedMedia: View {
         if visible.count == 1, let m = visible.first {
             let itemFacts = facts[m.id]
             let alone = StreamPhotoLayout.aloneShape(PhotoShapes.ratio(for: m, facts: itemFacts))
-            let ratio = CGFloat(max(0.3, alone.ratio ?? 1.2))
+            let ratio = StreamMediaSizing.displayAspectRatio(for: alone)
             let w = min(maxW, CGFloat(alone.width))
             ShapedFill(media: m, facts: itemFacts, vaultId: card.vaultId, cornerRadius: edgeToEdge ? 0 : 10)
                 .aspectRatio(ratio, contentMode: .fit)
@@ -480,6 +529,9 @@ struct MediaBubbleView: View {
     @State private var unfolded = false
     @State private var hovering = false
 
+    private static let roundVideoSize: CGFloat = 220
+    private static let nonVisualBubbleWidth: CGFloat = 380
+
     var body: some View {
         let kind = MediaEntry.mediaKind(of: card) ?? "file"
         let caption = MediaEntry.mediaCaption(card)
@@ -489,108 +541,173 @@ struct MediaBubbleView: View {
         let firstFacts = firstMedia.flatMap { Doc.mediaFacts(in: card, id: $0.id) }
         let look = firstFacts?.look
 
-        if look == .sticker, let m = firstMedia, case .photo(let photoId) = m {
-            framelessBubble(media: m, showPhotoMenu: false) {
-                StickerMediaView(photoId: photoId, facts: firstFacts)
-                    .padding(picked || highlighted ? 4 : 0)
-                    .overlay {
-                        if picked || highlighted {
-                            RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 2)
-                        }
-                    }
-                    .contentShape(Rectangle())
-            }
-        } else if look == .round, let m = firstMedia, case .video(let videoFile) = m {
-            framelessBubble(media: m, showPhotoMenu: true) {
-                LoopingMutedVideoView(file: videoFile)
-                    .frame(width: 220, height: 220)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(picked || highlighted ? Theme.accent : Theme.line, lineWidth: picked || highlighted ? 3 : 1))
-                    .overlay(alignment: .bottomTrailing) {
-                        if let d = videoFile.duration {
-                            VideoMark(duration: d)
-                                .padding(10)
-                        }
-                    }
-                    .contentShape(Circle())
-            }
+        if look == .sticker, let media = firstMedia, case .photo(let photoId) = media {
+            stickerBubble(media: media, photoId: photoId, facts: firstFacts)
+        } else if look == .round, let media = firstMedia, case .video(let videoFile) = media {
+            roundVideoBubble(media: media, videoFile: videoFile)
         } else {
-            let fold = BubbleFold(long: false, unfolded: $unfolded)
-            let alone = firstMedia.map { StreamPhotoLayout.aloneShape(PhotoShapes.ratio(for: $0, facts: firstFacts)) }
-            let targetWidth: CGFloat = (kind == "photo" || kind == "video")
-                ? CGFloat(alone?.width ?? StreamPhotoLayout.mostWide)
-                : 380
-
-            VStack(alignment: .leading, spacing: 0) {
-                BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
-
-                if (kind == "photo" || kind == "video"), let m = firstMedia {
-                    let ratio = CGFloat(max(0.3, alone?.ratio ?? 1.2))
-                    Group {
-                        if look == .gif, case .video(let gifFile) = m {
-                            LoopingMutedVideoView(file: gifFile)
-                                .overlay(alignment: .topLeading) {
-                                    Text("GIF")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(Capsule().fill(.black.opacity(0.6)))
-                                        .padding(8)
-                                }
-                        } else {
-                            ShapedFill(media: m, facts: firstFacts, vaultId: card.vaultId, cornerRadius: 0)
-                        }
-                    }
-                    .aspectRatio(ratio, contentMode: .fit)
-                    .frame(maxWidth: targetWidth, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
-                    .clipped()
-                    .contentShape(Rectangle())
-                    .onMediaTap(picking: picking, onPick: onPick) { openViewer(m) }
-                    .modifier(PickOnCommandClick(onPick: onPick))
-                } else if kind == "audio", let f = files.first {
-                    VoicePlayer(file: f, vaultId: card.vaultId, card: card, embedded: true)
-                        .padding(.horizontal, 8).padding(.top, 6)
-                } else if let f = files.first {
-                    FileChip(file: f, vaultId: card.vaultId)
-                        .padding(.horizontal, 8).padding(.top, 6)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    if !caption.isEmpty {
-                        Text(caption).font(Theme.bodyFont).foregroundStyle(Theme.text)
-                    }
-                    BubbleTags(card: card)
-                    BubbleMeta(card: card, page: 0, pages: 1, fold: fold)
-                }
-                .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
-            }
-            .frame(maxWidth: targetWidth, alignment: .leading)
-            .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
-            .overlay(alignment: mine ? .topLeading : .topTrailing) {
-                #if os(macOS)
-                if hovering && kind == "audio" {
-                    CopyCorner(card: card)
-                        .offset(x: mine ? -30 : 30)
-                }
-                #endif
-            }
-            .modifier(BubbleInteraction(
-                card: card,
-                picked: picked,
-                picking: picking,
-                selection: selection,
-                onPick: onPick,
-                onPickRange: onPickRange,
-                stopPicking: stopPicking,
-                onHover: { hovering = $0 }
-            ) {
-                if let m = firstMedia {
-                    Divider()
-                    PhotoMenu(id: m.id, card: card, places: false)
-                }
-            })
-            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+            framedMediaBubble(
+                kind: kind,
+                caption: caption,
+                firstMedia: firstMedia,
+                firstFacts: firstFacts,
+                look: look,
+                firstFile: files.first
+            )
         }
+    }
+
+    @ViewBuilder
+    private func stickerBubble(media: Doc.Media, photoId: String, facts: PhotoFacts?) -> some View {
+        framelessBubble(media: media, showPhotoMenu: false) {
+            StickerMediaView(photoId: photoId, facts: facts)
+                .padding(picked || highlighted ? 4 : 0)
+                .overlay {
+                    if picked || highlighted {
+                        RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 2)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder
+    private func roundVideoBubble(media: Doc.Media, videoFile: Doc.FileInfo) -> some View {
+        framelessBubble(media: media, showPhotoMenu: true) {
+            LoopingMutedVideoView(file: videoFile)
+                .frame(width: Self.roundVideoSize, height: Self.roundVideoSize)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(picked || highlighted ? Theme.accent : Theme.line, lineWidth: picked || highlighted ? 3 : 1))
+                .overlay(alignment: .bottomTrailing) {
+                    if let duration = videoFile.duration {
+                        VideoMark(duration: duration)
+                            .padding(10)
+                    }
+                }
+                .contentShape(Circle())
+        }
+    }
+
+    @ViewBuilder
+    private func framedMediaBubble(
+        kind: String,
+        caption: String,
+        firstMedia: Doc.Media?,
+        firstFacts: PhotoFacts?,
+        look: MediaLook?,
+        firstFile: Doc.FileInfo?
+    ) -> some View {
+        let fold = BubbleFold(long: false, unfolded: $unfolded)
+        let alone = firstMedia.map { StreamPhotoLayout.aloneShape(PhotoShapes.ratio(for: $0, facts: firstFacts)) }
+        let targetWidth: CGFloat = (kind == "photo" || kind == "video")
+            ? CGFloat(alone?.width ?? StreamPhotoLayout.mostWide)
+            : Self.nonVisualBubbleWidth
+
+        VStack(alignment: .leading, spacing: 0) {
+            BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, padded: true)
+            framedMediaContent(
+                kind: kind,
+                firstMedia: firstMedia,
+                firstFacts: firstFacts,
+                look: look,
+                alone: alone,
+                targetWidth: targetWidth,
+                firstFile: firstFile
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                if !caption.isEmpty {
+                    Text(caption).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                }
+                BubbleTags(card: card)
+                BubbleMeta(card: card, page: 0, pages: 1, fold: fold)
+            }
+            .padding(.horizontal, 12).padding(.top, caption.isEmpty ? 4 : 6).padding(.bottom, 6)
+        }
+        .frame(maxWidth: targetWidth, alignment: .leading)
+        .modifier(BubbleLook(color: card.color, mine: mine, picked: picked, highlighted: highlighted, hovering: hovering, clips: true, groupedBefore: grouped))
+        .overlay(alignment: mine ? .topLeading : .topTrailing) {
+            #if os(macOS)
+            if hovering && kind == "audio" {
+                CopyCorner(card: card)
+                    .offset(x: mine ? -30 : 30)
+            }
+            #endif
+        }
+        .modifier(BubbleInteraction(
+            card: card,
+            picked: picked,
+            picking: picking,
+            selection: selection,
+            onPick: onPick,
+            onPickRange: onPickRange,
+            stopPicking: stopPicking,
+            onHover: { hovering = $0 }
+        ) {
+            if let media = firstMedia {
+                Divider()
+                PhotoMenu(id: media.id, card: card, places: false)
+            }
+        })
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    @ViewBuilder
+    private func framedMediaContent(
+        kind: String,
+        firstMedia: Doc.Media?,
+        firstFacts: PhotoFacts?,
+        look: MediaLook?,
+        alone: StreamPhotoLayout.AloneShape?,
+        targetWidth: CGFloat,
+        firstFile: Doc.FileInfo?
+    ) -> some View {
+        if (kind == "photo" || kind == "video"), let media = firstMedia {
+            photoOrVideoContent(
+                media: media,
+                facts: firstFacts,
+                look: look,
+                alone: alone,
+                targetWidth: targetWidth
+            )
+        } else if kind == "audio", let file = firstFile {
+            VoicePlayer(file: file, vaultId: card.vaultId, card: card, embedded: true)
+                .padding(.horizontal, 8).padding(.top, 6)
+        } else if let file = firstFile {
+            FileChip(file: file, vaultId: card.vaultId)
+                .padding(.horizontal, 8).padding(.top, 6)
+        }
+    }
+
+    @ViewBuilder
+    private func photoOrVideoContent(
+        media: Doc.Media,
+        facts: PhotoFacts?,
+        look: MediaLook?,
+        alone: StreamPhotoLayout.AloneShape?,
+        targetWidth: CGFloat
+    ) -> some View {
+        let ratio = StreamMediaSizing.displayAspectRatio(for: alone)
+        Group {
+            if look == .gif, case .video(let gifFile) = media {
+                LoopingMutedVideoView(file: gifFile)
+                    .overlay(alignment: .topLeading) {
+                        Text("GIF")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(.black.opacity(0.6)))
+                            .padding(8)
+                    }
+            } else {
+                ShapedFill(media: media, facts: facts, vaultId: card.vaultId, cornerRadius: 0)
+            }
+        }
+        .aspectRatio(ratio, contentMode: .fit)
+        .frame(maxWidth: targetWidth, maxHeight: CGFloat(StreamPhotoLayout.mostTall))
+        .clipped()
+        .contentShape(Rectangle())
+        .onMediaTap(picking: picking, onPick: onPick) { openViewer(media) }
+        .modifier(PickOnCommandClick(onPick: onPick))
     }
 
     private func openViewer(_ media: Doc.Media) {
@@ -2081,7 +2198,7 @@ struct ComingMediaPreview: View {
                     return nil
                 }()
                 let shape = StreamPhotoLayout.aloneShape(ratio)
-                let aspect = CGFloat(max(0.3, shape.ratio ?? 1.2))
+                let aspect = StreamMediaSizing.displayAspectRatio(for: shape)
                 let label = coming.look == MediaLook.gif.rawValue
                     ? "Loading GIF…"
                     : (coming.kind == "video" ? "Loading video…" : "Loading photo…")

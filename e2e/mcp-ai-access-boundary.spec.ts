@@ -229,9 +229,19 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
     const appRow = page.locator('.row', { hasText: clientName });
     await expect(appRow).toBeVisible({ timeout: 15_000 });
     await appRow.getByRole('button', { name: 'Activity' }).click();
-    await expect(page.getByLabel(`Recent activity for ${clientName}`)).toContainText(aiWrittenMarker, { timeout: 15_000 });
+    const activityPanel = page.getByLabel(`Recent activity for ${clientName}`);
+    await expect(activityPanel).toContainText(aiWrittenMarker, { timeout: 15_000 });
+    // Inline Undo on the AI-created note moves it to Trash directly from the Activity panel.
+    const activityRow = activityPanel.locator('.ai-activity__row', { hasText: aiWrittenMarker });
+    await activityRow.getByRole('button', { name: 'Undo' }).click();
+    await expect(activityRow).toContainText('Undone', { timeout: 15_000 });
     await appRow.getByRole('button', { name: 'Disconnect' }).click();
     await expect(appRow).toHaveCount(0, { timeout: 15_000 });
+
+    // Confirm the undone AI note is no longer visible in the open space.
+    await page.goto(`/journal?vault=${encodeURIComponent(openVaultId!)}`);
+    await expect(page.locator('.bubble__lines', { hasText: openMarker })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.bubble__lines', { hasText: aiWrittenMarker })).toHaveCount(0);
 
     const afterRevoke = await page.request.post('/api/mcp', {
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

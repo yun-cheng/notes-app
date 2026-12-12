@@ -109,6 +109,14 @@ export interface AiAppsResponse {
 
 export type AiCardAction = 'created' | 'edited' | 'trashed' | 'restored';
 
+/** Snapshot carried on the newest unencrypted AI version of a card so the AI Activity feed can offer inline Undo. */
+export interface AiCardUndoData {
+  started_at: number;
+  after_payload: string;
+  after_deleted: boolean;
+  before: { payload: string; deleted: boolean } | null;
+}
+
 export interface AiCardActivityItem {
   kind: 'card';
   id: string;
@@ -123,6 +131,8 @@ export interface AiCardActivityItem {
   card_type: 'note' | 'todo' | 'tag' | null;
   deleted: boolean;
   locked: boolean;
+  /** Present only when this AI version is the card's latest version and is not encrypted. */
+  undo?: AiCardUndoData;
 }
 
 export interface AiSettingActivityItem {
@@ -131,6 +141,8 @@ export interface AiSettingActivityItem {
   at: number;
   via: string;
   change: SettingsChange;
+  /** True when no newer change has been logged for this same setting yet. */
+  is_latest?: boolean;
 }
 
 export type AiActivityItem = AiCardActivityItem | AiSettingActivityItem;

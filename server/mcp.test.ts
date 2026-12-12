@@ -1078,17 +1078,35 @@ describe('MCP server', () => {
     const res = await call('/api/ai/activity', {}, ann.cookie);
     expect(res.status).toBe(200);
     const data = (await res.json()) as {
-      items: { kind: string; via: string; action?: string; card_id?: string; title?: string | null; change?: { field: string } }[];
+      items: {
+        kind: string;
+        via: string;
+        action?: string;
+        card_id?: string;
+        title?: string | null;
+        undo?: { after_payload: string; after_deleted: boolean; before: { payload: string; deleted: boolean } | null };
+        change?: { field: string };
+        is_latest?: boolean;
+      }[];
       counts_7d: Record<string, number>;
     };
 
     expect(data.counts_7d.Claude).toBeGreaterThanOrEqual(5);
     expect(data.items.every((i) => i.via === 'Claude')).toBe(true);
-    expect(data.items.some((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'created' && i.title === 'AI draft')).toBe(true);
-    expect(data.items.some((i) => i.kind === 'card' && i.card_id === 'note-2' && i.action === 'edited')).toBe(true);
+    const createdItem = data.items.find((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'created');
+    const restoredItem = data.items.find((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'restored');
+    const editedItem = data.items.find((i) => i.kind === 'card' && i.card_id === 'note-2' && i.action === 'edited');
+    const pinItem = data.items.find((i) => i.kind === 'setting' && i.change?.field === 'pinned');
+
+    expect(createdItem?.title).toBe('AI draft');
+    // Older superseded version of createdId must NOT carry undo payload; only the latest version does.
+    expect(createdItem?.undo).toBeUndefined();
+    expect(restoredItem?.undo?.after_deleted).toBe(false);
+    expect(restoredItem?.undo?.before?.deleted).toBe(true);
+    expect(editedItem?.undo?.before?.payload).toBeTruthy();
+    expect(editedItem?.undo?.after_payload).toContain('Extra socks');
     expect(data.items.some((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'trashed')).toBe(true);
-    expect(data.items.some((i) => i.kind === 'card' && i.card_id === createdId && i.action === 'restored')).toBe(true);
-    expect(data.items.some((i) => i.kind === 'setting' && i.change?.field === 'pinned')).toBe(true);
+    expect(pinItem?.is_latest).toBe(true);
 
     // Filter by app name excludes non-matching apps.
     const filtered = (await (await call('/api/ai/activity?app=OtherApp', {}, ann.cookie)).json()) as { items: unknown[] };

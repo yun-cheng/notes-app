@@ -1,14 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { ChatFolder } from '../../domain/chatFolders';
-import { parseVaultChatSettings } from '../../domain/chatSettings';
 import { formatClock, relativeDay, toDateKey } from '../../domain/dates';
-import type { NotifyMode, VaultNotify } from '../../domain/notifications';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from '../../domain/settingsChanges';
-import type { AiAccess } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
-import { setNotifyDefaultLocal } from '../../state/notifyDefault';
-import { fetchSettingsHistory, updateNotifyDefault } from '../../sync/http';
+import { fetchSettingsHistory } from '../../sync/http';
 import { Empty } from '../components';
+import { revertSettingsChange } from '../revertSettings';
 import { useToast } from '../Toast';
 
 /**
@@ -38,28 +34,8 @@ export function SettingsHistory({ vaultId }: { vaultId?: string }) {
 
   /** Sets the setting again as it was before `c`, the way the app sets it, then reads the history again. */
   const changeBack = async (c: SettingsChange) => {
-    const vault = c.vault_id ? vaults.find((v) => v.id === c.vault_id) : undefined;
     try {
-      if (c.field === 'notify_default') {
-        await updateNotifyDefault(c.before as NotifyMode);
-        setNotifyDefaultLocal(accountId, c.before as NotifyMode);
-      } else if (c.field === 'ai_default') {
-        await repo.setAiDefaultLocal(accountId, c.before as AiAccess);
-      } else if (c.field === 'folders') {
-        await repo.setChatFoldersLocal(c.before as ChatFolder[]);
-      } else if (vault) {
-        const id = vault.id;
-        if (c.field === 'name') await repo.updateVaultLocal(id, { name: String(c.before) });
-        else if (c.field === 'ai_access') await repo.updateVaultLocal(id, { ai_access: c.before as AiAccess | 'default' });
-        else if (c.field === 'notify') await repo.updateVaultLocal(id, { notify: (c.before as VaultNotify | null) ?? null });
-        else if (c.field === 'pinned') await repo.updateVaultLocal(id, { pinned_at: c.before ? Date.now() : null });
-        else {
-          const chat = parseVaultChatSettings({ ...vault.chat, [c.field]: c.before ?? undefined });
-          if (chat === undefined) throw new Error('refused');
-          await repo.updateVaultLocal(id, { chat });
-        }
-      } else throw new Error('gone');
-      await engine.sync();
+      await revertSettingsChange(c, { repo, engine, vaults, accountId });
       toast('Changed back');
       setRound((n) => n + 1);
     } catch {

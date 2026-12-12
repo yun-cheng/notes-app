@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { askedScope } from '../../domain/aiScope';
+import { changeTitle, describeChange, syncedChange, versionEntry, type Change } from '../../domain/changes';
 import { formatMoment } from '../../domain/dates';
 import { count as plural } from '../../domain/plural';
-import { describeSettingsChange } from '../../domain/settingsChanges';
+import { describeSettingsChange, REVERTIBLE, type SettingsChange } from '../../domain/settingsChanges';
 import type { AiAccess, Vault } from '../../domain/types';
 import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
@@ -10,9 +11,11 @@ import { useCards } from '../../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
 import { answerOAuth, disconnectAiApp, fetchAiActivity, fetchAiApps, fetchOAuthClient, updateAiSettingsAllowed } from '../../sync/http';
 import { AI_DEFAULT_ACCESS_KEY } from '../../storage/vaultOps';
-import type { AiActivityItem, AiActivityResponse, AiCardAction, ConnectedApp } from '../../sync/protocol';
+import type { AiActivityItem, AiActivityResponse, AiCardAction, AiCardActivityItem, ConnectedApp, RecentVersion } from '../../sync/protocol';
 import { Empty, Section } from '../components';
+import { revertSettingsChange } from '../revertSettings';
 import { useToast } from '../Toast';
+import { useCanRevert, useUndo } from '../useUndo';
 import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
@@ -160,17 +163,126 @@ function lastUsed(app: ConnectedApp, recentCount: number): string {
   return parts.join(' · ');
 }
 
+function toRecentVersion(item: AiCardActivityItem): RecentVersion | null {
+  if (!item.undo) return null;
+  return {
+    id: item.version_id,
+    card_id: item.card_id,
+    vault_id: item.vault_id,
+    started_at: item.undo.started_at,
+    saved_at: item.at,
+    payload: item.undo.after_payload,
+    deleted: item.undo.after_deleted,
+    before: item.undo.before,
+    author: null,
+    via: item.via,
+    mine: true,
+    device: null,
+  };
+}
+
 function AiActivityFeed({
   appName,
   items,
   vaultsById,
   locked,
+  onChanged,
 }: {
   appName: string;
   items: AiActivityItem[];
   vaultsById: Map<string, Vault>;
   locked: ReadonlySet<string>;
+  onChanged: () => void;
 }) {
+  const { index, repo, engine, vaults, accountId } = useCards();
+  const canRevert = useCanRevert();
+  const { undoAction } = useUndo();
+  const toast = useToast();
+  const [decoded, setDecoded] = useState<Map<string, Change>>(() => new Map());
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
+
+  // Make sure newly created/edited AI entries are synced locally so inline Undo can match current state.
+  useEffect(() => {
+    void engine.sync();
+  }, [engine]);
+
+  useEffect(() => {
+    let live = true;
+    const undoable = items.filter((item): item is AiCardActivityItem => item.kind === 'card' && !item.locked && !!item.undo);
+    if (!undoable.length) {
+      setDecoded(new Map());
+      return;
+    }
+    void Promise.all(
+      undoable.map(async (item) => {
+        const recent = toRecentVersion(item);
+        if (!recent) return null;
+        try {
+          const change = syncedChange(await repo.decodeChange(versionEntry(recent)), recent);
+          return change ? ([item.id, change] as const) : null;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((pairs) => {
+      if (!live) return;
+      const next = new Map<string, Change>();
+      for (const pair of pairs) if (pair) next.set(pair[0], pair[1]);
+      setDecoded(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [items, repo, locked]);
+
+  const undoCard = async (item: AiCardActivityItem, change: Change) => {
+    setBusyId(item.id);
+    try {
+      const current = index.byId.get(change.cardId);
+      const said = `${describeChange(change)} “${changeTitle(change, current)}”`;
+      const action = await repo.takeBack(change);
+      if (!action) {
+        toast("That change can't be undone any more: the entry was changed again.");
+        onChanged();
+        return;
+      }
+      setUndoneIds((prev) => new Set(prev).add(item.id));
+      toast(`Undid: ${said}`, {
+        action: {
+          label: 'Redo',
+          run: () => {
+            void undoAction(action).then(() => {
+              setUndoneIds((prev) => {
+                const next = new Set(prev);
+                next.delete(item.id);
+                return next;
+              });
+              void engine.sync().then(onChanged, onChanged);
+            });
+          },
+        },
+      });
+      void engine.sync().then(onChanged, onChanged);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const undoSetting = async (itemId: string, c: SettingsChange) => {
+    setBusyId(itemId);
+    try {
+      await revertSettingsChange(c, { repo, engine, vaults, accountId });
+      setUndoneIds((prev) => new Set(prev).add(itemId));
+      toast('Changed back');
+      onChanged();
+    } catch {
+      toast("That couldn't be changed back here. Change it in the settings it belongs to.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const visible = items.filter((item) => {
     const vid = item.kind === 'card' ? item.vault_id : item.change.vault_id;
     if (!vid) return true;
@@ -190,11 +302,13 @@ function AiActivityFeed({
     <div className="ai-activity" aria-label={`Recent activity for ${appName}`}>
       <ul className="ai-activity__list">
         {visible.slice(0, 15).map((item) => {
+          const isUndone = undoneIds.has(item.id);
           if (item.kind === 'setting') {
             const desc = describeSettingsChange(item.change);
             const space = item.change.vault_name ?? (item.change.vault_id ? vaultsById.get(item.change.vault_id)?.name : null);
+            const canUndoSetting = !isUndone && item.is_latest !== false && REVERTIBLE.has(item.change.field);
             return (
-              <li className="ai-activity__row" key={item.id}>
+              <li className={`ai-activity__row${isUndone ? ' is-undone' : ''}`} key={item.id}>
                 <span className="ai-activity__badge ai-activity__badge--setting">Setting</span>
                 <span className="ai-activity__main">
                   <Link className="ai-activity__link" to="/history?settings=1">
@@ -206,6 +320,19 @@ function AiActivityFeed({
                     {formatMoment(item.at)}
                   </span>
                 </span>
+                {isUndone ? (
+                  <span className="ai-activity__undone">Undone</span>
+                ) : canUndoSetting ? (
+                  <button
+                    type="button"
+                    className="btn btn--quiet ai-activity__undo"
+                    disabled={busyId === item.id}
+                    aria-label={`Undo ${desc.what}`}
+                    onClick={() => void undoSetting(item.id, item.change)}
+                  >
+                    Undo
+                  </button>
+                ) : null}
               </li>
             );
           }
@@ -213,8 +340,10 @@ function AiActivityFeed({
           const space = item.vault_name ?? vaultsById.get(item.vault_id)?.name ?? null;
           const label = isLocked ? 'Locked entry' : item.title || 'Untitled';
           const href = isLocked ? null : item.deleted ? '/trash' : `/journal/${encodeURIComponent(item.card_id)}`;
+          const change = !isLocked ? decoded.get(item.id) : undefined;
+          const canUndoCard = !isUndone && !!change && canRevert(change, index.byId.get(item.card_id), 'undo');
           return (
-            <li className="ai-activity__row" key={item.id}>
+            <li className={`ai-activity__row${isUndone ? ' is-undone' : ''}`} key={item.id}>
               <span className={`ai-activity__badge ai-activity__badge--${item.action}`}>{ACTION_LABEL[item.action]}</span>
               <span className="ai-activity__main">
                 {href ? (
@@ -229,6 +358,19 @@ function AiActivityFeed({
                   {formatMoment(item.at)}
                 </span>
               </span>
+              {isUndone ? (
+                <span className="ai-activity__undone">Undone</span>
+              ) : canUndoCard && change ? (
+                <button
+                  type="button"
+                  className="btn btn--quiet ai-activity__undo"
+                  disabled={busyId === item.id}
+                  aria-label={`Undo ${ACTION_LABEL[item.action].toLowerCase()} ${label}`}
+                  onClick={() => void undoCard(item, change)}
+                >
+                  Undo
+                </button>
+              ) : null}
             </li>
           );
         })}
@@ -253,6 +395,10 @@ export function AiAppsSection() {
   const [settingsAllowed, setSettingsAllowed] = useState<boolean | null>(null);
   const [filter, setFilter] = useState('');
   const [offline, setOffline] = useState(false);
+
+  const refreshActivity = () => {
+    fetchAiActivity(undefined, 60).then(setActivity, () => undefined);
+  };
 
   useEffect(() => {
     void repo.getMeta(AI_DEFAULT_ACCESS_KEY).then((stored) => {
@@ -442,7 +588,9 @@ export function AiAppsSection() {
                     </button>
                   </span>
                 </div>
-                {expanded && <AiActivityFeed appName={app.name} items={appItems} vaultsById={vaultsById} locked={locked} />}
+                {expanded && (
+                  <AiActivityFeed appName={app.name} items={appItems} vaultsById={vaultsById} locked={locked} onChanged={refreshActivity} />
+                )}
               </div>
             );
           })}

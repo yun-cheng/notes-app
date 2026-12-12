@@ -237,6 +237,7 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     interface CardVersionActivityRow {
       version_id: number;
       card_id: string;
+      started_at: number;
       saved_at: number;
       payload: string;
       via: string;
@@ -245,17 +246,21 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
       card_deleted: number;
       vault_name: string | null;
       vault_encryption: string | null;
+      prev_payload: string | null;
       prev_deleted: number | null;
       has_prev: number;
+      is_latest: number;
     }
 
     const [{ results: cardRows }, { results: settingRows }, { results: cardCounts }, { results: settingCounts }] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT v.id AS version_id, v.card_id, v.saved_at, v.payload, v.via, v.deleted AS version_deleted,
+        `SELECT v.id AS version_id, v.card_id, v.started_at, v.saved_at, v.payload, v.via, v.deleted AS version_deleted,
                 c.vault_id, c.deleted AS card_deleted,
                 va.name AS vault_name, va.encryption AS vault_encryption,
+                (SELECT pv.payload FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_payload,
                 (SELECT pv.deleted FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id ORDER BY pv.id DESC LIMIT 1) AS prev_deleted,
-                EXISTS (SELECT 1 FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id) AS has_prev
+                EXISTS (SELECT 1 FROM card_versions pv WHERE pv.card_id = v.card_id AND pv.id < v.id) AS has_prev,
+                NOT EXISTS (SELECT 1 FROM card_versions nv WHERE nv.card_id = v.card_id AND nv.id > v.id) AS is_latest
          FROM card_versions v
          JOIN cards c ON c.id = v.card_id
          LEFT JOIN vaults va ON va.id = c.vault_id
@@ -268,7 +273,14 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
         .bind(me, appFilter, appFilter, me, max)
         .all<CardVersionActivityRow>(),
       c.env.DB.prepare(
-        `SELECT s.id, s.at, s.scope, s.vault_id, va.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after
+        `SELECT s.id, s.at, s.scope, s.vault_id, va.name AS vault_name, s.user_id, s.actor_id, u.name AS actor_name, s.via, s.field, s.before, s.after,
+                NOT EXISTS (
+                  SELECT 1 FROM settings_changes ns
+                  WHERE ns.scope = s.scope AND ns.field = s.field
+                    AND ((ns.vault_id IS NULL AND s.vault_id IS NULL) OR ns.vault_id = s.vault_id)
+                    AND (s.scope = 'space' OR ns.user_id = s.user_id)
+                    AND (ns.at > s.at OR (ns.at = s.at AND ns.rowid > s.rowid))
+                ) AS is_latest
          FROM settings_changes s
          LEFT JOIN vaults va ON va.id = s.vault_id
          LEFT JOIN users u ON u.id = s.actor_id
@@ -335,6 +347,7 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
           title = null;
         }
       }
+      const canAttachUndo = !locked && !!r.is_latest && (!r.prev_payload || !r.prev_payload.startsWith('e1:'));
       items.push({
         kind: 'card',
         id: `v:${r.version_id}`,
@@ -349,17 +362,29 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
         card_type: cardType,
         deleted: !!r.card_deleted,
         locked,
+        ...(canAttachUndo
+          ? {
+              undo: {
+                started_at: r.started_at,
+                after_payload: r.payload,
+                after_deleted: !!r.version_deleted,
+                before: r.prev_payload !== null ? { payload: r.prev_payload, deleted: !!r.prev_deleted } : null,
+              },
+            }
+          : {}),
       });
     }
 
     for (const r of settingRows) {
-      const change = { ...r, before: parseJson(r.before), after: parseJson(r.after) } as SettingsChange;
+      const { is_latest: isLatest, ...rest } = r;
+      const change = { ...rest, before: parseJson(rest.before), after: parseJson(rest.after) } as SettingsChange;
       items.push({
         kind: 'setting',
         id: `s:${change.id}`,
         at: change.at,
         via: change.via ?? 'AI app',
         change,
+        is_latest: !!isLatest,
       });
     }
 

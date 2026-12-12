@@ -365,4 +365,17 @@ describe('writing back to Telegram', () => {
     expect(meta.get(DELETING_KEY)).toEqual({ now: expect.any(Number) });
     expect(byId.get('back')!.deleted).toBe(false);
   });
+
+  it('batches multiple ready deletions in the same chat into a single Telegram RPC', async () => {
+    const { meta, client, pass } = setUp([
+      note('d1', 'One', { telegram: { chat: CHAT, id: 21 }, deleted: true }),
+      note('d2', 'Two', { telegram: { chat: CHAT, id: 22 }, deleted: true, author: { id: 'user999', name: 'Alice' } }),
+    ]);
+    const past = Date.now() - 10_000;
+    meta.set(DELETING_KEY, { d1: past, d2: past });
+    await pass();
+    expect(client.deleteMessagesById).toHaveBeenCalledTimes(1);
+    expect(client.deleteMessagesById).toHaveBeenCalledWith(PEER, [21, 22], { revoke: true });
+    expect(meta.get(DELETING_KEY)).toEqual({});
+  });
 });

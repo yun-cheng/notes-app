@@ -13,6 +13,8 @@ import { useCanRestore, usePermissions } from './viewOnly';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useSaveEntries, type SaveOptions } from './useSaveEntry';
+import { askToDeleteInTelegram, cancelDeleteInTelegram, canDeleteInTelegram } from '../telegram/deleting';
+import { telegramOn } from '../telegram/status';
 
 export const entries = (n: number) => count(n, 'entry', 'entries');
 
@@ -63,7 +65,7 @@ const live = (c: Card | undefined): c is NoteCard | TodoCard => copyable(c) && !
 /** Copy, cut, trash, restore, archive and paste for journal entries, each with a toast and, where it changes something, an undo. */
 export function useEntryActions() {
   // The cards as they are when acting: drawing nothing, it needn't redraw each time they change (every bubble has it).
-  const { repo, latest } = useServices();
+  const { repo, latest, accountId } = useServices();
   const may = usePermissions();
   const canRestore = useCanRestore();
   const toast = useToast();
@@ -114,10 +116,15 @@ export function useEntryActions() {
     });
   };
 
-  /** Moves the entries this account may remove to the Trash. `verb` starts the toast ("Cut 3 entries"). */
-  const trash = async (ids: string[], verb = 'Moved') => {
+  /**
+   * Moves the entries this account may remove to the Trash. In linked Telegram chats (when connected on this device),
+   * eligible messages are also queued to delete in Telegram after the 5-second Undo window unless `keepInTelegram` is
+   * set or the user clicks Undo / Keep in Telegram. `verb` starts the toast ("Cut 3 entries").
+   */
+  const trash = async (ids: string[], verb = 'Moved', opts?: { keepInTelegram?: boolean }) => {
     const cards = cardsFor(ids);
-    const removable = cards.filter((c) => may(c).manage).map((c) => c.id);
+    const removableCards = cards.filter((c) => may(c).manage);
+    const removable = removableCards.map((c) => c.id);
     const skipped = cards.length - removable.length;
     const note = skipped ? `; ${entries(skipped)} couldn't be removed` : '';
     if (!removable.length) {
@@ -126,9 +133,38 @@ export function useEntryActions() {
     }
     const action = repo.action();
     await Promise.all(removable.map((id) => repo.setDeleted(id, true)));
-    toast(`${verb} ${entries(removable.length)}${verb === 'Moved' ? ' to Trash' : ''}${note}`, {
-      action: undoButton(action),
-    });
+    let tgQueued: string[] = [];
+    if (!opts?.keepInTelegram && telegramOn(accountId)) {
+      const vaults = latest().vaults;
+      const tgItems = removableCards
+        .filter((c) => canDeleteInTelegram(c, vaults.find((v) => v.id === c.vaultId), accountId))
+        .map((c) => ({ id: c.id, chatId: c.telegram!.chat }));
+      if (tgItems.length) tgQueued = await askToDeleteInTelegram(repo, tgItems);
+    }
+    const base = `${verb} ${entries(removable.length)}${verb === 'Moved' ? ' to Trash' : ''}${note}`;
+    if (tgQueued.length) {
+      const undo = undoButton(action);
+      toast(`${base} · Deleting in Telegram…`, {
+        actions: [
+          {
+            label: undo.label,
+            run: () => {
+              void cancelDeleteInTelegram(repo, tgQueued);
+              undo.run();
+            },
+          },
+          {
+            label: 'Keep in Telegram',
+            run: () => {
+              void cancelDeleteInTelegram(repo, tgQueued);
+              toast('Kept in Telegram');
+            },
+          },
+        ],
+      });
+      return;
+    }
+    toast(base, { action: undoButton(action) });
   };
 
   /**

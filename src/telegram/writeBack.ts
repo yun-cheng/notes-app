@@ -2,7 +2,7 @@ import { Long, type InputMediaLike, type Message, type TelegramClient } from '@m
 import { telegramCardId } from '../domain/telegramImport';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import type { CardRepository } from '../storage/repository';
-import { DELETE_GRACE, DELETING_KEY } from './deleting';
+import { DELETE_GRACE, DELETING_KEY, onTelegramDeleteAsked } from './deleting';
 import {
   buildInputMedia,
   extractOutgoingMedia,
@@ -289,6 +289,68 @@ export function startWriteBack(
       }
     }
 
+    // Batch ready-to-delete Telegram messages per chat so multi-select Trash sends one RPC per chat.
+    const readyDeletes = new Map<string, { link: WriteLink & { chatId: string }; items: { cardId: string; msgId: number }[] }>();
+    for (const card of cards.values()) {
+      if (stopped) break;
+      const link = byVault.get(card.vaultId);
+      if (!link || !isEntry(card) || card.service || card.template || (card.type === 'note' && card.call)) continue;
+      if (deleting[card.id] === undefined) continue;
+      const wait = retryAt.get(card.id);
+      if (wait && wait > now) {
+        soonest = Math.min(soonest, wait - now);
+        continue;
+      }
+      if (!card.deleted || !card.telegram) {
+        clearDeleting(card.id);
+        continue;
+      }
+      const left = deleting[card.id] + DELETE_GRACE - now;
+      if (left > 0) {
+        soonest = Math.min(soonest, left);
+        continue;
+      }
+      const bucket = readyDeletes.get(link.chatId) ?? { link, items: [] };
+      bucket.items.push({ cardId: card.id, msgId: card.telegram.id });
+      readyDeletes.set(link.chatId, bucket);
+    }
+    for (const { link, items } of readyDeletes.values()) {
+      if (stopped) break;
+      const ids = items.map((x) => x.msgId);
+      try {
+        await client.deleteMessagesById(link.peer, ids, { revoke: true });
+        for (const item of items) clearDeleting(item.cardId);
+      } catch (err) {
+        if (tryAgain(err)) {
+          for (const item of items) retryAt.set(item.cardId, now + RETRY_MS);
+          soonest = Math.min(soonest, RETRY_MS);
+        } else if (items.length > 1) {
+          // If one message in a batch was refused, fall back per message so the rest still delete.
+          let toldOnce = false;
+          for (const item of items) {
+            try {
+              await client.deleteMessagesById(link.peer, [item.msgId], { revoke: true });
+              clearDeleting(item.cardId);
+            } catch (singleErr) {
+              if (tryAgain(singleErr)) {
+                retryAt.set(item.cardId, now + RETRY_MS);
+                soonest = Math.min(soonest, RETRY_MS);
+              } else {
+                clearDeleting(item.cardId);
+                if (!toldOnce) {
+                  toldOnce = true;
+                  deps.tell(refusal(singleErr));
+                }
+              }
+            }
+          }
+        } else {
+          clearDeleting(items[0].cardId);
+          deps.tell(refusal(err));
+        }
+      }
+    }
+
     for (const card of cards.values()) {
       if (stopped) break;
       if (handledInBatch.has(card.id)) continue;
@@ -300,32 +362,7 @@ export function startWriteBack(
         soonest = Math.min(soonest, wait - now);
         continue;
       }
-
-      // Asked to be deleted for everyone: once Undo's moment has passed, if it's still in the Trash.
-      if (deleting[card.id] !== undefined) {
-        if (!card.deleted || !card.telegram) {
-          clearDeleting(card.id);
-          continue;
-        }
-        const left = deleting[card.id] + DELETE_GRACE - now;
-        if (left > 0) {
-          soonest = Math.min(soonest, left);
-          continue;
-        }
-        try {
-          await client.deleteMessagesById(link.peer, [card.telegram.id], { revoke: true });
-          clearDeleting(card.id);
-        } catch (err) {
-          if (tryAgain(err)) {
-            retryAt.set(card.id, now + RETRY_MS);
-            soonest = Math.min(soonest, RETRY_MS);
-          } else {
-            clearDeleting(card.id);
-            deps.tell(refusal(err));
-          }
-        }
-        continue;
-      }
+      if (deleting[card.id] !== undefined) continue;
       if (card.deleted) continue;
 
       const media = extractOutgoingMedia(card);
@@ -511,6 +548,7 @@ export function startWriteBack(
   };
 
   const unhear = deps.onCards(() => schedule(300));
+  const unhearDelete = onTelegramDeleteAsked(() => schedule(300));
   // Every half minute too: a "Delete for everyone" from another tab, or a try again.
   const tick = setInterval(nudge, RETRY_MS);
   nudge();
@@ -519,6 +557,7 @@ export function startWriteBack(
     stop() {
       stopped = true;
       unhear();
+      unhearDelete();
       clearInterval(tick);
       if (timer) clearTimeout(timer);
     },

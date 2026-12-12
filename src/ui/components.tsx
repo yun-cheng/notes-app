@@ -11,6 +11,8 @@ import { Icon, type IconName } from './Icon';
 import { cardPath, entryPath, journalPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
+import { askToDeleteInTelegram, cancelDeleteInTelegram, canDeleteInTelegram } from '../telegram/deleting';
+import { telegramOn } from '../telegram/status';
 import { useEntryActions } from './entryActions';
 import { usePopover } from './usePopover';
 import { colorClass } from './EntryStyle';
@@ -571,15 +573,52 @@ export function Backlinks({ cardId, isTag }: { cardId: string; isTag?: boolean }
   );
 }
 
-/** Soft-deletes a card and offers an undo. `goTo` null leaves navigation to the caller, as a sheet closes itself. */
+/** Soft-deletes a card and offers an undo (plus Telegram deletion with "Keep in Telegram" in linked Telegram chats). `goTo` null leaves navigation to the caller, as a sheet closes itself. */
 export function useDeleteCard() {
-  const { repo } = useCards();
+  const { repo, vaults, accountId } = useCards();
   const navigate = useNavigate();
-  const { said } = useUndo();
+  const toast = useToast();
+  const { said, undoButton } = useUndo();
   return (card: Card, goTo: string | null) => {
     const action = repo.action();
-    void repo.setDeleted(card.id, true);
+    const tgChatId =
+      card.type !== 'tag' &&
+      telegramOn(accountId) &&
+      canDeleteInTelegram(card, vaults.find((v) => v.id === card.vaultId), accountId)
+        ? (card.telegram?.chat ?? null)
+        : null;
+    const del = repo.setDeleted(card.id, true);
     if (goTo) void navigate(goTo, { replace: true });
+    if (tgChatId) {
+      const chatId = tgChatId;
+      void del.then(async () => {
+        const queued = await askToDeleteInTelegram(repo, [{ id: card.id, chatId }]);
+        if (!queued.length) {
+          said('Moved to Trash', action);
+          return;
+        }
+        const undo = undoButton(action);
+        toast('Moved to Trash · Deleting in Telegram…', {
+          actions: [
+            {
+              label: undo.label,
+              run: () => {
+                void cancelDeleteInTelegram(repo, queued);
+                undo.run();
+              },
+            },
+            {
+              label: 'Keep in Telegram',
+              run: () => {
+                void cancelDeleteInTelegram(repo, queued);
+                toast('Kept in Telegram');
+              },
+            },
+          ],
+        });
+      });
+      return;
+    }
     said('Moved to Trash', action);
   };
 }

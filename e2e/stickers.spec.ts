@@ -58,6 +58,7 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     await expect(maker.getByLabel('Sticker preview')).toBeVisible();
     await maker.getByPlaceholder('Optional text on sticker…').fill('HI!');
     await maker.getByLabel('Emoji tag').fill('🚀');
+    await maker.getByLabel('Search label').fill('blast off');
     await maker.getByRole('button', { name: 'Send sticker' }).click();
 
     await expect(maker).toBeHidden({ timeout: 15_000 });
@@ -65,14 +66,36 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     const stickersBeforeResend = await page.locator('.bubble--sticker').count();
     expect(stickersBeforeResend).toBeGreaterThanOrEqual(1);
 
-    // 3. Re-open Sticker Picker -> sticker appears in Favorites and filters by its emoji; click to resend.
+    // 3. Re-open Sticker Picker -> search across tabs by custom label AND by English emoji keyword ("rocket"), plus quick mood filter.
     await stickerBtn.click();
     await expect(picker).toBeVisible();
-    await picker.getByRole('tab', { name: 'Favorites' }).click();
-    await picker.getByLabel('Filter stickers by emoji').fill('🚀');
+    const search = picker.getByLabel('Search stickers');
+    await search.fill('blast');
+    await expect(picker.locator('.sticker-tile__btn').first()).toBeVisible({ timeout: 10_000 });
+    await search.fill('rocket');
     const favTile = picker.locator('.sticker-tile__btn').first();
     await expect(favTile).toBeVisible({ timeout: 10_000 });
-    await favTile.click();
+
+    // Edit the custom label inline via the tile's tag button and verify the updated label matches.
+    await picker.locator('.sticker-tile__tag').first().click();
+    const labelInput = picker.getByLabel('Sticker label');
+    await expect(labelInput).toBeVisible();
+    await labelInput.fill('ship it');
+    await picker.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(labelInput).toBeHidden();
+    await search.fill('ship it');
+    await expect(picker.locator('.sticker-tile__btn').first()).toBeVisible({ timeout: 10_000 });
+
+    // Quick emoji chip toggles filter cleanly.
+    const fireChip = picker.getByRole('button', { name: 'Filter by 🔥' });
+    await fireChip.click();
+    await expect(fireChip).toHaveAttribute('aria-pressed', 'true');
+    await fireChip.click();
+    await expect(fireChip).toHaveAttribute('aria-pressed', 'false');
+
+    // Search by updated custom label and click to resend.
+    await search.fill('ship it');
+    await picker.locator('.sticker-tile__btn').first().click();
     await expect(picker).toBeHidden({ timeout: 15_000 });
     await expect(page.locator('.bubble--sticker')).toHaveCount(stickersBeforeResend + 1, { timeout: 15_000 });
 

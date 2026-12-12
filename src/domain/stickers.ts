@@ -4,13 +4,15 @@ import type { Card } from './types';
 
 /**
  * Sticker picker state & helpers (since 2026-12-11): favorite stickers kept per account in device meta
- * (`stickers:favorites`), and recent stickers gathered from open spaces so stickers someone was sent or made can be
- * reused in any chat. Telegram's own packs stay strictly in linked Telegram chats (`src/telegram/stickers.ts`) and
- * are never copied into the app's own spaces.
+ * (`stickers:favorites`), custom per-sticker search labels (`stickers:labels`), and recent stickers gathered from
+ * the user's own sent stickers in open spaces. Telegram's own packs stay strictly in linked Telegram chats
+ * (`src/telegram/stickers.ts`) and are never copied into the app's own spaces.
  */
 
 export const FAVORITE_STICKERS_KEY = 'stickers:favorites';
+export const STICKER_LABELS_KEY = 'stickers:labels';
 const MAX_FAVORITES = 120;
+const MAX_LABEL_LENGTH = 80;
 
 export interface FavoriteSticker {
   /** Primary attachment ID (still image for static/animated stickers, or video attachment ID for video stickers). */
@@ -99,6 +101,27 @@ export function readFavoriteStickers(raw: unknown): FavoriteSticker[] {
   return out;
 }
 
+/** Normalizes raw custom labels stored under `STICKER_LABELS_KEY` (`stickerKey -> label`). */
+export function readStickerLabels(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof val !== 'string') continue;
+    const clean = val.trim().slice(0, MAX_LABEL_LENGTH);
+    if (key && clean) out[key] = clean;
+  }
+  return out;
+}
+
+/** Returns a new labels map with `key` set to `label` (or removed if blank). */
+export function withStickerLabel(labels: Readonly<Record<string, string>>, key: string, label: string): Record<string, string> {
+  const next = { ...labels };
+  const clean = label.trim().slice(0, MAX_LABEL_LENGTH);
+  if (clean) next[key] = clean;
+  else delete next[key];
+  return next;
+}
+
 export const isFavoriteSticker = (list: readonly FavoriteSticker[], id: string): boolean => list.some((s) => s.id === id);
 
 /** Adds a sticker to favorites (at the front) or removes it if already present. */
@@ -114,9 +137,47 @@ export function toggleFavoriteSticker(
   return { list: [next, ...list].slice(0, MAX_FAVORITES), added: true };
 }
 
-/** Filters stickers by emoji query (empty query returns the full list). */
-export function filterStickersByEmoji<T extends { emoji?: string }>(list: readonly T[], query: string): T[] {
+/** Strips emoji presentation variation selectors so `❤` and `❤️` compare equal. */
+const normEmoji = (s: string): string => s.replace(/\uFE0F/g, '');
+
+/**
+ * Matches a sticker against a search query using:
+ * 1. Custom user label (substring of all space-separated terms, case-insensitive)
+ * 2. Pack title (when provided, substring of all terms, case-insensitive)
+ * 3. Direct emoji match (with variation selector normalization)
+ * 4. Resolved emoji list from English keyword lookup (`searchEmoji(query)`)
+ */
+export function matchesStickerQuery(
+  item: { emoji?: string; label?: string; packTitle?: string },
+  query: string,
+  matchingEmojis: readonly string[] = [],
+): boolean {
+  const q = query.trim();
+  if (!q) return true;
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const label = item.label?.toLowerCase() ?? '';
+  if (label && terms.every((t) => label.includes(t))) return true;
+  const packTitle = item.packTitle?.toLowerCase() ?? '';
+  if (packTitle && terms.every((t) => packTitle.includes(t))) return true;
+  const emoji = item.emoji ? normEmoji(item.emoji) : '';
+  if (!emoji) return false;
+  if (emoji.includes(normEmoji(q))) return true;
+  return matchingEmojis.some((e) => {
+    const ne = normEmoji(e);
+    return ne.length > 0 && emoji.includes(ne);
+  });
+}
+
+/** Filters stickers by emoji, keyword-resolved emojis, custom label, or pack title. */
+export function filterStickersByEmoji<T extends { emoji?: string }>(
+  list: readonly T[],
+  query: string,
+  opts?: { matchingEmojis?: readonly string[]; labelOf?: (item: T) => string | undefined; packTitle?: string },
+): T[] {
   const q = query.trim();
   if (!q) return [...list];
-  return list.filter((item) => item.emoji?.includes(q));
+  const emojis = opts?.matchingEmojis ?? [];
+  return list.filter((item) =>
+    matchesStickerQuery({ emoji: item.emoji, label: opts?.labelOf?.(item), packTitle: opts?.packTitle }, q, emojis),
+  );
 }

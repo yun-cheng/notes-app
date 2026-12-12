@@ -7,6 +7,7 @@ import { useDialogFocus } from './useDialogFocus';
 export interface MadeSticker {
   blob: Blob;
   emoji?: string;
+  label?: string;
   saveFavorite: boolean;
 }
 
@@ -42,6 +43,7 @@ export function StickerMaker({
     captionPos: 'bottom',
   });
   const [emoji, setEmoji] = useState('');
+  const [label, setLabel] = useState('');
   const [saveFavorite, setSaveFavorite] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,7 +94,7 @@ export function StickerMaker({
     setError(null);
     try {
       const blob = await exportStickerBlob(canvas);
-      await onCreate({ blob, emoji: emoji.trim() || undefined, saveFavorite });
+      await onCreate({ blob, emoji: emoji.trim() || undefined, label: label.trim() || undefined, saveFavorite });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create sticker.');
     }
@@ -224,6 +226,18 @@ export function StickerMaker({
                 maxLength={8}
                 value={emoji}
                 onChange={(e) => setEmoji(e.target.value)}
+              />
+            </div>
+
+            <div className="sticker-maker__row">
+              <input
+                type="text"
+                className="field__input sticker-maker__caption"
+                placeholder="Search label (e.g. ok, cat, morning…)"
+                aria-label="Search label"
+                maxLength={80}
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
               />
             </div>
           </div>

@@ -9,7 +9,7 @@ import { StarterKit } from '@tiptap/starter-kit';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
-import { FAVORITE_STICKERS_KEY, readFavoriteStickers, toggleFavoriteSticker } from '../domain/stickers';
+import { FAVORITE_STICKERS_KEY, readFavoriteStickers, readStickerLabels, STICKER_LABELS_KEY, toggleFavoriteSticker, withStickerLabel } from '../domain/stickers';
 import { readSticker } from '../domain/stickerFile';
 import type { PickedSticker } from './StickerPicker';
 
@@ -283,10 +283,16 @@ export function JournalBox({ filter, replyTo, onClearReply }: { filter: StreamFi
         const file = new File([picked.sticker.blob], 'Sticker.webp', { type: picked.sticker.blob.type || 'image/webp' });
         const added = await photos.addBlock('photo', file, vault);
         node = { ...added.node, attrs: { ...added.node.attrs, look: 'sticker', ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) } };
-        if (picked.sticker.saveFavorite && typeof added.node.attrs?.id === 'string') {
-          const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
-          const { list } = toggleFavoriteSticker(prev, { id: added.node.attrs.id, ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) });
-          await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+        if (typeof added.node.attrs?.id === 'string') {
+          if (picked.sticker.saveFavorite) {
+            const prev = readFavoriteStickers(await repo.getMeta(FAVORITE_STICKERS_KEY));
+            const { list } = toggleFavoriteSticker(prev, { id: added.node.attrs.id, ...(picked.sticker.emoji ? { emoji: picked.sticker.emoji } : {}) });
+            await repo.setMeta(FAVORITE_STICKERS_KEY, list);
+          }
+          if (picked.sticker.label) {
+            const prevLabels = readStickerLabels(await repo.getMeta(STICKER_LABELS_KEY));
+            await repo.setMeta(STICKER_LABELS_KEY, withStickerLabel(prevLabels, added.node.attrs.id, picked.sticker.label));
+          }
         }
       } else if (picked.kind === 'local') {
         const { sticker } = picked;

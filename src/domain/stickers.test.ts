@@ -3,10 +3,13 @@ import { STICKER_ANIMATION_MIME } from './content';
 import {
   filterStickersByEmoji,
   isFavoriteSticker,
+  matchesStickerQuery,
   readFavoriteStickers,
+  readStickerLabels,
   recentStickers,
   stickerOfCard,
   toggleFavoriteSticker,
+  withStickerLabel,
 } from './stickers';
 import type { Card } from './types';
 
@@ -71,14 +74,28 @@ describe('stickers domain helpers', () => {
     expect(recent.map((s) => s.id)).toEqual(['st-1', 'st-2']);
   });
 
-  it('toggles favorite stickers, normalizes stored meta, and filters by emoji', () => {
+  it('toggles favorite stickers, normalizes stored meta, and supports custom labels & keyword/emoji matching', () => {
     const a = toggleFavoriteSticker([], { id: 'st-1', emoji: '🔥' }, 10);
     expect(a.added).toBe(true);
     expect(isFavoriteSticker(a.list, 'st-1')).toBe(true);
 
-    const b = toggleFavoriteSticker(a.list, { id: 'st-2', emoji: '🎉' }, 20);
+    const b = toggleFavoriteSticker(a.list, { id: 'st-2', emoji: '❤' }, 20);
     expect(b.list.map((s) => s.id)).toEqual(['st-2', 'st-1']);
-    expect(filterStickersByEmoji(b.list, '🔥').map((s) => s.id)).toEqual(['st-1']);
+
+    // Custom labels CRUD & normalization.
+    let labels = readStickerLabels({ 'st-1': '  good morning  ', bad: 42, empty: '   ' });
+    expect(labels).toEqual({ 'st-1': 'good morning' });
+    labels = withStickerLabel(labels, 'st-2', 'love cat');
+    expect(labels['st-2']).toBe('love cat');
+    labels = withStickerLabel(labels, 'st-1', '   ');
+    expect(labels['st-1']).toBeUndefined();
+
+    // Matches custom labels, pack titles, normalized variation-selector emojis (❤️ vs ❤), and keyword-resolved emojis.
+    expect(matchesStickerQuery({ emoji: '❤', label: 'love cat' }, 'cat')).toBe(true);
+    expect(matchesStickerQuery({ emoji: '❤' }, '❤️')).toBe(true);
+    expect(matchesStickerQuery({ emoji: '😂' }, 'laugh', ['😂', '🤣'])).toBe(true);
+    expect(matchesStickerQuery({ emoji: '🐱', packTitle: 'Cute Ducks' }, 'duck')).toBe(true);
+    expect(filterStickersByEmoji(b.list, 'cat', { labelOf: (s) => labels[s.id] }).map((s) => s.id)).toEqual(['st-2']);
 
     const c = toggleFavoriteSticker(b.list, { id: 'st-1' }, 30);
     expect(c.added).toBe(false);

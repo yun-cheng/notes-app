@@ -5,8 +5,9 @@ import { signedInAs, telegramClient } from './telegramLive';
 /**
  * Reading the user's installed Telegram sticker packs (since 2026-12-11), strictly for use inside linked Telegram
  * chats (`PLAN.md`): Telegram's packs are artists' work published for Telegram and are never copied into the app's
- * own spaces. Loaded lazily only when the Sticker Picker opens inside a linked Telegram chat, and cached in memory
- * per session so reopening the picker and animating/sending stickers is instant.
+ * own spaces. Loaded lazily only when the Sticker Picker opens inside a linked Telegram chat, cached in memory per
+ * session AND persisted in browser Cache Storage (`telegram-stickers-v1`) so pack icons, thumbnails, and `.tgs`/`.webm`
+ * animations load instantaneously across reloads.
  */
 
 export interface TelegramStickerPack {
@@ -34,6 +35,9 @@ export interface TelegramStickerItem {
 }
 
 const MAX_BLOBS = 120;
+const CACHE_NAME = 'telegram-stickers-v1';
+const MAX_PERSISTED_BLOBS = 400;
+
 const packsCache = new Map<string, TelegramStickerPack[]>();
 const packItemsCache = new Map<string, Promise<TelegramStickerItem[]>>();
 const thumbCache = new Map<string, Promise<Blob | null>>();
@@ -59,6 +63,44 @@ async function withIconSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Browser Cache Storage helpers for persistent cross-reload caching of Telegram sticker media. */
+const cacheUrl = (key: string) => `/__tg-sticker-cache/${encodeURIComponent(key)}`;
+
+async function openDiskCache(): Promise<Cache | null> {
+  if (typeof caches === 'undefined') return null;
+  try {
+    return await caches.open(CACHE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+async function readDiskBlob(key: string): Promise<Blob | null> {
+  const cache = await openDiskCache();
+  if (!cache) return null;
+  try {
+    const hit = await cache.match(cacheUrl(key));
+    return hit ? await hit.blob() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeDiskBlob(key: string, blob: Blob): Promise<void> {
+  const cache = await openDiskCache();
+  if (!cache) return;
+  try {
+    await cache.put(cacheUrl(key), new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream' } }));
+    const keys = await cache.keys();
+    if (keys.length > MAX_PERSISTED_BLOBS) {
+      const drop = keys.slice(0, keys.length - MAX_PERSISTED_BLOBS);
+      await Promise.all(drop.map((req) => cache.delete(req)));
+    }
+  } catch {
+    // Quota or private-browsing refusal: in-memory cache still works.
+  }
+}
+
 function lruGet<V>(map: Map<string, Promise<V | null>>, key: string, make: () => Promise<V | null>): Promise<V | null> {
   const hit = map.get(key);
   if (hit) {
@@ -75,10 +117,21 @@ function lruGet<V>(map: Map<string, Promise<V | null>>, key: string, make: () =>
   return p;
 }
 
+/** Checks in-memory LRU -> persistent Cache Storage -> Telegram download, persisting hits for future reloads. */
+function cachedBlob(map: Map<string, Promise<Blob | null>>, key: string, fetchRemote: () => Promise<Blob | null>): Promise<Blob | null> {
+  return lruGet(map, key, async () => {
+    const disk = await readDiskBlob(key);
+    if (disk) return disk;
+    const fresh = await fetchRemote();
+    if (fresh) void writeDiskBlob(key, fresh);
+    return fresh;
+  });
+}
+
 function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s: Sticker, emoji: string): TelegramStickerItem {
   const mime = s.mimeType || (s.sourceType === 'animated' ? 'application/x-tgsticker' : s.sourceType === 'video' ? 'video/webm' : 'image/webp');
   const downloadFull = () =>
-    lruGet(fullCache, `f:${s.fileId}`, async () => {
+    cachedBlob(fullCache, `f:${s.fileId}`, async () => {
       try {
         const buf = await client.downloadAsBuffer(s);
         return new Blob([new Uint8Array(buf)], { type: mime });
@@ -95,7 +148,7 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
     height: s.height || 512,
     mime,
     downloadThumb: () =>
-      lruGet(thumbCache, `t:${s.fileId}`, async () => {
+      cachedBlob(thumbCache, `t:${s.fileId}`, async () => {
         try {
           // Prefer a small raster thumbnail so the picker grid shows immediately while full animation loads.
           const thumb = s.thumbnails.find((t) => t.type !== 'i' && t.type !== 'j') ?? s.thumbnails[0];
@@ -123,12 +176,13 @@ export function cachedTelegramStickerPacks(accountId: string): TelegramStickerPa
   return packsCache.get(accountId) ?? null;
 }
 
-/** Clears cached sticker packs for an account (e.g. after Telegram sign-out). */
+/** Clears in-memory and persistent sticker caches for an account (e.g. after Telegram sign-out). */
 export function clearTelegramStickerCache(accountId: string): void {
   packsCache.delete(accountId);
   for (const key of packItemsCache.keys()) {
     if (key.startsWith(`${accountId}:`)) packItemsCache.delete(key);
   }
+  if (typeof caches !== 'undefined') void caches.delete(CACHE_NAME).catch(() => undefined);
 }
 
 /** Lists installed regular Telegram sticker packs for the signed-in Telegram account, or null if not connected. */
@@ -150,7 +204,7 @@ export async function listTelegramStickerPacks(accountId: string, refresh = fals
         count: s.count,
         raw: s,
         downloadIcon: () =>
-          lruGet(thumbCache, `pack:${accountId}:${packId}`, () =>
+          cachedBlob(thumbCache, `pack:${accountId}:${packId}`, () =>
             withIconSlot(async () => {
               try {
                 // Use the pack's small raster thumbnail when available (skipping stripped/outline/video/gzipped TGS thumbs).

@@ -674,6 +674,8 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
+    var counts7d by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var expandedAppId by remember { mutableStateOf<String?>(null) }
     var defaultAiAccess by remember { mutableStateOf<String?>(null) }
     var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
     var savingAiDefault by remember { mutableStateOf(false) }
@@ -692,6 +694,9 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
             defaultAiAccess = info.default_access ?: "off"
             settingsAllowed = info.settings == true
             model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
+            if (info.apps.isNotEmpty()) {
+                runCatching { model.api.aiActivity(limit = 0) }.onSuccess { counts7d = it.counts_7d }
+            }
         }
     }
 
@@ -826,13 +831,218 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted space is" else "encrypted spaces are"} always off.")
                 val sharedOpen = model.vaults.filter { !it.isOwner && !it.isPrivate && !it.isWithheld && it.ai_access != "off" }
                 if (sharedOpen.isNotEmpty()) FormText("Shared spaces open to AI (read only): " + sharedOpen.joinToString(", ") { it.name } + ".")
-                for (app in apps.orEmpty()) FormRow(app.name, app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet") {
-                    TextButton(onClick = { model.scope.launch { runCatching { model.api.disconnectAiApp(app.id) }; reload++ } }) { Text("Disconnect") }
+                for (app in apps.orEmpty()) {
+                    val count7d = counts7d[app.name] ?: 0
+                    val lastUsed = app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet"
+                    val sub = if (count7d > 0) "$lastUsed · $count7d ${if (count7d == 1) "change" else "changes"} in 7d" else lastUsed
+                    val open = expandedAppId == app.id
+                    FormRow(app.name, sub) {
+                        TextButton(onClick = { expandedAppId = if (open) null else app.id }) {
+                            Text(if (open) "Hide" else "Activity")
+                        }
+                        TextButton(onClick = { model.scope.launch { runCatching { model.api.disconnectAiApp(app.id) }; reload++ } }) {
+                            Text("Disconnect", color = Theme.alert)
+                        }
+                    }
+                    if (open) {
+                        AiActivityFeed(
+                            appName = app.name,
+                            onCounts = { counts7d = it },
+                            onOpenSettingsHistory = { openSettingsHistory = true },
+                        )
+                    }
                 }
                 if (apps?.isEmpty() == true) FormText("No AI app is connected.")
             }
             FormSection("Settings history", "What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.") {
                 OpenRow("See settings history", Icons.Outlined.History) { openSettingsHistory = true }
+            }
+        }
+    }
+}
+
+/** Expandable per-app AI activity list with inline one-click Undo for card edits and settings changes. */
+@Composable
+private fun AiActivityFeed(
+    appName: String,
+    onCounts: (Map<String, Int>) -> Unit,
+    onOpenSettingsHistory: () -> Unit,
+) {
+    val model = LocalModel.current
+    var items by remember(appName) { mutableStateOf<List<dev.notesapp.core.AiActivityItem>?>(null) }
+    var failed by remember(appName) { mutableStateOf(false) }
+    var round by remember(appName) { mutableIntStateOf(0) }
+    var busyId by remember(appName) { mutableStateOf<String?>(null) }
+    var undoneIds by remember(appName) { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(appName) {
+        runCatching { model.sync?.sync() }
+    }
+    LaunchedEffect(appName, round) {
+        try {
+            val res = model.api.aiActivity(via = appName, limit = 20)
+            items = res.items
+            failed = false
+            onCounts(res.counts_7d)
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+
+    val decodedChanges = remember(items, model.cardsVersion, model.lockedVaults) {
+        val map = HashMap<String, dev.notesapp.core.Change>()
+        for (item in items.orEmpty()) {
+            if (item.kind != "card" || item.locked || item.undo == null) continue
+            val recent = item.toRecentVersion() ?: continue
+            runCatching { model.repo.syncedChange(recent) }.getOrNull()?.let { map[item.id] = it }
+        }
+        map
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Theme.sunken)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when {
+            failed -> Text("Connect to the internet to see recent activity for $appName.", fontSize = 13.sp, color = Theme.muted)
+            items == null -> Text("Loading recent activity…", fontSize = 13.sp, color = Theme.muted)
+            else -> {
+                val visible = items.orEmpty().filter { item ->
+                    val vid = if (item.kind == "card") item.vault_id else item.change?.vault_id
+                    if (vid == null) true
+                    else {
+                        val v = model.vault(vid)
+                        !(v != null && v.hidden && vid in model.lockedVaults)
+                    }
+                }
+                if (visible.isEmpty()) {
+                    Text("No recent edits or settings changes from $appName yet.", fontSize = 13.sp, color = Theme.muted)
+                } else {
+                    for (item in visible.take(15)) {
+                        val isUndone = item.id in undoneIds
+                        if (item.kind == "setting" && item.change != null) {
+                            val c = item.change
+                            val desc = dev.notesapp.core.SettingsChanges.describe(c)
+                            val space = c.vault_name ?: c.vault_id?.let { model.vault(it)?.name }
+                            val canUndoSetting = !isUndone && item.is_latest != false && c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "Setting",
+                                    Modifier.clip(RoundedCornerShape(6.dp)).background(Theme.surface).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted,
+                                )
+                                Column(Modifier.weight(1f).clickable { onOpenSettingsHistory() }) {
+                                    Text(
+                                        desc.what + (desc.to?.let { ": $it" } ?: ""),
+                                        fontSize = 13.5.sp,
+                                        color = if (isUndone) Theme.muted else Theme.text,
+                                        maxLines = 2,
+                                    )
+                                    Text(
+                                        (space?.let { "$it · " } ?: "") + formatMillis(item.at),
+                                        fontSize = 11.5.sp,
+                                        color = Theme.muted,
+                                    )
+                                }
+                                when {
+                                    isUndone -> Text("Undone", fontSize = 12.sp, color = Theme.muted)
+                                    canUndoSetting -> TextButton(
+                                        enabled = busyId != item.id,
+                                        onClick = {
+                                            busyId = item.id
+                                            model.scope.launch {
+                                                try {
+                                                    revertSettingsChange(model, c)
+                                                    undoneIds = undoneIds + item.id
+                                                    model.say("Changed back")
+                                                    round++
+                                                } catch (_: Exception) {
+                                                    model.say("That couldn't be changed back here.")
+                                                } finally {
+                                                    busyId = null
+                                                }
+                                            }
+                                        },
+                                    ) { Text("Undo") }
+                                }
+                            }
+                        } else if (item.kind == "card") {
+                            val vid = item.vault_id
+                            val isLocked = item.locked || (vid != null && vid in model.lockedVaults)
+                            val space = item.vault_name ?: vid?.let { model.vault(it)?.name }
+                            val label = if (isLocked) "Locked entry" else item.title?.takeIf { it.isNotBlank() } ?: "Untitled"
+                            val actionLabel = when (item.action) {
+                                "created" -> "Created"
+                                "trashed" -> "Trashed"
+                                "restored" -> "Restored"
+                                else -> "Edited"
+                            }
+                            val change = if (!isLocked) decodedChanges[item.id] else null
+                            val current = item.card_id?.let { model.card(it) }
+                            val canUndoCard = !isUndone && change != null && current != null &&
+                                dev.notesapp.core.Changes.canUndo(change, current) && model.canEdit(current)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    actionLabel,
+                                    Modifier.clip(RoundedCornerShape(6.dp)).background(Theme.surface).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
+                                )
+                                Column(
+                                    Modifier.weight(1f).clickable(enabled = !isLocked && item.card_id != null) {
+                                        if (item.deleted) model.page = Page.Trash()
+                                        else item.card_id?.let { model.openEntry = it }
+                                    },
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 13.5.sp,
+                                        color = if (isUndone) Theme.muted else Theme.text,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        (space?.let { "$it · " } ?: "") + formatMillis(item.at),
+                                        fontSize = 11.5.sp,
+                                        color = Theme.muted,
+                                    )
+                                }
+                                when {
+                                    isUndone -> Text("Undone", fontSize = 12.sp, color = Theme.muted)
+                                    canUndoCard && change != null -> TextButton(
+                                        enabled = busyId != item.id,
+                                        onClick = {
+                                            busyId = item.id
+                                            model.scope.launch {
+                                                try {
+                                                    val ok = model.repo.takeBack(change)
+                                                    if (!ok) {
+                                                        model.say("That change can't be undone any more: the entry was changed again.")
+                                                        round++
+                                                    } else {
+                                                        undoneIds = undoneIds + item.id
+                                                        model.refresh()
+                                                        model.say("Undid: ${dev.notesapp.core.Changes.describe(change)}", undoable = true)
+                                                        runCatching { model.sync?.sync() }
+                                                        round++
+                                                    }
+                                                } finally {
+                                                    busyId = null
+                                                }
+                                            }
+                                        },
+                                    ) { Text("Undo") }
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { model.page = Page.History() }) { Text("View full history") }
+                    }
+                }
             }
         }
     }

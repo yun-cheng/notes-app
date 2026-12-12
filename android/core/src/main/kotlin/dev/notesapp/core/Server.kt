@@ -160,6 +160,62 @@ object UrlConnectionTransport : Transport {
 @Serializable data class AiAppsInfo(val apps: List<ConnectedApp>, val default_access: String? = null, val settings: Boolean? = null)
 @Serializable data class AiSettingsUpdate(val default_access: String, val vaults: List<Vault>)
 
+/** Snapshot carried on the newest unencrypted AI version of a card so AI Activity can offer inline Undo. */
+@Serializable data class AiCardUndoData(
+    val started_at: Long,
+    val after_payload: String,
+    val after_deleted: Boolean,
+    val before: RecentVersion.Before? = null,
+)
+
+/** One card or settings change made by an AI app, as returned by `GET /api/ai/activity`. */
+@Serializable data class AiActivityItem(
+    val kind: String, // "card" | "setting"
+    val id: String,
+    val at: Long,
+    val via: String,
+    // Card fields (present when kind == "card")
+    val action: String? = null, // "created" | "edited" | "trashed" | "restored"
+    val card_id: String? = null,
+    val version_id: Long? = null,
+    val vault_id: String? = null,
+    val vault_name: String? = null,
+    val title: String? = null,
+    val card_type: String? = null,
+    val deleted: Boolean = false,
+    val locked: Boolean = false,
+    val undo: AiCardUndoData? = null,
+    // Setting fields (present when kind == "setting")
+    val change: SettingsChange? = null,
+    val is_latest: Boolean? = null,
+) {
+    fun toRecentVersion(): RecentVersion? {
+        val u = undo ?: return null
+        val cid = card_id ?: return null
+        val vid = vault_id ?: return null
+        val verId = version_id ?: return null
+        return RecentVersion(
+            id = verId,
+            card_id = cid,
+            vault_id = vid,
+            started_at = u.started_at,
+            saved_at = at,
+            author = null,
+            via = via,
+            payload = u.after_payload,
+            deleted = u.after_deleted,
+            before = u.before,
+            mine = true,
+            device = null,
+        )
+    }
+}
+
+@Serializable data class AiActivityResponse(
+    val items: List<AiActivityItem> = emptyList(),
+    val counts_7d: Map<String, Int> = emptyMap(),
+)
+
 /** Account-level reciprocal chat privacy settings and custom avatar state. */
 @Serializable data class ChatPrivacy(
     val shareOnline: Boolean = true,
@@ -677,6 +733,13 @@ class ServerApi(
         obj("/drive/connect", "POST", jobj("app" to if (dev) j("dev") else j(true)))["url"].str ?: throw ApiError.Status(0)
     suspend fun disconnectDrive() { ok(send("/drive", "DELETE")) }
     suspend fun aiAppsInfo() = json(AiAppsInfo.serializer(), "/ai/apps")
+    suspend fun aiActivity(via: String? = null, limit: Int = 20): AiActivityResponse {
+        val params = buildList {
+            if (!via.isNullOrBlank()) add("via" to via)
+            add("limit" to limit.toString())
+        }
+        return json(AiActivityResponse.serializer(), "/ai/activity" + query(params))
+    }
     suspend fun setAiDefaultAccess(access: String) = json(AiSettingsUpdate.serializer(), "/ai/settings", "PATCH", jobj("default_access" to j(access)))
     suspend fun setAiSettingsAllowed(settings: Boolean) { ok(send("/ai/settings", "PATCH", jobj("settings" to j(settings)))) }
     suspend fun updateNotifyDefault(mode: String) { ok(send("/notify-default", "PUT", jobj("mode" to j(mode)))) }

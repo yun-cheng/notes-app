@@ -731,6 +731,70 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
  * Settings history, newest first: a space's changes, a member's own and the account's, with who made each,
  * through what AI app if one, from what to what, and "Change back" for plain settings.
  */
+/** Reverts a revertible `SettingsChange` back to its previous value through the normal client path, then syncs. */
+internal suspend fun revertSettingsChange(model: AppModel, c: dev.notesapp.core.SettingsChange) {
+    when (c.field) {
+        "notify_default" -> {
+            val mode = c.before.str ?: error("bad")
+            model.api.updateNotifyDefault(mode)
+            model.repo.putNotifyDefault(mode)
+        }
+        "ai_default" -> {
+            val access = c.before.str ?: error("bad")
+            model.repo.setAiDefaultLocal(model.accountId, access)
+        }
+        "folders" -> {
+            val folders = c.before?.let {
+                dev.notesapp.core.json.decodeFromJsonElement(
+                    kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.ChatFolder.serializer()),
+                    it,
+                )
+            } ?: emptyList()
+            model.repo.setChatFoldersLocal(folders)
+        }
+        else -> {
+            val vid = c.vault_id ?: error("gone")
+            val vault = model.vault(vid) ?: error("gone")
+            when (c.field) {
+                "name" -> {
+                    val name = c.before.str ?: error("bad")
+                    model.repo.updateVaultLocal(vid, VaultChanges(name = name))
+                }
+                "ai_access" -> {
+                    val access = c.before.str ?: error("bad")
+                    model.repo.updateVaultLocal(vid, VaultChanges(ai_access = access))
+                }
+                "notify" -> {
+                    val notify = c.before?.takeIf { !it.isNull }?.let {
+                        dev.notesapp.core.json.decodeFromJsonElement(dev.notesapp.core.VaultNotify.serializer(), it).normalized()
+                    }
+                    model.repo.updateVaultLocal(vid, VaultChanges(notify = notify, clearNotify = notify == null))
+                }
+                "pinned" -> {
+                    val on = c.before.bool == true || (c.before.long ?: 0L) != 0L
+                    model.repo.updateVaultLocal(vid, VaultChanges(pinned_at = if (on) System.currentTimeMillis() else null, clearPinnedAt = !on))
+                }
+                "description", "defaultLayout", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays", "sharePlaces" -> {
+                    val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
+                    val next = when (c.field) {
+                        "description" -> chat.copy(description = c.before.str)
+                        "defaultLayout" -> chat.copy(defaultLayout = c.before.str?.takeIf { it != "list" && it.isNotEmpty() })
+                        "onlyAdminsPost" -> chat.copy(onlyAdminsPost = if (c.before.bool == true) true else null)
+                        "onlyAdminsPin" -> chat.copy(onlyAdminsPin = if (c.before.bool == true) true else null)
+                        "slowModeSeconds" -> chat.copy(slowModeSeconds = c.before.long?.toInt()?.takeIf { it > 0 })
+                        "archiveDoneDays" -> chat.copy(archiveDoneDays = c.before.long?.toInt()?.takeIf { it > 0 })
+                        "sharePlaces" -> chat.copy(sharePlaces = if (c.before.bool == true) true else null)
+                        else -> chat
+                    }.normalized()
+                    model.repo.updateVaultLocal(vid, VaultChanges(chat = next, clearChat = next == null))
+                }
+                else -> error("unsupported")
+            }
+        }
+    }
+    model.sync?.sync()
+}
+
 @Composable
 fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
     val model = LocalModel.current
@@ -750,64 +814,7 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
     fun changeBack(c: dev.notesapp.core.SettingsChange) {
         model.scope.launch {
             try {
-                when (c.field) {
-                    "notify_default" -> {
-                        val mode = c.before.str ?: error("bad")
-                        model.api.updateNotifyDefault(mode)
-                        model.repo.putNotifyDefault(mode)
-                    }
-                    "ai_default" -> {
-                        val access = c.before.str ?: error("bad")
-                        model.repo.setAiDefaultLocal(model.accountId, access)
-                    }
-                    "folders" -> {
-                        val folders = c.before?.let {
-                            dev.notesapp.core.json.decodeFromJsonElement(
-                                kotlinx.serialization.builtins.ListSerializer(dev.notesapp.core.ChatFolder.serializer()),
-                                it,
-                            )
-                        } ?: emptyList()
-                        model.repo.setChatFoldersLocal(folders)
-                    }
-                    else -> {
-                        val vid = c.vault_id ?: error("gone")
-                        val vault = model.vault(vid) ?: error("gone")
-                        when (c.field) {
-                            "name" -> {
-                                val name = c.before.str ?: error("bad")
-                                model.repo.updateVaultLocal(vid, VaultChanges(name = name))
-                            }
-                            "ai_access" -> {
-                                val access = c.before.str ?: error("bad")
-                                model.repo.updateVaultLocal(vid, VaultChanges(ai_access = access))
-                            }
-                            "notify" -> {
-                                val notify = c.before?.takeIf { !it.isNull }?.let {
-                                    dev.notesapp.core.json.decodeFromJsonElement(dev.notesapp.core.VaultNotify.serializer(), it).normalized()
-                                }
-                                model.repo.updateVaultLocal(vid, VaultChanges(notify = notify, clearNotify = notify == null))
-                            }
-                            "pinned" -> {
-                                val on = c.before.bool == true || (c.before.long ?: 0L) != 0L
-                                model.repo.updateVaultLocal(vid, VaultChanges(pinned_at = if (on) System.currentTimeMillis() else null, clearPinnedAt = !on))
-                            }
-                            "description", "onlyAdminsPost", "onlyAdminsPin", "slowModeSeconds", "archiveDoneDays" -> {
-                                val chat = vault.chat ?: dev.notesapp.core.VaultChatSettings()
-                                val next = when (c.field) {
-                                    "description" -> chat.copy(description = c.before.str)
-                                    "onlyAdminsPost" -> chat.copy(onlyAdminsPost = if (c.before.bool == true) true else null)
-                                    "onlyAdminsPin" -> chat.copy(onlyAdminsPin = if (c.before.bool == true) true else null)
-                                    "slowModeSeconds" -> chat.copy(slowModeSeconds = c.before.long?.toInt()?.takeIf { it > 0 })
-                                    "archiveDoneDays" -> chat.copy(archiveDoneDays = c.before.long?.toInt()?.takeIf { it > 0 })
-                                    else -> chat
-                                }.normalized()
-                                model.repo.updateVaultLocal(vid, VaultChanges(chat = next, clearChat = next == null))
-                            }
-                            else -> error("unsupported")
-                        }
-                    }
-                }
-                model.sync?.sync()
+                revertSettingsChange(model, c)
                 model.say("Changed back")
                 round++
             } catch (_: Exception) {

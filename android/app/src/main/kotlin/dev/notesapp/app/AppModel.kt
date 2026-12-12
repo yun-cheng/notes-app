@@ -1137,7 +1137,7 @@ class AppModel(private val context: Context, val site: String) {
     private fun notifyNewMessages(arrived: List<Card>, currentVaults: List<Vault>, nextIndex: CardIndex, unsyncedIds: Set<String>) {
         val nowMs = System.currentTimeMillis()
         val vaultById = currentVaults.associateBy { it.id }
-        val activeVaultId = if (liveActive) (page as? Page.Journal)?.filter?.vaultId else null
+        val activeVaultId = if (liveActiveState) (page as? Page.Journal)?.filter?.vaultId else null
         data class Item(val sender: String?, val body: String, val isReplyToMe: Boolean)
         val byVault = mutableMapOf<String, MutableList<Item>>()
         for (card in arrived) {

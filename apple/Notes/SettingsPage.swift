@@ -19,7 +19,30 @@ struct SettingsPage: View {
         var id: Self { self }
     }
 
+    @ViewBuilder
+    private func destination(_ dest: Route) -> some View {
+        switch dest {
+        case .account: SettingsAccountPage(openData: { route = .data })
+        case .vaults: VaultsPage()
+        case .tags: TagsPage()
+        case .notifications: SettingsNotificationsPage()
+        case .appearance: SettingsAppearancePage()
+        case .writing: SettingsWritingPage()
+        case .privacy: SettingsPrivacyPage()
+        case .data: SettingsDataPage()
+        case .feedback: FeedbackPage()
+        }
+    }
+
     var body: some View {
+        if let forced = window.settingsRoute, !switcher {
+            destination(forced).id(forced)
+        } else {
+            settingsList
+        }
+    }
+
+    private var settingsList: some View {
         Form {
             if let account = model.account {
                 Section {
@@ -94,17 +117,7 @@ struct SettingsPage: View {
             route = .feedback
         }
         .navigationDestination(item: $route) { dest in
-            switch dest {
-            case .account: SettingsAccountPage(openData: { route = .data })
-            case .vaults: VaultsPage()
-            case .tags: TagsPage()
-            case .notifications: SettingsNotificationsPage()
-            case .appearance: SettingsAppearancePage()
-            case .writing: SettingsWritingPage()
-            case .privacy: SettingsPrivacyPage()
-            case .data: SettingsDataPage()
-            case .feedback: FeedbackPage()
-            }
+            destination(dest)
         }
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .zip, defaultFilename: exporting?.name) { _ in
             exporting = nil

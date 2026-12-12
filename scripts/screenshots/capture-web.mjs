@@ -47,13 +47,46 @@ async function settle(page, extraMs = 450) {
   await page.waitForTimeout(extraMs);
 }
 
-async function capturePage(page, variantDir, screenId, path, extraMs = 450, waitForSelector = null) {
+async function capturePage(
+  page,
+  vp,
+  variantDir,
+  screenId,
+  path,
+  extraMs = 450,
+  waitForSelector = null,
+  fullPage = false,
+) {
   await page.goto(`${baseURL}${path}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
   if (waitForSelector) {
     await page.waitForSelector(waitForSelector, { state: 'visible', timeout: 15_000 });
   }
   await settle(page, extraMs);
-  await page.screenshot({ path: join(variantDir, `${screenId}.png`), animations: 'disabled' });
+  if (fullPage) {
+    const contentHeight = await page.evaluate(() => {
+      const docH = Math.max(
+        document.documentElement.scrollHeight,
+        document.body?.scrollHeight || 0,
+      );
+      let maxInner = 0;
+      for (const el of document.querySelectorAll('.main, .page')) {
+        const rect = el.getBoundingClientRect();
+        maxInner = Math.max(maxInner, Math.ceil(rect.top + el.scrollHeight + 48));
+      }
+      return Math.max(docH, maxInner);
+    });
+    const targetHeight = Math.min(Math.max(vp.height, contentHeight), 4800);
+    if (targetHeight > vp.height + 16) {
+      await page.setViewportSize({ width: vp.width, height: targetHeight });
+      await settle(page, 250);
+    }
+    await page.screenshot({ path: join(variantDir, `${screenId}.png`), animations: 'disabled' });
+    if (targetHeight > vp.height + 16) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+    }
+  } else {
+    await page.screenshot({ path: join(variantDir, `${screenId}.png`), animations: 'disabled' });
+  }
 }
 
 async function main() {
@@ -74,7 +107,7 @@ async function main() {
           colorScheme: theme,
         });
         const page = await ctx.newPage();
-        await capturePage(page, variantDir, 'sign-in', '/journal', 500);
+        await capturePage(page, vp, variantDir, 'sign-in', '/journal', 500);
         await ctx.close();
       }
     }
@@ -137,42 +170,59 @@ async function main() {
         if (!sampleCardId) throw new Error('Could not find sample demo card from /api/sync/pull');
 
         const vaultParam = encodeURIComponent(personalVaultId);
+        // [id, route, delayMs, selector, fullPage]
         const routes = [
-          ['journal', `/journal?vault=${vaultParam}`, 700, null],
-          ['board', `/journal?vault=${vaultParam}&board=state`, 600, null],
-          ['calendar', '/calendar', 500, null],
-          ['timeline', '/timeline', 500, null],
-          ['photos', '/photos', 900, null],
-          ['links', '/links', 500, null],
-          ['files', '/files', 500, null],
-          ['map', '/map', 1600, null],
-          ['spaces', '/vaults', 500, null],
-          ['tags', '/tags', 500, null],
-          ['search', '/search', 500, null],
-          ['trash', '/trash', 500, null],
-          ['history', '/history', 500, null],
-          ['settings', '/settings', 500, null],
+          ['journal', `/journal?vault=${vaultParam}`, 700, null, false],
+          ['board', `/journal?vault=${vaultParam}&board=state`, 600, null, false],
+          ['today', '/today', 500, null, false],
+          ['upcoming', '/upcoming', 500, null, false],
+          ['calendar', '/calendar', 500, null, false],
+          ['timeline', '/timeline', 500, null, false],
+          ['photos', '/photos', 900, null, false],
+          ['links', '/links', 500, null, false],
+          ['files', '/files', 500, null, false],
+          ['map', '/map', 1600, null, false],
+          ['spaces', '/vaults', 500, null, true],
+          ['space-settings', `/vault/${vaultParam}`, 600, null, true],
+          ['tags', '/tags', 500, null, true],
+          ['search', '/search', 500, null, false],
+          ['archive', '/archive', 500, null, false],
+          ['templates', '/templates', 500, null, false],
+          ['trash', '/trash', 500, null, false],
+          ['history', '/history', 500, null, false],
+          ['settings', '/settings', 500, null, true],
+          ['settings-account', '/settings/account', 600, null, true],
+          ['settings-notifications', '/settings/notifications', 600, null, true],
+          ['settings-appearance', '/settings/appearance', 600, null, true],
+          ['settings-writing', '/settings/writing', 600, null, true],
+          ['settings-privacy', '/settings/privacy', 800, null, true],
+          ['settings-data', '/settings/data', 800, null, true],
+          ['settings-feedback', '/feedback', 600, null, true],
         ];
 
-        for (const [id, route, delayMs, selector] of routes) {
-          await capturePage(page, variantDir, id, route, delayMs, selector);
+        for (const [id, route, delayMs, selector, fullPage] of routes) {
+          await capturePage(page, vp, variantDir, id, route, delayMs, selector, fullPage);
         }
 
         await capturePage(
           page,
+          vp,
           variantDir,
           'entry-sheet',
           `/journal/${encodeURIComponent(sampleCardId)}`,
           700,
           '.note-sheet',
+          false,
         );
         await capturePage(
           page,
+          vp,
           variantDir,
           'locked-space',
           `/journal?vault=${encodeURIComponent(lockedVaultId)}`,
           600,
           null,
+          false,
         );
 
         await ctx.close();

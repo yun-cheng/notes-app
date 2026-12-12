@@ -1,15 +1,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  createStickerCollection,
+  deleteStickerCollection,
   FAVORITE_STICKERS_KEY,
   isFavoriteSticker,
+  isStickerInCollection,
   matchesStickerQuery,
   readFavoriteStickers,
+  readStickerCollections,
   readStickerLabels,
   recentStickers,
+  renameStickerCollection,
+  STICKER_COLLECTIONS_KEY,
   STICKER_LABELS_KEY,
   toggleFavoriteSticker,
+  toggleStickerInCollection,
+  visibleSavedStickers,
+  visibleStickerCollections,
   withStickerLabel,
   type FavoriteSticker,
+  type StickerCollection,
 } from '../domain/stickers';
 import { useCards } from '../state/CardsContext';
 import { LINKED_KEY } from '../telegram/deleting';
@@ -26,7 +36,7 @@ export type PickedSticker =
   | { kind: 'made'; sticker: MadeSticker }
   | { kind: 'telegram'; item: TelegramStickerItem };
 
-type Tab = 'favorites' | 'recent' | `tg:${string}`;
+type Tab = 'favorites' | 'recent' | `col:${string}` | `tg:${string}`;
 
 /** Common mood emoji chips beside the search box for one-tap filtering, matching Telegram's sticker search bar. */
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😍', '🔥', '😢', '😡', '🤔', '🎉', '🙏', '😎', '😴'] as const;
@@ -133,8 +143,8 @@ function LocalStickerTile({
       <button
         type="button"
         className={`sticker-tile__tag${label ? ' has-label' : ''}`}
-        aria-label={label ? `Edit label "${label}"` : 'Add search label'}
-        title={label ? `Label: ${label} (click to edit)` : 'Add search label'}
+        aria-label={label ? `Edit label "${label}"` : 'Organize sticker'}
+        title={label ? `Label: ${label} (click to edit or add to collection)` : 'Label or add to collection'}
         onClick={(e) => {
           e.stopPropagation();
           onEditLabel();
@@ -164,15 +174,19 @@ function LocalStickerTile({
  */
 function TelegramStickerTile({
   item,
+  favorite,
   label,
   busy,
   onPick,
+  onToggleFavorite,
   onEditLabel,
 }: {
   item: TelegramStickerItem;
+  favorite: boolean;
   label?: string;
   busy: boolean;
   onPick: () => void;
+  onToggleFavorite: () => void;
   onEditLabel: () => void;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -282,8 +296,8 @@ function TelegramStickerTile({
       <button
         type="button"
         className={`sticker-tile__tag${label ? ' has-label' : ''}`}
-        aria-label={label ? `Edit label "${label}"` : 'Add search label'}
-        title={label ? `Label: ${label} (click to edit)` : 'Add search label'}
+        aria-label={label ? `Edit label "${label}"` : 'Organize sticker'}
+        title={label ? `Label: ${label} (click to edit or add to collection)` : 'Label or add to collection'}
         onClick={(e) => {
           e.stopPropagation();
           onEditLabel();
@@ -291,7 +305,92 @@ function TelegramStickerTile({
       >
         <Icon name="tag" size={11} />
       </button>
+      <button
+        type="button"
+        className={`sticker-tile__star${favorite ? ' is-fav' : ''}`}
+        aria-label={favorite ? 'Remove from favorite stickers' : 'Save to favorite stickers'}
+        title={favorite ? 'Remove from favorites' : 'Save to favorites'}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleFavorite();
+        }}
+      >
+        <Icon name="star" size={12} />
+      </button>
     </div>
+  );
+}
+
+/** First visible grapheme (emoji or letter) as fallback cover for an empty custom collection tab. */
+function firstSymbol(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '•';
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const first = seg.segment(trimmed)[Symbol.iterator]().next().value?.segment;
+    if (first) return first.toUpperCase();
+  }
+  return Array.from(trimmed)[0]?.toUpperCase() || '•';
+}
+
+/** Icon-only tab button for a user-created sticker collection, showing its first sticker as the tab icon. */
+function CustomCollectionTab({
+  collection,
+  tgItem,
+  active,
+  onSelect,
+}: {
+  collection: StickerCollection;
+  tgItem?: TelegramStickerItem;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const first = collection.stickers[0];
+  const localThumbId = first && !first.tgPackId ? (first.isVideo && first.poster ? first.poster : first.id) : '';
+  const { url: localUrl } = usePhotoUrl(localThumbId, 96);
+  const [tgUrl, setTgUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!tgItem) {
+      setTgUrl(null);
+      return;
+    }
+    let alive = true;
+    let objectUrl: string | null = null;
+    void tgItem.downloadThumb().then((blob) => {
+      if (!alive || !blob) return;
+      objectUrl = URL.createObjectURL(blob);
+      setTgUrl(objectUrl);
+    });
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [tgItem]);
+
+  const iconUrl = first?.tgPackId ? tgUrl : localUrl;
+  const fallback = first?.emoji || firstSymbol(collection.name);
+
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      aria-label={collection.name}
+      className={`sticker-picker__tab sticker-picker__tab--pack${active ? ' is-active' : ''}`}
+      title={`${collection.name} (${collection.stickers.length})`}
+      onClick={onSelect}
+    >
+      {iconUrl ? (
+        first && !first.tgPackId && first.isVideo && !first.poster ? (
+          <video src={iconUrl} muted playsInline className="sticker-picker__pack-icon" />
+        ) : (
+          <img src={iconUrl} alt="" className="sticker-picker__pack-icon" loading="lazy" />
+        )
+      ) : (
+        <span className="sticker-picker__pack-fallback" aria-hidden="true">{fallback}</span>
+      )}
+    </button>
   );
 }
 
@@ -362,9 +461,12 @@ export function StickerPicker({
   const bodyRef = useRef<HTMLDivElement>(null);
   const pickedTabManually = useRef(false);
   const [favorites, setFavorites] = useState<FavoriteSticker[]>([]);
+  const [collections, setCollections] = useState<StickerCollection[]>([]);
   const [favsLoaded, setFavsLoaded] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
-  const [editingLabel, setEditingLabel] = useState<{ key: string; emoji?: string; value: string } | null>(null);
+  const [editing, setEditing] = useState<{ item: Omit<FavoriteSticker, 'addedAt'>; value: string } | null>(null);
+  const [newColName, setNewColName] = useState('');
+  const [renamingCol, setRenamingCol] = useState<{ id: string; value: string } | null>(null);
   const [tab, setTab] = useState<Tab>('favorites');
   const [query, setQuery] = useState('');
   const [making, setMaking] = useState(false);
@@ -396,11 +498,16 @@ export function StickerPicker({
 
   useEffect(() => {
     let alive = true;
-    void Promise.all([repo.getMeta(FAVORITE_STICKERS_KEY), repo.getMeta(STICKER_LABELS_KEY)]).then(([rawFavs, rawLabels]) => {
+    void Promise.all([
+      repo.getMeta(FAVORITE_STICKERS_KEY),
+      repo.getMeta(STICKER_LABELS_KEY),
+      repo.getMeta(STICKER_COLLECTIONS_KEY),
+    ]).then(([rawFavs, rawLabels, rawCols]) => {
       if (!alive) return;
       const favs = readFavoriteStickers(rawFavs);
       setFavorites(favs);
       setLabels(readStickerLabels(rawLabels));
+      setCollections(readStickerCollections(rawCols));
       setFavsLoaded(true);
       if (!pickedTabManually.current && !favs.length && recents.length) setTab('recent');
     });
@@ -448,13 +555,16 @@ export function StickerPicker({
     };
   }, [tgChatId, repo, accountId]);
 
+  const shownFavorites = useMemo(() => visibleSavedStickers(favorites, isLinkedTelegram), [favorites, isLinkedTelegram]);
+  const shownCollections = useMemo(() => visibleStickerCollections(collections, isLinkedTelegram), [collections, isLinkedTelegram]);
+
   // If Favorites & Recent are empty inside a linked Telegram chat, jump right to the first Telegram pack once loaded.
   useEffect(() => {
-    if (pickedTabManually.current || !favsLoaded || favorites.length > 0 || recents.length > 0) return;
+    if (pickedTabManually.current || !favsLoaded || shownFavorites.length > 0 || recents.length > 0) return;
     if (isLinkedTelegram && tgPacks && tgPacks.length > 0 && tab === 'favorites') {
       setTab(`tg:${tgPacks[0].id}`);
     }
-  }, [favsLoaded, favorites.length, recents.length, isLinkedTelegram, tgPacks, tab]);
+  }, [favsLoaded, shownFavorites.length, recents.length, isLinkedTelegram, tgPacks, tab]);
 
   // Load stickers for the selected Telegram pack on demand.
   useEffect(() => {
@@ -512,6 +622,45 @@ export function StickerPicker({
     };
   }, [trimmedQuery, isLinkedTelegram, tgPacks, accountId]);
 
+  // Lazily load any Telegram packs referenced by saved Telegram favorites or custom collections (in linked Telegram chats).
+  const referencedTgPackIds = useMemo(() => {
+    if (!isLinkedTelegram || !tgPacks?.length) return '';
+    const ids = new Set<string>();
+    for (const s of favorites) if (s.tgPackId && !tgItems[s.tgPackId]) ids.add(s.tgPackId);
+    for (const c of collections) {
+      for (const s of c.stickers) if (s.tgPackId && !tgItems[s.tgPackId]) ids.add(s.tgPackId);
+    }
+    return [...ids].sort().join(',');
+  }, [isLinkedTelegram, tgPacks, favorites, collections, tgItems]);
+
+  useEffect(() => {
+    if (!referencedTgPackIds || !tgPacks) return;
+    const needed = referencedTgPackIds
+      .split(',')
+      .map((id) => tgPacks.find((p) => p.id === id))
+      .filter((p): p is TelegramStickerPack => !!p);
+    if (!needed.length) return;
+    let alive = true;
+    void (async () => {
+      const { loadTelegramStickerPack } = await import('../telegram/stickers');
+      for (let i = 0; i < needed.length && alive; i += 3) {
+        const batch = needed.slice(i, i + 3);
+        const loaded = await Promise.all(
+          batch.map(async (p) => [p.id, await loadTelegramStickerPack(accountId, p).catch(() => [] as TelegramStickerItem[])] as const),
+        );
+        if (!alive) return;
+        setTgItems((prev) => {
+          const next = { ...prev };
+          for (const [id, items] of loaded) next[id] = items;
+          return next;
+        });
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [referencedTgPackIds, tgPacks, accountId]);
+
   // Close on outside click or Escape (when StickerMaker modal isn't open on top).
   useEffect(() => {
     if (making) return;
@@ -522,7 +671,8 @@ export function StickerPicker({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (editingLabel) setEditingLabel(null);
+        if (renamingCol) setRenamingCol(null);
+        else if (editing) setEditing(null);
         else onClose();
       }
     };
@@ -532,7 +682,26 @@ export function StickerPicker({
       document.removeEventListener('pointerdown', onDown);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [making, editingLabel, onClose]);
+  }, [making, editing, renamingCol, onClose]);
+
+  const tgDescriptor = (item: TelegramStickerItem, packId: string): Omit<FavoriteSticker, 'addedAt'> => ({
+    id: item.fileId,
+    tgPackId: packId,
+    ...(item.emoji ? { emoji: item.emoji } : {}),
+    ...(item.sourceType === 'video' ? { isVideo: true } : {}),
+  });
+
+  const findTgItem = (fileId: string, packId?: string): TelegramStickerItem | undefined => {
+    if (packId && tgItems[packId]) {
+      const hit = tgItems[packId].find((x) => x.fileId === fileId);
+      if (hit) return hit;
+    }
+    for (const list of Object.values(tgItems)) {
+      const hit = list.find((x) => x.fileId === fileId);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
 
   const toggleFav = async (item: Omit<FavoriteSticker, 'addedAt'>) => {
     const { list } = toggleFavoriteSticker(favorites, item);
@@ -540,46 +709,99 @@ export function StickerPicker({
     await repo.setMeta(FAVORITE_STICKERS_KEY, list);
   };
 
-  const openLabelEditor = (key: string, emoji?: string) => {
-    setEditingLabel({ key, emoji, value: labels[key] ?? '' });
+  const toggleInCollection = async (collectionId: string, item: Omit<FavoriteSticker, 'addedAt'>) => {
+    const { list } = toggleStickerInCollection(collections, collectionId, item);
+    setCollections(list);
+    await repo.setMeta(STICKER_COLLECTIONS_KEY, list);
+  };
+
+  const addNewCollection = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const name = newColName.trim();
+    if (!name) return;
+    const { list, collection } = createStickerCollection(collections, name, editing?.item);
+    if (!collection) return;
+    setCollections(list);
+    setNewColName('');
+    await repo.setMeta(STICKER_COLLECTIONS_KEY, list);
+  };
+
+  const saveCollectionRename = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!renamingCol) return;
+    const next = renameStickerCollection(collections, renamingCol.id, renamingCol.value);
+    setCollections(next);
+    setRenamingCol(null);
+    await repo.setMeta(STICKER_COLLECTIONS_KEY, next);
+  };
+
+  const removeCollection = async (id: string) => {
+    const next = deleteStickerCollection(collections, id);
+    setCollections(next);
+    if (tab === `col:${id}`) setTab('favorites');
+    if (renamingCol?.id === id) setRenamingCol(null);
+    await repo.setMeta(STICKER_COLLECTIONS_KEY, next);
+  };
+
+  const openManage = (item: Omit<FavoriteSticker, 'addedAt'>) => {
+    setEditing({ item, value: labels[item.id] ?? '' });
+    setNewColName('');
   };
 
   const saveLabel = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!editingLabel) return;
-    const next = withStickerLabel(labels, editingLabel.key, editingLabel.value);
+    if (!editing) return;
+    const next = withStickerLabel(labels, editing.item.id, editing.value);
     setLabels(next);
-    setEditingLabel(null);
+    setEditing(null);
     await repo.setMeta(STICKER_LABELS_KEY, next);
   };
 
   const clearLabel = async () => {
-    if (!editingLabel) return;
-    const next = withStickerLabel(labels, editingLabel.key, '');
+    if (!editing) return;
+    const next = withStickerLabel(labels, editing.item.id, '');
     setLabels(next);
-    setEditingLabel(null);
+    setEditing(null);
     await repo.setMeta(STICKER_LABELS_KEY, next);
   };
 
+  const activeColId = tab.startsWith('col:') ? tab.slice(4) : null;
+  const activeCollection = activeColId ? shownCollections.find((c) => c.id === activeColId) : undefined;
   const activeTgPackId = tab.startsWith('tg:') ? tab.slice(3) : null;
   const activeTgPack = activeTgPackId ? (tgPacks ?? []).find((p) => p.id === activeTgPackId) : undefined;
   const activeTgList = activeTgPackId ? (tgItems[activeTgPackId] ?? []) : [];
 
-  // Unified cross-tab search results when a query is entered.
+  // Unified cross-tab search results across Favorites, Recent, Custom Collections, and Telegram packs.
   const searchResults = useMemo(() => {
     if (!trimmedQuery) return null;
     const matchingEmojis = searchEmoji(trimmedQuery);
     const localSeen = new Set<string>();
     const localHits: FavoriteSticker[] = [];
-    for (const s of [...favorites, ...recents]) {
-      if (localSeen.has(s.id)) continue;
-      if (matchesStickerQuery({ emoji: s.emoji, label: labels[s.id] }, trimmedQuery, matchingEmojis)) {
+    const tgSeen = new Set<string>();
+    const tgHits: { item: TelegramStickerItem; packId: string }[] = [];
+
+    const considerLocal = (s: FavoriteSticker, packTitle?: string) => {
+      if (s.tgPackId || localSeen.has(s.id)) return;
+      if (matchesStickerQuery({ emoji: s.emoji, label: labels[s.id], packTitle }, trimmedQuery, matchingEmojis)) {
         localSeen.add(s.id);
         localHits.push(s);
       }
+    };
+
+    for (const s of [...shownFavorites, ...recents]) considerLocal(s);
+    for (const c of shownCollections) {
+      for (const s of c.stickers) {
+        if (!s.tgPackId) {
+          considerLocal(s, c.name);
+        } else if (isLinkedTelegram && !tgSeen.has(s.id)) {
+          const item = findTgItem(s.id, s.tgPackId);
+          if (item && matchesStickerQuery({ emoji: item.emoji, label: labels[item.fileId], packTitle: c.name }, trimmedQuery, matchingEmojis)) {
+            tgSeen.add(item.fileId);
+            tgHits.push({ item, packId: s.tgPackId });
+          }
+        }
+      }
     }
-    const tgSeen = new Set<string>();
-    const tgHits: TelegramStickerItem[] = [];
     if (isLinkedTelegram && tgPacks) {
       for (const pack of tgPacks) {
         const items = tgItems[pack.id];
@@ -588,13 +810,13 @@ export function StickerPicker({
           if (tgSeen.has(item.fileId)) continue;
           if (matchesStickerQuery({ emoji: item.emoji, label: labels[item.fileId], packTitle: pack.title }, trimmedQuery, matchingEmojis)) {
             tgSeen.add(item.fileId);
-            tgHits.push(item);
+            tgHits.push({ item, packId: pack.id });
           }
         }
       }
     }
     return { localHits, tgHits };
-  }, [trimmedQuery, favorites, recents, labels, isLinkedTelegram, tgPacks, tgItems]);
+  }, [trimmedQuery, shownFavorites, recents, shownCollections, labels, isLinkedTelegram, tgPacks, tgItems]);
 
   return (
     <>
@@ -629,6 +851,23 @@ export function StickerPicker({
             >
               <Icon name="clock" size={18} />
             </button>
+            {shownCollections.map((c) => {
+              const first = c.stickers[0];
+              const tgCover = first?.tgPackId ? findTgItem(first.id, first.tgPackId) : undefined;
+              return (
+                <CustomCollectionTab
+                  key={c.id}
+                  collection={c}
+                  tgItem={tgCover}
+                  active={!trimmedQuery && tab === `col:${c.id}`}
+                  onSelect={() => {
+                    setQuery('');
+                    setRenamingCol(null);
+                    selectTab(`col:${c.id}`);
+                  }}
+                />
+              );
+            })}
             {isLinkedTelegram && tgLoading && (
               <span className="sticker-picker__tab sticker-picker__tab--loading" aria-live="polite" title="Loading Telegram sticker packs">
                 …
@@ -687,30 +926,74 @@ export function StickerPicker({
           </div>
         </div>
 
-        {editingLabel && (
-          <form className="sticker-picker__label-bar" onSubmit={(e) => void saveLabel(e)}>
-            <input
-              type="text"
-              className="field__input"
-              placeholder={`Custom label${editingLabel.emoji ? ` for ${editingLabel.emoji}` : ''} (e.g. ok, cat)…`}
-              aria-label="Sticker label"
-              maxLength={80}
-              autoFocus
-              value={editingLabel.value}
-              onChange={(e) => setEditingLabel((prev) => prev && { ...prev, value: e.target.value })}
-            />
-            <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
-              Save
-            </button>
-            {labels[editingLabel.key] && (
-              <button type="button" className="sticker-picker__label-btn" onClick={() => void clearLabel()}>
-                Clear
+        {editing && (
+          <div className="sticker-picker__manage" role="region" aria-label="Organize sticker">
+            <form className="sticker-picker__label-bar" onSubmit={(e) => void saveLabel(e)}>
+              <input
+                type="text"
+                className="field__input"
+                placeholder={`Custom label${editing.item.emoji ? ` for ${editing.item.emoji}` : ''} (e.g. ok, cat)…`}
+                aria-label="Sticker label"
+                maxLength={80}
+                autoFocus
+                value={editing.value}
+                onChange={(e) => setEditing((prev) => prev && { ...prev, value: e.target.value })}
+              />
+              <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
+                Save
               </button>
-            )}
-            <button type="button" className="icon-btn" aria-label="Cancel label edit" onClick={() => setEditingLabel(null)}>
-              <Icon name="close" size={14} />
-            </button>
-          </form>
+              {labels[editing.item.id] && (
+                <button type="button" className="sticker-picker__label-btn" onClick={() => void clearLabel()}>
+                  Clear
+                </button>
+              )}
+              <button type="button" className="icon-btn" aria-label="Close sticker options" onClick={() => setEditing(null)}>
+                <Icon name="close" size={14} />
+              </button>
+            </form>
+            <div className="sticker-picker__collections-bar">
+              <button
+                type="button"
+                aria-pressed={isFavoriteSticker(favorites, editing.item.id)}
+                className={`sticker-picker__col-chip${isFavoriteSticker(favorites, editing.item.id) ? ' is-on' : ''}`}
+                onClick={() => void toggleFav(editing.item)}
+              >
+                <Icon name="star" size={12} />
+                <span>Favorites</span>
+              </button>
+              {shownCollections.map((c) => {
+                const inCol = isStickerInCollection(c, editing.item.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-pressed={inCol}
+                    className={`sticker-picker__col-chip${inCol ? ' is-on' : ''}`}
+                    onClick={() => void toggleInCollection(c.id, editing.item)}
+                  >
+                    {inCol && <Icon name="check" size={12} />}
+                    <span>{c.name}</span>
+                  </button>
+                );
+              })}
+              <form className="sticker-picker__new-col" onSubmit={(e) => void addNewCollection(e)}>
+                <input
+                  type="text"
+                  className="field__input sticker-picker__new-col-input"
+                  placeholder="+ New collection…"
+                  aria-label="New collection name"
+                  maxLength={40}
+                  value={newColName}
+                  onChange={(e) => setNewColName(e.target.value)}
+                />
+                {newColName.trim() && (
+                  <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
+                    Add
+                  </button>
+                )}
+              </form>
+            </div>
+          </div>
         )}
 
         <div ref={bodyRef} className="sticker-picker__body">
@@ -730,7 +1013,7 @@ export function StickerPicker({
                           busy={busy}
                           onPick={() => void onSend({ kind: 'local', sticker: s })}
                           onToggleFavorite={() => void toggleFav(s)}
-                          onEditLabel={() => openLabelEditor(s.id, s.emoji)}
+                          onEditLabel={() => openManage(s)}
                         />
                       ))}
                     </div>
@@ -740,16 +1023,21 @@ export function StickerPicker({
                   <>
                     <div className="sticker-picker__pack-title">Telegram packs</div>
                     <div className="sticker-picker__grid">
-                      {searchResults.tgHits.map((item) => (
-                        <TelegramStickerTile
-                          key={item.fileId}
-                          item={item}
-                          label={labels[item.fileId]}
-                          busy={busy}
-                          onPick={() => void onSend({ kind: 'telegram', item })}
-                          onEditLabel={() => openLabelEditor(item.fileId, item.emoji)}
-                        />
-                      ))}
+                      {searchResults.tgHits.map(({ item, packId }) => {
+                        const desc = tgDescriptor(item, packId);
+                        return (
+                          <TelegramStickerTile
+                            key={item.fileId}
+                            item={item}
+                            favorite={isFavoriteSticker(favorites, item.fileId)}
+                            label={labels[item.fileId]}
+                            busy={busy}
+                            onPick={() => void onSend({ kind: 'telegram', item })}
+                            onToggleFavorite={() => void toggleFav(desc)}
+                            onEditLabel={() => openManage(desc)}
+                          />
+                        );
+                      })}
                     </div>
                   </>
                 )}
@@ -758,26 +1046,52 @@ export function StickerPicker({
             ) : (
               <div className="sticker-picker__empty">
                 <p>{tgSearchLoading ? 'Searching Telegram packs…' : `No stickers match “${trimmedQuery}”.`}</p>
-                {!tgSearchLoading && <p className="sticker-picker__hint">Tip: hover or right-click any sticker to add a custom label.</p>}
+                {!tgSearchLoading && <p className="sticker-picker__hint">Tip: hover or right-click any sticker to label it or add it to a collection.</p>}
               </div>
             )
           ) : (
             <>
               {tab === 'favorites' && (
-                favorites.length ? (
+                shownFavorites.length ? (
                   <div className="sticker-picker__grid">
-                    {favorites.map((s) => (
-                      <LocalStickerTile
-                        key={s.id}
-                        sticker={s}
-                        favorite
-                        label={labels[s.id]}
-                        busy={busy}
-                        onPick={() => void onSend({ kind: 'local', sticker: s })}
-                        onToggleFavorite={() => void toggleFav(s)}
-                        onEditLabel={() => openLabelEditor(s.id, s.emoji)}
-                      />
-                    ))}
+                    {shownFavorites.map((s) => {
+                      if (s.tgPackId) {
+                        const item = findTgItem(s.id, s.tgPackId);
+                        if (!item) {
+                          return (
+                            <div key={s.id} className="sticker-tile">
+                              <button type="button" className="sticker-tile__btn" disabled title="Loading Telegram sticker…">
+                                <span className="sticker-tile__placeholder">{s.emoji || '…'}</span>
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <TelegramStickerTile
+                            key={s.id}
+                            item={item}
+                            favorite
+                            label={labels[s.id]}
+                            busy={busy}
+                            onPick={() => void onSend({ kind: 'telegram', item })}
+                            onToggleFavorite={() => void toggleFav(s)}
+                            onEditLabel={() => openManage(s)}
+                          />
+                        );
+                      }
+                      return (
+                        <LocalStickerTile
+                          key={s.id}
+                          sticker={s}
+                          favorite
+                          label={labels[s.id]}
+                          busy={busy}
+                          onPick={() => void onSend({ kind: 'local', sticker: s })}
+                          onToggleFavorite={() => void toggleFav(s)}
+                          onEditLabel={() => openManage(s)}
+                        />
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="sticker-picker__empty">
@@ -801,7 +1115,7 @@ export function StickerPicker({
                         busy={busy}
                         onPick={() => void onSend({ kind: 'local', sticker: s })}
                         onToggleFavorite={() => void toggleFav(s)}
-                        onEditLabel={() => openLabelEditor(s.id, s.emoji)}
+                        onEditLabel={() => openManage(s)}
                       />
                     ))}
                   </div>
@@ -812,6 +1126,99 @@ export function StickerPicker({
                 )
               )}
 
+              {activeCollection && (
+                <>
+                  <div className="sticker-picker__pack-head">
+                    {renamingCol?.id === activeCollection.id ? (
+                      <form className="sticker-picker__rename" onSubmit={(e) => void saveCollectionRename(e)}>
+                        <input
+                          type="text"
+                          className="field__input"
+                          aria-label="Collection name"
+                          maxLength={40}
+                          autoFocus
+                          value={renamingCol.value}
+                          onChange={(e) => setRenamingCol({ id: activeCollection.id, value: e.target.value })}
+                        />
+                        <button type="submit" className="sticker-picker__label-btn sticker-picker__label-btn--save">
+                          Save
+                        </button>
+                        <button type="button" className="sticker-picker__label-btn" onClick={() => setRenamingCol(null)}>
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="sticker-picker__pack-title">{activeCollection.name}</div>
+                        <div className="sticker-picker__pack-actions">
+                          <button
+                            type="button"
+                            className="sticker-picker__pack-action"
+                            onClick={() => setRenamingCol({ id: activeCollection.id, value: activeCollection.name })}
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            className="sticker-picker__pack-action sticker-picker__pack-action--danger"
+                            onClick={() => void removeCollection(activeCollection.id)}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  {activeCollection.stickers.length ? (
+                    <div className="sticker-picker__grid">
+                      {activeCollection.stickers.map((s) => {
+                        if (s.tgPackId) {
+                          const item = findTgItem(s.id, s.tgPackId);
+                          if (!item) {
+                            return (
+                              <div key={s.id} className="sticker-tile">
+                                <button type="button" className="sticker-tile__btn" disabled title="Loading Telegram sticker…">
+                                  <span className="sticker-tile__placeholder">{s.emoji || '…'}</span>
+                                </button>
+                              </div>
+                            );
+                          }
+                          return (
+                            <TelegramStickerTile
+                              key={s.id}
+                              item={item}
+                              favorite={isFavoriteSticker(favorites, s.id)}
+                              label={labels[s.id]}
+                              busy={busy}
+                              onPick={() => void onSend({ kind: 'telegram', item })}
+                              onToggleFavorite={() => void toggleFav(s)}
+                              onEditLabel={() => openManage(s)}
+                            />
+                          );
+                        }
+                        return (
+                          <LocalStickerTile
+                            key={s.id}
+                            sticker={s}
+                            favorite={isFavoriteSticker(favorites, s.id)}
+                            label={labels[s.id]}
+                            busy={busy}
+                            onPick={() => void onSend({ kind: 'local', sticker: s })}
+                            onToggleFavorite={() => void toggleFav(s)}
+                            onEditLabel={() => openManage(s)}
+                          />
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="sticker-picker__empty">
+                      <p>No stickers in “{activeCollection.name}” yet.</p>
+                      <p className="sticker-picker__hint">Right-click any sticker to add it here.</p>
+                    </div>
+                  )}
+                </>
+              )}
+
               {activeTgPackId && (
                 tgPackLoading ? (
                   <div className="sticker-picker__empty"><p>Loading Telegram pack…</p></div>
@@ -819,16 +1226,21 @@ export function StickerPicker({
                   <>
                     {activeTgPack && <div className="sticker-picker__pack-title">{activeTgPack.title}</div>}
                     <div className="sticker-picker__grid">
-                      {activeTgList.map((item) => (
-                        <TelegramStickerTile
-                          key={item.fileId}
-                          item={item}
-                          label={labels[item.fileId]}
-                          busy={busy}
-                          onPick={() => void onSend({ kind: 'telegram', item })}
-                          onEditLabel={() => openLabelEditor(item.fileId, item.emoji)}
-                        />
-                      ))}
+                      {activeTgList.map((item) => {
+                        const desc = tgDescriptor(item, activeTgPackId);
+                        return (
+                          <TelegramStickerTile
+                            key={item.fileId}
+                            item={item}
+                            favorite={isFavoriteSticker(favorites, item.fileId)}
+                            label={labels[item.fileId]}
+                            busy={busy}
+                            onPick={() => void onSend({ kind: 'telegram', item })}
+                            onToggleFavorite={() => void toggleFav(desc)}
+                            onEditLabel={() => openManage(desc)}
+                          />
+                        );
+                      })}
                     </div>
                     <p className="sticker-picker__note">Telegram packs stay in linked Telegram chats.</p>
                   </>

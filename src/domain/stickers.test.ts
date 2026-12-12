@@ -1,14 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { STICKER_ANIMATION_MIME } from './content';
 import {
+  createStickerCollection,
+  deleteStickerCollection,
   filterStickersByEmoji,
   isFavoriteSticker,
+  isStickerInCollection,
   matchesStickerQuery,
   readFavoriteStickers,
+  readStickerCollections,
   readStickerLabels,
   recentStickers,
+  renameStickerCollection,
   stickerOfCard,
   toggleFavoriteSticker,
+  toggleStickerInCollection,
+  visibleSavedStickers,
+  visibleStickerCollections,
   withStickerLabel,
 } from './stickers';
 import type { Card } from './types';
@@ -102,5 +110,43 @@ describe('stickers domain helpers', () => {
     expect(c.list.map((s) => s.id)).toEqual(['st-2']);
 
     expect(readFavoriteStickers([{ id: 'st-2', addedAt: 20 }, { id: 'st-2' }, null, { bad: 1 }])).toEqual([{ id: 'st-2', addedAt: 20 }]);
+  });
+
+  it('manages custom sticker collections and keeps Telegram saved stickers scoped to linked Telegram chats', () => {
+    const localSt = { id: 'local-1', emoji: '🚀' };
+    const tgSt = { id: 'tg-file-1', tgPackId: 'pack-99', emoji: '🐱' };
+
+    // Favorites preserve tgPackId and hide Telegram favorites outside linked Telegram chats.
+    const favs = toggleFavoriteSticker(toggleFavoriteSticker([], localSt, 10).list, tgSt, 20).list;
+    expect(visibleSavedStickers(favs, true).map((s) => s.id)).toEqual(['tg-file-1', 'local-1']);
+    expect(visibleSavedStickers(favs, false).map((s) => s.id)).toEqual(['local-1']);
+
+    // Create, toggle, rename, normalize, and delete custom collections.
+    const created1 = createStickerCollection([], '  Cats  ', tgSt, 100, () => 'col-cats');
+    expect(created1.collection?.name).toBe('Cats');
+    const created2 = createStickerCollection(created1.list, 'Work', localSt, 200, () => 'col-work');
+    expect(created2.list).toHaveLength(2);
+
+    // Outside linked Telegram chats, Telegram-only collection is hidden while local collection stays visible.
+    expect(visibleStickerCollections(created2.list, true).map((c) => c.id)).toEqual(['col-cats', 'col-work']);
+    expect(visibleStickerCollections(created2.list, false).map((c) => c.id)).toEqual(['col-work']);
+
+    // Adding a local sticker to Cats makes it visible outside Telegram too (with only its local sticker).
+    const toggledIn = toggleStickerInCollection(created2.list, 'col-cats', localSt, 300);
+    expect(toggledIn.added).toBe(true);
+    expect(isStickerInCollection(toggledIn.list[0], 'local-1')).toBe(true);
+    const nonTgCols = visibleStickerCollections(toggledIn.list, false);
+    expect(nonTgCols.find((c) => c.id === 'col-cats')?.stickers.map((s) => s.id)).toEqual(['local-1']);
+
+    // Toggling again removes the sticker.
+    const toggledOut = toggleStickerInCollection(toggledIn.list, 'col-cats', localSt, 400);
+    expect(toggledOut.added).toBe(false);
+    expect(isStickerInCollection(toggledOut.list[0], 'local-1')).toBe(false);
+
+    // Rename & round-trip readStickerCollections & delete.
+    const renamed = renameStickerCollection(toggledOut.list, 'col-work', 'Launch');
+    expect(readStickerCollections(renamed).map((c) => c.name)).toEqual(['Cats', 'Launch']);
+    const afterDel = deleteStickerCollection(renamed, 'col-cats');
+    expect(afterDel.map((c) => c.id)).toEqual(['col-work']);
   });
 });

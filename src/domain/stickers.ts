@@ -11,11 +11,15 @@ import type { Card } from './types';
 
 export const FAVORITE_STICKERS_KEY = 'stickers:favorites';
 export const STICKER_LABELS_KEY = 'stickers:labels';
+export const STICKER_COLLECTIONS_KEY = 'stickers:collections';
 const MAX_FAVORITES = 120;
+const MAX_COLLECTIONS = 30;
+const MAX_COLLECTION_STICKERS = 120;
 const MAX_LABEL_LENGTH = 80;
+const MAX_COLLECTION_NAME = 40;
 
 export interface FavoriteSticker {
-  /** Primary attachment ID (still image for static/animated stickers, or video attachment ID for video stickers). */
+  /** Primary attachment ID for local stickers, or `fileId` for Telegram pack stickers (when `tgPackId` is set). */
   id: string;
   /** Companion `.tgs` Lottie animation attachment ID for animated stickers. */
   motionId?: string;
@@ -25,8 +29,24 @@ export interface FavoriteSticker {
   poster?: string;
   /** Associated emoji (for search and Telegram `alt`). */
   emoji?: string;
-  /** When this sticker was saved to favorites (or sent, for recents). */
+  /** Telegram pack ID when saved from a Telegram pack; strictly shown only inside linked Telegram chats. */
+  tgPackId?: string;
+  /** When this sticker was saved to favorites/collection (or sent, for recents). */
   addedAt: number;
+}
+
+export interface StickerCollection {
+  id: string;
+  name: string;
+  createdAt: number;
+  stickers: FavoriteSticker[];
+}
+
+export const isTelegramSavedSticker = (s: Pick<FavoriteSticker, 'tgPackId'>): boolean => !!s.tgPackId;
+
+/** Filters saved stickers so Telegram pack stickers never appear outside linked Telegram chats. */
+export function visibleSavedStickers(list: readonly FavoriteSticker[], isLinkedTelegram: boolean): FavoriteSticker[] {
+  return isLinkedTelegram ? [...list] : list.filter((s) => !s.tgPackId);
 }
 
 /** Extracts a reusable sticker descriptor from a card if it is a pure sticker entry, else null. */
@@ -95,10 +115,107 @@ export function readFavoriteStickers(raw: unknown): FavoriteSticker[] {
       ...(r.isVideo === true ? { isVideo: true } : {}),
       ...(typeof r.poster === 'string' && r.poster ? { poster: r.poster } : {}),
       ...(typeof r.emoji === 'string' && r.emoji ? { emoji: r.emoji } : {}),
+      ...(typeof r.tgPackId === 'string' && r.tgPackId ? { tgPackId: r.tgPackId } : {}),
       addedAt: typeof r.addedAt === 'number' && Number.isFinite(r.addedAt) ? r.addedAt : 0,
     });
   }
   return out;
+}
+
+/** Normalizes raw custom collections stored under `STICKER_COLLECTIONS_KEY`. */
+export function readStickerCollections(raw: unknown): StickerCollection[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StickerCollection[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const id = typeof r.id === 'string' ? r.id.trim() : '';
+    const name = typeof r.name === 'string' ? r.name.trim().slice(0, MAX_COLLECTION_NAME) : '';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0,
+      stickers: readFavoriteStickers(r.stickers).slice(0, MAX_COLLECTION_STICKERS),
+    });
+    if (out.length >= MAX_COLLECTIONS) break;
+  }
+  return out;
+}
+
+/** Filters collections for the current space: hides Telegram-only collections outside linked Telegram chats. */
+export function visibleStickerCollections(
+  collections: readonly StickerCollection[],
+  isLinkedTelegram: boolean,
+): StickerCollection[] {
+  if (isLinkedTelegram) return collections.map((c) => ({ ...c, stickers: [...c.stickers] }));
+  const out: StickerCollection[] = [];
+  for (const c of collections) {
+    const local = c.stickers.filter((s) => !s.tgPackId);
+    // Keep empty collections (e.g. just created), or ones with at least one local sticker; hide Telegram-only ones.
+    if (c.stickers.length === 0 || local.length > 0) out.push({ ...c, stickers: local });
+  }
+  return out;
+}
+
+/** Creates a new custom collection (optionally seeded with an initial sticker). */
+export function createStickerCollection(
+  list: readonly StickerCollection[],
+  name: string,
+  initial?: Omit<FavoriteSticker, 'addedAt'>,
+  now = Date.now(),
+  newId: () => string = () => crypto.randomUUID(),
+): { list: StickerCollection[]; collection: StickerCollection | null } {
+  const clean = name.trim().slice(0, MAX_COLLECTION_NAME);
+  if (!clean || list.length >= MAX_COLLECTIONS) return { list: [...list], collection: null };
+  const collection: StickerCollection = {
+    id: newId(),
+    name: clean,
+    createdAt: now,
+    stickers: initial ? [{ ...initial, addedAt: now }] : [],
+  };
+  return { list: [...list, collection], collection };
+}
+
+/** Renames a custom collection; ignores blank names. */
+export function renameStickerCollection(
+  list: readonly StickerCollection[],
+  id: string,
+  name: string,
+): StickerCollection[] {
+  const clean = name.trim().slice(0, MAX_COLLECTION_NAME);
+  if (!clean) return [...list];
+  return list.map((c) => (c.id === id ? { ...c, name: clean } : c));
+}
+
+/** Deletes a custom collection by ID. */
+export function deleteStickerCollection(list: readonly StickerCollection[], id: string): StickerCollection[] {
+  return list.filter((c) => c.id !== id);
+}
+
+export const isStickerInCollection = (collection: Pick<StickerCollection, 'stickers'>, stickerId: string): boolean =>
+  collection.stickers.some((s) => s.id === stickerId);
+
+/** Adds a sticker to a collection (at front) or removes it if already present. */
+export function toggleStickerInCollection(
+  list: readonly StickerCollection[],
+  collectionId: string,
+  item: Omit<FavoriteSticker, 'addedAt'>,
+  now = Date.now(),
+): { list: StickerCollection[]; added: boolean } {
+  let added = false;
+  const next = list.map((c) => {
+    if (c.id !== collectionId) return c;
+    if (c.stickers.some((s) => s.id === item.id)) {
+      added = false;
+      return { ...c, stickers: c.stickers.filter((s) => s.id !== item.id) };
+    }
+    added = true;
+    return { ...c, stickers: [{ ...item, addedAt: now }, ...c.stickers].slice(0, MAX_COLLECTION_STICKERS) };
+  });
+  return { list: next, added };
 }
 
 /** Normalizes raw custom labels stored under `STICKER_LABELS_KEY` (`stickerKey -> label`). */

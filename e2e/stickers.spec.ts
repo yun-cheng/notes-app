@@ -76,15 +76,38 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
     const favTile = picker.locator('.sticker-tile__btn').first();
     await expect(favTile).toBeVisible({ timeout: 10_000 });
 
-    // Edit the custom label inline via the tile's tag button and verify the updated label matches.
+    // Edit the custom label AND create a custom collection tab inline via the sticker manage panel.
     await picker.locator('.sticker-tile__tag').first().click();
     const labelInput = picker.getByLabel('Sticker label');
     await expect(labelInput).toBeVisible();
     await labelInput.fill('ship it');
+    await picker.getByLabel('New collection name').fill('Launch');
+    await picker.getByRole('button', { name: 'Add', exact: true }).click();
+    const launchChip = picker.getByRole('button', { name: 'Launch', exact: true });
+    await expect(launchChip).toHaveAttribute('aria-pressed', 'true');
     await picker.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(labelInput).toBeHidden();
+
+    // Custom collection tab appears in the tab bar, shows the sticker, supports rename, and is searchable by name.
+    const launchTab = picker.getByRole('tab', { name: 'Launch' });
+    await expect(launchTab).toBeVisible();
+    await launchTab.click();
+    await expect(picker.locator('.sticker-tile__btn').first()).toBeVisible({ timeout: 10_000 });
+    await picker.getByRole('button', { name: 'Rename', exact: true }).click();
+    const renameInput = picker.getByLabel('Collection name');
+    await renameInput.fill('Rockets');
+    await picker.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(picker.getByRole('tab', { name: 'Rockets' })).toBeVisible();
+
+    await search.fill('rockets');
+    await expect(picker.locator('.sticker-tile__btn').first()).toBeVisible({ timeout: 10_000 });
     await search.fill('ship it');
     await expect(picker.locator('.sticker-tile__btn').first()).toBeVisible({ timeout: 10_000 });
+
+    // Clean up custom collection via Delete button.
+    await picker.getByRole('tab', { name: 'Rockets' }).click();
+    await picker.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(picker.getByRole('tab', { name: 'Rockets' })).toHaveCount(0);
 
     // Quick emoji chip toggles filter cleanly, and switching tabs resets the picker's scroll position to top.
     const fireChip = picker.getByRole('button', { name: 'Filter by 🔥' });

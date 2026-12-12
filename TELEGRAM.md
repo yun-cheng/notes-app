@@ -51,7 +51,7 @@ _Last updated 2026-12-12._
 | Live location sharing (real-time tracking) | ❌ | Only static location snapshots are supported. |
 | Video messages (circular video notes) | 🟡 | Shown as circles that play silent and looped on screen when brought in from Telegram (since 2026-12-10); none recorded in the app yet. |
 | Polls & quizzes | ❌ | Checklists work for shared lists, but there are no native voting polls with vote counts/anonymity. |
-| Stickers, GIFs & custom animated emoji | 🟡 | Brought in from Telegram (since 2026-12-10) and sendable via the composer's unified Sticker picker (since 2026-12-11): Favorites, Recent stickers from open spaces, on-device photo-to-sticker maker (cutout/rounded/circle, white outline, caption), plus installed Telegram sticker packs exclusively inside linked Telegram chats. No GIF picker yet, and Telegram's own animated emoji aren't copied. |
+| Stickers, GIFs & custom animated emoji | 🟡 | Brought in from Telegram (since 2026-12-10) and sendable via the composer's unified Sticker picker (since 2026-12-11): Favorites (supporting both local and Telegram stickers inside linked chats), Recent stickers (own sent only), user-created custom collection tabs (icon-only using each collection's first sticker, with inline create/rename/delete), cross-tab search (by emoji, English keywords, pack/collection name, or custom labels) with quick mood chips, on-device photo-to-sticker maker, plus installed Telegram sticker packs exclusively inside linked Telegram chats. No GIF picker yet, and Telegram's own animated emoji aren't copied. |
 | Contact cards | ❌ | Not supported. |
 
 ---

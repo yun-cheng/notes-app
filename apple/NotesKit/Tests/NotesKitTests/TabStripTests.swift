@@ -12,9 +12,11 @@ struct TabStripTests {
         strip.navigate(to: "personal", place: { $0 })
         #expect(strip.activeValue == "personal")
         #expect(strip.activeTrail == ["quick"])
-        #expect(strip.goBack())
+        let wentBack1 = strip.goBack()
+        #expect(wentBack1)
         #expect(strip.activeValue == "quick")
-        #expect(!strip.goBack())
+        let wentBack2 = strip.goBack()
+        #expect(!wentBack2)
 
         // Navigating out of a root list view clears the trail (preserves iPhone back-to-spaces behavior).
         strip.navigate(to: "root", place: { $0 }, isRoot: { $0 == "root" })
@@ -23,12 +25,14 @@ struct TabStripTests {
         #expect(strip.activeTrail.isEmpty)
         strip.navigate(to: "space-b", place: { $0 }, isRoot: { $0 == "root" })
         #expect(strip.activeTrail == ["space-a"])
-        #expect(strip.goBack())
+        let wentBack3 = strip.goBack()
+        #expect(wentBack3)
         #expect(strip.activeValue == "space-a")
         strip.replaceActive(with: "quick", clearingTrail: true)
 
         // Closing the sole tab returns false so caller can close the window.
-        #expect(!strip.close(strip.activeId))
+        let closedSole = strip.close(strip.activeId)
+        #expect(!closedSole)
 
         let photosId = strip.openTab("photos")
         let mapId = strip.openTab("map")
@@ -36,7 +40,8 @@ struct TabStripTests {
         #expect(strip.activeId == mapId)
 
         // Close active tab -> activates neighbor and records closed tab.
-        #expect(strip.close(mapId))
+        let closedMap = strip.close(mapId)
+        #expect(closedMap)
         #expect(strip.activeId == photosId)
         #expect(strip.closed == ["map"])
 
@@ -84,7 +89,8 @@ struct TabStripTests {
         strip.navigate(to: "space:b", place: { $0 })
         let c = strip.openTab("space:deleted")
         _ = strip.openTab("photos")
-        #expect(strip.close(c))
+        let closedDeleted = strip.close(c)
+        #expect(closedDeleted)
         _ = strip.openTab("space:deleted")
 
         strip.prune(matching: { $0 == "space:deleted" }, fallback: "vaults")

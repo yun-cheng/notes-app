@@ -21,7 +21,7 @@ final class JournalAndEntryFlowTests: XCTestCase {
 
     func testSaveNoteAndTodoWithTagsToggleAndUndoRedo() async throws {
         let vaultId = try XCTUnwrap(model.quickNotesVault?.id)
-        let parsed = try XCTUnwrap(Entry.parseEntry("[] Buy oat milk #errands @tomorrow", today: model.today))
+        let parsed = try XCTUnwrap(EntryParser.parseEntry("[] Buy oat milk #errands @tomorrow", today: model.today))
         let saved = await model.save([parsed], SaveOptions(vaultId: vaultId))
         guard case .saved(let ids, _) = saved, let todoId = ids.first else {
             return XCTFail("Expected saved todo")

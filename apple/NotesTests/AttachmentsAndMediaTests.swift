@@ -34,12 +34,14 @@ final class AttachmentsAndMediaTests: XCTestCase {
         let fileNode = try await Attachments.shared.addFile(fileData, name: "../../evil.txt", mime: "text/plain", vaultId: vaultId, model: model)
         let fileId = try XCTUnwrap(fileNode["attrs"]?["id"]?.stringValue)
 
-        let url1 = try XCTUnwrap(await Attachments.shared.fileURL(fileId, name: "../../evil.txt", model: model))
+        let rawURL1 = await Attachments.shared.fileURL(fileId, name: "../../evil.txt", model: model)
+        let url1 = try XCTUnwrap(rawURL1)
         XCTAssertEqual(url1.lastPathComponent, "evil.txt")
         XCTAssertFalse(url1.path(percentEncoded: false).contains(".."))
         XCTAssertEqual(try Data(contentsOf: url1), fileData)
 
-        let url2 = try XCTUnwrap(await Attachments.shared.fileURL(fileId, name: "../../evil.txt", model: model))
+        let rawURL2 = await Attachments.shared.fileURL(fileId, name: "../../evil.txt", model: model)
+        let url2 = try XCTUnwrap(rawURL2)
         XCTAssertEqual(url1, url2)
 
         // StickerCache generation bumps on forgetTempFiles().

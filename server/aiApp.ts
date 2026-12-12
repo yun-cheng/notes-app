@@ -7,7 +7,9 @@ import type { SettingsChange } from '../src/domain/settingsChanges';
 import type { AiAccess, Card } from '../src/domain/types';
 import type { AiActivityItem, AiActivityResponse, AiCardAction } from '../src/sync/protocol';
 import type { AppEnv } from './db';
+import type { GoogleFetch } from './drive';
 import { handleMcp } from './mcp';
+import { driveConfig } from './photos';
 import { isOwner } from './reports';
 import { handleReportsMcp } from './reportsMcp';
 import type { SendPush } from './webpush';
@@ -92,7 +94,7 @@ async function readParams(c: Context): Promise<Record<string, string>> {
 }
 
 /** Routes an AI app calls without a session: registration, tokens, and MCP itself. */
-export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush) {
+export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: SendPush, googleFetch: GoogleFetch = (input, init) => fetch(input, init)) {
   app.use('/oauth/register', openCors);
   app.use('/oauth/token', openCors);
   app.use('/mcp', openCors);
@@ -155,7 +157,7 @@ export function aiPublicRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: 
     const reply = await answer(c, caller, message);
     return reply === null ? c.body(null, 202) : c.json(reply);
   };
-  app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now)));
+  app.all('/mcp', mcp('notes', (c, caller, message) => handleMcp(c.env.DB, caller, message, now, { ai: c.env.AI, drive: driveConfig(c, googleFetch) })));
   app.all('/mcp/reports', mcp('reports', (c, caller, message) => handleReportsMcp({ env: c.env, caller, now, send: sendPush }, message)));
 }
 
@@ -288,7 +290,7 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
            AND (? IS NULL OR s.via = ?)
            AND ((s.scope = 'space' AND EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = s.vault_id AND m.user_id = ?))
                 OR (s.scope != 'space' AND s.user_id = ?))
-         ORDER BY s.at DESC, s.id DESC
+         ORDER BY s.at DESC, s.rowid DESC
          LIMIT ?`,
       )
         .bind(me, appFilter, appFilter, me, me, max)

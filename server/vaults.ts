@@ -132,6 +132,11 @@ export async function setNotifyDefault(db: Database, userId: string, mode: Notif
 }
 
 /** The account's folders of spaces, kept in its settings history. */
+export async function getChatFolders(db: Database, userId: string): Promise<ChatFolder[]> {
+  const row = await db.prepare(`SELECT chat_folders FROM users WHERE id = ?`).bind(userId).first<{ chat_folders: string | null }>();
+  return jsonColumn(row?.chat_folders, parseChatFolders) ?? [];
+}
+
 export async function setChatFolders(db: Database, userId: string, folders: ChatFolder[], actor: Actor, at: number): Promise<void> {
   const row = await db.prepare(`SELECT chat_folders FROM users WHERE id = ?`).bind(userId).first<{ chat_folders: string | null }>();
   await db.prepare(`UPDATE users SET chat_folders = ? WHERE id = ?`).bind(folders.length ? JSON.stringify(folders) : null, userId).run();

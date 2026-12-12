@@ -1,11 +1,14 @@
 import { cardPages, displayTitle, linkUrls, photoIds, plainText } from '../src/domain/content';
 import { addDays, toDateKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
+import { decodeEmbedding, SEMANTIC_MIN_SCORE, semanticPhotoMatches } from '../src/domain/photoVision';
 import { buildSearch } from '../src/domain/search';
 import { isStack } from '../src/domain/stacks';
 import { offeredIn } from '../src/domain/tagScope';
 import type { Card, TagCard, TodoCard } from '../src/domain/types';
+import { downloadFile, DriveFailed, DriveNotConnected } from './drive';
 import { ToolError } from './mcpRpc';
+import { embedSearchQuery } from './photoVision';
 import {
   body,
   cardInVault,
@@ -29,6 +32,30 @@ import {
 } from './mcpHelpers';
 
 const IN_JSON = '(SELECT value FROM json_each(?))';
+
+const MAX_MCP_TEXT_BYTES = 2 * 1024 * 1024;
+const READABLE_MIMES = new Set([
+  'application/json',
+  'application/ld+json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+  'application/x-javascript',
+  'application/x-yaml',
+  'application/yaml',
+  'application/csv',
+  'application/toml',
+  'application/sql',
+  'application/x-sh',
+]);
+const READABLE_EXT = /\.(?:txt|md|markdown|csv|tsv|json|jsonl|ya?ml|xml|html?|css|scss|m?js|cjs|tsx?|jsx|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sql|sh|bash|zsh|log|ini|toml|cfg|conf|env\.example)$/i;
+
+function isTextReadableAttachment(mime: string, name: string | null): boolean {
+  const cleanMime = mime.split(';')[0].trim().toLowerCase();
+  if (cleanMime.startsWith('text/') || READABLE_MIMES.has(cleanMime)) return true;
+  if ((cleanMime === 'application/octet-stream' || !cleanMime) && name && READABLE_EXT.test(name)) return true;
+  return false;
+}
 
 export const READ_TOOLS: Tool[] = [
   {
@@ -360,19 +387,21 @@ export const READ_TOOLS: Tool[] = [
   },
   {
     name: 'search_photos',
-    title: 'Search photos by visual description or text',
+    title: 'Search photos by meaning, description, or visible text',
     description:
-      'Searches AI-indexed photo descriptions, object labels, and OCR text across non-encrypted spaces open to AI, returning each matching photo’s description and the card it belongs to.',
+      'Searches AI-indexed photos across non-encrypted spaces open to AI by visual descriptions, labels, OCR text, and semantic similarity (catching synonyms and natural-language queries), returning each matching photo’s details and parent card.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Words to match in photo summaries, labels, or OCR text (leave empty for recent indexed photos)' },
+        query: { type: 'string', description: 'Words or natural-language description to match (leave empty for recent indexed photos)' },
         vault: { type: 'string', description: 'Optional space name or ID' },
         limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
       },
     },
-    run: async (args, { scope, db }) => {
-      const q = str(args, 'query', { optional: true, max: 300 })?.trim().toLowerCase() ?? '';
+    run: async (args, w) => {
+      const { scope, db } = w;
+      const rawQuery = str(args, 'query', { optional: true, max: 300 })?.trim() ?? '';
+      const q = rawQuery.toLowerCase();
       const vaultRef = str(args, 'vault', { optional: true });
       const vault = vaultRef?.trim() ? findVault(scope, vaultRef) : undefined;
       const max = limit(args, 20, 50);
@@ -380,9 +409,19 @@ export const READ_TOOLS: Tool[] = [
       const targetVaultIds = vault ? [vault.id] : [...scope.vaults.keys()];
       if (!targetVaultIds.length) return 'No spaces are open to AI.';
 
+      interface VisionSearchRow {
+        photo_id: string;
+        vault_id: string;
+        summary: string;
+        labels: string;
+        ocr: string;
+        embedding: string | null;
+        updated_at: number;
+      }
+
       const { results } = await db
         .prepare(
-          `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.updated_at
+          `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at
            FROM photo_vision pv
            JOIN vaults v ON v.id = pv.vault_id
            WHERE pv.vault_id IN ${IN_JSON} AND v.encryption IS NULL AND v.lock = 'none'
@@ -390,18 +429,56 @@ export const READ_TOOLS: Tool[] = [
            LIMIT 500`,
         )
         .bind(JSON.stringify(targetVaultIds))
-        .all<{ photo_id: string; vault_id: string; summary: string; labels: string; ocr: string; updated_at: number }>();
+        .all<VisionSearchRow>();
 
       const words = q ? q.split(/\s+/).filter(Boolean) : [];
-      const matched = results
-        .filter((r) => {
-          if (!words.length) return true;
-          const hay = `${r.summary} ${r.labels} ${r.ocr}`.toLowerCase();
-          return words.every((w) => hay.includes(w));
-        })
-        .slice(0, max);
+      const keywordHits: VisionSearchRow[] = [];
+      const keywordIds = new Set<string>();
+      for (const r of results) {
+        if (!words.length) {
+          keywordHits.push(r);
+          keywordIds.add(r.photo_id);
+          continue;
+        }
+        const hay = `${r.summary} ${r.labels} ${r.ocr}`.toLowerCase();
+        if (words.every((word) => hay.includes(word))) {
+          keywordHits.push(r);
+          keywordIds.add(r.photo_id);
+        }
+      }
 
-      if (!matched.length) return q ? `No indexed photos match "${q}".` : 'No indexed photos found in open spaces.';
+      // Blend semantic similarity hits (synonyms & cross-lingual queries) when Workers AI and stored embeddings exist.
+      const semanticScores = new Map<string, number>();
+      const semanticHits: VisionSearchRow[] = [];
+      if (rawQuery && w.ai && keywordHits.length < max) {
+        const vectors = new Map<string, Int8Array>();
+        const byId = new Map<string, VisionSearchRow>();
+        for (const r of results) {
+          if (keywordIds.has(r.photo_id) || !r.embedding) continue;
+          const vec = decodeEmbedding(r.embedding);
+          if (vec) {
+            vectors.set(r.photo_id, vec);
+            byId.set(r.photo_id, r);
+          }
+        }
+        if (vectors.size) {
+          const qEmb = await embedSearchQuery(db, w.ai, w.caller.user.id, rawQuery, w.now());
+          const qVec = decodeEmbedding(qEmb);
+          if (qVec) {
+            const matches = semanticPhotoMatches(qVec, vectors, SEMANTIC_MIN_SCORE);
+            for (const [photoId, score] of matches) {
+              const row = byId.get(photoId);
+              if (row) {
+                semanticScores.set(photoId, score);
+                semanticHits.push(row);
+              }
+            }
+          }
+        }
+      }
+
+      const matched = [...keywordHits, ...semanticHits].slice(0, max);
+      if (!matched.length) return rawQuery ? `No indexed photos match "${rawQuery}".` : 'No indexed photos found in open spaces.';
 
       // Map each matched photo ID back to its parent card in scope so the AI can jump straight to get_card.
       const wantedIds = new Set(matched.map((m) => m.photo_id));
@@ -418,15 +495,89 @@ export const READ_TOOLS: Tool[] = [
         .map((m) => {
           const card = cardByPhoto.get(m.photo_id);
           const space = scope.vaults.get(m.vault_id)?.name ?? m.vault_id;
+          const semScore = semanticScores.get(m.photo_id);
           const parts = [
             `photo: ${m.photo_id}`,
             `vault: ${space}`,
+            semScore !== undefined ? `similar: ${Math.round(semScore * 100)}%` : null,
             card ? `card: "${displayTitle(card)}" (id: ${card.id}, ${toDateKey(new Date(card.createdAt))})` : null,
           ].filter(Boolean);
           const details = [m.summary, m.labels ? `labels: ${m.labels}` : '', m.ocr ? `text: ${m.ocr.slice(0, 120)}` : ''].filter(Boolean).join(' · ');
           return `- ${details || '(no description)'} (${parts.join(', ')})`;
         })
         .join('\n');
+    },
+  },
+  {
+    name: 'read_attachment',
+    title: 'Read a text file attachment',
+    description:
+      'Reads the UTF-8 text content of a non-encrypted text-based file attachment (Markdown, plain text, CSV, JSON, YAML, XML, or source code) in a space open to AI. Use the attachment ID shown in get_card links like [name](attachment:<id>).',
+    cards: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Attachment ID from a card’s attachment:<id> link' },
+        max_chars: { type: 'integer', minimum: 100, maximum: 50000, default: 20000, description: 'Maximum characters to return (default 20000)' },
+      },
+      required: ['id'],
+    },
+    run: async (args, w) => {
+      const id = str(args, 'id', { max: 120 })!.trim();
+      const rawMax = args.max_chars;
+      if (rawMax !== undefined && (typeof rawMax !== 'number' || !Number.isInteger(rawMax) || rawMax < 100 || rawMax > 50_000)) {
+        throw new ToolError('"max_chars" must be a whole number from 100 to 50000.');
+      }
+      const maxChars = rawMax ?? 20_000;
+
+      const row = await w.db
+        .prepare(
+          `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.size, a.name, a.sealed
+           FROM attachments a
+           JOIN vaults v ON v.id = a.vault_id
+           WHERE a.id = ? AND a.sealed = 0 AND a.trashed_at IS NULL AND a.drive_file_id != '' AND v.encryption IS NULL`,
+        )
+        .bind(id)
+        .first<{ id: string; owner_id: string; vault_id: string; drive_file_id: string; mime: string; size: number; name: string | null; sealed: number }>();
+
+      const vault = row ? w.scope.vaults.get(row.vault_id) : undefined;
+      if (!row || !vault) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
+      if (!isTextReadableAttachment(row.mime, row.name)) {
+        throw new ToolError(`"${row.name ?? row.id}" (${row.mime}) is not a plain-text file. Only text, Markdown, CSV, JSON, YAML, XML, and code files can be read directly.`);
+      }
+      if (row.size > MAX_MCP_TEXT_BYTES) {
+        throw new ToolError(`"${row.name ?? row.id}" is larger than 2 MB and cannot be read inline.`);
+      }
+      if (!w.drive) throw new ToolError('Attachment storage (Google Drive) is not configured on this server.');
+
+      let res: Response;
+      try {
+        res = await downloadFile(w.db, w.drive, row.owner_id, row.drive_file_id, w.now());
+      } catch (err) {
+        if (err instanceof DriveNotConnected) throw new ToolError('The space owner has not connected Google Drive, so this attachment cannot be read.');
+        if (err instanceof DriveFailed) throw new ToolError('Could not download the attachment right now. Try again shortly.');
+        throw err;
+      }
+
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > MAX_MCP_TEXT_BYTES) {
+        throw new ToolError(`"${row.name ?? row.id}" is larger than 2 MB and cannot be read inline.`);
+      }
+      for (let i = 0; i < Math.min(buf.length, 4096); i++) {
+        if (buf[i] === 0) throw new ToolError(`"${row.name ?? row.id}" appears to contain binary data and cannot be read as text.`);
+      }
+
+      const fullText = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+      const clipped = fullText.length > maxChars;
+      const bodyText = clipped ? fullText.slice(0, maxChars) : fullText;
+      const lines = [
+        `# Attachment: ${row.name ?? row.id}`,
+        `ID: ${row.id} · Space: ${vault.name} · Type: ${row.mime} · Size: ${buf.byteLength} bytes`,
+        '',
+        bodyText,
+      ];
+      if (clipped) lines.push('', `(Truncated at ${maxChars} of ${fullText.length} characters; pass a larger max_chars up to 50000 if needed.)`);
+      return lines.join('\n');
     },
   },
   {

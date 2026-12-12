@@ -161,7 +161,7 @@ export function createApp({
   app.get('/auth/accounts', async (c) => c.json<SignedInAccounts>({ accounts: (await browserSessions(c)).map((s) => s.user) }));
 
   // AI apps authenticate with their own bearer tokens, not the session cookie.
-  aiPublicRoutes(app, now, sendPush);
+  aiPublicRoutes(app, now, sendPush, googleFetch);
   drivePublicRoutes(app, googleFetch, now);
   publicRoutes(app, googleFetch, now);
   inviteLinkPublicRoutes(app, now);

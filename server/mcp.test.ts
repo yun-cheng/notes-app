@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest';
+import { quantizeEmbedding } from '../src/domain/photoVision';
 import type { CardRecord } from '../src/domain/types';
 import type { VersionsResponse } from '../src/sync/protocol';
+import type { GoogleFetch } from './drive';
 import { clearMcpScopeCache } from './mcp';
 import { connectAi, rec, setup } from './testHarness';
+import type { AiBinding } from './translate';
 
 const para = (text: string, extra: object[] = []) => ({ type: 'paragraph', content: [{ type: 'text', text }, ...extra] });
 const doc = (...content: object[]) => ({ type: 'doc', content });
 const payload = (fields: Record<string, unknown>) => JSON.stringify({ tags: [], content: doc(), createdAt: 1, ...fields });
 const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
 
-async function world(access: 'off' | 'read' | 'write' = 'write', startAt?: number) {
-  const t = setup(startAt !== undefined ? { startAt } : {});
+async function world(
+  access: 'off' | 'read' | 'write' = 'write',
+  startAt?: number,
+  extra: { ai?: AiBinding; googleFetch?: GoogleFetch; clientSecret?: string } = {},
+) {
+  const t = setup({ ...(startAt !== undefined ? { startAt } : {}), ...extra });
   const ann = await t.signIn('ann');
   const patch = (id: string, body: object) => t.call(`/api/vaults/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, ann.cookie);
   await patch(ann.vault, { ai_access: access });
@@ -1117,5 +1124,134 @@ describe('MCP server', () => {
     const bobActivity = (await (await call('/api/ai/activity', {}, bob.cookie)).json()) as { items: unknown[]; counts_7d: Record<string, number> };
     expect(bobActivity.items).toHaveLength(0);
     expect(bobActivity.counts_7d).toEqual({});
+  });
+
+  it('finds photos semantically via BGE-M3 embeddings without leaking private spaces', async () => {
+    const seasideVec = [0.95, 0.2, 0.1, 0.0];
+    const forestVec = [0.0, 0.1, 0.98, 0.1];
+    const ai: AiBinding = {
+      run: async () => ({ data: [seasideVec] }),
+    };
+    const { tool, push, db, ann, secret } = await world('write', Date.parse('2026-11-12T12:00:00Z'), { ai });
+    await push(ann.cookie, [
+      rec(ann.vault, 'beach-card', {
+        payload: payload({
+          type: 'note',
+          title: 'Kamakura evening',
+          content: doc({ type: 'photo', attrs: { id: 'photo-ocean-1', alt: null, width: 1200, height: 800 } }),
+        }),
+      }),
+    ]);
+
+    const seasideEmb = quantizeEmbedding(seasideVec)!;
+    const forestEmb = quantizeEmbedding(forestVec)!;
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run('photo-ocean-1', ann.vault, 'Grilled fish plate overlooking waves at twilight', 'ocean, seafood, dusk', '', seasideEmb, 5000);
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run('photo-forest-1', ann.vault, 'Mossy cedar trail in fog', 'trees, hike', '', forestEmb, 5100);
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run('photo-secret-sem', secret.id, 'Private seaside photo', 'ocean', '', seasideEmb, 5200);
+
+    // Query shares zero literal words with summary/labels, so only semantic similarity can match it.
+    const res = await tool('search_photos', { query: 'coastal supper' });
+    expect(res.error).toBe(false);
+    expect(res.text).toContain('photo-ocean-1');
+    expect(res.text).toContain('Kamakura evening');
+    expect(res.text).toContain('similar: 100%');
+    expect(res.text).not.toContain('photo-forest-1');
+    expect(res.text).not.toContain('photo-secret-sem');
+  });
+
+  it('reads plain-text attachments in open spaces and refuses binary, sealed, or closed-space files', async () => {
+    const files: Record<string, { body: Uint8Array; status?: number }> = {
+      'drv-csv': { body: new TextEncoder().encode('item,cost\nRail pass,300\nHotel,500\n') },
+      'drv-bin': { body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]) },
+    };
+    const googleFetch: GoogleFetch = async (url) => {
+      for (const [fid, data] of Object.entries(files)) {
+        if (url.includes(fid)) return new Response(data.body as BodyInit, { status: data.status ?? 200 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const { tool, db, ann, secret } = await world('write', Date.parse('2026-11-12T12:00:00Z'), { googleFetch, clientSecret: 'sec' });
+
+    db.raw
+      .prepare(`INSERT INTO drive_accounts (user_id, email, refresh_token, access_token, access_expires_at, folder_id, connected_at) VALUES (?, ?, ?, ?, ?, NULL, ?)`)
+      .run(ann.user.id, ann.user.email, 'ref-1', 'tok-1', Date.parse('2026-11-12T13:00:00Z'), 1000);
+    const addAtt = (id: string, vaultId: string, driveId: string, mime: string, size: number, name: string, sealed = 0) =>
+      db.raw
+        .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at, name, sealed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, ann.user.id, vaultId, driveId, mime, size, 1000, name, sealed);
+
+    addAtt('att-csv', ann.vault, 'drv-csv', 'text/csv', 34, 'budget.csv', 0);
+    addAtt('att-png', ann.vault, 'drv-bin', 'image/png', 6, 'pic.png', 0);
+    addAtt('att-sealed', ann.vault, 'drv-csv', 'application/octet-stream', 34, 'secret.txt', 1);
+    addAtt('att-closed', secret.id, 'drv-csv', 'text/plain', 34, 'diary.txt', 0);
+
+    const ok = await tool('read_attachment', { id: 'att-csv' });
+    expect(ok.error).toBe(false);
+    expect(ok.text).toContain('# Attachment: budget.csv');
+    expect(ok.text).toContain('Rail pass,300');
+
+    expect((await tool('read_attachment', { id: 'att-png' })).error).toBe(true);
+    expect((await tool('read_attachment', { id: 'att-sealed' })).error).toBe(true);
+    expect((await tool('read_attachment', { id: 'att-closed' })).error).toBe(true);
+  });
+
+  it('lists and organizes sidebar folders while preserving closed spaces and logging to AI Activity', async () => {
+    const { tool, call, ann, secret } = await world('write', Date.parse('2026-11-12T12:00:00Z'));
+    const work = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Work' }) }, ann.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${work.id}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'write' }) }, ann.cookie);
+
+    // Seed a folder containing both an open space and the closed secret space.
+    expect(
+      (
+        await call(
+          '/api/chat-folders',
+          { method: 'PUT', body: JSON.stringify({ folders: [{ id: 'daily', name: 'Daily', vaultIds: [ann.vault, secret.id] }] }) },
+          ann.cookie,
+        )
+      ).status,
+    ).toBe(200);
+
+    // list_folders shows the open space and hides the closed space completely.
+    const listed = await tool('list_folders');
+    expect(listed.error).toBe(false);
+    expect(listed.text).toContain('## Daily (id: daily)');
+    expect(listed.text).toContain(ann.vault);
+    expect(listed.text).not.toContain(secret.id);
+    expect(listed.text).not.toContain('Secret diary');
+
+    // manage_folder is refused until "Let AI apps change settings" is enabled.
+    expect((await tool('manage_folder', { action: 'create', name: 'Projects', vault_ids: [work.id] })).error).toBe(true);
+    await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true }) }, ann.cookie);
+
+    // Create a new folder, reorder, and update 'daily' (must silently preserve secret.id!).
+    const created = await tool('manage_folder', { action: 'create', name: 'Projects', vault_ids: [work.id] });
+    expect(created.error).toBe(false);
+    expect(created.text).toContain('id: projects');
+
+    expect((await tool('manage_folder', { action: 'update', id: 'daily', name: 'Core', add_vault_ids: [work.id] })).error).toBe(false);
+    expect((await tool('manage_folder', { action: 'reorder', order: ['projects', 'daily'] })).error).toBe(false);
+
+    // Refuses deleting a folder that still holds a closed space, but allows deleting open-only 'projects'.
+    expect((await tool('manage_folder', { action: 'delete', id: 'daily' })).error).toBe(true);
+    expect((await tool('manage_folder', { action: 'delete', id: 'projects' })).error).toBe(false);
+
+    // Verify directly in DB that 'daily' kept secret.id untouched and was renamed to 'Core'.
+    const shared = (await (await call('/api/shared', {}, ann.cookie)).json()) as { folders: { id: string; name: string; vaultIds: string[] }[] };
+    expect(shared.folders).toEqual([{ id: 'daily', name: 'Core', vaultIds: [ann.vault, work.id, secret.id] }]);
+
+    // Verify folder changes appear in GET /api/ai/activity under Claude with is_latest set on the newest change.
+    const activity = (await (await call('/api/ai/activity', {}, ann.cookie)).json()) as {
+      items: { kind: string; via: string; change?: { field: string }; is_latest?: boolean }[];
+    };
+    const folderItems = activity.items.filter((i) => i.kind === 'setting' && i.change?.field === 'folders');
+    expect(folderItems.length).toBeGreaterThanOrEqual(4);
+    expect(folderItems.every((i) => i.via === 'Claude')).toBe(true);
+    expect(folderItems[0].is_latest).toBe(true);
   });
 });

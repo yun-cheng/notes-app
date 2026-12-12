@@ -99,6 +99,14 @@ async function embedText(ai: AiBinding | undefined, text: string): Promise<strin
   }
 }
 
+/** Embeds a short search query using the account's daily semantic-search quota; returns null if unavailable or capped. */
+export async function embedSearchQuery(db: Database, ai: AiBinding | undefined, userId: string, text: string, at: number): Promise<string | null> {
+  const clean = text.trim();
+  if (!ai || !clean || clean.length > 300) return null;
+  if (!(await countOne(db, userId, `${utcDay(at)} search`, DAILY_SEARCHES))) return null;
+  return embedText(ai, clean);
+}
+
 /** Counts one more for `userId` on `day` unless that would be past `most`. Searches are counted under "<day> search". */
 async function countOne(db: Database, userId: string, day: string, most: number): Promise<boolean> {
   const row = await db

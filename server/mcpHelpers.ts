@@ -10,9 +10,11 @@ import { parseRepeat, repeatWord } from '../src/domain/repeat';
 import { CARD_COLORS, EMPTY_DOC, isCardColor, type Card, type CardColor, type CardRecord, type JSONNode, type Repeat, type TagCard, type TodoCard, type Vault } from '../src/domain/types';
 import { PUSH_LIMIT } from '../src/sync/protocol';
 import type { Database } from './db';
+import type { DriveConfig } from './drive';
 import { ToolError, type Json } from './mcpRpc';
 import type { AiCaller } from './oauth';
 import { pushRecords } from './sync';
+import type { AiBinding } from './translate';
 import { getVault } from './vaults';
 
 export interface ScopeVault {
@@ -47,6 +49,10 @@ export interface Writer {
   db: Database;
   caller: AiCaller;
   now: () => number;
+  /** Optional Workers AI binding for semantic photo search. */
+  ai?: AiBinding;
+  /** Optional Google Drive config for reading non-encrypted text attachments. */
+  drive?: DriveConfig | null;
 }
 
 export interface Tool {

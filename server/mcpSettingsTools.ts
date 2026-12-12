@@ -1,8 +1,32 @@
+import { BUILTIN_ALL, BUILTIN_PERSONAL, BUILTIN_SHARED, parseChatFolders, type ChatFolder } from '../src/domain/chatFolders';
 import { isVaultAdmin, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { NOTIFY_MODES, parseVaultNotify } from '../src/domain/notifications';
-import { ToolError } from './mcpRpc';
-import { aiMayChangeSettings, bool, enumArg, SETTINGS_REFUSED, settingsVault, str, type Tool } from './mcpHelpers';
-import { setNotifyDefault, updateVault } from './vaults';
+import { ToolError, type Json } from './mcpRpc';
+import { aiMayChangeSettings, bool, enumArg, findVault, idList, SETTINGS_REFUSED, settingsVault, str, type Scope, type Tool } from './mcpHelpers';
+import { getChatFolders, setChatFolders, setNotifyDefault, updateVault } from './vaults';
+
+const RESERVED_FOLDER_IDS = new Set([BUILTIN_ALL, BUILTIN_SHARED, BUILTIN_PERSONAL]);
+
+function makeFolderId(name: string, existing: readonly ChatFolder[]): string {
+  const taken = new Set(existing.map((f) => f.id));
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  if (base && !RESERVED_FOLDER_IDS.has(base) && !taken.has(base)) return base;
+  for (let i = 2; i <= 50; i++) {
+    const candidate = base ? `${base}-${i}` : `folder-${i}`;
+    if (!RESERVED_FOLDER_IDS.has(candidate) && !taken.has(candidate)) return candidate;
+  }
+  return `f-${crypto.randomUUID().slice(0, 12)}`;
+}
+
+function resolveOpenVaultIds(scope: Scope, args: Json, key: string): string[] | undefined {
+  const refs = idList(args, key, 200);
+  if (!refs) return undefined;
+  return [...new Set(refs.map((ref) => findVault(scope, ref).id))];
+}
 
 /**
  * Settings tools (since 2026-12-05): only plain settings, and only once the user lets AI apps change settings.
@@ -119,6 +143,134 @@ export const SETTINGS_TOOLS: Tool[] = [
       const mode = enumArg(args, 'mode', ['all', 'replies', 'off'] as const, 'all');
       await setNotifyDefault(w.db, w.caller.user.id, mode, { id: w.caller.user.id, via: w.caller.app }, w.now());
       return `The default for shared spaces is now: ${NOTIFY_MODES[mode]}.`;
+    },
+  },
+  {
+    name: 'list_folders',
+    title: 'List sidebar folders',
+    description:
+      'Lists the user’s custom sidebar folders and the AI-open spaces inside each folder. Spaces closed to AI are omitted without naming them.',
+    cards: false,
+    inputSchema: { type: 'object', properties: {} },
+    run: async (_args, w) => {
+      const [folders, allowed] = await Promise.all([getChatFolders(w.db, w.caller.user.id), aiMayChangeSettings(w)]);
+      if (!folders.length) {
+        return `No custom sidebar folders exist yet.${allowed ? ' You can create one with manage_folder.' : ''}`;
+      }
+      const lines: string[] = [];
+      for (const f of folders) {
+        const openSpaces = f.vaultIds
+          .map((vid) => w.scope.vaults.get(vid))
+          .filter((v): v is NonNullable<typeof v> => !!v);
+        lines.push(`## ${f.name} (id: ${f.id})`);
+        if (openSpaces.length) {
+          for (const v of openSpaces) {
+            lines.push(`- ${v.name} (id: ${v.id}, ${v.write ? 'read and write' : 'read only'}${v.shared ? ', shared' : ''})`);
+          }
+        } else {
+          lines.push('- (no open spaces in this folder)');
+        }
+        lines.push('');
+      }
+      lines.push(
+        allowed
+          ? 'AI apps may organize folders with manage_folder.'
+          : 'AI apps may not change folders: the user can allow it in Settings → Privacy and security → AI apps → Let AI apps change settings.',
+      );
+      return lines.join('\n').trim();
+    },
+  },
+  {
+    name: 'manage_folder',
+    title: 'Create, edit, reorder, or delete a sidebar folder',
+    description:
+      'Organizes the user’s custom sidebar folders (tabs grouping spaces): create a folder, rename or update which open spaces belong to it, reorder folders, or delete an empty/open-only folder. Needs the user to have let AI apps change settings. Each change is logged in settings history and can be undone.',
+    write: true,
+    cards: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'update', 'delete', 'reorder'], description: 'Folder operation to perform' },
+        id: { type: 'string', description: 'Folder ID (from list_folders), required for update and delete' },
+        name: { type: 'string', maxLength: 40, description: 'Folder tab name (required for create, optional rename for update)' },
+        vault_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Space IDs or names open to AI (for create: initial spaces; for update: replaces the open spaces in this folder)',
+        },
+        add_vault_ids: { type: 'array', items: { type: 'string' }, description: 'For update: open space IDs or names to add to this folder' },
+        remove_vault_ids: { type: 'array', items: { type: 'string' }, description: 'For update: open space IDs or names to remove from this folder' },
+        order: { type: 'array', items: { type: 'string' }, description: 'For reorder: folder IDs in the desired order' },
+      },
+      required: ['action'],
+    },
+    run: async (args, w) => {
+      if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
+      const action = enumArg(args, 'action', ['create', 'update', 'delete', 'reorder'] as const, 'create');
+      const current = await getChatFolders(w.db, w.caller.user.id);
+      let next: ChatFolder[];
+      let reply: string;
+
+      if (action === 'create') {
+        const name = str(args, 'name', { max: 40 })!.trim();
+        if (!name) throw new ToolError('A folder needs a name.');
+        const vaultIds = resolveOpenVaultIds(w.scope, args, 'vault_ids') ?? [];
+        const id = makeFolderId(name, current);
+        next = [...current, { id, name, vaultIds }];
+        reply = `Created folder "${name}" (id: ${id}) with ${vaultIds.length} ${vaultIds.length === 1 ? 'space' : 'spaces'}.`;
+      } else if (action === 'update') {
+        const id = str(args, 'id', { max: 64 })!.trim();
+        const existing = current.find((f) => f.id === id);
+        if (!existing) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
+        const newName = str(args, 'name', { optional: true, max: 40 })?.trim();
+        if (newName === '') throw new ToolError('A folder needs a name.');
+        const replaceOpen = resolveOpenVaultIds(w.scope, args, 'vault_ids');
+        const addOpen = resolveOpenVaultIds(w.scope, args, 'add_vault_ids');
+        const removeOpen = resolveOpenVaultIds(w.scope, args, 'remove_vault_ids');
+        if (newName === undefined && !replaceOpen && !addOpen && !removeOpen) {
+          throw new ToolError('Give name, vault_ids, add_vault_ids, or remove_vault_ids to update.');
+        }
+        // Silently preserve any closed/private/encrypted spaces already in this folder so AI can neither see nor remove them.
+        const hiddenIds = existing.vaultIds.filter((vid) => !w.scope.vaults.has(vid));
+        let openIds = replaceOpen ? [...replaceOpen] : existing.vaultIds.filter((vid) => w.scope.vaults.has(vid));
+        if (addOpen) {
+          for (const vid of addOpen) if (!openIds.includes(vid)) openIds.push(vid);
+        }
+        if (removeOpen) {
+          const rm = new Set(removeOpen);
+          openIds = openIds.filter((vid) => !rm.has(vid));
+        }
+        const updated: ChatFolder = { id: existing.id, name: newName ?? existing.name, vaultIds: [...openIds, ...hiddenIds] };
+        next = current.map((f) => (f.id === id ? updated : f));
+        reply = `Updated folder "${updated.name}" (id: ${updated.id}).`;
+      } else if (action === 'delete') {
+        const id = str(args, 'id', { max: 64 })!.trim();
+        const existing = current.find((f) => f.id === id);
+        if (!existing) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
+        if (existing.vaultIds.some((vid) => !w.scope.vaults.has(vid))) {
+          throw new ToolError(`"${existing.name}" cannot be deleted by AI. Manage it in the app.`);
+        }
+        next = current.filter((f) => f.id !== id);
+        reply = `Deleted folder "${existing.name}" (id: ${id}).`;
+      } else {
+        const order = idList(args, 'order', 20);
+        if (!order?.length) throw new ToolError('"order" must be a list of folder IDs.');
+        const byId = new Map(current.map((f) => [f.id, f]));
+        const ordered: ChatFolder[] = [];
+        for (const id of order) {
+          const found = byId.get(id);
+          if (!found) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
+          ordered.push(found);
+          byId.delete(id);
+        }
+        next = [...ordered, ...byId.values()];
+        reply = `Reordered folders: ${next.map((f) => f.name).join(', ')}.`;
+      }
+
+      const validated = parseChatFolders(next);
+      if (!validated) throw new ToolError('That folder change exceeds the limit (at most 20 folders, 200 spaces each, 40-character names).');
+      await setChatFolders(w.db, w.caller.user.id, validated, { id: w.caller.user.id, via: w.caller.app }, w.now());
+      return `${reply} The user sees this in Settings history and AI Activity, and can undo it with one click.`;
     },
   },
 ];
